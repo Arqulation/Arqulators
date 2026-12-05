@@ -166,6 +166,7 @@ void* gvkStream(GfxDevice* device, size_t size, size_t align, GfxRef* ref) {
 			gfxFail(device, "no GPU memory for %zu bytes of stream", size);
 			return NULL;
 		}
+		s->stream = true;
 		t->streams[t->streamCount++] = s;
 		at = 0;
 		t->streamUsed = 0;

@@ -944,7 +944,7 @@ void gfxVkShow(GfxDevice* device, GfxTexture* picture) {
 	// The frontend's commands follow these on the queue, so the second half of this barrier is for them.
 	// The frontend samples the picture, so it goes in the sampled layout.
 	struct VkUse const use = { t, gvkLayoutFor(t, USE_SAMPLED) };
-	gvkBarrier(d, gvkMain(d), &use, 1, true);
+	gvkBarrier(d, gvkMain(d), &use, 1, true, 0);
 	t->used = d->chunk;
 	gvkFlush(device);
 	if (d->frontend) {

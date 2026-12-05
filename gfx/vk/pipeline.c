@@ -448,6 +448,28 @@ bool gvkPrepared(GfxDevice* device, GfxProgram* program, const struct GfxState* 
 	return ready;
 }
 
+// Whether a program's SPIR-V declares a texture, image or buffer: a variable in the UniformConstant,
+// Uniform, Image or StorageBuffer storage class (OpVariable's third operand). Its vertices and push
+// constants don't count.
+static bool readsResources(const struct GfxCode* code) {
+	const uint32_t* w = code->words;
+	size_t const count = code->size / 4;
+	for (size_t i = 5; i < count;) {
+		uint32_t const length = w[i] >> 16, op = w[i] & 0xFFFF;
+		if (!length) {
+			return true;
+		}
+		if (op == 59 && length >= 4 && i + 3 < count) {
+			uint32_t const storage = w[i + 3];
+			if (storage == 0 || storage == 2 || storage == 11 || storage == 12) {
+				return true;
+			}
+		}
+		i += length;
+	}
+	return false;
+}
+
 GfxProgram* gvkCreateProgram(GfxDevice* device, const struct GfxProgramInfo* info) {
 	struct VkDev* d = DEV(device);
 	bool const compute = info->compute.words;
@@ -476,6 +498,13 @@ GfxProgram* gvkCreateProgram(GfxDevice* device, const struct GfxProgramInfo* inf
 	p->constantBytes = info->constantBytes, p->specs = info->specs;
 	memcpy(p->bindings, info->bindings, sizeof p->bindings);
 	struct GfxCode const codes[2] = { compute ? info->compute : info->vertex, info->fragment };
+	for (int i = 0; i < GFX_BINDINGS_MAX; ++i) {
+		p->stores |= p->bindings[i] == GFX_BIND_STORAGE || p->bindings[i] == GFX_BIND_STORAGE_TEXTURE;
+	}
+	// Barriers make vertex programs wait for earlier work only once one reads more than its vertices.
+	if (!compute && !d->vertexReads && readsResources(&codes[0])) {
+		d->vertexReads = d->vertexOwed = true;
+	}
 	bool ok = true;
 	for (int i = 0; i < (compute ? 1 : 2) && ok; ++i) {
 		VkShaderModuleCreateInfo m = { VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, NULL, 0, codes[i].size, codes[i].words };

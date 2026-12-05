@@ -116,6 +116,10 @@ struct VkBuf {
 	// Links in the list of the renderer's buffers and readbacks. Anything still listed is freed with the
 	// device.
 	struct VkBuf *prev, *next;
+	// A number no other buffer or texture has had, given when it's first bound (0 until then), which kept
+	// descriptor sets are known by. stream marks a turn's stream.
+	uint64_t id;
+	bool stream;
 };
 
 struct VkTex {
@@ -135,6 +139,8 @@ struct VkTex {
 	VkImageLayout layout;
 	bool fixed;
 	uint8_t owns;
+	// As VkBuf's
+	uint64_t id;
 };
 
 // A texture and the layout a command needs it in.
@@ -160,8 +166,8 @@ struct VkProg {
 	VkPipelineLayout layout;
 	int constantBytes, specs;
 	// Set if it reads its pass's color target 0 (GFX_BIND_TARGET). Its pipelines then access that target
-	// in rasterization order.
-	bool fetches;
+	// in rasterization order. stores is set if it can store to buffers or textures.
+	bool fetches, stores;
 	char name[64];
 	struct VkProg *prev, *next;
 };
@@ -268,7 +274,7 @@ struct FramebufferEntry {
 
 // ---- Turns
 
-enum { GARBAGE_BUFFER, GARBAGE_TEXTURE, GARBAGE_FRAMEBUFFER, GARBAGE_PIPELINE, GARBAGE_PROGRAM, GARBAGE_QUERIES };
+enum { GARBAGE_BUFFER, GARBAGE_TEXTURE, GARBAGE_FRAMEBUFFER, GARBAGE_PIPELINE, GARBAGE_PROGRAM, GARBAGE_QUERIES, GARBAGE_DESCRIPTOR_POOL };
 
 struct Garbage {
 	int kind;
@@ -359,8 +365,14 @@ struct VkDev {
 	// Serial numbers of the current turn and chunk.
 	uint64_t serial, chunk;
 	VkCommandBuffer cb, early;
-	// Set when the next command has to wait for the ones before it.
-	bool barrierNeeded;
+	// The stages of the work recorded on the chunk's command buffer since its last barrier, which the next
+	// kind of work waits for (none: nothing to wait for), and the stages that barrier waited for.
+	// vertexOwed is set while something has been written that a vertex stage may read and no barrier has
+	// made a vertex stage wait for it yet, and vertexReads once a program reads more than its vertices
+	// in its vertex stage. Without either, a pass only waits in its fragment stages and the next pass's
+	// geometry can overlap the work before it. passStores is set while a pass's draws may store.
+	VkPipelineStageFlags barrierStages, lastBarrierStages;
+	bool vertexOwed, vertexReads, passStores;
 	int chunkDraws;
 	// Textures to move to the layout they're read in at the next barrier on the chunk's command buffer
 	// (a pass's targets that can be sampled, once the pass ends).
@@ -474,6 +486,13 @@ struct VkDev {
 
 	struct VkTex* dummyTexture;
 	struct VkBuf* dummyBuffer;
+	// Without push descriptors, descriptor sets kept from turn to turn: one for each program and set of
+	// bindings, outside streams (keptSet in commands.c). Their pools go together when the table fills.
+	struct KeptSet* kept;
+	int keptCount;
+	VkDescriptorPool* keptPools;
+	int keptPoolCount, keptPoolsUsed;
+	uint64_t ids;
 	struct VkBuf* buffers;
 	struct VkTex* textures;
 	struct VkProg* programList;
@@ -563,8 +582,15 @@ VkCommandBuffer gvkTransferInto(struct VkDev* d, uint64_t* used, uint64_t* early
 VkCommandBuffer gvkTransferIntoTexture(struct VkDev* d, struct VkTex* t);
 void gvkTransferDone(struct VkDev* d, VkCommandBuffer cb, struct VkTex* t);
 void gvkFullBarrier(struct VkDev* d, VkCommandBuffer cb);
+void gvkKeptFree(struct VkDev* d);
 VkImageLayout gvkLayoutFor(const struct VkTex* t, int use);
-void gvkBarrier(struct VkDev* d, VkCommandBuffer cb, const struct VkUse* uses, int n, bool wanted);
+// A pass's stages, for barriers (gvkBarrier).
+#define GVK_VERTEX_STAGES (VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_VERTEX_INPUT_BIT | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT)
+#define GVK_FRAGMENT_STAGES                                                                                                          \
+	(VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT | \
+	 VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT)
+#define GVK_PASS_STAGES (GVK_VERTEX_STAGES | GVK_FRAGMENT_STAGES)
+void gvkBarrier(struct VkDev* d, VkCommandBuffer cb, const struct VkUse* uses, int n, bool wanted, VkPipelineStageFlags next);
 void gvkForgetPending(struct VkDev* d, const struct VkTex* t);
 void gvkWaitTurn(struct VkDev* d, uint64_t serial);
 void gvkBeginPass(GfxDevice* device, const struct GfxPass* pass);
