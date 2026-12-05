@@ -333,10 +333,12 @@ static void suspend(struct VkDev* d) {
 		d->passStores = false;
 		// The resumed pass may need a different pipeline, and its textures may be in other layouts by
 		// then, so the program's descriptors are checked again and the changed ones pushed. Push
-		// constants stay bound across passes.
+		// constants stay bound across passes. The dynamic state is set again in the resumed pass, though
+		// Vulkan keeps it, in case a driver doesn't.
 		d->bound.pipeline[0] = VK_NULL_HANDLE;
 		d->bound.slotsVersion[0] = d->slotsVersion - 1;
 		d->bound.viewport = d->bound.scissor = false;
+		d->bound.blendColor = d->bound.stencilReference = d->bound.depthBias = false;
 	}
 }
 
