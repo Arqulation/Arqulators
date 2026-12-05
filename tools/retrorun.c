@@ -375,7 +375,11 @@ int main(int argc, char** argv) {
 			fclose(out);
 		}
 	}
-	printf("%s %ux%u\n", system.library_name, width, height);
+	// and, last, its frame and sample rates (for whoever compares its sound)
+	SYMBOL(retro_get_system_av_info)
+	struct retro_system_av_info av = {0};
+	p_retro_get_system_av_info(&av);
+	printf("%s %ux%u %.4f fps %.0f Hz\n", system.library_name, width, height, av.timing.fps, av.timing.sample_rate);
 	fflush(stdout);
 	// Cores' shutdowns are not this tool's business, unless asked for (what the core writes as a game ends)
 	if (unload) {
