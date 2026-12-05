@@ -116,6 +116,9 @@ GfxDevice* gfxGlCreate(const struct GfxGlOptions* options, char* error, size_t e
 	                   d->gl.VertexAttribBinding;
 	// Nothing is known yet about what the caller's context has bound.
 	gglBindingsForget(d);
+	if (d->es && !d->gl.BufferStorage) {
+		d->gl.BufferStorage = (void (*)(GLenum, GLsizeiptr, const void*, GLbitfield)) options->getProcAddress("glBufferStorageEXT");
+	}
 	d->bufferStorage = d->gl.BufferStorage && (d->es ? gglHas(d, "GL_EXT_buffer_storage") : d->version >= 44 || gglHas(d, "GL_ARB_buffer_storage"));
 	if (!d->bufferStorage) {
 		d->gl.BufferStorage = NULL;
