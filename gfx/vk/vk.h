@@ -116,6 +116,10 @@ struct VkBuf {
 	// Links in the list of the renderer's buffers and readbacks. Anything still listed is freed with the
 	// device.
 	struct VkBuf *prev, *next;
+	// A number no other buffer or texture has had, given when it's first bound (0 until then), which kept
+	// descriptor sets are known by. stream marks a turn's stream.
+	uint64_t id;
+	bool stream;
 };
 
 struct VkTex {
@@ -135,6 +139,8 @@ struct VkTex {
 	VkImageLayout layout;
 	bool fixed;
 	uint8_t owns;
+	// As VkBuf's
+	uint64_t id;
 };
 
 // A texture and the layout a command needs it in.
@@ -268,7 +274,7 @@ struct FramebufferEntry {
 
 // ---- Turns
 
-enum { GARBAGE_BUFFER, GARBAGE_TEXTURE, GARBAGE_FRAMEBUFFER, GARBAGE_PIPELINE, GARBAGE_PROGRAM, GARBAGE_QUERIES };
+enum { GARBAGE_BUFFER, GARBAGE_TEXTURE, GARBAGE_FRAMEBUFFER, GARBAGE_PIPELINE, GARBAGE_PROGRAM, GARBAGE_QUERIES, GARBAGE_DESCRIPTOR_POOL };
 
 struct Garbage {
 	int kind;
@@ -474,6 +480,13 @@ struct VkDev {
 
 	struct VkTex* dummyTexture;
 	struct VkBuf* dummyBuffer;
+	// Without push descriptors, descriptor sets kept from turn to turn: one for each program and set of
+	// bindings, outside streams (keptSet in commands.c). Their pools go together when the table fills.
+	struct KeptSet* kept;
+	int keptCount;
+	VkDescriptorPool* keptPools;
+	int keptPoolCount, keptPoolsUsed;
+	uint64_t ids;
 	struct VkBuf* buffers;
 	struct VkTex* textures;
 	struct VkProg* programList;
@@ -563,6 +576,7 @@ VkCommandBuffer gvkTransferInto(struct VkDev* d, uint64_t* used, uint64_t* early
 VkCommandBuffer gvkTransferIntoTexture(struct VkDev* d, struct VkTex* t);
 void gvkTransferDone(struct VkDev* d, VkCommandBuffer cb, struct VkTex* t);
 void gvkFullBarrier(struct VkDev* d, VkCommandBuffer cb);
+void gvkKeptFree(struct VkDev* d);
 VkImageLayout gvkLayoutFor(const struct VkTex* t, int use);
 void gvkBarrier(struct VkDev* d, VkCommandBuffer cb, const struct VkUse* uses, int n, bool wanted);
 void gvkForgetPending(struct VkDev* d, const struct VkTex* t);

@@ -55,6 +55,9 @@ static void collect(struct VkDev* d, struct Turn* t) {
 		case GARBAGE_QUERIES:
 			d->vk.DestroyQueryPool(d->device, (VkQueryPool) g->handle, NULL);
 			break;
+		case GARBAGE_DESCRIPTOR_POOL:
+			d->vk.DestroyDescriptorPool(d->device, (VkDescriptorPool) g->handle, NULL);
+			break;
 		}
 	}
 	t->garbageCount = 0;
@@ -83,6 +86,7 @@ void gvkTurnsFree(struct VkDev* d) {
 		}
 		memset(t, 0, sizeof *t);
 	}
+	gvkKeptFree(d);
 }
 
 // Queues an object to be destroyed once this turn and every earlier one have finished.
@@ -956,10 +960,10 @@ void gvkBindIndices(GfxDevice* device, GfxRef ref, bool wide) {
 
 // ---- Descriptor sets
 
-static VkDescriptorSet allocate(struct VkDev* d, VkDescriptorSetLayout layout) {
-	struct Turn* t = &d->turns[d->turn];
+// Allocates a set from the last of the pools that has room, adding a pool if none has.
+static VkDescriptorSet fromPools(struct VkDev* d, VkDescriptorSetLayout layout, VkDescriptorPool** pools, int* poolCount, int* poolsUsed) {
 	for (int tries = 0; tries < 2; ++tries) {
-		if (t->poolsUsed == t->poolCount) {
+		if (*poolsUsed == *poolCount) {
 			VkDescriptorPoolSize const sizes[] = { { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, SETS_PER_POOL * 4 },
 				                                   { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, SETS_PER_POOL * 4 },
 				                                   { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, SETS_PER_POOL * 8 },
@@ -967,24 +971,115 @@ static VkDescriptorSet allocate(struct VkDev* d, VkDescriptorSetLayout layout) {
 				                                   { VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT, SETS_PER_POOL } };
 			VkDescriptorPoolCreateInfo const info = { VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, NULL, 0, SETS_PER_POOL,
 				                                      (uint32_t) (sizeof sizes / sizeof *sizes), sizes };
-			VkDescriptorPool* more = realloc(t->pools, (size_t) (t->poolCount + 1) * sizeof *more);
+			VkDescriptorPool* more = realloc(*pools, (size_t) (*poolCount + 1) * sizeof *more);
 			if (!more) {
 				return VK_NULL_HANDLE;
 			}
-			t->pools = more;
-			if (d->vk.CreateDescriptorPool(d->device, &info, NULL, &t->pools[t->poolCount]) != VK_SUCCESS) {
+			*pools = more;
+			if (d->vk.CreateDescriptorPool(d->device, &info, NULL, &more[*poolCount]) != VK_SUCCESS) {
 				return VK_NULL_HANDLE;
 			}
-			++t->poolCount;
+			++*poolCount;
 		}
-		VkDescriptorSetAllocateInfo const info = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, NULL, t->pools[t->poolsUsed], 1, &layout };
+		VkDescriptorSetAllocateInfo const info = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, NULL, (*pools)[*poolsUsed], 1, &layout };
 		VkDescriptorSet set;
 		if (d->vk.AllocateDescriptorSets(d->device, &info, &set) == VK_SUCCESS) {
 			return set;
 		}
-		++t->poolsUsed;
+		++*poolsUsed;
 	}
 	return VK_NULL_HANDLE;
+}
+
+// ---- Kept descriptor sets
+//
+// Without push descriptors, a set is made for each program and set of bindings the first time it's
+// drawn or dispatched with, and kept from turn to turn, rather than made again from pools that are reset
+// every turn (which Imagination's PerfDoc layer flags). Textures and buffers are known by their ids,
+// which nothing later reuses, so a set isn't found again once something in it has gone. Bindings in a
+// stream, whose places change from draw to draw, still take a set from the turn's pools. When the table
+// is three quarters full, every kept set goes at once, their pools destroyed when the turn is done.
+
+enum { KEPT_MAX = 512, KEPT_WORDS = 2 + GFX_BINDINGS_MAX * 4 };
+struct KeptSet {
+	uint64_t hash;
+	uint32_t words;
+	uint64_t* key;
+	VkDescriptorSet set;
+};
+
+static uint64_t hashWords(const uint64_t* w, uint32_t n) {
+	uint64_t h = 1469598103934665603ull;
+	for (uint32_t i = 0; i < n; ++i) {
+		h = (h ^ w[i]) * 1099511628211ull;
+	}
+	return h ? h : 1;
+}
+
+static void keptDrop(struct VkDev* d) {
+	for (int i = 0; d->kept && i < KEPT_MAX; ++i) {
+		free(d->kept[i].key);
+		d->kept[i] = (struct KeptSet) { 0 };
+	}
+	d->keptCount = 0;
+	for (int i = 0; i < d->keptPoolCount; ++i) {
+		gvkGarbage(d, GARBAGE_DESCRIPTOR_POOL, NULL, (uint64_t) d->keptPools[i]);
+	}
+	d->keptPoolCount = d->keptPoolsUsed = 0;
+}
+
+// Returns the kept set for a key, making and writing it if there isn't one yet.
+static VkDescriptorSet keptSet(struct VkDev* d, VkDescriptorSetLayout layout, const uint64_t* key, uint32_t words, VkWriteDescriptorSet* writes,
+                               uint32_t n) {
+	if (!d->kept && !(d->kept = calloc(KEPT_MAX, sizeof *d->kept))) {
+		return VK_NULL_HANDLE;
+	}
+	uint64_t const hash = hashWords(key, words);
+	uint32_t i = (uint32_t) hash & (KEPT_MAX - 1);
+	for (; d->kept[i].hash; i = (i + 1) & (KEPT_MAX - 1)) {
+		struct KeptSet const* k = &d->kept[i];
+		if (k->hash == hash && k->words == words && !memcmp(k->key, key, words * sizeof *key)) {
+			return k->set;
+		}
+	}
+	if (d->keptCount >= KEPT_MAX * 3 / 4) {
+		keptDrop(d);
+		i = (uint32_t) hash & (KEPT_MAX - 1);
+	}
+	uint64_t* copy = malloc(words * sizeof *key);
+	VkDescriptorSet const set = copy ? fromPools(d, layout, &d->keptPools, &d->keptPoolCount, &d->keptPoolsUsed) : VK_NULL_HANDLE;
+	if (!set) {
+		free(copy);
+		return VK_NULL_HANDLE;
+	}
+	memcpy(copy, key, words * sizeof *key);
+	for (uint32_t w = 0; w < n; ++w) {
+		writes[w].dstSet = set;
+	}
+	d->vk.UpdateDescriptorSets(d->device, n, writes, 0, NULL);
+	d->kept[i] = (struct KeptSet) { hash, words, copy, set };
+	++d->keptCount;
+	return set;
+}
+
+void gvkKeptFree(struct VkDev* d) {
+	for (int i = 0; d->kept && i < KEPT_MAX; ++i) {
+		free(d->kept[i].key);
+	}
+	free(d->kept);
+	d->kept = NULL;
+	d->keptCount = 0;
+	for (int i = 0; i < d->keptPoolCount; ++i) {
+		d->vk.DestroyDescriptorPool(d->device, d->keptPools[i], NULL);
+	}
+	free(d->keptPools);
+	d->keptPools = NULL;
+	d->keptPoolCount = d->keptPoolsUsed = 0;
+}
+
+static VkDescriptorSet allocate(struct VkDev* d, VkDescriptorSetLayout layout) {
+	struct Turn* t = &d->turns[d->turn];
+	return fromPools(d, layout, &t->pools, &t->poolCount, &t->poolsUsed);
 }
 
 // Binds each of the program's bindings to what's bound there, or to a stand-in of the right kind if
@@ -999,6 +1094,13 @@ static bool bindSet(struct VkDev* d, int point) {
 	VkDescriptorBufferInfo buffers[GFX_BINDINGS_MAX];
 	VkDescriptorImageInfo images[GFX_BINDINGS_MAX];
 	uint32_t n = 0;
+	// Without push descriptors, the key of the kept set (keptSet): the program and bind point, then for
+	// each binding its kind, what's bound there and how.
+	uint64_t key[KEPT_WORDS];
+	uint32_t words = 0;
+	bool keep = !d->pushDescriptors;
+	key[words++] = p->id;
+	key[words++] = (uint64_t) point;
 	for (int i = 0; i < GFX_BINDINGS_MAX; ++i) {
 		enum GfxBindingType const type = p->bindings[i];
 		if (type == GFX_BIND_NONE) {
@@ -1006,6 +1108,7 @@ static bool bindSet(struct VkDev* d, int point) {
 		}
 		struct Slot const* s = &d->slots[i];
 		writes[n] = (VkWriteDescriptorSet) { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, VK_NULL_HANDLE, (uint32_t) i, 0, 1, types[type], NULL, NULL, NULL };
+		key[words++] = (uint64_t) i << 8 | (uint64_t) type;
 		if (type == GFX_BIND_UNIFORM || type == GFX_BIND_STORAGE) {
 			struct VkBuf* b = s->buffer ? s->buffer : d->dummyBuffer;
 			VkDeviceSize const offset = s->buffer ? s->offset : 0;
@@ -1016,6 +1119,9 @@ static bool bindSet(struct VkDev* d, int point) {
 			buffers[n] = (VkDescriptorBufferInfo) { b->buffer, offset, size };
 			writes[n].pBufferInfo = &buffers[n];
 			b->used = d->chunk;
+			b->id = b->id ? b->id : ++d->ids;
+			keep &= !b->stream;
+			key[words++] = b->id, key[words++] = offset, key[words++] = size;
 		} else if (type == GFX_BIND_TARGET) {
 			// The pass's color target 0, in the layout it's being drawn in.
 			struct VkTex* t = d->pass.textures[0];
@@ -1025,11 +1131,19 @@ static bool bindSet(struct VkDev* d, int point) {
 			}
 			images[n] = (VkDescriptorImageInfo) { VK_NULL_HANDLE, t->view, t->layout };
 			writes[n].pImageInfo = &images[n];
+			t->id = t->id ? t->id : ++d->ids;
+			key[words++] = t->id, key[words++] = 0, key[words++] = (uint64_t) t->layout;
 		} else {
 			struct VkTex* t = s->type == type && s->texture ? s->texture : d->dummyTexture;
 			images[n] = (VkDescriptorImageInfo) { type == GFX_BIND_TEXTURE ? gvkSampler(d, s->sampler) : VK_NULL_HANDLE, t->view, t->layout };
 			writes[n].pImageInfo = &images[n];
 			t->used = d->chunk;
+			uint64_t sampler = 0;
+			if (type == GFX_BIND_TEXTURE) {
+				memcpy(&sampler, &s->sampler, sizeof s->sampler < sizeof sampler ? sizeof s->sampler : sizeof sampler);
+			}
+			t->id = t->id ? t->id : ++d->ids;
+			key[words++] = t->id, key[words++] = sampler, key[words++] = (uint64_t) t->layout;
 		}
 		++n;
 	}
@@ -1062,15 +1176,18 @@ static bool bindSet(struct VkDev* d, int point) {
 		}
 		return true;
 	}
-	VkDescriptorSet const set = allocate(d, p->setLayout);
+	VkDescriptorSet set = keep ? keptSet(d, p->setLayout, key, words, writes, n) : VK_NULL_HANDLE;
 	if (!set) {
-		gfxFail(&d->base, "no descriptor set");
-		return false;
+		set = allocate(d, p->setLayout);
+		if (!set) {
+			gfxFail(&d->base, "no descriptor set");
+			return false;
+		}
+		for (uint32_t i = 0; i < n; ++i) {
+			writes[i].dstSet = set;
+		}
+		d->vk.UpdateDescriptorSets(d->device, n, writes, 0, NULL);
 	}
-	for (uint32_t i = 0; i < n; ++i) {
-		writes[i].dstSet = set;
-	}
-	d->vk.UpdateDescriptorSets(d->device, n, writes, 0, NULL);
 	d->vk.CmdBindDescriptorSets(d->cb, bindPoint, p->layout, 0, 1, &set, 0, NULL);
 	return true;
 }
