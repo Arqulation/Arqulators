@@ -189,8 +189,8 @@ static bool findFolder(char out[PATH_SIZE], const char* parent, const char* cons
 	return found;
 }
 
-// Each system's folder names: its key and the names app.cmake gives, up to six.
-static const char* const consoleFolderNames[CONSOLES][8] = { APP_SYSTEM_FOLDERS };
+// Each system's folder names: its key and the names app.cmake gives, up to fourteen.
+static const char* const consoleFolderNames[CONSOLES][16] = { APP_SYSTEM_FOLDERS };
 
 static bool holdsConsoles(const char* folder) {
 	char found[PATH_SIZE];
