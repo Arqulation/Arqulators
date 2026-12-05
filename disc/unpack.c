@@ -168,6 +168,49 @@ static bool hasExtension(const char* name, const char* ext) {
 	return n > e && !strcasecmp(name + n - e, ext);
 }
 
+// A file's bytes put in memory at their offsets
+struct Filling {
+	uint8_t* data;
+	size_t size;
+};
+
+static size_t fill(void* opaque, mz_uint64 offset, const void* buf, size_t n) {
+	struct Filling* f = opaque;
+	if (offset > f->size || n > f->size - offset) return 0;
+	memcpy(f->data + offset, buf, n);
+	return n;
+}
+
+uint8_t* unpackFile(const char* archive, const char* const* extensions, char* name, size_t nameSize, size_t* size) {
+	struct Packed a;
+	if (!packedOpen(&a, archive)) return NULL;
+	uint8_t* data = NULL;
+	// The first file with the first of the extensions any file has
+	for (const char* const* e = extensions; !data && *e; ++e) {
+		char dot[32];
+		snprintf(dot, sizeof dot, ".%s", *e);
+		for (unsigned i = 0; !data && i < packedCount(&a); i++) {
+			char entry[1024];
+			uint64_t n;
+			bool folder;
+			if (!packedEntry(&a, i, entry, sizeof entry, &n, &folder) || folder || !n || n >= 1u << 30 || !hasExtension(entry, dot)) continue;
+			struct Filling f = { malloc((size_t) n + 1), (size_t) n };
+			if (!f.data || !packedExtract(&a, i, fill, &f)) {
+				free(f.data);
+				packedClose(&a);
+				return NULL;
+			}
+			f.data[n] = 0;
+			data = f.data;
+			*size = (size_t) n;
+			const char* slash = strrchr(entry, '/');
+			snprintf(name, nameSize, "%s", slash ? slash + 1 : entry);
+		}
+	}
+	packedClose(&a);
+	return data;
+}
+
 // Its folders made, from the one the files go into on
 static void makeFolders(const char* path, size_t from) {
 	char p[4096];

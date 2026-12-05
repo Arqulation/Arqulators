@@ -14,6 +14,10 @@
 // .m3u's first, then a .cue, .ccd, .mds, .chd, .pbp, .ecm or .iso). The files' size unpacked, for
 // seeing whether they fit somewhere first.
 bool unpackSize(const char* zip, uint64_t* size);
+// A game in a .zip or .7z read into memory, with a zero after it, for a core that reads a cartridge's
+// file itself: the first file with the first of extensions (NULL-terminated, without dots) that any
+// file has, its name (without folders) in name. NULL when there is none or it can't be read.
+uint8_t* unpackFile(const char* archive, const char* const* extensions, char* name, size_t nameSize, size_t* size);
 bool unpackToFolder(const char* zip, const char* folder, char* image, size_t imageSize, char* error, size_t errorSize);
 void unpackRemove(const char* folder);
 // Or into RAM as it unpacks, each file in blocks compressed with LZ4 (memory only, each named
