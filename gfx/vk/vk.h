@@ -166,8 +166,8 @@ struct VkProg {
 	VkPipelineLayout layout;
 	int constantBytes, specs;
 	// Set if it reads its pass's color target 0 (GFX_BIND_TARGET). Its pipelines then access that target
-	// in rasterization order.
-	bool fetches;
+	// in rasterization order. stores is set if it can store to buffers or textures.
+	bool fetches, stores;
 	char name[64];
 	struct VkProg *prev, *next;
 };
@@ -365,8 +365,14 @@ struct VkDev {
 	// Serial numbers of the current turn and chunk.
 	uint64_t serial, chunk;
 	VkCommandBuffer cb, early;
-	// Set when the next command has to wait for the ones before it.
-	bool barrierNeeded;
+	// The stages of the work recorded on the chunk's command buffer since its last barrier, which the next
+	// kind of work waits for (none: nothing to wait for), and the stages that barrier waited for.
+	// vertexOwed is set while something has been written that a vertex stage may read and no barrier has
+	// made a vertex stage wait for it yet, and vertexReads once a program reads more than its vertices
+	// in its vertex stage. Without either, a pass only waits in its fragment stages and the next pass's
+	// geometry can overlap the work before it. passStores is set while a pass's draws may store.
+	VkPipelineStageFlags barrierStages, lastBarrierStages;
+	bool vertexOwed, vertexReads, passStores;
 	int chunkDraws;
 	// Textures to move to the layout they're read in at the next barrier on the chunk's command buffer
 	// (a pass's targets that can be sampled, once the pass ends).
@@ -578,7 +584,13 @@ void gvkTransferDone(struct VkDev* d, VkCommandBuffer cb, struct VkTex* t);
 void gvkFullBarrier(struct VkDev* d, VkCommandBuffer cb);
 void gvkKeptFree(struct VkDev* d);
 VkImageLayout gvkLayoutFor(const struct VkTex* t, int use);
-void gvkBarrier(struct VkDev* d, VkCommandBuffer cb, const struct VkUse* uses, int n, bool wanted);
+// A pass's stages, for barriers (gvkBarrier).
+#define GVK_VERTEX_STAGES (VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_VERTEX_INPUT_BIT | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT)
+#define GVK_FRAGMENT_STAGES                                                                                                          \
+	(VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT | \
+	 VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT)
+#define GVK_PASS_STAGES (GVK_VERTEX_STAGES | GVK_FRAGMENT_STAGES)
+void gvkBarrier(struct VkDev* d, VkCommandBuffer cb, const struct VkUse* uses, int n, bool wanted, VkPipelineStageFlags next);
 void gvkForgetPending(struct VkDev* d, const struct VkTex* t);
 void gvkWaitTurn(struct VkDev* d, uint64_t serial);
 void gvkBeginPass(GfxDevice* device, const struct GfxPass* pass);

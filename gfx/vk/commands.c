@@ -28,7 +28,8 @@ bool gvkTurnsStart(struct VkDev* d) {
 	d->chunk = 1;
 	// Like every chunk, the first one starts by waiting for earlier work, including the early command
 	// buffer's clears of new textures. Synchronization validation flagged it when this was missing.
-	d->barrierNeeded = true;
+	d->barrierStages = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+	d->vertexOwed = true;
 	return true;
 }
 
@@ -204,7 +205,7 @@ static VkAccessFlags accessesIn(VkImageLayout layout) {
 }
 
 // Adds a layout change that makes what was written to the image in its old layout visible in the new
-// one. Both stage masks stay at all commands, because gfx's barriers wait for everything before them.
+// one. gvkBarrier widens its stage masks to cover these accesses.
 static void addTransition(VkImageMemoryBarrier* images, uint32_t* count, struct VkTex* t, VkImageLayout to) {
 	VkAccessFlags const writes = VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT |
 	                             VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_MEMORY_WRITE_BIT | VK_ACCESS_HOST_WRITE_BIT;
@@ -213,10 +214,38 @@ static void addTransition(VkImageMemoryBarrier* images, uint32_t* count, struct 
 	t->layout = to;
 }
 
+// The stages that make or take these accesses. Images are sampled in fragment and compute programs, and
+// in vertex programs too once one reads more than its vertices.
+static VkPipelineStageFlags stagesOf(const struct VkDev* d, VkAccessFlags a) {
+	VkPipelineStageFlags s = 0;
+	if (a & (VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT)) {
+		s |= VK_PIPELINE_STAGE_TRANSFER_BIT;
+	}
+	if (a & (VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT)) {
+		s |= VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+	}
+	if (a & (VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT)) {
+		s |= VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+	}
+	if (a & VK_ACCESS_INPUT_ATTACHMENT_READ_BIT) {
+		s |= VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+	}
+	if (a & (VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT)) {
+		s |= VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | (d->vertexReads ? VK_PIPELINE_STAGE_VERTEX_SHADER_BIT : 0);
+	}
+	return s;
+}
+
 // Records the barrier before a command on cb. If wanted (as gfx does between kinds of work), the command
-// waits for everything before it. Its textures move to the layouts it needs, and on the chunk's command
+// waits for the work before it. Its textures move to the layouts it needs, and on the chunk's command
 // buffer the pending layout changes happen too. Records nothing if neither is needed.
-void gvkBarrier(struct VkDev* d, VkCommandBuffer cb, const struct VkUse* uses, int n, bool wanted) {
+//
+// next is the stages of the work the barrier comes before (GVK_FRAGMENT_STAGES for a pass, which adds its
+// vertex stages only when they need to wait), or 0 for a barrier that waits for everything before it in
+// every stage after it. On the chunk's command buffer the barrier waits only for the stages used since
+// its last barrier, which keeps the chain to everything earlier. The early command buffer's barriers and
+// those for other parties (a core, a frontend) stay whole.
+void gvkBarrier(struct VkDev* d, VkCommandBuffer cb, const struct VkUse* uses, int n, bool wanted, VkPipelineStageFlags next) {
 	VkImageMemoryBarrier images[ATTACHMENTS + GFX_BINDINGS_MAX + PENDING_MAX];
 	uint32_t count = 0;
 	for (int i = 0; i < n; ++i) {
@@ -238,15 +267,32 @@ void gvkBarrier(struct VkDev* d, VkCommandBuffer cb, const struct VkUse* uses, i
 	if (!count && !wanted) {
 		return;
 	}
+	VkPipelineStageFlags src = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, dst = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+	if (cb == d->cb && next) {
+		// With nothing recorded since the last barrier, this one waits for what that one did.
+		src = d->barrierStages ? d->barrierStages : d->lastBarrierStages ? d->lastBarrierStages : VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+		dst = next;
+		if ((next & GVK_FRAGMENT_STAGES) && (d->vertexOwed || (count && d->vertexReads))) {
+			dst |= GVK_VERTEX_STAGES;
+		}
+		for (uint32_t i = 0; i < count; ++i) {
+			src |= stagesOf(d, images[i].srcAccessMask);
+			dst |= stagesOf(d, images[i].dstAccessMask);
+		}
+	}
 	VkMemoryBarrier const m = { VK_STRUCTURE_TYPE_MEMORY_BARRIER, NULL, VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT };
-	d->vk.CmdPipelineBarrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, wanted ? 1u : 0u, &m, 0, NULL, count, images);
+	d->vk.CmdPipelineBarrier(cb, src, dst, 0, wanted ? 1u : 0u, &m, 0, NULL, count, images);
 	if (cb == d->cb && wanted) {
-		d->barrierNeeded = false;
+		d->lastBarrierStages = src;
+		d->barrierStages = 0;
+		if (dst & VK_PIPELINE_STAGE_VERTEX_SHADER_BIT) {
+			d->vertexOwed = false;
+		}
 	}
 }
 
 void gvkFullBarrier(struct VkDev* d, VkCommandBuffer cb) {
-	gvkBarrier(d, cb, NULL, 0, true);
+	gvkBarrier(d, cb, NULL, 0, true, 0);
 }
 
 // Returns the chunk's command buffer, beginning it (with nothing bound) if it hasn't been yet.
@@ -278,7 +324,13 @@ static void suspend(struct VkDev* d) {
 			d->vk.CmdEndRenderPass(d->cb);
 		}
 		d->pass.active = false;
-		d->barrierNeeded = true;
+		// What follows waits for the pass. Its targets are images a vertex program may read, and its
+		// draws may have stored to buffers.
+		d->barrierStages |= GVK_PASS_STAGES;
+		if (d->vertexReads || d->passStores) {
+			d->vertexOwed = true;
+		}
+		d->passStores = false;
 		// The resumed pass may need a different pipeline, and its textures may be in other layouts by
 		// then, so the program's descriptors are checked again and the changed ones pushed. Push
 		// constants stay bound across passes.
@@ -328,7 +380,7 @@ static bool activate(struct VkDev* d, const struct VkUse* uses, int n) {
 			all[count++] = (struct VkUse) { d->pass.resolves[c], gvkLayoutFor(d->pass.resolves[c], USE_TARGET) };
 		}
 	}
-	gvkBarrier(d, cb, all, count, d->barrierNeeded);
+	gvkBarrier(d, cb, all, count, d->barrierStages != 0, GVK_FRAGMENT_STAGES);
 	d->pass.begun = true;
 	if (resume && d->pass.discards && !d->pass.warned) {
 		gfxLog(&d->base, "a pass with a discarded target went on after something outside it: what it drew there is lost");
@@ -467,7 +519,9 @@ static void submit(struct VkDev* d, bool last) {
 	}
 	d->cb = d->early = VK_NULL_HANDLE;
 	++d->chunk;
-	d->barrierNeeded = true;
+	// The next chunk waits for everything submitted before it, which may include a core's work.
+	d->barrierStages = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+	d->vertexOwed = true;
 	d->chunkDraws = 0;
 	if (!last) {
 		return;
@@ -649,8 +703,12 @@ VkCommandBuffer gvkTransferUsing(struct VkDev* d, const struct VkUse* uses, int 
 	for (int i = 0; i < n; ++i) {
 		uses[i].t->used = d->chunk;
 	}
-	gvkBarrier(d, cb, uses, n, d->barrierNeeded);
-	d->barrierNeeded = true;
+	gvkBarrier(d, cb, uses, n, d->barrierStages != 0, VK_PIPELINE_STAGE_TRANSFER_BIT);
+	d->barrierStages |= VK_PIPELINE_STAGE_TRANSFER_BIT;
+	// A copy with no textures is into a buffer, which may be read as vertices.
+	if (!n || d->vertexReads) {
+		d->vertexOwed = true;
+	}
 	return cb;
 }
 
@@ -668,7 +726,7 @@ VkCommandBuffer gvkTransferIntoTexture(struct VkDev* d, struct VkTex* t) {
 	}
 	bool const began = !d->early;
 	VkCommandBuffer const cb = early(d);
-	gvkBarrier(d, cb, &use, 1, !began && t->early == d->chunk);
+	gvkBarrier(d, cb, &use, 1, !began && t->early == d->chunk, 0);
 	t->early = d->chunk;
 	return cb;
 }
@@ -678,7 +736,7 @@ VkCommandBuffer gvkTransferIntoTexture(struct VkDev* d, struct VkTex* t) {
 void gvkTransferDone(struct VkDev* d, VkCommandBuffer cb, struct VkTex* t) {
 	if (cb == d->early) {
 		struct VkUse const use = { t, restingLayout(t) };
-		gvkBarrier(d, cb, &use, 1, false);
+		gvkBarrier(d, cb, &use, 1, false, 0);
 	}
 }
 
@@ -1376,6 +1434,7 @@ static bool drawReady(struct VkDev* d) {
 		gfxFail(&d->base, "a draw with no vertex and fragment program");
 		return false;
 	}
+	d->passStores |= d->program->stores;
 	// What the draw samples changes layout outside the pass: before the pass begins or resumes, or, for a
 	// texture first sampled after the pass has begun and in another layout, by ending the pass for a
 	// moment.
@@ -1490,10 +1549,12 @@ void gvkDispatch(GfxDevice* device, int x, int y, int z) {
 	for (int i = 0; i < n; ++i) {
 		uses[i].t->used = d->chunk;
 	}
-	gvkBarrier(d, cb, uses, n, d->barrierNeeded);
+	gvkBarrier(d, cb, uses, n, d->barrierStages != 0, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
 	if (!ready(d, 1)) {
 		return;
 	}
 	d->vk.CmdDispatch(cb, (uint32_t) x, (uint32_t) y, (uint32_t) z);
-	d->barrierNeeded = true;
+	// What it stores may be read as vertices.
+	d->barrierStages |= VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+	d->vertexOwed = true;
 }
