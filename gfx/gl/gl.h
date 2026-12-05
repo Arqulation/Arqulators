@@ -305,6 +305,8 @@ struct GglTex {
 	// Set to the device's flushes + 1 when a draw samples it, so it equals that if a draw sampled it since
 	// the last flush.
 	unsigned sampled;
+	// A texture that's only sampled is zeroed when it's first used, unless an upload covers it first.
+	struct GglDev* unzeroed;
 	struct GglTex *prev, *next;
 };
 
@@ -509,6 +511,7 @@ void gglTextureFree(struct GglDev* d, struct GglTex* t);
 void gglBufferFree(struct GglDev* d, struct GglBuf* b);
 void gglReadbackFree(struct GglDev* d, struct GglReadback* r);
 GLuint gglTextureFramebuffer(struct GglDev* d, struct GglTex* t);
+void gglZeroed(struct GglTex* t);
 void gglSendShared(struct GglDev* d, struct GglBuf* b);
 struct GfxMemoryUse gglMemoryUse(GfxDevice* device);
 GfxBuffer* gglCreateBuffer(GfxDevice* device, const struct GfxBufferInfo* info);

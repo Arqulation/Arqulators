@@ -371,6 +371,7 @@ static GLenum attachmentOf(enum GfxFormat format) {
 // Returns a framebuffer with only this texture attached, bound for reading. It's made the first time.
 // A texture that's a whole given framebuffer uses that framebuffer itself.
 GLuint gglTextureFramebuffer(struct GglDev* d, struct GglTex* t) {
+	gglZeroed(t);
 	if (t->given) {
 		d->gl.BindFramebuffer(GL_READ_FRAMEBUFFER, t->name);
 		return t->name;
@@ -440,6 +441,14 @@ static void zero(struct GglDev* d, struct GglTex* t) {
 	free(zeros);
 }
 
+void gglZeroed(struct GglTex* t) {
+	if (t->unzeroed) {
+		struct GglDev* d = t->unzeroed;
+		t->unzeroed = NULL;
+		zero(d, t);
+	}
+}
+
 GfxTexture* gglCreateTexture(GfxDevice* device, const struct GfxTextureInfo* info) {
 	struct GglDev* d = GGL(device);
 	struct GglFormat const f = gglFormat(info->format);
@@ -485,7 +494,11 @@ GfxTexture* gglCreateTexture(GfxDevice* device, const struct GfxTextureInfo* inf
 	int const bytes = gfxFormatBytes(t->format) ? gfxFormatBytes(t->format) : 4;
 	d->used += (size_t) t->width * (size_t) t->height * (size_t) bytes * (size_t) t->samples;
 	GGL_LINK(d->textures, t);
-	zero(d, t);
+	if (t->usage == GFX_TEXTURE_SAMPLED) {
+		t->unzeroed = d;
+	} else {
+		zero(d, t);
+	}
 	return (GfxTexture*) t;
 }
 
@@ -558,6 +571,9 @@ GfxTexture* gfxGlWrapTarget(GfxDevice* device, unsigned name, bool renderbuffer,
 }
 
 unsigned gfxGlTexture(GfxTexture* texture) {
+	if (texture) {
+		gglZeroed(GGL_TEX(texture));
+	}
 	return texture ? GGL_TEX(texture)->name : 0;
 }
 
@@ -608,6 +624,10 @@ void gglUploadTexture(GfxDevice* device, GfxTexture* texture, int x, int y, int 
 	if (!colorRect(device, t, x, y, width, height)) {
 		return;
 	}
+	if (x == 0 && y == 0 && width == t->width && height == t->height) {
+		t->unzeroed = NULL;
+	}
+	gglZeroed(t);
 	struct GglFormat const f = gglFormat(t->format);
 	size_t const bytes = (size_t) gfxFormatBytes(t->format), row = (size_t) width * bytes;
 	pitch = pitch ? pitch : row;

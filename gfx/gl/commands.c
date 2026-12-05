@@ -1134,6 +1134,7 @@ static bool ready(struct GglDev* d, bool compute) {
 				gfxFail(&d->base, "%s's binding %d has no texture", p->name, b);
 				return false;
 			}
+			gglZeroed(t);
 			t->sampled = d->flushes + 1;
 			{
 				// An integer texture is never filtered, because GL won't sample one that is.
