@@ -54,6 +54,9 @@ jobs:
             export KEYSTORE="$RUNNER_TEMP/app.keystore"
           fi
           ANDROID_NDK="$ANDROID_HOME/ndk/27.2.12479018" arqulators/package/android/build.sh
+      # Which key signed it, so a run shows whether the APK installs over the last one.
+      - run: |
+          "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --print-certs build-android/*.apk | grep 'SHA-256' | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
           name: apk
