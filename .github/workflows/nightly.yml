@@ -1,0 +1,152 @@
+# Copyright (c) 2026 Magnominus
+#
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Licensed under the GNU General Public License, version 2 or (at your option) any later version: see LICENSE.
+
+# An emulator's nightly build: its libretro cores for x86-64 and 64-bit ARM Linux and, with app, its
+# standalone app's AppImages and APK, published to the pre-release tagged nightly, which each build
+# replaces. Called each night by the emulator's own nightly.yml, whose repository has Arqulators as its
+# arqulators submodule, and which grants contents: write.
+#
+#   prep ─┬─ cores ─┬─ publish
+#         └─ app ───┘
+#
+# Nothing is built when the default branch hasn't moved since the published nightly, unless forced.
+# The files keep their names from night to night (arq_nes_libretro-nightly-x86_64.zip,
+# arqNES-x86_64.AppImage), so a link to one always gets the latest. Being a pre-release, the nightly is
+# never the repository's latest release.
+name: nightly
+
+on:
+  workflow_call:
+    inputs:
+      cores:
+        description: The libretro cores, by name, space-separated (arq_nes arq_nes_arcade).
+        type: string
+        required: true
+      app:
+        description: Whether the emulator has a standalone app to build.
+        type: boolean
+        default: false
+      force:
+        description: Build even if nothing changed since the published nightly.
+        type: boolean
+        default: false
+      publish:
+        description: Publish to the nightly pre-release; else the files stay with the run.
+        type: boolean
+        default: true
+    secrets:
+      keystore:
+        description: The APK's signing keystore, base64, so a nightly installs over a release.
+        required: false
+
+jobs:
+  prep:
+    runs-on: ubuntu-24.04
+    outputs:
+      build: ${{ steps.decide.outputs.build }}
+      sha: ${{ steps.decide.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: decide
+        env:
+          FORCE: ${{ inputs.force }}
+        run: |
+          sha=$(git rev-parse HEAD)
+          published=$(git ls-remote origin refs/tags/nightly | cut -f1)
+          build=true why="${published:+changed since $published}"
+          if [ "$published" = "$sha" ]; then
+            if [ "$FORCE" = true ]; then
+              why="forced: unchanged since the published nightly"
+            else
+              build=false why="unchanged since the published nightly"
+            fi
+          fi
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          what=building
+          [ $build = true ] || what="no nightly tonight"
+          echo "::notice::$what: ${why:-no nightly published yet} ($(git rev-parse --short HEAD))"
+
+  # Built on Debian 11, as the AppImages are, so the cores run on glibc 2.31 and later.
+  cores:
+    needs: prep
+    if: needs.prep.outputs.build == 'true'
+    runs-on: ubuntu-24.04
+    container: debian:bullseye
+    steps:
+      # The checkout's scripts need git first, else actions/checkout downloads without it.
+      - run: |
+          printf 'deb http://archive.debian.org/debian bullseye main\n' > /etc/apt/sources.list
+          apt-get -o Acquire::Check-Valid-Until=false update && apt-get install -y --no-install-recommends git ca-certificates
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - shell: bash
+        env:
+          CORES: ${{ inputs.cores }}
+        run: |
+          git config --global --add safe.directory '*'
+          arqulators/package/cores/deps.sh
+          arqulators/package/cores/build.sh nightly $CORES
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cores
+          path: files/*.zip
+
+  app:
+    needs: prep
+    if: needs.prep.outputs.build == 'true' && inputs.app
+    uses: Arqulation/Arqulators/.github/workflows/app.yml@main
+    secrets:
+      keystore: ${{ secrets.keystore }}
+
+  publish:
+    needs: [prep, cores, app]
+    if: >-
+      !cancelled() && needs.prep.outputs.build == 'true' && inputs.publish && needs.cores.result == 'success'
+      && (needs.app.result == 'success' || needs.app.result == 'skipped')
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          path: ${{ runner.temp }}/files
+          merge-multiple: true
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ needs.prep.outputs.sha }}
+          FILES: ${{ runner.temp }}/files
+        run: |
+          set -euo pipefail
+          short=$(git rev-parse --short "$SHA")
+          published=$(git ls-remote origin refs/tags/nightly | cut -f1)
+          {
+            echo "Built from $short on $(date -u '+%Y-%m-%d %H:%M') UTC. Untested: for trying what's new, not for keeping."
+            echo
+            echo "Rebuilt each night when ${GITHUB_REF_NAME} has changed. The files keep their names, so a link to one always gets the latest."
+            if [ -n "$published" ] && git cat-file -e "$published^{commit}" 2>/dev/null && [ "$published" != "$SHA" ]; then
+              echo
+              echo "### Since the last nightly"
+              echo
+              git log --no-merges --format='- %s (%h)' "$published..$SHA" | head -50
+            fi
+          } > "$RUNNER_TEMP/notes.md"
+          title="Nightly $(date -u +%Y-%m-%d) ($short)"
+
+          if gh release view nightly > /dev/null 2>&1; then
+            # Moved to this build's commit, then each file replaced in place, so no link is ever
+            # without its file; then whatever this build didn't make removed.
+            gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/nightly" -f sha="$SHA" -F force=true > /dev/null
+            gh release upload nightly "$FILES"/* --clobber
+            gh release edit nightly --prerelease --title "$title" --notes-file "$RUNNER_TEMP/notes.md"
+            for asset in $(gh release view nightly --json assets --jq '.assets[].name'); do
+              [ -e "$FILES/$asset" ] || gh release delete-asset nightly "$asset" --yes
+            done
+          else
+            gh release create nightly "$FILES"/* --prerelease --target "$SHA" --title "$title" --notes-file "$RUNNER_TEMP/notes.md"
+          fi
+          echo "::notice::published $title: $(ls "$FILES" | tr '\n' ' ')"

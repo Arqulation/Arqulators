@@ -50,7 +50,8 @@ the modes, how hardware behaviour is decided, and how shared code is changed.
   arqGBA Blue, arqSNES Purple, arqNES Red, arqN64 Green, arqPSX Gray, arqSAT Brown, arqGEN Cyan,
   arqATR Yellow and arqJAG Orange.
 - `package/`: the build recipes for the AppImages (x86-64 and 64-bit ARM) and the Android APK. They
-  read the emulator's `app.cmake`, so every emulator's builds are made the same way.
+  read the emulator's `app.cmake`, so every emulator's builds are made the same way. `package/cores`
+  builds the libretro cores for both, on Debian 11.
 - `gfx/`: gfx, what the renderers and the app draw with (`gfx.h`): one C interface over the GPU's API,
   as Ryubing's renderers sit on its GAL. Vulkan's backend is `gfx/vk`: devices of its own or a libretro
   frontend's (`gfx-vulkan.h`), memory from AMD's Vulkan Memory Allocator, and pipelines made once for
@@ -107,6 +108,10 @@ writes run/presentation times and image dimensions. `--benchmark-paced` keeps no
 
 Its AppImages are built from the emulator's folder with `arqulators/package/appimage/build.sh`, then
 `package.sh` beside it, and its APK with `arqulators/package/android/build.sh`.
+
+Each night an emulator's `nightly.yml` calls `.github/workflows/nightly.yml` here, which builds its
+cores (`package/cores/build.sh`) and app, if main has changed, and puts them on the emulator's
+`nightly` pre-release, replacing the last night's.
 
 A Vulkan renderer takes `cmake/vulkan.cmake`, which needs nothing else of Arqulators (so not zlib):
 

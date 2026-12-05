@@ -1,0 +1,32 @@
+#!/bin/bash
+# Copyright (c) 2026 Magnominus
+#
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Licensed under the GNU General Public License, version 2 or (at your option) any later version: see LICENSE.
+
+# An emulator's libretro cores for x86-64 and 64-bit ARM Linux, each zipped with its .info as
+# files/<core>_libretro-<version>-<arch>.zip. Run from the emulator's repository, whose arqulators
+# submodule this is, in the container deps.sh sets up (Debian 11, so the cores run on glibc 2.31 and
+# later):
+#
+#   arqulators/package/cores/build.sh <version> arq_nes arq_nes_arcade
+set -euo pipefail
+[ $# -ge 2 ] || { echo "usage: $0 <version> <core>..." >&2; exit 2; }
+version=$1
+shift
+root=$PWD
+mkdir -p files
+for arch in x86_64 aarch64; do
+	toolchain=() strip=strip
+	if [ $arch = aarch64 ]; then
+		toolchain=(-DCMAKE_TOOLCHAIN_FILE="$root/arqulators/package/appimage/aarch64.cmake")
+		strip=aarch64-linux-gnu-strip
+	fi
+	cmake -S . -B "build-$arch" "${toolchain[@]}" -DCMAKE_BUILD_TYPE=Release
+	cmake --build "build-$arch" -j"$(nproc)" --target "${@/%/_libretro}"
+	for core; do
+		$strip -s "build-$arch/${core}_libretro.so"
+		rm -f "files/${core}_libretro-$version-$arch.zip"
+		zip -j "files/${core}_libretro-$version-$arch.zip" "build-$arch/${core}_libretro.so" "$root/libretro/${core}_libretro.info"
+	done
+done
