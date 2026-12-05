@@ -409,11 +409,15 @@ void gvkPrepare(GfxDevice* device, GfxProgram* program, const struct GfxState* s
 		if (!d->workerStarted) {
 			d->workerStarted = !pthread_create(&d->worker, NULL, work, d);
 		}
-		struct Pipe** more = d->jobCount == d->jobCapacity ? realloc(d->jobs, (size_t) (d->jobCapacity ? d->jobCapacity * 2 : 32) * sizeof *more) : d->jobs;
-		struct Pipe* pipe = d->workerStarted && more ? insert(d, &key, hash) : NULL;
-		if (more && more != d->jobs) {
-			d->jobs = more, d->jobCapacity = d->jobCapacity ? d->jobCapacity * 2 : 32;
+		// The queue is bigger once realloc succeeds, whether or not it moved it.
+		if (d->jobCount == d->jobCapacity) {
+			int const capacity = d->jobCapacity ? d->jobCapacity * 2 : 32;
+			struct Pipe** more = realloc(d->jobs, (size_t) capacity * sizeof *more);
+			if (more) {
+				d->jobs = more, d->jobCapacity = capacity;
+			}
 		}
+		struct Pipe* pipe = d->workerStarted && d->jobCount < d->jobCapacity ? insert(d, &key, hash) : NULL;
 		if (pipe) {
 			pipe->program = p, pipe->state = *state, pipe->layout = *layout, pipe->renderPass = pass;
 			d->jobs[d->jobCount++] = pipe;
