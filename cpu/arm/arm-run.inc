@@ -10,6 +10,11 @@
 //   ARM_STEP_TRAP(ctx, pc)                     then, with the address of the instruction about to
 //                                              run (a cheat cartridge's trigger); it may change
 //                                              memory there and call ARM(stepRefetch)(ctx)
+// and optionally:
+//   ARM_DECODED(ctx, address)                  a struct Inst* slot of the emulator's own for the
+//                                              instruction at address, kept from run to run: an
+//                                              instruction is decoded again only when its slot
+//                                              holds another address, opcode or instruction set
 
 // Runs one instruction: an IRQ is taken first if one is waiting, then the pipeline moves on a place
 // (the fetch for two instructions ahead goes out on the bus now), and the instruction at its head
@@ -26,6 +31,29 @@ static void ARM(step)(ARM_CTX ctx) {
 	// The I flag as it is before the instruction decides whether an IRQ is taken after it.
 	cpu->irqMasked = cpu->cpsr & PSR_I;
 	cpu->prefetch[0] = cpu->prefetch[1];
+#ifdef ARM_DECODED
+	struct Inst* in;
+	if (thumb) {
+		cpu->r[15] += 2;
+		cpu->prefetch[1] = ARM_FETCH(ctx, cpu->r[15], true);
+		uint32_t const address = cpu->r[15] - 4;
+		in = ARM_DECODED(ctx, address);
+		if (in->address != address || in->opcode != opcode || !in->thumb) {
+			ARM(decodeThumb)(in, address, (uint16_t) opcode);
+		}
+	} else {
+		cpu->r[15] += 4;
+		cpu->prefetch[1] = ARM_FETCH(ctx, cpu->r[15], false);
+		uint32_t const address = cpu->r[15] - 8;
+		in = ARM_DECODED(ctx, address);
+		if (in->address != address || in->opcode != opcode || in->thumb) {
+			ARM(decodeArm)(in, address, opcode);
+		}
+	}
+	if (in->cond == COND_AL || ARM(passes)(cpu->cpsr, in->cond)) {
+		ARM(stepExecute)(ctx, in);
+	}
+#else
 	struct Inst in;
 	if (thumb) {
 		cpu->r[15] += 2;
@@ -39,6 +67,7 @@ static void ARM(step)(ARM_CTX ctx) {
 	if (in.cond == COND_AL || ARM(passes)(cpu->cpsr, in.cond)) {
 		ARM(stepExecute)(ctx, &in);
 	}
+#endif
 }
 
 // After a reset or a loaded state, fills the pipeline from memory at no cost.
