@@ -8,7 +8,7 @@ target_include_directories(gfx-test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../li
 target_link_libraries(gfx-test arqulators-gfx ${CMAKE_DL_LIBS})
 arqulators_spirv(gfx-test shaders/color.vert shaders/color.frag shaders/screen.vert shaders/textured.frag shaders/fill.comp
 	shaders/fetch.frag shaders/half.comp shaders/wide.comp shaders/gather.frag shaders/coord.frag shaders/pairs.frag
-	shaders/depth.vert shaders/empty.frag shaders/points.comp shaders/points.vert shaders/points.frag)
+	shaders/depth.vert shaders/empty.frag shaders/points.comp shaders/points.vert shaders/points.frag shaders/reads.vert shaders/reads.frag)
 # points.frag a second time as fetch_points.frag.h, reading the pixel it draws over
 arqulators_spirv(gfx-test shaders/points.frag DEFINES FETCH PREFIX fetch_)
 # Built for Vulkan 1.1 because its SPIR-V puts 8- and 16-bit storage in storage buffers, which

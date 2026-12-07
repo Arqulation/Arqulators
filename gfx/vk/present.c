@@ -226,8 +226,10 @@ bool gfxVkPresent(GfxDevice* device) {
 		gvkEndPass(device);
 	}
 	struct VkTex* t = d->swapImages[d->swapIndex];
+	// Presenting waits for everything before it, in every stage, as handing a picture to a frontend does.
 	struct VkUse const use = { t, gvkLayoutFor(t, USE_PRESENT) };
-	gvkTransferUsing(d, &use, 1);
+	t->used = d->chunk;
+	gvkBarrier(d, gvkMain(d), &use, 1, true, 0);
 	if (d->signalCount < 4) {
 		d->signals[d->signalCount++] = d->rendered[d->swapIndex];
 	}

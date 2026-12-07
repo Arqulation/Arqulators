@@ -33,6 +33,8 @@
 #include "points.vert.h"
 #include "points.frag.h"
 #include "fetch_points.frag.h"
+#include "reads.vert.h"
+#include "reads.frag.h"
 #include "depth.vert.h"
 #include "empty.frag.h"
 #include "screen.vert.h"
@@ -817,6 +819,84 @@ static void testComputedPoints(GfxDevice* d, struct Programs* p, GfxReadback* r)
 	}
 }
 
+// A vertex program that reads a texture or a buffer waits for what wrote it earlier in the chunk. gfx leaves
+// a pass's vertex stages out of its barrier until a program reads more than its vertices there. So first,
+// in one pass that a copy into a texture ends for a moment (as a renderer's open pass is), a draw that
+// samples the texture in its fragment program, and then the device's first such program, made with the
+// pass going, which reads the texture in its vertex stage. Then a copy into one buffer and a dispatch
+// writing another, read by the vertex program in the next pass. Run last on Vulkan, so the tests before it
+// run with no such program.
+static void testVertexReads(GfxDevice* d, struct Programs* p, GfxReadback* r) {
+	// RGBA8 colors as words, red in the low byte
+	static const uint32_t colors[4] = { 0x11223344u, 0x55667788u, 0x99AABBCCu, 0xDDEEFF10u };
+	GfxTexture* source = gfxCreateTexture(d, &(struct GfxTextureInfo) { 4, 1, GFX_FORMAT_RGBA8, GFX_TEXTURE_SAMPLED, 1 });
+	GfxTexture* copied = gfxCreateTexture(d, &(struct GfxTextureInfo) { 4, 1, GFX_FORMAT_RGBA8, GFX_TEXTURE_SAMPLED, 1 });
+	GfxTexture* out = target(d, 4, 2, GFX_FORMAT_RGBA8);
+	GfxBuffer* from = gfxCreateBuffer(d, &(struct GfxBufferInfo) { sizeof colors, GFX_BUFFER_STORAGE, GFX_MEMORY_GPU });
+	GfxBuffer* words = gfxCreateBuffer(d, &(struct GfxBufferInfo) { sizeof colors, GFX_BUFFER_STORAGE, GFX_MEMORY_GPU });
+	GfxBuffer* filled = gfxCreateBuffer(d, &(struct GfxBufferInfo) { 64 * 4, GFX_BUFFER_STORAGE, GFX_MEMORY_GPU });
+	CHECK(source && copied && out && from && words && filled, "no textures or buffers: %s", gfxError(d));
+	gfxUploadTexture(d, source, 0, 0, 4, 1, colors, 0);
+	gfxUpdateBuffer(d, from, 0, colors, sizeof colors);
+	gfxFlush(d);
+
+	beginCleared(d, out, 0, 0, 0, 0);
+	drawTextured(d, p, source, 0);
+	gfxCopyTexture(d, copied, 0, 0, source, 0, 0, 4, 1);
+	drawTextured(d, p, copied, 0);
+	GfxProgram* reads = gfxCreateProgram(d, &(struct GfxProgramInfo) { .vertex = GFX_CODE(reads_vert), .fragment = GFX_CODE(reads_frag),
+	                                                                   .bindings = { [0] = GFX_BIND_STORAGE, [1] = GFX_BIND_TEXTURE }, .specs = 2,
+	                                                                   .name = "vertex reads" });
+	CHECK(reads, "no program: %s", gfxError(d));
+	struct GfxState s = { .topology = GFX_POINTS };
+	s.specs[0] = 1, s.specs[1] = 0;
+	gfxUse(d, reads, &s);
+	gfxBindBuffer(d, 0, (GfxRef) { words, 0 }, sizeof colors);
+	gfxBindTexture(d, 1, copied, (struct GfxSampler) { 0 });
+	gfxDraw(d, 4, 0);
+	gfxEndPass(d);
+	const uint8_t* px = readAll(d, r, out, 4, 2);
+	CHECK(px, "no readback");
+	for (int x = 0; x < 4; ++x) {
+		uint32_t const want = __builtin_bswap32(colors[x]);
+		CHECK(pixel(px, 4, x, 0) == want, "the texture copied, read in the vertex stage, at %d: %08x, not %08x", x, pixel(px, 4, x, 0), want);
+	}
+
+	gfxCopyBuffer(d, (GfxRef) { words, 0 }, (GfxRef) { from, 0 }, sizeof colors);
+	struct GfxState fill = { 0 };
+	fill.specs[0] = 3;
+	uint32_t const add = 7;
+	gfxUse(d, p->fill, &fill);
+	gfxConstants(d, &add, sizeof add);
+	gfxBindBuffer(d, 0, (GfxRef) { filled, 0 }, 64 * 4);
+	gfxDispatch(d, 1, 1, 1);
+	beginCleared(d, out, 0, 0, 0, 0);
+	s.specs[0] = 0, s.specs[1] = 0;
+	gfxUse(d, reads, &s);
+	gfxBindBuffer(d, 0, (GfxRef) { words, 0 }, sizeof colors);
+	gfxDraw(d, 4, 0);
+	s.specs[1] = 1;
+	gfxUse(d, reads, &s);
+	gfxBindBuffer(d, 0, (GfxRef) { filled, 0 }, 64 * 4);
+	gfxDraw(d, 4, 0);
+	gfxEndPass(d);
+	px = readAll(d, r, out, 4, 2);
+	CHECK(px, "no readback");
+	for (int x = 0; x < 4; ++x) {
+		uint32_t const copiedWant = __builtin_bswap32(colors[x]), filledWant = (uint32_t) (x * 3 + 7) << 24;
+		CHECK(pixel(px, 4, x, 0) == copiedWant, "the buffer copied, read in the vertex stage, at %d: %08x, not %08x", x, pixel(px, 4, x, 0), copiedWant);
+		CHECK(pixel(px, 4, x, 1) == filledWant, "the buffer a dispatch wrote, read in the vertex stage, at %d: %08x, not %08x", x, pixel(px, 4, x, 1),
+		      filledWant);
+	}
+	gfxDestroyProgram(d, reads);
+	gfxDestroyBuffer(d, filled);
+	gfxDestroyBuffer(d, words);
+	gfxDestroyBuffer(d, from);
+	gfxDestroyTexture(d, out);
+	gfxDestroyTexture(d, copied);
+	gfxDestroyTexture(d, source);
+}
+
 // Neighbouring invocations store bytes and halfwords (8- and 16-bit storage), if the GPU has it.
 static void testSmallStorage(GfxDevice* d, struct Programs* p, GfxReadback* r) {
 	(void) p;
@@ -1218,7 +1298,7 @@ static void run(const char* name, bool noDynamicRendering, bool noPushDescriptor
 	if (programs(d, &p) && r) {
 		void (*const tests[])(GfxDevice*, struct Programs*, GfxReadback*) = {
 			testNoVertices, testClear, testTriangles, testDepth, testBlend, testTextures, testPairs, testUploadInPass, testSpecs, testCompute, testComputedPoints, testSmallStorage, testSmallMath, testAtomics64, testGather, testClearRect, testCopies,
-			testFrames, testPrepare, testDynamic, testMemory, testTimers, testResolve, testFetch, testArea, testPassResolve,
+			testFrames, testPrepare, testDynamic, testMemory, testTimers, testResolve, testFetch, testArea, testPassResolve, testVertexReads,
 		};
 		for (size_t i = 0; i < sizeof tests / sizeof *tests; ++i) {
 			tests[i](d, &p, r);
