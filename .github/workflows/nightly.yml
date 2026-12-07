@@ -132,7 +132,7 @@ jobs:
               echo
               echo "### Since the last nightly"
               echo
-              git log --no-merges --format='- %s (%h)' "$published..$SHA" | head -50
+              git log --no-merges -n 50 --format='- %s (%h)' "$published..$SHA"
             fi
           } > "$RUNNER_TEMP/notes.md"
           title="Nightly $(date -u +%Y-%m-%d) ($short)"
