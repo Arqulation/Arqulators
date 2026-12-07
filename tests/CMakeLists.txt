@@ -52,6 +52,20 @@ add_test(NAME z80 COMMAND z80fuzz 1 1000000)
 set_tests_properties(z80 PROPERTIES PASS_REGULAR_EXPRESSION
 	"1000000 pc=0076 sp=bbc8 af=9082 bc=3d49 de=4aa3 hl=d34b ix=ce16 iy=3980 ir=006f wz=0066 af'=4a00 bc'=ab83 de'=8167 hl'=8282 ei=0 p=0 q=0 halt=0 iff=00 im=0 clock=4813628 hash=fc85d550cfe721bc")
 
+# The OPN (snd/opn) given random register writes between samples for a million samples: as a YM2612, what
+# arqGEN's copy gave, which it compares with ares's YM2612; as a YM3438, what this one gave when it was made.
+foreach(form opnfuzz opnfuzz-ym3438)
+	add_executable(${form} opnfuzz.c)
+	set_target_properties(${form} PROPERTIES C_STANDARD 11)
+	target_compile_options(${form} PRIVATE -Wall -Wextra -O1)
+	target_link_libraries(${form} arqulators-opn m)
+endforeach()
+target_compile_definitions(opnfuzz-ym3438 PRIVATE OPN_YM3438=1)
+add_test(NAME opn COMMAND opnfuzz 1 1000000)
+set_tests_properties(opn PROPERTIES PASS_REGULAR_EXPRESSION "1000000 512 512 9e63a7a958f97d46")
+add_test(NAME opn-ym3438 COMMAND opnfuzz-ym3438 1 1000000)
+set_tests_properties(opn-ym3438 PROPERTIES PASS_REGULAR_EXPRESSION "1000000 0 -32 d729f8a58f789a66")
+
 # The gfx tests run on the machine's Vulkan. They have their own folder because it enables C++. The tests
 # above build without C++, so arqulators-spirv is built on its own for them, while this folder builds it
 # as part of the main build.

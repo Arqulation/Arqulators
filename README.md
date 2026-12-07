@@ -37,6 +37,10 @@ layout every core's options follow, in RetroArch and in the app alike.
   arqMOS's CreatiVision (arqGEN's SG-1000 has its own copy until it moves here): as the PSG in Sega's
   VDPs, or as Texas Instruments' own SN76489A (`SN76489_TI`), whose noise register and longest
   period differ.
+- `snd/opn`: the FM part of Yamaha's OPN family, from arqGEN, a port of ares's YM2612 (`arqulators-opn`),
+  for arqMDL's Model 1 sound board (arqGEN has its own copy until it moves here): as the YM2612, or as
+  the YM3438 (`OPN_YM3438`), whose DAC has no crossover distortion; `OPN_CHANNELS` and `OPN_DAC` leave
+  out the channels and the DAC a chip lacks.
 - `vdp/tms9918`: the TMS9918A and TMS9929A video chips, from arqGEN's SG-1000, a port of ares's
   (`arqulators-tms9918`), for arqMOS's CreatiVision: drawn a dot at a time into the emulator's picture,
   with 262 lines a frame or the TMS9929A's 313.
@@ -159,7 +163,7 @@ when `ARQULATORS_SPIRV_TOOL` names one.
 
 Licensed under the GNU General Public License, version 2 or (at your option) any later version (`LICENSE`),
 with the parts of `gb/` that follow SameBoy under its Expat license too (`LICENSES/SameBoy.txt`) and
-`cpu/m68k`, `snd/sn76489` and `vdp/tms9918`, ported from ares, under ares's ISC license too (`LICENSES/ISC-ares.txt`), except
+`cpu/m68k`, `snd/opn`, `snd/sn76489` and `vdp/tms9918`, ported from ares, under ares's ISC license too (`LICENSES/ISC-ares.txt`), except
 `libretro/vulkan/libretro_vulkan.h` (MIT, its own header), `app/stb_truetype.h`
 (public domain or MIT), `app/gfx/sgsr.frag` (BSD-3-Clause, from Qualcomm's Snapdragon Game Super Resolution:
 `LICENSES/BSD-3-Clause-SGSR.txt`), the fonts in `app/fonts/` (SIL Open Font License 1.1,
