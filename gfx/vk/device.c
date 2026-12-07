@@ -453,7 +453,7 @@ static bool ownDevice(struct VkDev* d, char* error, size_t errorSize) {
 	if (version < VK_API_VERSION_1_1 && hasExtension(available, count, VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME)) {
 		extensions[extensionCount++] = VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME;
 	}
-	bool messages = false;
+	bool messages = false, syncValidation = false;
 	const char* layer = "VK_LAYER_KHRONOS_validation";
 	bool layerFound = false;
 	if (d->options.validation) {
@@ -473,6 +473,18 @@ static bool ownDevice(struct VkDev* d, char* error, size_t errorSize) {
 		if (messages) {
 			extensions[extensionCount++] = VK_EXT_DEBUG_UTILS_EXTENSION_NAME;
 		}
+		// The layer checks synchronization only when asked, through its own extension.
+		uint32_t own = 0;
+		VkExtensionProperties* ownList = NULL;
+		if (layerFound && d->vk.EnumerateInstanceExtensionProperties(layer, &own, NULL) == VK_SUCCESS &&
+		    (ownList = calloc(own ? own : 1, sizeof *ownList))) {
+			d->vk.EnumerateInstanceExtensionProperties(layer, &own, ownList);
+			if (hasExtension(ownList, own, VK_EXT_VALIDATION_FEATURES_EXTENSION_NAME)) {
+				extensions[extensionCount++] = VK_EXT_VALIDATION_FEATURES_EXTENSION_NAME;
+				syncValidation = true;
+			}
+		}
+		free(ownList);
 	}
 	for (int i = 0; i < d->options.instanceExtensionCount && extensionCount < 32; ++i) {
 		if (!hasExtension(available, count, d->options.instanceExtensions[i])) {
@@ -486,8 +498,10 @@ static bool ownDevice(struct VkDev* d, char* error, size_t errorSize) {
 
 	const char* name = d->options.application ? d->options.application : "Arqulators";
 	VkApplicationInfo app = { VK_STRUCTURE_TYPE_APPLICATION_INFO, NULL, name, 1, "Arqulators gfx", 1, version };
-	VkInstanceCreateInfo info = { VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, NULL, 0, &app, layerFound ? 1u : 0u, layerFound ? &layer : NULL,
-		                          extensionCount, extensions };
+	static const VkValidationFeatureEnableEXT checks[] = { VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT };
+	VkValidationFeaturesEXT const features = { VK_STRUCTURE_TYPE_VALIDATION_FEATURES_EXT, NULL, 1, checks, 0, NULL };
+	VkInstanceCreateInfo info = { VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, syncValidation ? &features : NULL, 0, &app, layerFound ? 1u : 0u,
+		                          layerFound ? &layer : NULL, extensionCount, extensions };
 	if (d->vk.CreateInstance(&info, NULL, &d->instance) != VK_SUCCESS || !loadInstance(d, get)) {
 		return fail(error, errorSize, "no Vulkan instance");
 	}
