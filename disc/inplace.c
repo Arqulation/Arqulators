@@ -9,7 +9,7 @@
 #include <miniz.h>
 #include "inplace.h"
 
-enum { POINT_SPACING = 2 << 20, IN_BUF = 1 << 16 };
+enum { POINT_SPACING = 2 << 20, IN_BUF = 1 << 16, CURSORS = 4, HISTORY = 1 << 18 };
 
 // The decompressor at some place in a member, enough to go on from there.
 struct Point {
@@ -26,6 +26,9 @@ struct Cursor {
 	bool done, bad;
 	uint8_t in[IN_BUF];
 	size_t inAt, inHave;
+	// What a reader's cursor made last, from historyFrom on (a read just behind it is taken from here).
+	int64_t historyFrom;
+	uint8_t* history;
 };
 
 struct InPlaceFile {
@@ -39,7 +42,10 @@ struct InPlaceFile {
 	pthread_mutex_t lock;  // the points (the archive's thread adds them)
 	struct Point** points;
 	int npoints, cpoints;
-	struct Cursor* cur;
+	// Readers going forward through it (a game reading two places of a file by turns has one at each), and
+	// when each was last used.
+	struct Cursor* cur[CURSORS];
+	uint32_t used[CURSORS], uses;
 };
 
 struct Member {
@@ -98,6 +104,7 @@ static void cursorStart(struct Cursor* c, const struct Point* from)
 	}
 	c->inAt = c->inHave = 0;
 	c->done = c->bad = false;
+	c->historyFrom = c->p.outPos;
 }
 
 // The next piece of the contents (in the cursor's window, at *at, *len bytes; 0 at the end).
@@ -158,16 +165,98 @@ static void addPoint(struct InPlaceFile* s, const struct Cursor* c)
 	pthread_mutex_unlock(&s->lock);
 }
 
+// What's at off still in c's history: how much of n was taken from there.
+static size_t fromHistory(struct Cursor* c, int64_t off, uint8_t* buf, size_t n)
+{
+	const int64_t behind = c->p.outPos - off;
+	if (!c->file || c->bad || behind <= 0 || behind > HISTORY || off < c->historyFrom) {
+		return 0;
+	}
+	const size_t take = (size_t) behind < n ? (size_t) behind : n;
+	const size_t from = (size_t) (off & (HISTORY - 1));
+	const size_t first = HISTORY - from < take ? HISTORY - from : take;
+	memcpy(buf, c->history + from, first);
+	memcpy(buf + first, c->history, take - first);
+	return take;
+}
+
+// What the cursor made, kept in its history.
+static void remember(struct Cursor* c, int64_t at, const uint8_t* data, size_t n)
+{
+	while (n) {
+		const size_t to = (size_t) (at & (HISTORY - 1));
+		const size_t part = HISTORY - to < n ? HISTORY - to : n;
+		memcpy(c->history + to, data, part);
+		data += part, at += (int64_t) part, n -= part;
+	}
+}
+
 static bool readDeflated(struct InPlaceFile* s, int64_t off, uint8_t* buf, size_t n)
 {
-	struct Cursor* c = s->cur;
-	if (!c) {
-		c = s->cur = malloc(sizeof *c);
-		c->file = fopen(s->path, "rb");
-		cursorStart(c, NULL);
-		if (!c->file) {
-			c->bad = true;
+	// The cursor to read with: the nearest at or before off (or with off still in its window), unless a
+	// point is nearer still; else one made, or the one used longest ago, started again.
+	pthread_mutex_lock(&s->lock);
+	int64_t pointAt = -1;
+	for (int lo = 0, hi = s->npoints; lo < hi;) {
+		const int mid = (lo + hi) / 2;
+		if (s->points[mid]->outPos <= off) {
+			pointAt = s->points[mid]->outPos;
+			lo = mid + 1;
+		} else {
+			hi = mid;
 		}
+	}
+	pthread_mutex_unlock(&s->lock);
+	int pick = -1, spare = -1;
+	for (int i = 0; i < CURSORS; i++) {
+		struct Cursor* c = s->cur[i];
+		if (!c) {
+			if (spare < 0 || s->cur[spare]) spare = i;
+			continue;
+		}
+		if (spare < 0 || (s->cur[spare] && s->used[i] < s->used[spare])) spare = i;
+		if (c->file && !c->bad && c->p.outPos - HISTORY < off && off >= c->historyFrom && c->p.outPos >= pointAt &&
+			(pick < 0 || c->p.outPos > s->cur[pick]->p.outPos)) {
+			pick = i;
+		}
+	}
+	struct Cursor* c;
+	if (pick < 0) {
+		pick = spare;
+		if (!s->cur[pick]) {
+			// One more, or, when it can't be had (no memory, no more open files), the one used longest
+			// ago of those there are, started again.
+			c = malloc(sizeof *c);
+			if (c) {
+				c->history = malloc(HISTORY);
+				c->file = c->history ? fopen(s->path, "rb") : NULL;
+			}
+			if (c && c->file) {
+				cursorStart(c, NULL);
+				s->cur[pick] = c;
+			} else {
+				if (c) {
+					free(c->history);
+					free(c);
+				}
+				pick = -1;
+				for (int i = 0; i < CURSORS; i++) {
+					if (s->cur[i] && (pick < 0 || s->used[i] < s->used[pick])) pick = i;
+				}
+				if (pick < 0) {
+					return false;
+				}
+			}
+		}
+	}
+	c = s->cur[pick];
+	s->used[pick] = ++s->uses;
+	const size_t had = fromHistory(c, off, buf, n);
+	buf += had;
+	off += (int64_t) had;
+	n -= had;
+	if (!n) {
+		return true;
 	}
 	// From where the cursor is, or from the last point at or before off when that's nearer.
 	pthread_mutex_lock(&s->lock);
@@ -192,6 +281,7 @@ static bool readDeflated(struct InPlaceFile* s, int64_t off, uint8_t* buf, size_
 		if (!cursorStep(s, c, &at, &len) || (!len && c->done)) {
 			return false;
 		}
+		remember(c, start, at, len);
 		if (start + (int64_t) len > off) {
 			const size_t skip = (size_t) (off - start);
 			const size_t take = len - skip < n ? len - skip : n;
@@ -221,11 +311,14 @@ bool inPlaceFileRead(struct InPlaceFile* s, int64_t off, void* buf, size_t n)
 
 static void inPlaceFileFree(struct InPlaceFile* s, bool ownFile)
 {
-	if (s->cur) {
-		if (s->cur->file) {
-			fclose(s->cur->file);
+	for (int i = 0; i < CURSORS; i++) {
+		if (s->cur[i]) {
+			if (s->cur[i]->file) {
+				fclose(s->cur[i]->file);
+			}
+			free(s->cur[i]->history);
+			free(s->cur[i]);
 		}
-		free(s->cur);
 	}
 	for (int i = 0; i < s->npoints; i++) {
 		free(s->points[i]);
@@ -254,6 +347,7 @@ static void* indexer(void* arg)
 {
 	struct InPlace* a = arg;
 	struct Cursor* c = malloc(sizeof *c);
+	c->history = NULL;  // (the indexer keeps none)
 	c->file = fopen(a->path, "rb");
 	for (;;) {
 		struct InPlaceFile* s = NULL;
