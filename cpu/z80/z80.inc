@@ -456,10 +456,11 @@ static bool z80Irq(u8 extbus) {
 }
 
 static bool z80Nmi(void) {
+	// Zilog's UM0080: a 5 T state M1 cycle (its opcode ignored), then the two writes of the push.
 	R = (u8) ((R & 0x80) | ((R + 1) & 0x7f));
+	zwait(5);
 	zpush(PC);
 	WZ = 0x66;
-	zwait(5);
 	PC = WZ;
 	IFF1 = 0;
 	HALT = 0;

@@ -46,14 +46,16 @@ set_tests_properties(m68k m68k-split PROPERTIES PASS_REGULAR_EXPRESSION "${M68K_
 # (which it compares with ares's Z80) waits out a HALT a T state at a time with R still; this one runs
 # NOPs there, as Zilog's manual has it, so its clock and R differ and the rest is the same: arqGEN's
 # result was ir=006f clock=4813628 hash=fc85d550cfe721bc. The test doesn't reset it (z80Reset), so that
-# goes unused.
+# goes unused. An NMI's push comes after its 5 T state M1 cycle, as the manual has it (arqGEN's before
+# it): the registers and the clock are the same, the accesses' times differ (the hash was
+# 0b37738ed8e6d731).
 add_executable(z80fuzz z80fuzz.c)
 set_target_properties(z80fuzz PROPERTIES C_STANDARD 11)
 target_compile_options(z80fuzz PRIVATE -Wall -Wextra -Wno-unused-function -O1)
 target_link_libraries(z80fuzz arqulators-z80)
 add_test(NAME z80 COMMAND z80fuzz 1 1000000)
 set_tests_properties(z80 PROPERTIES PASS_REGULAR_EXPRESSION
-	"1000000 pc=0076 sp=bbc8 af=9082 bc=3d49 de=4aa3 hl=d34b ix=ce16 iy=3980 ir=004e wz=0066 af'=4a00 bc'=ab83 de'=8167 hl'=8282 ei=0 p=0 q=0 halt=0 iff=00 im=0 clock=5756633 hash=0b37738ed8e6d731")
+	"1000000 pc=0076 sp=bbc8 af=9082 bc=3d49 de=4aa3 hl=d34b ix=ce16 iy=3980 ir=004e wz=0066 af'=4a00 bc'=ab83 de'=8167 hl'=8282 ei=0 p=0 q=0 halt=0 iff=00 im=0 clock=5756633 hash=964f842689174a0d")
 
 # The Z80's T states and its interrupts' rules, from Zilog's manual (tests/z80test.c).
 add_executable(z80test z80test.c)
