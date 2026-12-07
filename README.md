@@ -1,6 +1,6 @@
 # Arqulators
 
-Code shared by the Arqulation emulators: arqATR, arqGBA, arqGEN, arqMDL, arqN64, arqNES, arqPSX, arqSAT and arqSNES.
+Code shared by the Arqulation emulators: arqATR, arqGBA, arqGEN, arqMDL, arqMOS, arqN64, arqNES, arqPSX, arqSAT and arqSNES.
 
 `docs/STRUCTURE.md` says what goes here and what stays in an emulator, how a shared chip is written,
 the modes, how hardware behaviour is decided, and how shared code is changed. `docs/OPTIONS.md` is the
@@ -24,10 +24,22 @@ layout every core's options follow, in RetroArch and in the app alike.
   optional ones: a program fetch of its own, its interrupt acknowledge cycle, address errors).
   `m68k-ops.inc` and `m68k-fast.inc` are made from ares's source by `tools/m68kgen.py` and
   `tools/m68kfast.py`.
+- `cpu/m6502`: the 6502 family, from arqATR (`arqulators-m6502`), for arqMOS's CreatiVision (arqATR has
+  its own copy until it moves here): one bus access a cycle, checked cycle by cycle against Tom Harte's
+  SingleStepTests in arqATR. `m6502.h` has its registers and `m6502.inc` its instructions, which the
+  emulator includes with its bus defined as macros, as the NMOS chip with its undocumented opcodes or
+  one of three 65C02s.
 - `cpu/z80`: the Zilog Z80, from arqGEN, a port of ares's (`arqulators-z80`), for arqGEN's Mega Drive,
   Master System and SG-1000 and arqMDL's Model 1 I/O board: `z80.h` has its registers and `z80.inc` its
   instructions, which the emulator includes with its bus and clock defined as macros (`z80.inc` lists
   them). `z80-ops.inc` is made from ares's source by `tools/z80gen.py`.
+- `snd/sn76489`: the SN76489 sound chip, from arqGEN, a port of ares's (`arqulators-sn76489`), for
+  arqMOS's CreatiVision (arqGEN's SG-1000 has its own copy until it moves here): as the PSG in Sega's
+  VDPs, or as Texas Instruments' own SN76489A (`SN76489_TI`), whose noise register and longest
+  period differ.
+- `vdp/tms9918`: the TMS9918A and TMS9929A video chips, from arqGEN's SG-1000, a port of ares's
+  (`arqulators-tms9918`), for arqMOS's CreatiVision: drawn a dot at a time into the emulator's picture,
+  with 262 lines a frame or the TMS9929A's 313.
 - `disc/`: compact discs, for arqGEN, arqPSX and arqSAT (`arqulators-disc`). `disc.h` reads .cue/.bin (with
   WAV, Ogg Vorbis, FLAC or MP3 tracks, and REM LOOP points), .ccd/.img (and .sub), .iso, .mds, .ecm, .chd and
   a PlayStation .pbp, .m3u lists of them, their tables of contents and their subchannel, each track's layout
@@ -60,7 +72,7 @@ layout every core's options follow, in RetroArch and in the app alike.
   `APP_PAD_ALT`, if they differ) and adds what only it needs through hooks (`app-hooks.h`).
   Each emulator has its own accent color (`APP_ACCENT`), which its icons' "ARQ" is drawn in too:
   arqGBA Blue, arqSNES Purple, arqNES Red, arqN64 Green, arqPSX Gray, arqSAT Brown, arqGEN Cyan,
-  arqATR Yellow and arqJAG Orange.
+  arqATR Yellow, arqJAG Orange and arqMOS Hot Pink.
 - `package/`: the build recipes for the AppImages (x86-64 and 64-bit ARM) and the Android APK. They
   read the emulator's `app.cmake`, so every emulator's builds are made the same way. `package/cores`
   builds the libretro cores for both, on Debian 11.
@@ -147,7 +159,7 @@ when `ARQULATORS_SPIRV_TOOL` names one.
 
 Licensed under the GNU General Public License, version 2 or (at your option) any later version (`LICENSE`),
 with the parts of `gb/` that follow SameBoy under its Expat license too (`LICENSES/SameBoy.txt`) and
-`cpu/m68k`, ported from ares, under ares's ISC license too (`LICENSES/ISC-ares.txt`), except
+`cpu/m68k`, `snd/sn76489` and `vdp/tms9918`, ported from ares, under ares's ISC license too (`LICENSES/ISC-ares.txt`), except
 `libretro/vulkan/libretro_vulkan.h` (MIT, its own header), `app/stb_truetype.h`
 (public domain or MIT), `app/gfx/sgsr.frag` (BSD-3-Clause, from Qualcomm's Snapdragon Game Super Resolution:
 `LICENSES/BSD-3-Clause-SGSR.txt`), the fonts in `app/fonts/` (SIL Open Font License 1.1,
