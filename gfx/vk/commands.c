@@ -295,6 +295,13 @@ void gvkFullBarrier(struct VkDev* d, VkCommandBuffer cb) {
 	gvkBarrier(d, cb, NULL, 0, true, 0);
 }
 
+// For work a barrier was recorded for that then couldn't be recorded itself (its pipeline or framebuffer
+// couldn't be made). The barrier held back only that work's stages, so the next one waits again for what
+// this one waited for.
+static void barrierUnused(struct VkDev* d) {
+	d->barrierStages |= d->lastBarrierStages ? d->lastBarrierStages : VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+}
+
 // Returns the chunk's command buffer, beginning it (with nothing bound) if it hasn't been yet.
 VkCommandBuffer gvkMain(struct VkDev* d) {
 	if (!d->cb) {
@@ -454,6 +461,7 @@ static bool activate(struct VkDev* d, const struct VkUse* uses, int n) {
 		VkRenderPass const pass = gvkRenderPass(d, &key);
 		VkFramebuffer const framebuffer = pass ? gvkFramebuffer(d, pass, views, d->pass.width, d->pass.height) : VK_NULL_HANDLE;
 		if (!framebuffer) {
+			barrierUnused(d);
 			return false;
 		}
 		VkRenderPassBeginInfo const info = { VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO, NULL, pass, framebuffer, area, clearing, clearing ? ordered : NULL };
@@ -1553,6 +1561,7 @@ void gvkDispatch(GfxDevice* device, int x, int y, int z) {
 	}
 	gvkBarrier(d, cb, uses, n, d->barrierStages != 0, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
 	if (!ready(d, 1)) {
+		barrierUnused(d);
 		return;
 	}
 	d->vk.CmdDispatch(cb, (uint32_t) x, (uint32_t) y, (uint32_t) z);
