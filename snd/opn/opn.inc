@@ -13,13 +13,20 @@
 //                                   n (0 to 5): 0x3f, the default, for all six. Those it lacks are silent.
 //   OPN_DAC                         (optional) 1, the default, for the YM2612 and YM3438's DAC (registers
 //                                   0x2a and 0x2b, in place of channel 6); 0 for a chip without it.
+//   OPN_OPNB                        (optional) 1 for the YM2610's output, which goes out to a DAC of its
+//                                   own (the YM3016) at full precision: each operator's 14 bits halved to
+//                                   13 and summed, with neither the YM2612's 9-bit DAC nor its offset.
+//                                   0, the default, for the YM2612 and YM3438.
 //   OPN_WRITTEN(y, address, data)   (optional) told of each data byte written (address 0x000-0x1ff),
 //                                   before the chip takes it
 // and gets OPN_NAME(Power)(y), OPN_NAME(ReadStatus)(y), OPN_NAME(WriteAddress)(y, address) (9 bits: bit 8
 // is the second port's), OPN_NAME(WriteData)(y, data), OPN_NAME(Write)(y, offset, data) (the chip's four
 // ports: 0 and 2 the first and second address, 1 and 3 data) and OPN_NAME(Clock)(y, out): one sample,
 // left and right, which the chip makes every 144 of its input clock's cycles. Its timers run with the
-// samples.
+// samples. OPN_NAME(ClockWide)(y, out) makes the same sample without the final clamp to 16 bits, for a
+// chip that mixes more in before its DAC (the YM2610's ADPCM). OPN_NAME(Csm)(y) keys the third
+// channel's four operators on for the next sample, as timer A's overflow does in the CSM mode (register
+// 0x27's bits 6-7 at 2): for a machine that runs the chip's timers itself.
 
 #ifndef OPN_YM3438
 #define OPN_YM3438 0
@@ -29,6 +36,9 @@
 #endif
 #ifndef OPN_DAC
 #define OPN_DAC 1
+#endif
+#ifndef OPN_OPNB
+#define OPN_OPNB 0
 #endif
 #ifndef OPN_WRITTEN
 #define OPN_WRITTEN(y, address, data) ((void) 0)
@@ -146,10 +156,12 @@ static void OPN_NAME(UpdatePitch)(OPN_Y, OPN_C, OPN_O) {
 }
 
 static void OPN_NAME(UpdateKeyState)(OPN_Y, OPN_C, OPN_O) {
-	if (op->keyOn == op->keyLine) {
+	// The key register's line, or for one sample the CSM mode's.
+	uint8_t const key = op->keyLine | (y->csm && channel == &y->channels[2]);
+	if (op->keyOn == key) {
 		return;
 	}
-	op->keyOn = op->keyLine;
+	op->keyOn = key;
 	if (op->keyOn) {
 		op->phase.value = 0;
 		op->ssg.invert = 0;
@@ -423,7 +435,11 @@ static inline int32_t OPN_NAME(ClampBits)(int32_t x, int32_t limit) {
 	return x > limit - 1 ? limit - 1 : x < -limit ? -limit : x;
 }
 
-static inline void OPN_NAME(Clock)(OPN_Y, int16_t out[2]) {
+static inline void OPN_NAME(Csm)(OPN_Y) {
+	y->csm = 1;
+}
+
+static inline void OPN_NAME(ClockWide)(OPN_Y, int32_t out[2]) {
 	int32_t left = 0, right = 0;
 
 	y->timerA.counter = (y->timerA.counter + 1) & 0x3ff;
@@ -473,7 +489,12 @@ static inline void OPN_NAME(Clock)(OPN_Y, int16_t out[2]) {
 		const int32_t modMask = -(1 << 1), sumMask = -(1 << 5), outMask = -(1 << 5);
 #define old(n) (op[n].prior & modMask)
 #define mod(n) (op[n].output & modMask)
+#if OPN_OPNB
+#define out(n) (op[n].output >> 1)
+		(void) sumMask, (void) outMask;
+#else
 #define out(n) (op[n].output & sumMask)
+#endif
 
 		op[0].priorBuffer = op[0].prior;
 		for (int n = 0; n < 4; ++n) {
@@ -546,14 +567,18 @@ static inline void OPN_NAME(Clock)(OPN_Y, int16_t out[2]) {
 #undef mod
 #undef out
 
+#if OPN_OPNB
+		int32_t voiceData = accumulator;
+#else
 		int32_t voiceData = OPN_NAME(ClampBits)(accumulator, 1 << 13) & outMask;
+#endif
 #if OPN_DAC
 		if (y->dac.enable && c == 5) {
 			voiceData = ((int32_t) y->dac.sample - 0x80) * 64;
 		}
 #endif
-#if OPN_YM3438
-		// The YM3438's DAC has no offset around zero.
+#if OPN_YM3438 || OPN_OPNB
+		// The YM3438's DAC has no offset around zero; the YM2610's is outside it.
 		int32_t voiceLeft = channel->leftEnable * voiceData;
 		int32_t voiceRight = channel->rightEnable * voiceData;
 #else
@@ -575,12 +600,21 @@ static inline void OPN_NAME(Clock)(OPN_Y, int16_t out[2]) {
 		right += voiceRight;
 	}
 
-	out[0] = (int16_t) OPN_NAME(ClampBits)(left, 1 << 15);
-	out[1] = (int16_t) OPN_NAME(ClampBits)(right, 1 << 15);
+	y->csm = 0;
+	out[0] = left;
+	out[1] = right;
+}
+
+static inline void OPN_NAME(Clock)(OPN_Y, int16_t out[2]) {
+	int32_t wide[2];
+	OPN_NAME(ClockWide)(y, wide);
+	out[0] = (int16_t) OPN_NAME(ClampBits)(wide[0], 1 << 15);
+	out[1] = (int16_t) OPN_NAME(ClampBits)(wide[1], 1 << 15);
 }
 
 static inline void OPN_NAME(Power)(OPN_Y) {
 	memset(y->gain, 100, sizeof(y->gain));
+	y->csm = 0;
 	memset(&y->io, 0, sizeof(y->io));
 	memset(&y->lfo, 0, sizeof(y->lfo));
 	memset(&y->envelope, 0, sizeof(y->envelope));
