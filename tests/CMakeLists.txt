@@ -25,6 +25,23 @@ target_compile_options(migrate-test PRIVATE -Wall -Wextra)
 target_link_libraries(migrate-test arqulators-libretro)
 add_test(NAME migrate COMMAND migrate-test)
 
+# The 68000 (cpu/m68k) run for a million instructions on random memory: its registers at the end and the
+# hash of every read, write and clock on the way. It is built both ways and must give the one result: with
+# its instructions all inlined into one function (which takes the compiler about 1.2 GB at -O1 and more
+# above it), and with M68K_SPLIT, each case a function of its own (about 0.6 GB).
+set(M68K_RESULT
+	"1000000 pc=022c9b8a sr=2300 sp=5a88dfb6 irc=de6f ir=431f stop=0 d0=84004594 d1=0000006a d2=b4679512 d3=05a5f474 d4=002e69ff d5=43b9e595 d6=7efcd961 d7=3e715c46 a0=11a75932 a1=5a888446 a2=9dfc5fe2 a3=5a88c9cf a4=00000e66 a5=59bcf809 a6=054000cd a7=0610d0a4 clock=25172964 hash=250f25f1babb621f")
+foreach(form m68kfuzz m68kfuzz-split)
+	add_executable(${form} m68kfuzz.c)
+	set_target_properties(${form} PROPERTIES C_STANDARD 11)
+	target_compile_options(${form} PRIVATE -Wall -Wextra -O1)
+	target_link_libraries(${form} arqulators-m68k)
+endforeach()
+target_compile_definitions(m68kfuzz-split PRIVATE M68K_SPLIT)
+add_test(NAME m68k COMMAND m68kfuzz 1 1000000)
+add_test(NAME m68k-split COMMAND m68kfuzz-split 1 1000000)
+set_tests_properties(m68k m68k-split PROPERTIES PASS_REGULAR_EXPRESSION "${M68K_RESULT}")
+
 # The gfx tests run on the machine's Vulkan. They have their own folder because it enables C++. The tests
 # above build without C++, so arqulators-spirv is built on its own for them, while this folder builds it
 # as part of the main build.

@@ -17,6 +17,12 @@ the modes, how hardware behaviour is decided, and how shared code is changed.
 - `cpu/arm`: the ARM7TDMI's exact interpreter and decoder, from arqGBA (`arqulators-arm`): include files the
   emulator builds with its bus defined as macros, so the bus is inlined (`arm.h` lists the CPU's state and
   the include files, `arm-step.inc` the bus macros).
+- `cpu/m68k`: the Motorola 68000, from arqGEN, a port of ares's (`arqulators-m68k`), for arqGEN's Mega
+  Drive and Mega CD: `m68k.h` has its registers and `m68k.inc` its instructions,
+  which the emulator includes with its bus and clock defined as macros (`m68k.inc` lists them, and the
+  optional ones: a program fetch of its own, its interrupt acknowledge cycle, address errors).
+  `m68k-ops.inc` and `m68k-fast.inc` are made from ares's source by `tools/m68kgen.py` and
+  `tools/m68kfast.py`.
 - `disc/`: compact discs, for arqGEN, arqPSX and arqSAT (`arqulators-disc`). `disc.h` reads .cue/.bin (with
   WAV, Ogg Vorbis, FLAC or MP3 tracks, and REM LOOP points), .ccd/.img (and .sub), .iso, .mds, .ecm, .chd and
   a PlayStation .pbp, .m3u lists of them, their tables of contents and their subchannel, each track's layout
@@ -130,7 +136,8 @@ has C++, otherwise as a build of its own with the machine's compilers (`tools/sp
 when `ARQULATORS_SPIRV_TOOL` names one.
 
 Licensed under the GNU General Public License, version 2 or (at your option) any later version (`LICENSE`),
-with the parts of `gb/` that follow SameBoy under its Expat license too (`LICENSES/SameBoy.txt`), except
+with the parts of `gb/` that follow SameBoy under its Expat license too (`LICENSES/SameBoy.txt`) and
+`cpu/m68k`, ported from ares, under ares's ISC license too (`LICENSES/ISC-ares.txt`), except
 `libretro/libretro.h` and `libretro/vulkan/libretro_vulkan.h` (MIT, their own headers), `app/stb_truetype.h`
 (public domain or MIT), `app/gfx/sgsr.frag` (BSD-3-Clause, from Qualcomm's Snapdragon Game Super Resolution:
 `LICENSES/BSD-3-Clause-SGSR.txt`), the fonts in `app/fonts/` (SIL Open Font License 1.1,
