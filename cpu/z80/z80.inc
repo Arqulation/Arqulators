@@ -11,6 +11,9 @@
 //   Z80_READ(address), Z80_FETCH(address), Z80_WRITE(address, data), Z80_IN(address),
 //   Z80_OUT(address, data)   its bus
 // and gets z80Power, z80Reset, z80Irq, z80Nmi, z80Instruction, z80PackFlags and z80UnpackFlags.
+// The macros expand inside z80.inc's functions, whose parameters and locals have names of their own:
+// Z80_STEP(clocks) is used where `clocks` is zwait's parameter, so a Z80_STEP that adds to a counter
+// named clocks adds to that parameter instead. Name the machine's counters otherwise, or call a function.
 
 #define AF z80.af.word
 #define BC z80.bc.word

@@ -52,6 +52,27 @@ add_test(NAME z80 COMMAND z80fuzz 1 1000000)
 set_tests_properties(z80 PROPERTIES PASS_REGULAR_EXPRESSION
 	"1000000 pc=0076 sp=bbc8 af=9082 bc=3d49 de=4aa3 hl=d34b ix=ce16 iy=3980 ir=006f wz=0066 af'=4a00 bc'=ab83 de'=8167 hl'=8282 ei=0 p=0 q=0 halt=0 iff=00 im=0 clock=4813628 hash=fc85d550cfe721bc")
 
+# The Z80's T states and its interrupts' rules, from Zilog's manual (tests/z80test.c).
+add_executable(z80test z80test.c)
+set_target_properties(z80test PROPERTIES C_STANDARD 11)
+target_compile_options(z80test PRIVATE -Wall -Wextra -Wno-unused-function -O1)
+target_link_libraries(z80test arqulators-z80)
+add_test(NAME z80-manual COMMAND z80test)
+
+# ZEXALL, the instruction exerciser whose CRCs come from a real Z80 (tests/z80zexall.c), given MAME's
+# zexall set: cmake -DARQULATORS_ZEXALL=path/to/zexall.zip. It runs 46.7 billion clocks, about a
+# minute.
+add_executable(z80zexall z80zexall.c)
+set_target_properties(z80zexall PROPERTIES C_STANDARD 11)
+target_compile_options(z80zexall PRIVATE -Wall -Wextra -Wno-unused-function -O2)
+target_include_directories(z80zexall PRIVATE ${PROJECT_SOURCE_DIR}/deps/libchdr/deps/miniz-3.1.1)
+target_link_libraries(z80zexall arqulators-z80 miniz)
+set(ARQULATORS_ZEXALL "" CACHE FILEPATH "MAME's zexall set (zexall.zip), for the z80-zexall test")
+if(ARQULATORS_ZEXALL)
+	add_test(NAME z80-zexall COMMAND z80zexall ${ARQULATORS_ZEXALL})
+	set_tests_properties(z80-zexall PROPERTIES TIMEOUT 7200)
+endif()
+
 # The gfx tests run on the machine's Vulkan. They have their own folder because it enables C++. The tests
 # above build without C++, so arqulators-spirv is built on its own for them, while this folder builds it
 # as part of the main build.
