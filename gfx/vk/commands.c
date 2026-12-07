@@ -323,6 +323,9 @@ static VkCommandBuffer early(struct VkDev* d) {
 
 // ---- Ending the pass for a moment and starting it again
 
+// Imagination Technologies' PCI vendor ID, which PowerVR GPUs report
+enum { VENDOR_IMAGINATION = 0x1010 };
+
 static void suspend(struct VkDev* d) {
 	if (d->pass.active) {
 		if (d->dynamicRendering) {
@@ -340,12 +343,17 @@ static void suspend(struct VkDev* d) {
 		d->passStores = false;
 		// The resumed pass may need a different pipeline, and its textures may be in other layouts by
 		// then, so the program's descriptors are checked again and the changed ones pushed. Push
-		// constants stay bound across passes. The dynamic state is set again in the resumed pass, though
-		// Vulkan keeps it, in case a driver doesn't.
+		// constants stay bound across passes.
 		d->bound.pipeline[0] = VK_NULL_HANDLE;
 		d->bound.slotsVersion[0] = d->slotsVersion - 1;
 		d->bound.viewport = d->bound.scissor = false;
-		d->bound.blendColor = d->bound.stencilReference = d->bound.depthBias = false;
+		// On PowerVR all the dynamic state is set again in the resumed pass, though Vulkan keeps it. No driver
+		// is known to lose it: this stays while a report of flicker on a PowerVR GPU, around passes ended and
+		// resumed like this, waits to be tried on one.
+		if (d->properties.vendorID == VENDOR_IMAGINATION) {
+			d->bound.blendColor = d->bound.stencilReference = d->bound.depthBias = false;
+			d->bound.set.known = 0;
+		}
 	}
 }
 
