@@ -14,6 +14,10 @@ target_include_directories(arqulators-common INTERFACE ${CMAKE_CURRENT_SOURCE_DI
 add_library(arqulators-arm INTERFACE)
 target_include_directories(arqulators-arm INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/cpu/arm)
 
+# The Motorola 68000 (cpu/m68k), the same way: m68k.h has its registers, m68k.inc its instructions.
+add_library(arqulators-m68k INTERFACE)
+target_include_directories(arqulators-m68k INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/cpu/m68k)
+
 # zlib, as ZLIB::ZLIB for Arqulators' libretro pieces, its archive reading and the emulators: the
 # system's, or with ARQULATORS_STATIC_ZLIB zlib 1.3.2 from deps/zlib (unchanged from the release),
 # built static, for builds without a sysroot or a system zlib.

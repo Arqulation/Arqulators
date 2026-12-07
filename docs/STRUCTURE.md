@@ -24,8 +24,8 @@ from the shared one is folded back after comparing the two (see Changing shared 
 ## How a shared chip is written
 
 - **One include file for the core, macros for the machine.** The emulator defines its bus, its timing
-  hooks and its prefixes, then includes the core (as `gb/`, arqGEN's SH-2 and arqATR's 6502 do). The
-  compiler inlines the bus, so a shared core runs as fast as a private copy.
+  hooks and its prefixes, then includes the core (as `gb/`, `cpu/m68k`, arqGEN's SH-2 and arqATR's 6502
+  do). The compiler inlines the bus, so a shared core runs as fast as a private copy.
 - **The chip in the core, the machine outside it.** Instructions, registers, flags, exceptions and the
   chip's own timing (cycles, pipeline, cache, on-chip peripherals) are the core's. Memory maps, wait
   states, interrupt and DMA lines from the rest of the machine, and when the CPU yields to other chips
