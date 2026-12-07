@@ -18,6 +18,17 @@ target_include_directories(arqulators-arm INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/
 add_library(arqulators-m68k INTERFACE)
 target_include_directories(arqulators-m68k INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/cpu/m68k)
 
+# The 6502 family (cpu/m6502), the same way: m6502.h has its registers, m6502.inc its instructions.
+add_library(arqulators-m6502 INTERFACE)
+target_include_directories(arqulators-m6502 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/cpu/m6502)
+
+# The SN76489 sound chip (snd/sn76489) and the TMS9918 video chip (vdp/tms9918), the same way: each
+# one's .h has its state, its .inc its steps.
+add_library(arqulators-sn76489 INTERFACE)
+target_include_directories(arqulators-sn76489 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/snd/sn76489)
+add_library(arqulators-tms9918 INTERFACE)
+target_include_directories(arqulators-tms9918 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/vdp/tms9918)
+
 # zlib, as ZLIB::ZLIB for Arqulators' libretro pieces, its archive reading and the emulators: the
 # system's, or with ARQULATORS_STATIC_ZLIB zlib 1.3.2 from deps/zlib (unchanged from the release),
 # built static, for builds without a sysroot or a system zlib.

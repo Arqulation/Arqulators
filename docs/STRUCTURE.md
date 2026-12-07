@@ -1,6 +1,6 @@
 # How the Arqulation emulators are put together
 
-The emulators (arqATR, arqGBA, arqGEN, arqN64, arqNES, arqPSX, arqSAT, arqSNES) are separate
+The emulators (arqATR, arqGBA, arqGEN, arqMOS, arqN64, arqNES, arqPSX, arqSAT, arqSNES) are separate
 repositories. Each takes Arqulators as a git submodule, `arqulators/`, pinned to one commit. This file
 is about what goes where and the rules the code is held to; the README lists what each folder holds and
 how an emulator builds with it.
