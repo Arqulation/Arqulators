@@ -18,6 +18,10 @@ target_include_directories(arqulators-arm INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/
 add_library(arqulators-m68k INTERFACE)
 target_include_directories(arqulators-m68k INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/cpu/m68k)
 
+# The Zilog Z80 (cpu/z80), the same way: z80.h has its registers, z80.inc its instructions.
+add_library(arqulators-z80 INTERFACE)
+target_include_directories(arqulators-z80 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/cpu/z80)
+
 # The 6502 family (cpu/m6502), the same way: m6502.h has its registers, m6502.inc its instructions.
 add_library(arqulators-m6502 INTERFACE)
 target_include_directories(arqulators-m6502 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/cpu/m6502)
