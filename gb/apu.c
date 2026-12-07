@@ -1426,7 +1426,7 @@ void gbApuWrite(struct GB* gb, uint8_t address, uint8_t value) {
 			apu->wavePulsed = false;
 			if (apu->wave.on) {
 				if (apu->wave.countdown == 0 && gb->model != GB_MODEL_AGB) {
-					apu->waveByte = gb->io[0x30 + (gb->cpu.pc & 0xF)];
+					apu->waveByte = gb->io[0x30 + (gbJitPc(gb) & 0xF)];
 				} else if (apu->waveJustRead && !gbColor(gb)) {
 					apu->waveByte = gb->io[0x30 + 0xA];
 				}

@@ -195,6 +195,7 @@ static bool wake(struct GB* gb, uint32_t until) {
 	return false;
 }
 
+#define CPU_PROBE 0
 #define CPU(name) name
 #define CPU_OVERCLOCKED 0
 #include "cpu-run.h"
@@ -205,9 +206,72 @@ static bool wake(struct GB* gb, uint32_t until) {
 #include "cpu-run.h"
 #undef CPU
 #undef CPU_OVERCLOCKED
+#undef CPU_PROBE
+#define CPU_PROBE 1
+#define CPU(name) name##Probe
+#define CPU_OVERCLOCKED 0
+#include "cpu-run.h"
+#undef CPU
+#undef CPU_OVERCLOCKED
+#undef CPU_PROBE
+
+void gbCpuStepProbe(struct GB* gb) {
+	stepProbe(gb, fetchProbe(gb));
+}
+
+bool gbCpuBoundary(struct GB* gb, uint32_t until, bool* first) {
+	return boundary(gb, until, first);
+}
+
+void gbCpuStep(struct GB* gb, bool first) {
+	struct GBCpu* cpu = &gb->cpu;
+	uint8_t op = fetch(gb);
+	if (first) {
+		if (cpu->haltBug) {
+			cpu->haltBug = false;
+			--cpu->pc;
+		}
+		if (gb->cgb.hdmaDue) {
+			gbHdmaRun(gb);
+		}
+	}
+	step(gb, op);
+}
+
+// DAA for compiled code, which keeps no copy of its own.
+void gbJitHelperDaa(struct GB* gb) {
+	daa(&gb->cpu);
+}
+
+uint32_t gbCpuRunOutside(struct GB* gb, uint32_t until, bool first) {
+	struct GBCpu* cpu = &gb->cpu;
+	uint32_t limit = gbSince(gb->nextEvent, until) < 0 ? gb->nextEvent : until;
+	uint32_t count = 0;
+	do {
+		uint8_t op = fetch(gb);
+		if (__builtin_expect(first, 0)) {
+			first = false;
+			if (cpu->haltBug) {
+				cpu->haltBug = false;
+				--cpu->pc;
+			}
+			if (gb->cgb.hdmaDue) {
+				gbHdmaRun(gb);
+			}
+		}
+		step(gb, op);
+		++count;
+	} while (!gb->attention && gbSince(limit, gb->now) > 0 && gb->jitPageKey[cpu->pc >> 12] == ~0u);
+	return count;
+}
 
 void gbCpuRun(struct GB* gb, uint32_t until) {
 	if (gb->cpuQuarters == 4) {
+		// The recompiler, when a frontend turned it on, at the console's own clock.
+		if (gb->jit && !gb->jitInterpret) {
+			gbJitRunLoop(gb, until);
+			return;
+		}
 		run(gb, until);
 	} else {
 		runOverclocked(gb, until);

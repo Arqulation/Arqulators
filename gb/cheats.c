@@ -114,7 +114,11 @@ void gbApplySharkCodes(struct GB* gb) {
 			gb->sram[((s->type & 0xF) * 0x2000 + (address & 0x1FFF)) & (gb->cart.ramSize - 1)] = s->value;
 		} else if ((s->type & 0xF0) == 0x90 && address >= 0xC000 && address < 0xE000) {
 			unsigned bank = address < 0xD000 ? 0 : gbColor(gb) ? (s->type & 7 ? s->type & 7 : 1) : 1;
-			gb->wram[bank * 0x1000 + (address & 0xFFF)] = s->value;
+			unsigned offset = bank * 0x1000 + (address & 0xFFF);
+			if (gb->wram[offset] != s->value) {
+				gb->wram[offset] = s->value;
+				gbWramWritten(gb, offset);
+			}
 		} else if (address >= 0x8000) {
 			// Not the ROM area: a write there would change the cartridge's banks.
 			gbWrite(gb, address, s->value);

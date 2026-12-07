@@ -36,6 +36,7 @@ void gbUnschedule(struct GB* gb, int event) {
 
 // Runs every event due by now, earliest first.
 void gbRunEvents(struct GB* gb) {
+	++gb->eventRuns;
 	for (;;) {
 		int due = -1;
 		for (uint32_t on = gb->eventsOn; on; on &= on - 1) {
@@ -253,6 +254,10 @@ void gbReset(struct GB* gb) {
 	if (!gbColor(gb)) {
 		powerOnRam(gb);
 	}
+	// The run loop's hold on where the CPU was, and blocks made from work RAM, go once it is filled.
+	if (gb->jit) {
+		gbJitStateLoaded(gb);
+	}
 	gb->mcycle = 4;
 	struct GBCpu* cpu = &gb->cpu;
 	gb->joypadSelect = 0;
@@ -353,6 +358,9 @@ bool gbLoadState(struct GB* gb, const void* data, size_t size) {
 	memcpy(gb, data, gbStateSize());
 	gb->colorsBuilt = false;
 	gbMapRom(gb);
+	if (gb->jit) {
+		gbJitStateLoaded(gb);
+	}
 	// The device's time goes on from now, not from when the state was saved.
 	gb->cart.rtc.lastHost = gb->hostMicros;
 	// A frontend's picture isn't in a state: blank while the screen shows nothing, else redrawn by

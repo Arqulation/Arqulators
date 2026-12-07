@@ -108,6 +108,9 @@ void gbSwapMegaDuckRom(struct GB* gb, const uint8_t* rom, size_t size, enum GBDu
 	struct GBCart* cart = &gb->cart;
 	gb->rom = rom;
 	gb->romSize = size;
+	if (gb->jit) {
+		gbJitFlush(gb);
+	}
 	cart->romBanks = size / 0x4000 ? size / 0x4000 : 1;
 	cart->duckKind = kind;
 	cart->hasRam = cart->ramSize && (kind == GB_DUCK_MD0 || kind == GB_DUCK_MD20S || kind == GB_DUCK_MD25S);

@@ -6,8 +6,10 @@
  * The access and HALT timing follow SameBoy (Copyright (c) Lior Halphon), under the Expat (MIT) license:
  * see LICENSES/SameBoy.txt. */
 
-// The part of the CPU that moves time, included by cpu.c twice: at the console's own clock, and with
-// the CPU Clock away from 100% (CPU_OVERCLOCKED), each of its functions named through CPU().
+// The part of the CPU that moves time, included by cpu.c three times: at the console's own clock,
+// with the CPU Clock away from 100% (CPU_OVERCLOCKED), and for the recompiler's idle loop probes
+// (CPU_PROBE: its data reads and writes are passed to gbJitIdleRead and gbJitIdleWrite, as arqGBA's
+// bus passes them while idleProbing), each of its functions named through CPU().
 
 static inline __attribute__((always_inline)) void CPU(tick)(struct GB* gb) {
 	if (CPU_OVERCLOCKED) {
@@ -31,25 +33,35 @@ static inline __attribute__((always_inline)) uint8_t CPU(readNow)(struct GB* gb,
 
 static inline __attribute__((always_inline)) uint8_t CPU(read8)(struct GB* gb, uint16_t address) {
 	uint8_t value = CPU(readNow)(gb, address);
+	if (CPU_PROBE) {
+		gbJitIdleRead(gb, address, value);
+	}
 	CPU(tick)(gb);
 	return value;
 }
 
 static inline __attribute__((always_inline)) void CPU(write8)(struct GB* gb, uint16_t address, uint8_t value) {
+	if (CPU_PROBE) {
+		gbJitIdleWrite(gb, address, value);
+	}
 	uint8_t* page = gb->writeMap[address >> 12];
 	if (page) {
 		page[address & 0xFFF] = value;
 	} else if (address >= 0xFF80 && address != 0xFFFF) {
 		gb->hram[address & 0x7F] = value;
+		gbHramWritten(gb, address & 0x7F);
 	} else {
 		gbWrite(gb, address, value);
 	}
 	CPU(tick)(gb);
 }
 
+// Instruction bytes, which aren't data.
 static inline __attribute__((always_inline)) uint8_t CPU(fetch)(struct GB* gb) {
 	struct GBCpu* cpu = &gb->cpu;
-	return CPU(read8)(gb, cpu->pc++);
+	uint8_t value = CPU(readNow)(gb, cpu->pc++);
+	CPU(tick)(gb);
+	return value;
 }
 
 static inline __attribute__((always_inline)) uint16_t CPU(fetch16)(struct GB* gb) {
@@ -188,7 +200,7 @@ static inline __attribute__((always_inline)) void CPU(prefixed)(struct GB* gb) {
 // write it), IF as the low byte is written (its old value, if that write is to IF); if that leaves
 // nothing pending, PC becomes 0. The flag is cleared half an M-cycle later, so the same interrupt
 // requested again by then is taken with it.
-static void CPU(dispatch)(struct GB* gb) {
+static __attribute__((unused)) void CPU(dispatch)(struct GB* gb) {
 	struct GBCpu* cpu = &gb->cpu;
 	cpu->ime = false;
 	CPU(tick)(gb);
@@ -621,34 +633,45 @@ static inline __attribute__((always_inline)) void CPU(step)(struct GB* gb, uint8
 	}
 }
 
+// What comes before an instruction: events due, a CPU that isn't running, an interrupt taken, EI
+// taking effect. False when that used the time and it all comes round again.
+static inline __attribute__((always_inline)) bool CPU(boundary)(struct GB* gb, uint32_t until, bool* first) {
+	struct GBCpu* cpu = &gb->cpu;
+	gb->attention = false;
+	if (gbSince(gb->now, gb->nextEvent) >= 0) {
+		gbRunEvents(gb);
+	}
+	if (cpu->stopped || cpu->locked || cpu->stalled) {
+		idle(gb, until);
+		return false;
+	}
+	if (cpu->halted && !wake(gb, until)) {
+		return false;
+	}
+	uint8_t pending = gb->ie & gb->ifl & 0x1F;
+	if (cpu->ime && pending) {
+		CPU(dispatch)(gb);
+		return false;
+	}
+	if (cpu->imePending) {
+		cpu->imePending = false;
+		cpu->ime = true;
+		gb->attention = true;
+	}
+	// After the first fetch: the halt bug (the fetch doesn't move PC), and an H-blank DMA block due.
+	*first = cpu->haltBug || gb->cgb.hdmaDue;
+	return true;
+}
+
 // Runs instructions until the time reaches until or V-blank starts, stopping for events as they come
 // due.
-static void CPU(run)(struct GB* gb, uint32_t until) {
+static __attribute__((unused)) void CPU(run)(struct GB* gb, uint32_t until) {
 	struct GBCpu* cpu = &gb->cpu;
 	while (gbSince(until, gb->now) > 0 && !gb->frameEnded) {
-		gb->attention = false;
-		if (gbSince(gb->now, gb->nextEvent) >= 0) {
-			gbRunEvents(gb);
-		}
-		if (cpu->stopped || cpu->locked || cpu->stalled) {
-			idle(gb, until);
+		bool first;
+		if (!CPU(boundary)(gb, until, &first)) {
 			continue;
 		}
-		if (cpu->halted && !wake(gb, until)) {
-			continue;
-		}
-		uint8_t pending = gb->ie & gb->ifl & 0x1F;
-		if (cpu->ime && pending) {
-			CPU(dispatch)(gb);
-			continue;
-		}
-		if (cpu->imePending) {
-			cpu->imePending = false;
-			cpu->ime = true;
-			gb->attention = true;
-		}
-		// After the first fetch: the halt bug (the fetch doesn't move PC), and an H-blank DMA block due.
-		bool first = cpu->haltBug || gb->cgb.hdmaDue;
 		// Then on without the checks above while nothing needs them and no event is due (an event put
 		// sooner raises attention).
 		uint32_t limit = gbSince(gb->nextEvent, until) < 0 ? gb->nextEvent : until;

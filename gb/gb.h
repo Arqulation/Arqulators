@@ -550,6 +550,49 @@ struct GB {
 	const uint8_t* readMap[16];
 	// The work RAM's pages, which the CPU writes straight to; NULL for the rest.
 	uint8_t* writeMap[16];
+	// The recompiler (jit.c), when a frontend turned it on (gbJitInit), and what its compiled code
+	// and the run loop pass each other, as arqGBA's do: the host's stack pointer, where and why
+	// compiled code left, the return address of the memory access under way (its PC is looked up only
+	// if something asks, gbJitPc), the time the cycle counter counts up to (the next event or the end
+	// of the run, whichever is sooner), and the byte or word a memory routine carries.
+	struct Jit* jit;
+	struct LookupEntry* jitLookup;
+	// Each 4 KiB's part of the keys of the blocks there (jit-internal.h's blockKey), ~0 where nothing
+	// is compiled; and the work RAM bytes compiled code was made from, marked (gbJitCodeWritten).
+	uint32_t jitPageKey[16];
+	const uint8_t* jitCode;
+	// Compiled code's own writeMap, which the code maps leave alone, and each of its pages' marks: a
+	// store there goes to gbWrite only where a byte is marked.
+	uint8_t* jitWriteMap[16];
+	const uint8_t* jitCodeMap[16];
+	void* hostStack;
+	const void* siteReturn;
+	struct Link* exitLink;
+	uint32_t exitPc;
+	int32_t exitReason;
+	uint32_t jitLimit;
+	uint32_t jitUntil;
+	uint16_t jitWord;
+	uint8_t jitByte;
+	bool siteValid;
+	// Compiled code is running; and it is to leave at its next check, whatever the time.
+	bool jitRunning;
+	bool jitLeave;
+	// The interpreter runs though the recompiler is there (gbJitSetInterpreter).
+	bool jitInterpret;
+	// Counts gbRunEvents calls, so compiled code can tell that events ran; and a waiting loop's last
+	// time round, as arqGBA keeps it: the block key its way back left, r14d when it started,
+	// eventRuns, the time compiled code counted up to, and the PPU's next step.
+	uint32_t eventRuns;
+	uint32_t idleMark;
+	int32_t idleCycles;
+	uint32_t idleRuns;
+	uint32_t idleNext;
+	uint32_t idleStable;
+	// eventRuns when the run loop last looked at an idle loop's head, which compiled code there
+	// leaves for once events have run again (arqGBA's idleHeadRuns); and an idle loop probe under way.
+	uint32_t idleHeadRuns;
+	bool idleProbing;
 	// A frontend's picture, when it wants colors drawn there instead of shades in frame: the four
 	// shades' colors, then the screen's with the LCD off.
 	uint32_t* video;
@@ -653,6 +696,59 @@ void gbSwapMegaDuckRom(struct GB*, const uint8_t* rom, size_t size, enum GBDuckK
 
 // cpu.c
 void gbCpuRun(struct GB*, uint32_t until);
+// For the recompiler's run loop: what the CPU does before an instruction (events, HALT, an interrupt
+// taken); false when it is to be done again rather than an instruction run. first is set when the
+// instruction's first fetch is special (the halt bug, an H-blank DMA block due). And one instruction.
+bool gbCpuBoundary(struct GB*, uint32_t until, bool* first);
+void gbCpuStep(struct GB*, bool first);
+// One instruction, as gbCpuStep with first clear, its data reads and writes passed to
+// gbJitIdleRead and gbJitIdleWrite as they're made (the recompiler's idle loop probes).
+void gbCpuStepProbe(struct GB*);
+// Instructions, as gbCpuRun runs them after its look between instructions, while the PC is where
+// compiled code doesn't go (outside the ROM, or the ROM not read straight); returns how many.
+uint32_t gbCpuRunOutside(struct GB*, uint32_t until, bool first);
+
+// The recompiler (jit.c, laid out as arqGBA's). A frontend turns it on after gbLoad with gbJitInit
+// (false when this host has no backend; the interpreter then runs) and off with gbJitDeinit before
+// the console is loaded again or let go: gbLoad clears the console, the recompiler's pointer with it.
+struct Jit;
+struct Link;
+struct LookupEntry;
+bool gbJitInit(struct GB*);
+void gbJitDeinit(struct GB*);
+void gbJitRunLoop(struct GB*, uint32_t until);
+// Runs the interpreter instead of compiled code, or goes back to compiled code.
+void gbJitSetInterpreter(struct GB*, bool);
+// Throws all compiled code away: the ROM changed.
+void gbJitFlush(struct GB*);
+// The console was reset or a state loaded: what the run loop kept of where the CPU was is dropped.
+void gbJitStateLoaded(struct GB*);
+// The memory map changed (gbMapRom): compiled code leaves, and blocks whose links relied on the old
+// map go.
+void gbJitMapped(struct GB*);
+uint16_t gbJitSyncPc(struct GB*);
+// An idle loop probe's data reads and writes (gbCpuStepProbe), a write before it lands.
+void gbJitIdleRead(struct GB*, uint16_t address, uint8_t value);
+void gbJitIdleWrite(struct GB*, uint16_t address, uint8_t value);
+// A byte of work or high RAM compiled code was made from changed (jitCode marks it, by its offset in
+// wram, high RAM following from GB_SIZE_WRAM): its blocks go.
+void gbJitCodeWritten(struct GB*, uint32_t offset);
+// A byte of work RAM, by its offset in wram, written other than by the CPU's writeMap.
+static inline void gbWramWritten(struct GB* gb, uint32_t offset) {
+	if (gb->jitCode && gb->jitCode[offset]) {
+		gbJitCodeWritten(gb, offset);
+	}
+}
+// A byte of high RAM, by its index in hram, written after it landed.
+static inline void gbHramWritten(struct GB* gb, uint32_t index) {
+	if (gb->jitCode && gb->jitCode[GB_SIZE_WRAM + index]) {
+		gbJitCodeWritten(gb, GB_SIZE_WRAM + index);
+	}
+}
+// The PC as an access under way sees it, compiled code or not.
+static inline uint16_t gbJitPc(struct GB* gb) {
+	return gb->siteValid ? gbJitSyncPc(gb) : gb->cpu.pc;
+}
 
 // memory.c
 void gbDmaSync(struct GB*);
