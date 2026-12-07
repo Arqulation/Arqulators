@@ -3,7 +3,8 @@
 Code shared by the Arqulation emulators: arqATR, arqGBA, arqGEN, arqN64, arqNES, arqPSX, arqSAT and arqSNES.
 
 `docs/STRUCTURE.md` says what goes here and what stays in an emulator, how a shared chip is written,
-the modes, how hardware behaviour is decided, and how shared code is changed.
+the modes, how hardware behaviour is decided, and how shared code is changed. `docs/OPTIONS.md` is the
+layout every core's options follow, in RetroArch and in the app alike.
 
 - `emit/a64`, `emit/x64`, `emit/a32`: header-only AArch64, x86-64 and ARMv7 code generators for the
   recompilers (the ARMv7 one also for ARMv6, the 3DS's). `emit/a64emit.h` is another AArch64 generator,
@@ -45,8 +46,9 @@ the modes, how hardware behaviour is decided, and how shared code is changed.
   `link.T` keeps a core's exports to `retro_*`. `arqulators-archive` is
   RetroArch's archive reading (libretro-common and the 7z decoder), for games in a .zip or .7z.
 - `tools/`: `retrorun` and `lrshot`, which run any libretro core headless and save its pictures (lrshot
-  also on OpenGL ES, for cores that draw on the GPU), for an emulator's checks and comparisons. An
-  emulator that sets `ARQULATORS_TOOLS` gets them in its build folder.
+  also on OpenGL ES, for cores that draw on the GPU), for an emulator's checks and comparisons, and
+  `optcheck`, which checks a core's options against `docs/OPTIONS.md`. An emulator that sets
+  `ARQULATORS_TOOLS` gets them in its build folder.
 - `app/`: the standalone app, a libretro core linked into an SDL2 program, with menus, save states,
   rewind, netplay, cheats, achievements, on-screen controls, controller bindings to buttons or stick
   directions (each with an alternate), and core options and controls kept for one game. An emulator

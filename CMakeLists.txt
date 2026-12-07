@@ -124,18 +124,19 @@ if(ARQULATORS_IPO)
 endif()
 
 # retrorun and lrshot (tools/), which run any libretro core headless for an emulator's checks and
-# comparisons, built beside its own programs (in its build folder) when it asks for them with
-# ARQULATORS_TOOLS.
+# comparisons, and optcheck, which checks a core's options against docs/OPTIONS.md, built beside its
+# own programs (in its build folder) when it asks for them with ARQULATORS_TOOLS.
 add_executable(retrorun EXCLUDE_FROM_ALL tools/retrorun.c)
 add_executable(lrshot EXCLUDE_FROM_ALL tools/lrshot.c)
-foreach(tool retrorun lrshot)
+add_executable(optcheck EXCLUDE_FROM_ALL tools/optcheck.c)
+foreach(tool retrorun lrshot optcheck)
 	target_include_directories(${tool} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/libretro)
 	target_link_libraries(${tool} PRIVATE ${CMAKE_DL_LIBS} m)
 	target_compile_options(${tool} PRIVATE -Wno-unused-parameter)
 	set_target_properties(${tool} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
 endforeach()
 if(ARQULATORS_TOOLS OR NOT ARQULATORS_PARENT)
-	add_custom_target(arqulators-tools ALL DEPENDS retrorun lrshot)
+	add_custom_target(arqulators-tools ALL DEPENDS retrorun lrshot optcheck)
 endif()
 
 # Vulkan for renderers: arqulators-vulkan carries Vulkan's and libretro's headers, and glslang compiles
