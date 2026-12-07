@@ -76,4 +76,8 @@ struct AppHooks {
 
 extern const struct AppHooks appHooks;
 
+// cheevosCdreader for a core whose discs disc/ reads (disc.h), so its hooks need no reader of their
+// own. It is in hooks/cdreader.c, which that core's app adds to its sources.
+extern struct rc_hash_cdreader appDiscReader;
+
 #endif

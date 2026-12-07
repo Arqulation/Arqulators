@@ -104,6 +104,10 @@ if(EMU_APP)
 endif()
 ```
 
+A core whose discs `disc/` reads adds `arqulators/app/hooks/cdreader.c` to those sources and names its
+`appDiscReader` as its hooks' `cheevosCdreader`, so that a disc is hashed for its achievements in every
+format the core opens.
+
 A GL core's frames stay on the GPU when the SDL renderer supports shared GL textures (under gfx's
 drivers, gfx draws them itself). A Vulkan core's frames on SDL's renderer are read back to the CPU;
 large uncached downloads use two slots. Screenshots and state thumbnails download on demand, and
