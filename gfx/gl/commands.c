@@ -1175,8 +1175,8 @@ static bool ready(struct GglDev* d, bool compute) {
 	return true;
 }
 
-// Makes storage a program wrote visible to what comes after it, like gfx's full barriers between kinds
-// of work on Vulkan.
+// Makes storage a program wrote visible to what comes after it, as the barriers gfx records between kinds
+// of work do on Vulkan.
 static void afterStores(struct GglDev* d) {
 	struct GglProg* p = d->program;
 	for (int b = 0; d->gl.MemoryBarrier && b < GFX_BINDINGS_MAX; ++b) {

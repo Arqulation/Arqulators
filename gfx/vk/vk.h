@@ -9,11 +9,11 @@
 // barriers and submits them. Vulkan is called through a function table per device (built with
 // VK_NO_PROTOTYPES), so the backend's own functions use the gvk prefix.
 //
-// Images stay in the general layout. The frontend gets them in
-// that layout too, so it doesn't change their layout. Work is ordered by a full barrier between one kind
-// of work and the next, such as a pass, a copy or a dispatch. Uploads to a texture or buffer that the
-// chunk's commands haven't used yet go in a separate command buffer that runs before them (early), so
-// the current pass doesn't have to end for them.
+// Images are kept in the layout their current use needs (see "Layouts" in commands.c). Work is ordered by a
+// barrier between one kind of work and the next, such as a pass, a copy or a dispatch, which waits for the
+// stages used since the last one and holds back only the stages of the work after it (gvkBarrier). Uploads
+// to a texture or buffer that the chunk's commands haven't used yet go in a separate command buffer that
+// runs before them (early), so the current pass doesn't have to end for them.
 //
 // Memory comes from AMD's Vulkan Memory Allocator (deps/vma, vma.cpp). Buffers the CPU writes go in
 // coherent memory. Readbacks go in cached memory where the GPU has it, and are invalidated before they're
@@ -23,6 +23,8 @@
 //
 // Commands are recorded in turns, with up to TURNS in flight. A turn's resources (command buffers,
 // descriptor sets, streams, objects destroyed during it) are reused or freed once its fence signals.
+// Without push descriptors, sets whose bindings aren't in a stream are kept from turn to turn instead
+// (keptSet in commands.c).
 // A turn is submitted in chunks: one each time a pass with draws in it ends, because a tiler only starts
 // drawing a pass once it has all of it, and a last one with the fence at gfxFlush. The fence doesn't
 // signal until every chunk is done.
