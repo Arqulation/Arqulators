@@ -33,6 +33,10 @@ target_include_directories(arqulators-sn76489 INTERFACE ${CMAKE_CURRENT_SOURCE_D
 add_library(arqulators-tms9918 INTERFACE)
 target_include_directories(arqulators-tms9918 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/vdp/tms9918)
 
+# The OPN's FM part (snd/opn), the YM2612 and YM3438, the same way: opn.h has its state, opn.inc its steps.
+add_library(arqulators-opn INTERFACE)
+target_include_directories(arqulators-opn INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/snd/opn)
+
 # zlib, as ZLIB::ZLIB for Arqulators' libretro pieces, its archive reading and the emulators: the
 # system's, or with ARQULATORS_STATIC_ZLIB zlib 1.3.2 from deps/zlib (unchanged from the release),
 # built static, for builds without a sysroot or a system zlib.
