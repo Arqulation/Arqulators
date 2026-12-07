@@ -6,8 +6,8 @@
 // as its tables give them, both counts for those that branch or repeat, the interrupts' (NMI 11, mode 0
 // with an RST and mode 1 13, mode 2 19), and what the manual says the chip does around them: R counts
 // each opcode fetch and keeps its bit 7, EI holds interrupts off for one instruction, DI refuses them, an
-// NMI keeps IFF2 and RETN gives it back to IFF1, LD A,I and LD A,R copy IFF2 to PF, and an interrupt
-// ends a HALT with the address after it pushed. ZEXALL (z80zexall.c) checks the results and the flags;
+// NMI keeps IFF2 and RETN gives it back to IFF1, LD A,I and LD A,R copy IFF2 to PF, a halted chip runs
+// NOPs, and an interrupt ends a HALT with the address after it pushed. ZEXALL (z80zexall.c) checks the results and the flags;
 // this checks the rest. It prints each failure and fails if there is one.
 #include "z80.h"
 
@@ -353,11 +353,16 @@ static void interruptTests(void) {
 	z80Instruction();
 	check("halt: halted", cpu.halt, 1);
 	check("halt: pc after it", cpu.pc, 0x0101);
+	cpu.ir.byte.lo = 0x10;
+	elapsed = 0;
 	for (int i = 0; i < 10; i++) {
 		z80Instruction();
 	}
 	check("halt: still halted", cpu.halt, 1);
 	check("halt: pc kept", cpu.pc, 0x0101);
+	// Halted, it runs NOPs: 4 T states and an R count each.
+	check("halt: 10 NOPs' T states", (long) elapsed, 40);
+	check("halt: 10 NOPs' R", cpu.ir.byte.lo, 0x1a);
 	z80Irq(0xff);
 	check("halt: ended by the interrupt", cpu.halt, 0);
 	check("halt: return address", ram[0x7ffe] | ram[0x7fff] << 8, 0x0101);

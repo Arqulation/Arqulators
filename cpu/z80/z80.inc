@@ -344,7 +344,10 @@ static void z80Instruction(void) {
 	EI = 0;
 	P = 0;
 	if (HALT) {
-		zwait(1);
+		// A halted Z80 runs NOPs (Zilog's manual): 4 T states each, R counting, until an interrupt.
+		// (Their opcode fetch at PC is left out: its byte is ignored.)
+		R = (u8) ((R & 0x80) | ((R + 1) & 0x7f));
+		zwait(4);
 		return;
 	}
 	u8 code;
