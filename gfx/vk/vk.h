@@ -166,8 +166,9 @@ struct VkProg {
 	VkPipelineLayout layout;
 	int constantBytes, specs;
 	// Set if it reads its pass's color target 0 (GFX_BIND_TARGET). Its pipelines then access that target
-	// in rasterization order. stores is set if it can store to buffers or textures.
-	bool fetches, stores;
+	// in rasterization order. stores is set if it can store to buffers or textures, and vertexReads if its
+	// vertex stage reads more than its vertices.
+	bool fetches, stores, vertexReads;
 	char name[64];
 	struct VkProg *prev, *next;
 };

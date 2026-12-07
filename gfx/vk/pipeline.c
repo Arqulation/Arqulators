@@ -501,8 +501,10 @@ GfxProgram* gvkCreateProgram(GfxDevice* device, const struct GfxProgramInfo* inf
 	for (int i = 0; i < GFX_BINDINGS_MAX; ++i) {
 		p->stores |= p->bindings[i] == GFX_BIND_STORAGE || p->bindings[i] == GFX_BIND_STORAGE_TEXTURE;
 	}
-	// Barriers make vertex programs wait for earlier work only once one reads more than its vertices.
-	if (!compute && !d->vertexReads && readsResources(&codes[0])) {
+	// Barriers make vertex programs wait for earlier work only once one reads more than its vertices. A pass
+	// begun before then left them out, so this program's first draw in it ends it (drawReady).
+	p->vertexReads = !compute && readsResources(&codes[0]);
+	if (p->vertexReads && !d->vertexReads) {
 		d->vertexReads = d->vertexOwed = true;
 	}
 	bool ok = true;

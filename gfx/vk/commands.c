@@ -1445,6 +1445,12 @@ static bool drawReady(struct VkDev* d) {
 		return false;
 	}
 	d->passStores |= d->program->stores;
+	// A program that reads more than its vertices in its vertex stage can draw in a pass whose barrier left
+	// the vertex stages out, when it's the first such program and was made while the pass was going. The
+	// pass ends, and resumes behind a barrier that holds them back too.
+	if (d->program->vertexReads && d->vertexOwed && d->pass.active) {
+		suspend(d);
+	}
 	// What the draw samples changes layout outside the pass: before the pass begins or resumes, or, for a
 	// texture first sampled after the pass has begun and in another layout, by ending the pass for a
 	// moment.
