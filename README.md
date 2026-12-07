@@ -1,6 +1,6 @@
 # Arqulators
 
-Code shared by the Arqulation emulators: arqATR, arqGBA, arqGEN, arqN64, arqNES, arqPSX, arqSAT and arqSNES.
+Code shared by the Arqulation emulators: arqATR, arqGBA, arqGEN, arqMDL, arqN64, arqNES, arqPSX, arqSAT and arqSNES.
 
 `docs/STRUCTURE.md` says what goes here and what stays in an emulator, how a shared chip is written,
 the modes, how hardware behaviour is decided, and how shared code is changed. `docs/OPTIONS.md` is the
@@ -24,6 +24,10 @@ layout every core's options follow, in RetroArch and in the app alike.
   optional ones: a program fetch of its own, its interrupt acknowledge cycle, address errors).
   `m68k-ops.inc` and `m68k-fast.inc` are made from ares's source by `tools/m68kgen.py` and
   `tools/m68kfast.py`.
+- `cpu/z80`: the Zilog Z80, from arqGEN, a port of ares's (`arqulators-z80`), for arqGEN's Mega Drive,
+  Master System and SG-1000 and arqMDL's Model 1 I/O board: `z80.h` has its registers and `z80.inc` its
+  instructions, which the emulator includes with its bus and clock defined as macros (`z80.inc` lists
+  them). `z80-ops.inc` is made from ares's source by `tools/z80gen.py`.
 - `disc/`: compact discs, for arqGEN, arqPSX and arqSAT (`arqulators-disc`). `disc.h` reads .cue/.bin (with
   WAV, Ogg Vorbis, FLAC or MP3 tracks, and REM LOOP points), .ccd/.img (and .sub), .iso, .mds, .ecm, .chd and
   a PlayStation .pbp, .m3u lists of them, their tables of contents and their subchannel, each track's layout

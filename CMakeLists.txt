@@ -18,6 +18,10 @@ target_include_directories(arqulators-arm INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/
 add_library(arqulators-m68k INTERFACE)
 target_include_directories(arqulators-m68k INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/cpu/m68k)
 
+# The Zilog Z80 (cpu/z80), the same way: z80.h has its registers, z80.inc its instructions.
+add_library(arqulators-z80 INTERFACE)
+target_include_directories(arqulators-z80 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/cpu/z80)
+
 # zlib, as ZLIB::ZLIB for Arqulators' libretro pieces, its archive reading and the emulators: the
 # system's, or with ARQULATORS_STATIC_ZLIB zlib 1.3.2 from deps/zlib (unchanged from the release),
 # built static, for builds without a sysroot or a system zlib.
