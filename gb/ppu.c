@@ -145,11 +145,14 @@ static unsigned drawLength(struct GB* gb) {
 	return length;
 }
 
-static uint16_t tileAddress(const struct GBPpu* ppu, uint8_t tile) {
-	if (ppu->lcdc & LCDC_TILES) {
-		return tile * 16;
-	}
-	return 0x1000 + (int8_t) tile * 16;
+// A background tile's address in VRAM. LCDC bit 4 off makes the tile number signed from 0x1000,
+// which is the number with its top bit flipped from 0x800: tileFlip is 0 or 0x80, for the line.
+static inline uint16_t tileAt(unsigned tileFlip, uint8_t tile) {
+	return (uint16_t) (((tile ^ tileFlip) << 4) + (tileFlip << 4));
+}
+
+static inline unsigned tileFlipOf(const struct GBPpu* ppu) {
+	return ppu->lcdc & LCDC_TILES ? 0 : 0x80;
 }
 
 // A tile row's two bytes to eight colour indices, a byte each, leftmost first.
@@ -172,6 +175,20 @@ static inline uint64_t tileRow(const struct GB* gb, uint16_t address) {
 	return spread[gb->vram[address]] | spread[gb->vram[address + 1]] << 1;
 }
 
+// A line's 21 tiles of pixels, from the first tile's left edge, to out[0] to out[GB_WIDTH - 1] with the
+// first skip (the fine scroll) left off: the tiles wholly on the line straight there, the two at its
+// edges through a tile's room, so nothing outside the line is written. info gets every tile's.
+static void expandLine(uint32_t* out, uint8_t* info, const uint64_t* pixels, const uint32_t* const* colors, const uint8_t* front, unsigned skip) {
+	uint32_t edge[8];
+	gbExpandTiles(edge, info, pixels, colors, front, 1);
+	memcpy(out, edge + skip, (8 - skip) * sizeof(uint32_t));
+	gbExpandTiles(out + 8 - skip, info + 8, pixels + 1, colors + 1, front + 1, 19);
+	if (skip) {
+		gbExpandTiles(edge, info + 160, pixels + 20, colors + 20, front + 20, 1);
+		memcpy(out + 160 - skip, edge, skip * sizeof(uint32_t));
+	}
+}
+
 // Draws the line whole: background and window a tile at a time, then the objects.
 static void drawLineDmg(struct GB* gb) {
 	struct GBPpu* ppu = &gb->ppu;
@@ -182,21 +199,22 @@ static void drawLineDmg(struct GB* gb) {
 		return;
 	}
 	initSpread();
-	uint8_t index[GB_WIDTH + 16];
+	// Each pixel's colour index, from the first tile's left edge; index is the line's own.
+	uint8_t row[21 * 8];
+	uint8_t* const index = row + (ppu->scx & 7);
 	uint16_t* out = gb->frame[y];
+	unsigned const tileFlip = tileFlipOf(ppu);
 	// Taken first: the byte stores below could otherwise be rereading it.
 	bool const hideWindow = gb->layersHidden & GB_LAYER_WINDOW;
 	if (ppu->lcdc & LCDC_BG) {
-		uint8_t row[21 * 8];
 		uint16_t map = (ppu->lcdc & LCDC_BG_MAP ? 0x1C00 : 0x1800) + ((ppu->scy + y) & 0xFF) / 8 * 32;
 		unsigned fineY = (ppu->scy + y) & 7;
 		unsigned column = ppu->scx >> 3;
 		for (int t = 0; t < 21; ++t) {
 			uint8_t tile = gb->vram[map + ((column + t) & 31)];
-			uint64_t pixels = tileRow(gb, tileAddress(ppu, tile) + fineY * 2);
+			uint64_t pixels = tileRow(gb, tileAt(tileFlip, tile) + fineY * 2);
 			memcpy(&row[t * 8], &pixels, 8);
 		}
-		memcpy(index, &row[ppu->scx & 7], GB_WIDTH);
 		// Layer Selection: a hidden background is colour 0; a hidden window isn't drawn, though its
 		// line still counts.
 		if (gb->layersHidden & GB_LAYER_BG) {
@@ -207,16 +225,16 @@ static void drawLineDmg(struct GB* gb) {
 			unsigned wfine = ppu->windowLine & 7;
 			int start = ppu->wx - 7;
 			int first = start < 0 ? 0 : start;
-			for (int t = (first - start) / 8; !hideWindow && t * 8 + start < GB_WIDTH; ++t) {
-				uint64_t pixels = tileRow(gb, tileAddress(ppu, gb->vram[wmap + t]) + wfine * 2);
-				uint8_t tilePixels[8];
-				memcpy(tilePixels, &pixels, 8);
-				for (int i = 0; i < 8; ++i) {
-					int x = t * 8 + i + start;
-					if (x >= first && x < GB_WIDTH) {
-						index[x] = tilePixels[i];
-					}
-				}
+			// The window's tiles from its first one on the line, then copied in from where it starts.
+			int firstTile = (first - start) / 8;
+			uint8_t window[21 * 8];
+			int tiles = 0;
+			for (int t = firstTile; !hideWindow && t * 8 + start < GB_WIDTH; ++t, ++tiles) {
+				uint64_t pixels = tileRow(gb, tileAt(tileFlip, gb->vram[wmap + t]) + wfine * 2);
+				memcpy(&window[tiles * 8], &pixels, 8);
+			}
+			if (tiles) {
+				memcpy(&index[first], &window[first - (firstTile * 8 + start)], GB_WIDTH - first);
 			}
 			++ppu->windowLine;
 		}
@@ -319,11 +337,15 @@ static void drawLineCgb(struct GB* gb) {
 	}
 	initSpread();
 	bool const color = gb->cgbMode;
-	// The line from the first tile's left edge: each pixel's colour, and its colour index with bit 2
-	// set where the tile is in front of objects.
-	uint32_t line[21 * 8];
+	// Each pixel's colour: in the frontend's picture when there is one, else here for the frame. And
+	// from the first tile's left edge, its colour index with bit 2 set where the tile is in front of
+	// objects.
+	uint32_t line[GB_WIDTH];
+	bool const direct = gb->video && gb->videoTable;
+	uint32_t* const out = direct ? gb->video + y * GB_WIDTH : line;
 	uint8_t info[21 * 8];
 	unsigned const o = ppu->scx & 7;
+	unsigned const tileFlip = tileFlipOf(ppu);
 	// A Color game's palettes change rarely: built once until they do. An original game's go through
 	// BGP, OBP0 and OBP1, which change often, so they're built for each line.
 	uint32_t compatBg[8][4];
@@ -349,19 +371,17 @@ static void drawLineCgb(struct GB* gb) {
 			uint8_t tile = gb->vram[at];
 			uint8_t a = color ? gb->vram[0x2000 + at] : 0;
 			unsigned row = a & 0x40 ? 7 - fineY : fineY;
-			pixels[t] = flipRow(tileRow(gb, (a & 0x08 ? 0x2000 : 0) + tileAddress(ppu, tile) + row * 2), a & 0x20);
+			pixels[t] = flipRow(tileRow(gb, (a & 0x08 ? 0x2000 : 0) + tileAt(tileFlip, tile) + row * 2), a & 0x20);
 			colors[t] = bg[a & 7];
 			front[t] = a & 0x80 ? 4 : 0;
 		}
-		gbExpandTiles(line, info, pixels, colors, front, 21);
+		expandLine(out, info, pixels, colors, front, o);
 		// Layer Selection: a hidden background is colour 0 of each tile's palette, drawn over
 		// afterwards so the loop above stays as it is.
-		for (int t = 0; hideBg && t < 21; ++t) {
-			uint8_t a = color ? gb->vram[0x2000 + map + ((column + t) & 31)] : 0;
-			for (int i = 0; i < 8; ++i) {
-				line[t * 8 + i] = bg[a & 7][0];
-				info[t * 8 + i] = a & 0x80 ? 4 : 0;
-			}
+		for (int x = 0; hideBg && x < GB_WIDTH; ++x) {
+			uint8_t a = color ? gb->vram[0x2000 + map + ((column + (o + x) / 8) & 31)] : 0;
+			out[x] = bg[a & 7][0];
+			info[o + x] = a & 0x80 ? 4 : 0;
 		}
 		if (windowOnLine(gb)) {
 			uint16_t wmap = (ppu->lcdc & LCDC_WINDOW_MAP ? 0x1C00 : 0x1800) + ppu->windowLine / 8 * 32;
@@ -379,7 +399,7 @@ static void drawLineCgb(struct GB* gb) {
 				uint8_t tile = gb->vram[wmap + t];
 				uint8_t a = color ? gb->vram[0x2000 + wmap + t] : 0;
 				unsigned row = a & 0x40 ? 7 - wfine : wfine;
-				pixels[tiles] = flipRow(tileRow(gb, (a & 0x08 ? 0x2000 : 0) + tileAddress(ppu, tile) + row * 2), a & 0x20);
+				pixels[tiles] = flipRow(tileRow(gb, (a & 0x08 ? 0x2000 : 0) + tileAt(tileFlip, tile) + row * 2), a & 0x20);
 				colors[tiles] = bg[a & 7];
 				front[tiles] = a & 0x80 ? 4 : 0;
 			}
@@ -388,14 +408,14 @@ static void drawLineCgb(struct GB* gb) {
 				uint8_t windowInfo[21 * 8];
 				gbExpandTiles(windowLine, windowInfo, pixels, colors, front, tiles);
 				int from = first - (firstTile * 8 + start);
-				memcpy(&line[o + first], &windowLine[from], (GB_WIDTH - first) * sizeof(uint32_t));
+				memcpy(&out[first], &windowLine[from], (GB_WIDTH - first) * sizeof(uint32_t));
 				memcpy(&info[o + first], &windowInfo[from], GB_WIDTH - first);
 			}
 			++ppu->windowLine;
 		}
 	} else {
 		for (int x = 0; x < GB_WIDTH; ++x) {
-			line[o + x] = bg[0][0];
+			out[x] = bg[0][0];
 			info[o + x] = 0;
 		}
 	}
@@ -449,15 +469,13 @@ static void drawLineCgb(struct GB* gb) {
 				if (behind && !(color && !(ppu->lcdc & LCDC_BG))) {
 					continue;
 				}
-				line[o + x] = colors[c];
+				out[x] = colors[c];
 			}
 		}
 	}
-	if (gb->video && gb->videoTable) {
-		memcpy(gb->video + y * GB_WIDTH, &line[o], GB_WIDTH * sizeof(uint32_t));
-	} else {
+	if (!direct) {
 		for (int x = 0; x < GB_WIDTH; ++x) {
-			gb->frame[y][x] = line[o + x];
+			gb->frame[y][x] = line[x];
 		}
 	}
 }
