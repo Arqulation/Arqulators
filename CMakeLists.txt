@@ -37,6 +37,10 @@ target_include_directories(arqulators-tms9918 INTERFACE ${CMAKE_CURRENT_SOURCE_D
 add_library(arqulators-opn INTERFACE)
 target_include_directories(arqulators-opn INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/snd/opn)
 
+# The AY-3-8910 family of PSGs (snd/ay8910), the same way: ay8910.h has its state, ay8910.inc its steps.
+add_library(arqulators-ay8910 INTERFACE)
+target_include_directories(arqulators-ay8910 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/snd/ay8910)
+
 # zlib, as ZLIB::ZLIB for Arqulators' libretro pieces, its archive reading and the emulators: the
 # system's, or with ARQULATORS_STATIC_ZLIB zlib 1.3.2 from deps/zlib (unchanged from the release),
 # built static, for builds without a sysroot or a system zlib.
