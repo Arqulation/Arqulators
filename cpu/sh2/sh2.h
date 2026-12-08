@@ -201,14 +201,14 @@ struct Sh2 {
 	uint32_t ic_ok[64];
 	// The same as a key for the recompiler's compare (sh2.c icKey; 0 for none).
 	uint16_t ic_k[64];
-	const uint16_t* ic_area;  // sh2.c IcArea
+	const uint16_t* ic_area;  // sh2IcArea
 	const uint8_t* ic_ptr[64];
 	// By set and way, the line held there when it holds what memory does (1: none known).
 	uint32_t ic_way[64][4];
 	uint32_t jit_ictmp;  // the recompiler's: a register kept over a fetch's lookup
 	uint32_t jit_ts0, jit_snap0;  // and the timestamp and snapshot where a branch's step began
 	uint32_t jit_icstep;  // nonzero: the code left a step for the interpreter to do
-	uint16_t* jit_ram;  // Fast's compiled code: the high work RAM, NULL while the cache is off (its reads then go the long way)
+	uint16_t* jit_ram;  // Fast's compiled code: the RAM (sh2config.h SH2_JIT_RAM), NULL while the cache is off (its reads then go the long way)
 	// The recompiler's: where this CPU's native code goes on when the other CPU hands back (NULL
 	// outside native code), and its block table.
 	void* jit_resume;
@@ -268,12 +268,22 @@ void sh2IdleStats(uint64_t found[2], uint64_t turns[2], uint64_t* steps);
 void sh2SlaveSettle(void);
 void sh2StateAction(struct Sh2* c, SH2_STATE* sm, bool load);
 
-// Where the recompiler's code came from in the cached RAM (the Saturn's high work RAM) (a byte per word, nonzero where a
+// The recompiler's RAM (sh2config.h SH2_JIT_RAM): area 3, from 0x06000000, 1 << SH2_JIT_RAM_BITS bytes
+// mirrored over it.
+#define SH2_JIT_RAM_MASK ((1u << SH2_JIT_RAM_BITS) - 1)
+#define SH2_JIT_IN_RAM(A) (((A) & 0x07FFFFFF & ~SH2_JIT_RAM_MASK) == 0x06000000)
+#ifdef SH2_RAM_CACHED_PAGE
+#define SH2_RAM_CACHED(A) ((((A) & SH2_JIT_RAM_MASK) >> 8) == SH2_RAM_CACHED_PAGE)
+#else
+#define SH2_RAM_CACHED(A) false
+#endif
+
+// Where the recompiler's code came from in its RAM (a byte per word, nonzero where a
 // compiled block took its instructions), so a write there drops the code; and, by 256 bytes, how
 // often code an SH-2 wrote over has run again changed (code that changes itself is compiled to
 // compare its instructions with memory as it runs instead).
-extern uint8_t sh2CodeMap[0x80000];
-extern uint8_t sh2CodeSmc[0x1000];
+extern uint8_t sh2CodeMap[(SH2_JIT_RAM_MASK + 1) >> 1];
+extern uint8_t sh2CodeSmc[(SH2_JIT_RAM_MASK + 1) >> 8];
 enum { SH2_CODE_SMC = 3 };
 extern void (*sh2CodeDrop)(void);
 void sh2CodeChanged(void);
@@ -283,26 +293,27 @@ void sh2CodeHit(uint32_t A, unsigned size);
 // The line holding A dropped from both SH-2s' caches, for a write that doesn't come from either.
 void sh2Purge(uint32_t A);
 // A write to RAM the SH-2s may run from (the machine calls these): the lines noted in its cache set go for both SH-2s when they may be the one
-// written (sh2.h ic_ok, ic_way; compared by the work RAM's offset).
+// written (sh2.h ic_ok, ic_way; compared by the offset in the RAM).
 extern uint32_t* sh2IcOk[2];
 extern uint16_t* sh2IcK[2];
 extern uint32_t (*sh2IcWay[2])[4];
-extern uint8_t sh2IcLines[0x10000];  // nonzero where a line with this offset may be noted
+extern uint8_t sh2IcLines[(SH2_JIT_RAM_MASK + 1) >> 4];  // nonzero where a line with this offset may be noted
+extern uint16_t sh2IcArea[1024];
 static INLINE void sh2IcWrite(uint32_t A)
 {
-	if (LIKELY(!sh2IcLines[(A >> 4) & 0xFFFF])) {
+	if (LIKELY(!sh2IcLines[(A & SH2_JIT_RAM_MASK) >> 4])) {
 		return;
 	}
-	sh2IcLines[(A >> 4) & 0xFFFF] = 0;
+	sh2IcLines[(A & SH2_JIT_RAM_MASK) >> 4] = 0;
 	const unsigned s = (A >> 4) & 0x3F;
 	for (unsigned c = 0; c < 2; c++) {
-		if (!((sh2IcOk[c][s] ^ A) & 0x000FFFF0)) {
+		if (!((sh2IcOk[c][s] ^ A) & SH2_JIT_RAM_MASK & ~15u)) {
 			sh2IcOk[c][s] = 1;
 			sh2IcK[c][s] = 0;
 		}
 		uint32_t* const w = sh2IcWay[c][s];
 		for (unsigned k = 0; k < 4; k++) {
-			if (!((w[k] ^ A) & 0x000FFFF0)) {
+			if (!((w[k] ^ A) & SH2_JIT_RAM_MASK & ~15u)) {
 				w[k] = 1;
 			}
 		}
@@ -311,14 +322,14 @@ static INLINE void sh2IcWrite(uint32_t A)
 static INLINE void sh2CodeWrite(uint32_t A, unsigned size)
 {
 	sh2IcWrite(A);
-	if (UNLIKELY(sh2CodeMap[(A & 0xFFFFF) >> 1] | sh2CodeMap[((A + size - 1) & 0xFFFFF) >> 1])) {
+	if (UNLIKELY(sh2CodeMap[(A & SH2_JIT_RAM_MASK) >> 1] | sh2CodeMap[((A + size - 1) & SH2_JIT_RAM_MASK) >> 1])) {
 		sh2CodeWritten(A, size);
 	}
 }
 static INLINE void sh2CodeWriteCpu(uint32_t A, unsigned size)
 {
 	sh2IcWrite(A);
-	if (UNLIKELY(sh2CodeMap[(A & 0xFFFFF) >> 1] | sh2CodeMap[((A + size - 1) & 0xFFFFF) >> 1])) {
+	if (UNLIKELY(sh2CodeMap[(A & SH2_JIT_RAM_MASK) >> 1] | sh2CodeMap[((A + size - 1) & SH2_JIT_RAM_MASK) >> 1])) {
 		sh2CodeHit(A, size);
 	}
 }

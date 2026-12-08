@@ -130,6 +130,7 @@ bool smcNear(uint32_t A, uint32_t n);
 bool noFetchAt(uint32_t A0);
 uint16_t wordAt(uint32_t A);
 bool compilableAddr(uint32_t A);
+uint32_t icKeyOf(uint32_t L);
 
 // The ops a backend compiles: in line (simple), only on registers, with interrupts held off for
 // the next one (PART_OP_INTDIS), the 32-bit multiplies, the PC-relative loads.

@@ -24,8 +24,8 @@ bool sh2JitOn;
 
 // ---- Code written over (sh2.h)
 
-uint8_t sh2CodeMap[0x80000];
-uint8_t sh2CodeSmc[0x1000];
+uint8_t sh2CodeMap[(SH2_JIT_RAM_MASK + 1) >> 1];
+uint8_t sh2CodeSmc[(SH2_JIT_RAM_MASK + 1) >> 8];
 void (*sh2CodeDrop)(void);
 void (*sh2CodeKill)(uint32_t A, unsigned size, bool cpu);
 
@@ -37,14 +37,14 @@ void sh2CodeChanged(void)
 	}
 }
 
-// A state loaded: compiled code over high work RAM words it changed goes, as for a write; the rest stays.
+// A state loaded: compiled code over RAM words it changed goes, as for a write; the rest stays.
 void sh2CodeLoaded(const uint16_t* before, const uint16_t* now)
 {
 	if (!sh2CodeKill) {
 		sh2CodeChanged();
 		return;
 	}
-	for (uint32_t i = 0; i < 0x80000; i++) {
+	for (uint32_t i = 0; i < sizeof(sh2CodeMap); i++) {
 		if (sh2CodeMap[i] && before[i] != now[i]) {
 			sh2CodeKill(0x06000000 | i << 1, 2, false);
 		}
@@ -249,17 +249,17 @@ struct Blk {
 	uint32_t pc, pid, pif;
 	uint32_t lo, hi;  // its first and last word (the code map's marks, with the marks after)
 	uint32_t src;     // in SrcPool: the words lo..hi, then each mark's address and word
-	uint32_t slo, shi;  // the lowest and highest of those words' offsets in the high work RAM
+	uint32_t slo, shi;  // the lowest and highest of those words' offsets in the RAM
 	uint8_t nmarks, which;
 	bool live, noFetch;
 	bool byCpu;       // taken out by an SH-2's write
 	int32_t next;     // the next block in its key's list
 };
-enum { BLKS = 1 << 17, BLK_HEADS = 1 << 14, SRC_POOL = 1 << 21, MEMBERS = 1 << 19, REGION_BITS = 6, REGIONS = 0x100000 >> REGION_BITS };
+enum { BLKS = 1 << 17, BLK_HEADS = 1 << 14, SRC_POOL = 1 << 21, MEMBERS = 1 << 19, REGION_BITS = 6, REGIONS = (SH2_JIT_RAM_MASK + 1) >> REGION_BITS };
 static struct Blk Blks[BLKS];
 static int32_t BlkCount, BlkHeads[BLK_HEADS];
 static uint32_t SrcPool[SRC_POOL], SrcUsed;
-// By 64 bytes of the high work RAM: the code-map blocks with a word there.
+// By 64 bytes of the RAM: the code-map blocks with a word there.
 static struct {
 	int32_t blk, next;
 } Members[MEMBERS];
@@ -294,7 +294,7 @@ static uint32_t blkMark(const struct Blk* b, unsigned i)
 // The code map counts the live blocks that use a word (from 255 on, for good).
 static void blkCountWord(uint32_t a, int d)
 {
-	uint8_t* const n = &sh2CodeMap[(a & 0xFFFFF) >> 1];
+	uint8_t* const n = &sh2CodeMap[(a & SH2_JIT_RAM_MASK) >> 1];
 	if (*n != 255 && (d > 0 || *n)) {
 		*n += d;
 	}
@@ -310,17 +310,17 @@ static void blkCount(const struct Blk* b, int d)
 	}
 }
 
-// Whether a word of the high work RAM (its offset) is one the block was compiled from.
+// Whether a word of the RAM (its offset) is one the block was compiled from.
 static bool blkUses(const struct Blk* b, uint32_t off)
 {
 	if (off < b->slo || off > b->shi) {
 		return false;
 	}
-	if (((off - b->lo) & 0xFFFFF) <= ((b->hi - b->lo) & 0xFFFFF)) {
+	if (((off - b->lo) & SH2_JIT_RAM_MASK) <= ((b->hi - b->lo) & SH2_JIT_RAM_MASK)) {
 		return true;
 	}
 	for (unsigned i = 0; i < b->nmarks; i++) {
-		if (((blkMark(b, i) ^ off) & 0xFFFFE) == 0) {
+		if (((blkMark(b, i) ^ off) & SH2_JIT_RAM_MASK & ~1u) == 0) {
 			return true;
 		}
 	}
@@ -329,7 +329,7 @@ static bool blkUses(const struct Blk* b, uint32_t off)
 
 static void blkJoin(int32_t id, uint32_t a)
 {
-	const uint32_t r = (a & 0xFFFFF) >> REGION_BITS;
+	const uint32_t r = (a & SH2_JIT_RAM_MASK) >> REGION_BITS;
 	if (RegionHeads[r] < 0 || Members[RegionHeads[r]].blk != id) {
 		Members[MemberCount].blk = id;
 		Members[MemberCount].next = RegionHeads[r];
@@ -408,7 +408,7 @@ static void blkKill(struct Blk* b, bool cpu)
 // The code map's: a write over words blocks were compiled from (before it's made).
 static void codeKill(uint32_t A, unsigned size, bool cpu)
 {
-	const uint32_t w0 = A & 0xFFFFE, w1 = (A + size - 1) & 0xFFFFE;
+	const uint32_t w0 = A & SH2_JIT_RAM_MASK & ~1u, w1 = (A + size - 1) & SH2_JIT_RAM_MASK & ~1u;
 	bool any = false;
 	for (uint32_t r = w0 >> REGION_BITS; r <= w1 >> REGION_BITS; r++) {
 		for (int32_t m = RegionHeads[r]; m >= 0; m = Members[m].next) {
@@ -430,7 +430,7 @@ static void codeKill(uint32_t A, unsigned size, bool cpu)
 bool noFetchAt(uint32_t A0)
 {
 	// (Code an SH-2 keeps writing over gets the compare back.)
-	return (A0 & 0x07F00000) == 0x06000000 && !smcNear(A0, BLOCK_MAX * 2 + 8);
+	return SH2_JIT_IN_RAM(A0) && !smcNear(A0, BLOCK_MAX * 2 + 8);
 }
 
 // A kept block for this CPU's state whose instructions are unchanged (NULL: none).
@@ -454,7 +454,7 @@ static void* blockAgain(const struct Sh2* c, unsigned which, void** fast)
 			// 256 bytes as sh2CodeSmc counts it.)
 			if (b->byCpu) {
 				b->byCpu = false;
-				uint8_t* const n = &sh2CodeSmc[(b->lo & 0xFFFFF) >> 8];
+				uint8_t* const n = &sh2CodeSmc[(b->lo & SH2_JIT_RAM_MASK) >> 8];
 				*n += *n < 255;
 			}
 			continue;
@@ -577,7 +577,7 @@ void sh2JitStats(uint64_t* blocks, uint64_t* runs, uint64_t* instrs)
 
 bool smcNear(uint32_t A, uint32_t n)
 {
-	for (uint32_t r = (A & 0xFFFFF) >> 8; r <= ((A + n) & 0xFFFFF) >> 8; r++) {
+	for (uint32_t r = (A & SH2_JIT_RAM_MASK) >> 8; r <= ((A + n) & SH2_JIT_RAM_MASK) >> 8; r++) {
 		if (sh2CodeSmc[r] >= SH2_CODE_SMC) {
 			return true;
 		}
@@ -590,14 +590,21 @@ uint16_t wordAt(uint32_t A)
 	return *(const uint16_t*) (SH7095_FastMap[A >> SH7095_EXT_MAP_GRAN_BITS] + A);
 }
 
-// Code where the fast map is plain memory: the BIOS and work RAM, cached or cache-through.
+// Code where the fast map is plain memory (sh2config.h SH2_CODE), cached or cache-through.
 bool compilableAddr(uint32_t A)
 {
 	if ((A >> 29) > (Ic ? 0 : 1)) {
 		return false;
 	}
-	A &= 0x07FFFFFF;
-	return A < 0x00080000 || (A >= 0x00200000 && A < 0x00300000) || (A >= 0x06000000 && A < 0x06100000);
+	return SH2_CODE(A & 0x07FFFFFF);
+}
+
+// Ic: the key a lookup of line L leaves (sh2.c icKey), for compiled code to compare with ic_k; a line
+// with no key never matches.
+uint32_t icKeyOf(uint32_t L)
+{
+	const uint32_t area = sh2IcArea[(L >> 19) & 0x3FF];
+	return area == 0xFFFF ? 1 : area | ((L >> 10) & 0x3FF);
 }
 
 // Within the block's page (x21 + a small offset, the same fast-map granule).

@@ -45,9 +45,10 @@ static void FRT_WDT_Recalc_NET(struct Sh2* c);
 static void SetCCR(struct Sh2* c, uint8_t V);
 static void icClear(struct Sh2* c);
 static INLINE void icDrop(struct Sh2* c, unsigned s);
-// By A >> 19 of a line in region 0, its key's high bits (icKey): the BIOS 0x400, the low work RAM
-// 0x800, the high work RAM 0xC00, elsewhere 0xFFFF (no key).
-static uint16_t IcArea[1024];
+// By A >> 19 of a line in region 0, its key's high bits (icKey): each 1 MiB unit the recompiler
+// compiles from (sh2config.h SH2_CODE) numbered from 0x400 up, over each 512 KiB of it with code;
+// elsewhere 0xFFFF (no key).
+uint16_t sh2IcArea[1024];
 
 // Wait loops (see "Wait loops" further down). Anything from outside that reads or changes a CPU first
 // tells that code: IDLE_HOOK at the top of each such function.
@@ -99,13 +100,20 @@ void sh2SetExtHaltDMAKludgeFromVDP2(struct Sh2* c, bool state)
 void sh2Init(struct Sh2* c, unsigned which, unsigned dmaEvent, uint8_t (*exIVecFetch)(void))
 {
 	memset(c, 0, sizeof(*c));
+	unsigned areas = 0, unit = ~0u;
 	for (unsigned h = 0; h < 1024; h++) {
-		IcArea[h] = (h | 1) == 0xC1 ? 0xC00 : (h | 1) == 0x5 ? 0x800 : !h ? 0x400 : 0xFFFF;
+		const uint32_t A = h << 19;
+		sh2IcArea[h] = 0xFFFF;
+		if (A < 0x08000000 && (SH2_CODE(A) || SH2_CODE(A | 0x7FFFF))) {
+			areas += h >> 1 != unit;
+			unit = h >> 1;
+			sh2IcArea[h] = (uint16_t) (areas << 10);
+		}
 	}
 	icClear(c);
 	sh2IcOk[which] = c->ic_ok;
 	sh2IcK[which] = c->ic_k;
-	c->ic_area = IcArea;
+	c->ic_area = sh2IcArea;
 	sh2IcWay[which] = c->ic_way;
 	c->which = which;
 	c->event_id_dma = dmaEvent;
@@ -1623,11 +1631,11 @@ static INLINE uint32_t MemRead(struct Sh2* c, uint32_t A, unsigned size, int isI
 uint32_t* sh2IcOk[2];
 static INLINE uint32_t icKey(uint32_t A)
 {
-	return IcArea[(A >> 19) & 0x3FF] | ((A >> 10) & 0x3FF);
+	return sh2IcArea[(A >> 19) & 0x3FF] | ((A >> 10) & 0x3FF);
 }
 uint16_t* sh2IcK[2];
 uint32_t (*sh2IcWay[2])[4];
-uint8_t sh2IcLines[0x10000];
+uint8_t sh2IcLines[(SH2_JIT_RAM_MASK + 1) >> 4];
 
 static INLINE void icDrop(struct Sh2* c, unsigned s)
 {
@@ -1645,10 +1653,10 @@ static void icClear(struct Sh2* c)
 	}
 }
 
-// Whether a cache line holds what line L (a work RAM's or the BIOS's) does in memory.
+// Whether a cache line holds what line L (of plain memory, sh2config.h SH2_PLAIN) does in memory.
 static INLINE bool icSame(const uint8_t* line, uint32_t L)
 {
-	if (((L >> 21) & 0x3F) != 1 && (L & 0x06000000) != 0x06000000 && (L & 0x07F00000)) {
+	if (!SH2_PLAIN(L & 0x07FFFFFF)) {
 		return false;
 	}
 	const uintptr_t m = SH7095_FastMap[L >> SH7095_EXT_MAP_GRAN_BITS];
@@ -1674,7 +1682,7 @@ static INLINE void icNote(struct Sh2* c, uint32_t A, unsigned way)
 	if (icSame(line, A & 0x07FFFFF0)) {
 		c->ic_ok[s] = c->ic_way[s][way] = A & ~0xFu;
 		c->ic_k[s] = icKey(A);
-		sh2IcLines[(A >> 4) & 0xFFFF] = 1;
+		sh2IcLines[(A & SH2_JIT_RAM_MASK) >> 4] = 1;
 	}
 }
 
@@ -1719,9 +1727,9 @@ static INLINE uint32_t MemRead(struct Sh2* c, uint32_t A, unsigned size, int isI
 	switch (region) {
 	case 0:
 		if (LIKELY(c->CCR & CCR_CE)) {
-			if (SH2_MODE <= SH2_MODE_FAST && (((A >> 21) & 0x3F) == 1 || ((A & 0x06000000) == 0x06000000 && (A & 0xFFF00) != 0x300) || !(A & 0x07F00000))) {
-				// Fast: no data cache. A read of the work RAMs or the BIOS is a hit, from memory, but
-				// for the BIOS's variables at 0x06000300, which each CPU reads through its own cache.
+			if (SH2_MODE <= SH2_MODE_FAST && SH2_PLAIN(A & 0x07FFFFFF) && !((A & 0x06000000) == 0x06000000 && SH2_RAM_CACHED(A))) {
+				// Fast: no data cache. A read of plain memory is a hit, from memory, but for the RAM's
+				// page each CPU reads through its own cache (sh2config.h SH2_RAM_CACHED_PAGE).
 				const uint32_t A27 = A & 0x07FFFFFF;
 				const uintptr_t m = SH7095_FastMap[A27 >> SH7095_EXT_MAP_GRAN_BITS];
 				retval = size == 1 ? ne16_rbo_be8((const void*) m, A27) : size == 2 ? ne16_rbo_be16((const void*) m, A27) : ne16_rbo_be32((const void*) m, A27);
@@ -1746,7 +1754,7 @@ static INLINE uint32_t MemRead(struct Sh2* c, uint32_t A, unsigned size, int isI
 					memcpy(&cent->Data[way_match][di], &w, 4);
 				}
 				if ((A & 0x06000000) == 0x06000000) {
-					// The burst's other reads from high work RAM are only reads.
+					// The burst's other reads from the RAM in area 3 are only reads.
 					const uint32_t L = A & 0x07FFFFF0;
 					const uintptr_t m = SH7095_FastMap[L >> SH7095_EXT_MAP_GRAN_BITS];
 					uint32_t w = 0;

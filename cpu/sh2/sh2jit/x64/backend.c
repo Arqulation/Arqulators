@@ -18,7 +18,7 @@
 // r14 EPending, r15 EPending as the last DoID saw it (bit 0: the last fetch found a word other than
 // the compiled one, Pipe_IF holding it), rbp MA_until (not Fastest). C keeps those. Then, loaded
 // again after every call of C: r8 the bus time (the master's, written back before memory accesses
-// and exits), r9 MA_until - 0x20000000 (a fetch at PC & 2), r10 the high work RAM (Fast: 0 while the
+// and exits), r9 MA_until - 0x20000000 (a fetch at PC & 2), r10 the RAM (Fast: 0 while the
 // cache is off), r11 the code map (Fastest). rax, rcx, rdx, rsi and rdi are scratch; a helper takes
 // its arguments in esi and edx and returns in eax.
 //
@@ -597,7 +597,7 @@ struct Ctx {
 	unsigned nmemExits;
 	// Registers whose WB_until the timestamp is known to have reached on this path through the block.
 	uint16_t wbDone;
-	// A block from the high work RAM: its instructions aren't compared with memory as it runs.
+	// A block from the RAM: its instructions aren't compared with memory as it runs.
 	bool noFetch;
 	// Fastest: a helper has been called since the limit was last looked at.
 	bool helped;
@@ -779,8 +779,7 @@ static void loadWordAt(struct Ctx* x, uint32_t addr)
 // Ic: the check that a lookup of line L would change nothing (sh2.h ic_k), the flags NE when it would.
 static void icCmp(struct Ctx* x, uint32_t L)
 {
-	const uint32_t h = (L >> 19) & 0x3FF;
-	const uint32_t key = ((h | 1) == 0xC1 ? 0xC00 : (h | 1) == 0x5 ? 0x800 : 0x400) | ((L >> 10) & 0x3FF);
+	const uint32_t key = icKeyOf(L);
 	xMovzx(&x->e, RAX, 2, M(RC, (int32_t) (OFF(ic_k) + 2 * ((L >> 4) & 0x3F))));
 	xAluI(&x->e, X_CMP, 4, R(RAX), (int32_t) key);
 }
@@ -995,7 +994,7 @@ static void emitChainOrExit(struct Ctx* x, uint32_t pc, unsigned what, const str
 	struct Emitter* e = &x->e;
 	stat(x, what);
 	// (A state in memory may carry pending exceptions in Pipe_ID: Fastest's link compares it first.)
-	if (x->noFetch && (lazy || Lean) && (pc & 0x07F00000) == 0x06000000 && !(pc & 1) && !smcNear(pc - 4, 2)) {
+	if (x->noFetch && (lazy || Lean) && SH2_JIT_IN_RAM(pc) && !(pc & 1) && !smcNear(pc - 4, 2)) {
 		const uint16_t w = wordAt(pc - 4);
 		const uint32_t pid = w | (uint32_t) Decode[w] << 24;
 		const uint32_t pif = wordAt(pc - 2);
@@ -1149,8 +1148,8 @@ static void callHelperCold(struct Ctx* x, const void* fn, uint8_t* const* from, 
 	patchTo(back, x->e.p);
 }
 
-// eax = (esi's bits 31-25 == 3, the high work RAM) with its alignment for size; then compared with 3.
-// The BIOS's variables, 0x06000300-0x060003FF, go through the helper's cache (biosVarsCheck).
+// eax = (esi's bits 31-25 == 3, the RAM) with its alignment for size; then compared with 3.
+// A page each CPU reads through its own cache goes through the helper's (cachedPageCheck).
 static uint8_t* ramCheck(struct Ctx* x, unsigned size)
 {
 	struct Emitter* e = &x->e;
@@ -1165,17 +1164,23 @@ static uint8_t* ramCheck(struct Ctx* x, unsigned size)
 	return xJcc(e, CC_NE, NULL);
 }
 
-// With eax the high work RAM offset: a jump when it's in the BIOS's variables.
-static uint8_t* biosVarsCheck(struct Ctx* x)
+// With eax the RAM offset: a jump when it's in the page each CPU reads through its own cache
+// (sh2config.h SH2_RAM_CACHED_PAGE); NULL without one.
+static uint8_t* cachedPageCheck(struct Ctx* x)
 {
+#ifdef SH2_RAM_CACHED_PAGE
 	struct Emitter* e = &x->e;
 	xMovRR(e, 4, RCX, RAX);
 	xShiftI(e, X_SHR, 4, R(RCX), 8);
-	xAluI(e, X_CMP, 4, R(RCX), 3);
+	xAluI(e, X_CMP, 4, R(RCX), SH2_RAM_CACHED_PAGE);
 	return xJcc(e, CC_E, NULL);
+#else
+	(void) x;
+	return NULL;
+#endif
 }
 
-// Fastest: a read or write of the high work RAM in line (ea in esi; a read's value into eax
+// Fastest: a read or write of the RAM in line (ea in esi; a read's value into eax
 // zero-extended from its size, a write's from edx), anything else through the helper. A write still
 // counts against a wait loop.
 static void emitRamAccess(struct Ctx* x, unsigned size, bool write, const void* fn)
@@ -1184,8 +1189,8 @@ static void emitRamAccess(struct Ctx* x, unsigned size, bool write, const void* 
 	uint8_t* const slow = ramCheck(x, size);
 	uint8_t* code = NULL;
 	xMovRR(e, 4, RAX, RSI);
-	xAluI(e, X_AND, 4, R(RAX), 0xFFFFF);
-	uint8_t* const vars = biosVarsCheck(x);
+	xAluI(e, X_AND, 4, R(RAX), SH2_JIT_RAM_MASK);
+	uint8_t* const vars = cachedPageCheck(x);
 	if (write) {
 		// A write over compiled code goes the long way, which drops the code.
 		xMovRR(e, 4, RCX, RAX);
@@ -1218,7 +1223,7 @@ static void emitRamAccess(struct Ctx* x, unsigned size, bool write, const void* 
 	tsStep(x);
 }
 
-// Fast: a read of the high work RAM in line while the cache is on (r10 nonzero), as MemRead() has it
+// Fast: a read of the RAM in line while the cache is on (r10 nonzero), as MemRead() has it
 // without a data cache (ea in esi, the value into eax zero-extended from its size); else the helper.
 static void emitRamReadFast(struct Ctx* x, unsigned size, const void* fn)
 {
@@ -1227,8 +1232,8 @@ static void emitRamReadFast(struct Ctx* x, unsigned size, const void* fn)
 	xTest(e, 8, R(RRAM), RRAM);
 	uint8_t* const off = xJcc(e, CC_E, NULL);
 	xMovRR(e, 4, RAX, RSI);
-	xAluI(e, X_AND, 4, R(RAX), 0xFFFFF);
-	uint8_t* const vars = biosVarsCheck(x);
+	xAluI(e, X_AND, 4, R(RAX), SH2_JIT_RAM_MASK);
+	uint8_t* const vars = cachedPageCheck(x);
 	if (size == 1) {
 		xAluI(e, X_XOR, 4, R(RAX), 1);
 		xMovzx(e, RAX, 1, MI(RRAM, RAX, 1, 0));
@@ -1966,7 +1971,7 @@ static void emitSlotAndOn(struct Ctx* x, uint32_t constTarget, uint16_t slotWord
 // into memory: the place's block is branched to, and the state written only where it has to be.
 static bool lazyTarget(const struct Ctx* x, uint32_t T)
 {
-	return x->noFetch && T != ~0u && !(T & 1) && (T & 0x07F00000) == 0x06000000 && ((T + 2) & 0x07F00000) == 0x06000000 && !smcNear(T, 2) &&
+	return x->noFetch && T != ~0u && !(T & 1) && SH2_JIT_IN_RAM(T) && SH2_JIT_IN_RAM(T + 2) && !smcNear(T, 2) &&
 	       x->nmarks + 2 <= sizeof(x->marks) / sizeof(x->marks[0]);
 }
 
@@ -2001,7 +2006,7 @@ static void emitSlotLazy(struct Ctx* x, uint32_t T, uint16_t slotWord)
 	emitOnLazy(x, T, false);
 }
 
-// The poll's word in work RAM (cached or cache-through): the timestamp to the limit.
+// The poll's word in the RAM or sh2config.h SH2_POLL_RAM2's 1 MiB (cached or cache-through): the timestamp to the limit.
 static void emitPollSkip(struct Ctx* x, const struct Poll* p)
 {
 	struct Emitter* e = &x->e;
@@ -2016,10 +2021,14 @@ static void emitPollSkip(struct Ctx* x, const struct Poll* p)
 	xShiftI(e, X_SHR, 4, R(RAX), 20);
 	xAluI(e, X_AND, 4, R(RAX), 0x7F);
 	xAluI(e, X_CMP, 4, R(RAX), 0x60);
+#ifdef SH2_POLL_RAM2
 	uint8_t* const high = xJcc(e, CC_AE, NULL);
-	xAluI(e, X_CMP, 4, R(RAX), 0x02);
+	xAluI(e, X_CMP, 4, R(RAX), SH2_POLL_RAM2);
 	uint8_t* const low = xJcc(e, CC_NE, NULL);
 	patchHere(e, high);
+#else
+	uint8_t* const low = xJcc(e, CC_B, NULL);
+#endif
 	xAluRR(e, X_CMP, 4, R(RTS), RLIM);
 	xCmov(e, CC_L, 4, RTS, R(RLIM));
 	patchHere(e, area);
