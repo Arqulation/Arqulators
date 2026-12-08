@@ -20,7 +20,8 @@
 // would: a block counts its own dots against the next event, and where an event comes due among its
 // instructions its careful copy takes over, which looks before each instruction and lets the
 // interpreter's own between-instructions work (gbCpuBoundary) run there. What changes how the CPU
-// goes on (HALT, STOP, EI, RETI) is left to the interpreter.
+// goes on (HALT, STOP, and EI where the instruction after it isn't compiled with it) is left to the
+// interpreter; RETI leaves for the run loop only when an interrupt is waiting.
 //
 // The cartridge's ROM, the work RAM and high RAM are compiled, a block never crossing 4 KiB of the
 // ROM or work RAM, and a block's key says which 4 KiB it is from: switching banks changes the keys the

@@ -1088,6 +1088,25 @@ static void emitBody(struct Compiler* c, const struct Inst* in) {
 		pendAdd(c, 1);
 		emitIndirect(c);
 		break;
+	case 0xD9: { // RETI: a return with IME on, as the interpreter's; an interrupt already waiting is
+		// taken by the run loop (attention).
+		pendAdd(c, 1);
+		emitPop(c, in);
+		pendAdd(c, 1);
+		flushPending(c);
+		xStoreI(e, 1, M(R_GB, OFF(cpu.ime)), 1);
+		xMovzx(e, R8, 1, M(R_GB, OFF(ie)));
+		xMovzx(e, R9, 1, M(R_GB, OFF(ifl)));
+		xAluRR(e, X_AND, 4, R(R8), R9);
+		xTestI(e, 4, R(R8), 0x1F);
+		c->hostFlags = 0;
+		uint8_t* waiting = xJcc(e, CC_NE, NULL);
+		xJmp(e, c->jit->dispatchPc);
+		patchHere(e, waiting);
+		xStoreI(e, 1, M(R_GB, OFF(attention)), 1);
+		xJmp(e, c->jit->lookupMiss);
+		break;
+	}
 	case 0xC1:
 	case 0xD1:
 	case 0xE1: // POP rr

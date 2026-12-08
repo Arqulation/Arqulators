@@ -26,10 +26,11 @@ static inline int instLength(uint8_t op) {
 }
 
 // Instructions compiled code leaves to the interpreter: those that change how the CPU goes on (HALT,
-// STOP, EI, RETI) and the opcodes that lock it up.
+// STOP, EI where it can't be compiled) and the opcodes that lock it up. RETI is compiled: a return
+// that leaves for the run loop only when an interrupt is waiting.
 static inline bool jitStepOnly(const struct Inst* in) {
 	switch (in->op) {
-	case 0x10: case 0x76: case 0xFB: case 0xD9:
+	case 0x10: case 0x76: case 0xFB:
 	case 0xD3: case 0xDB: case 0xDD: case 0xE3: case 0xE4: case 0xEB: case 0xEC: case 0xED: case 0xF4: case 0xFC: case 0xFD:
 		return true;
 	default:
@@ -42,7 +43,7 @@ static inline bool isTerminator(const struct Inst* in) {
 	uint8_t op = in->op;
 	switch (op) {
 	case 0x18: case 0x20: case 0x28: case 0x30: case 0x38:
-	case 0xC0: case 0xC8: case 0xD0: case 0xD8: case 0xC9:
+	case 0xC0: case 0xC8: case 0xD0: case 0xD8: case 0xC9: case 0xD9:
 	case 0xC2: case 0xCA: case 0xD2: case 0xDA: case 0xC3: case 0xE9:
 	case 0xC4: case 0xCC: case 0xD4: case 0xDC: case 0xCD:
 		return true;

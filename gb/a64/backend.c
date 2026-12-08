@@ -1041,6 +1041,26 @@ static void emitBody(struct Compiler* c, const struct Inst* in) {
 		pendAdd(c, 1);
 		emitIndirect(c);
 		break;
+	case 0xD9: { // RETI: a return with IME on, as the interpreter's; an interrupt already waiting is
+		// taken by the run loop (attention). The PC is in w0.
+		pendAdd(c, 1);
+		emitPop(c, in);
+		pendAdd(c, 1);
+		flushPending(c);
+		aMovImm(e, 1, 1);
+		aStrb(e, 1, R_GB, OFF(cpu.ime));
+		aLdrb(e, 2, R_GB, OFF(ie));
+		aLdrb(e, 3, R_GB, OFF(ifl));
+		aDp(e, A_AND, 2, 2, 3, S_LSL, 0);
+		aAndBits(e, 2, 2, 0, 5);
+		uint8_t* waiting = aCbnz(e, 2, NULL);
+		aB(e, c->jit->dispatchPc);
+		patchHere(e, waiting);
+		aAddImmX(e, 3, R_GB, OFF(attention));
+		aStrb(e, 1, 3, 0);
+		aB(e, c->jit->lookupMiss);
+		break;
+	}
 	case 0xC1:
 	case 0xD1:
 	case 0xE1: // POP rr
