@@ -2158,7 +2158,7 @@ void sh2SetMD5(struct Sh2* c, bool level)
 
 void sh2SetIRL(struct Sh2* c, unsigned level)
 {
-	if (UNLIKELY(IdleMode[c->which] == IDLE_ON) && idleQuietIRL(c, level)) {
+	if (UNLIKELY(IdleMode[c->which]) && idleQuietIRL(c, level)) {
 		return;
 	}
 	IDLE_HOOK(c);
