@@ -82,7 +82,9 @@ void gbMapRom(struct GB* gb) {
 			}
 		}
 	}
-
+	if (gb->jit) {
+		gbJitMapped(gb);
+	}
 }
 
 // The bus a DMA source or a CPU access is on: the external bus (the cartridge, and on the original
@@ -449,6 +451,14 @@ uint8_t gbCartRomRead(struct GB* gb, uint16_t address) {
 	return gb->memMap[address >> 12][address & 0xFFF];
 }
 
+// Work RAM's pages come here instead of through writeMap while compiled code was made from them.
+static inline void wramWrite(struct GB* gb, uint32_t offset, uint8_t value) {
+	if (gb->wram[offset] != value) {
+		gb->wram[offset] = value;
+		gbWramWritten(gb, offset);
+	}
+}
+
 void gbWrite(struct GB* gb, uint16_t address, uint8_t value) {
 	switch (address >> 12) {
 	case 0x0:
@@ -478,14 +488,14 @@ void gbWrite(struct GB* gb, uint16_t address, uint8_t value) {
 		return;
 	case 0xC:
 	case 0xE:
-		gb->wram[address & 0xFFF] = value;
+		wramWrite(gb, address & 0xFFF, value);
 		return;
 	case 0xD:
-		((uint8_t*) gb->memMap[0xD])[address & 0xFFF] = value;
+		wramWrite(gb, (uint32_t) (gb->memMap[0xD] - gb->wram) + (address & 0xFFF), value);
 		return;
 	default:
 		if (address < 0xFE00) {
-			((uint8_t*) gb->memMap[0xD])[address & 0xFFF] = value;
+			wramWrite(gb, (uint32_t) (gb->memMap[0xD] - gb->wram) + (address & 0xFFF), value);
 		} else if (address < 0xFEA0) {
 			gbPpuSync(gb);
 			gbDmaSync(gb);
@@ -497,6 +507,7 @@ void gbWrite(struct GB* gb, uint16_t address, uint8_t value) {
 			ioWrite(gb, address, value);
 		} else if (address < 0xFFFF) {
 			gb->hram[address & 0x7F] = value;
+			gbHramWritten(gb, address & 0x7F);
 		} else {
 			gb->ie = value;
 			gb->attention = true;

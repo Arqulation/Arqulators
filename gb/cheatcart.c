@@ -580,7 +580,11 @@ static void ggFillCodes(struct GB* gb) {
 			continue;
 		}
 		memcpy(row, &cc->s.fill[i * GG_DIGITS], GG_DIGITS);
+		for (int d = 0; d < GG_DIGITS; ++d) {
+			gbWramWritten(gb, GG_TYPED + i * GG_DIGITS + d);
+		}
 		gb->hram[GG_TYPED_COUNTS + i] = cc->s.fillCount[i];
+		gbHramWritten(gb, GG_TYPED_COUNTS + i);
 	}
 }
 

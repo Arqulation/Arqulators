@@ -54,42 +54,53 @@ static void stopChannel(struct GBChannel* ch) {
 }
 
 // Where a channel's output goes: each sample's mixed sums (left, right, and with channels left out
-// those heard: sample 0 is the one being built), the channel's weight in each, the sample the time
-// has reached, and when that sample ends.
+// those heard: sample 0 is the one being built), the channel's weight in each, when sample 0 began,
+// and the level it has been adding. A channel only notes where its level changes: the change's part
+// of its own sample goes to sums, and a whole sample's worth of it to slopes from the next sample on,
+// which render adds up once for all four channels. The sums come out as adding every span would make
+// them.
 struct Spans {
 	int32_t (*sums)[4];
+	int32_t (*slopes)[4];
 	int32_t weight[4];
 	int outputs;
-	uint32_t bucket;
-	uint32_t boundary;
+	uint32_t start;
+	int32_t level;
 };
 
-static inline void addWeighted(struct Spans* spans, int32_t amount) {
-	int32_t* sums = spans->sums[spans->bucket];
+static inline void addChange(struct Spans* spans, uint32_t t, int32_t change) {
+	uint32_t const offset = t - spans->start;
+	uint32_t const bucket = offset / SAMPLE_DOTS;
+	int32_t const part = change * (int32_t) (SAMPLE_DOTS - offset % SAMPLE_DOTS);
+	int32_t const whole = change * SAMPLE_DOTS;
+	int32_t* sums = spans->sums[bucket];
+	int32_t* slopes = spans->slopes[bucket + 1];
 #if defined(__ARM_NEON) || defined(__ARM_NEON__)
-	vst1q_s32(sums, vmlaq_n_s32(vld1q_s32(sums), vld1q_s32(spans->weight), amount));
+	int32x4_t const weight = vld1q_s32(spans->weight);
+	vst1q_s32(sums, vmlaq_n_s32(vld1q_s32(sums), weight, part));
+	vst1q_s32(slopes, vmlaq_n_s32(vld1q_s32(slopes), weight, whole));
 #else
-	sums[0] += amount * spans->weight[0];
-	sums[1] += amount * spans->weight[1];
-	if (spans->outputs > 2) {
-		sums[2] += amount * spans->weight[2];
-		sums[3] += amount * spans->weight[3];
+	for (int i = 0; i < spans->outputs; ++i) {
+		sums[i] += part * spans->weight[i];
+		slopes[i] += whole * spans->weight[i];
 	}
 #endif
 }
 
-// Adds v over the dots from t to end.
+// The channel at v over the dots from t to end (where the next span starts).
 static inline void addSpan(struct Spans* spans, uint32_t t, uint32_t end, int32_t v) {
-	if (!spans || gbSince(end, t) <= 0) {
-		return;
+	(void) end;
+	if (spans && v != spans->level) {
+		addChange(spans, t, v - spans->level);
+		spans->level = v;
 	}
-	while (gbSince(end, spans->boundary) > 0) {
-		addWeighted(spans, v * (int32_t) (spans->boundary - t));
-		t = spans->boundary;
-		++spans->bucket;
-		spans->boundary += SAMPLE_DOTS;
+}
+
+// The channel's spans end at end.
+static inline void endSpans(struct Spans* spans, uint32_t end) {
+	if (spans && spans->level) {
+		addChange(spans, end, -spans->level);
 	}
-	addWeighted(spans, v * (int32_t) (end - t));
 }
 
 // A channel's DAC output, -15 to 15.
@@ -167,6 +178,7 @@ static void runWave(struct GB* gb, uint32_t t, uint32_t cycles, struct Spans* sp
 		apu->waveJustRead = false;
 		uint32_t left = cycles;
 		if (ch->on) {
+			uint32_t const period = (ch->frequency ^ 0x7FF) + 1;
 			while (left > ch->countdown) {
 				left -= ch->countdown + 1;
 				uint32_t at = t + (cycles - left) * 2;
@@ -177,6 +189,37 @@ static void runWave(struct GB* gb, uint32_t t, uint32_t cycles, struct Spans* sp
 				apu->waveByte = gb->io[0x30 + (ch->position >> 1)];
 				waveLevel(gb);
 				apu->waveJustRead = true;
+				// A long run at the channel's own period: the 32 levels worked out once, and only the
+				// changes noted.
+				uint32_t const steps = left / period;
+				if (steps >= 32) {
+					uint32_t position = ch->position;
+					if (spans) {
+						unsigned const shift = waveShifts[*reg(gb, 0x1C) >> 5 & 3];
+						int32_t levels[32];
+						for (int i = 0; i < 32; ++i) {
+							uint8_t byte = gb->io[0x30 + (i >> 1)];
+							levels[i] = 2 * ((i & 1 ? byte & 0xF : byte >> 4) >> shift) - 15;
+						}
+						// The level the last step left, from that step on.
+						int32_t v = dacOut(ch);
+						addSpan(spans, from, 0, v);
+						uint32_t const base = t + (cycles - left) * 2;
+						for (uint32_t k = 1; k <= steps; ++k) {
+							position = (position + 1) & 31;
+							if (levels[position] != v) {
+								v = levels[position];
+								addSpan(spans, base + k * period * 2, 0, v);
+							}
+						}
+					} else {
+						position = (position + steps) & 31;
+					}
+					left -= steps * period;
+					ch->position = position;
+					apu->waveByte = gb->io[0x30 + (ch->position >> 1)];
+					waveLevel(gb);
+				}
 			}
 			if (left) {
 				ch->countdown -= left;
@@ -368,26 +411,44 @@ static void render(struct GB* gb, uint32_t end) {
 		int32_t rightVolume = (nr50 & 7) + 1;
 		uint8_t muted = gb->channelsMuted;
 		static int32_t mix[MAX_SAMPLES][4];
+		static int32_t slopes[MAX_SAMPLES + 1][4];
 		memset(mix, 0, (complete + 1) * sizeof(mix[0]));
+		memset(slopes, 0, (complete + 2) * sizeof(slopes[0]));
 		struct Spans spans[4];
 		struct Spans* out[4];
 		struct GBChannel* chs[4] = { &apu->square[0], &apu->square[1], &apu->wave, &apu->noise };
 		for (int i = 0; i < 4; ++i) {
 			struct Spans* sp = &spans[i];
 			sp->sums = mix;
+			sp->slopes = slopes;
+			sp->start = apu->sampleStart;
+			sp->level = 0;
 			sp->outputs = muted ? 4 : 2;
 			sp->weight[0] = nr51 >> (4 + i) & 1 ? leftVolume : 0;
 			sp->weight[1] = nr51 >> i & 1 ? rightVolume : 0;
 			sp->weight[2] = muted >> i & 1 ? 0 : sp->weight[0];
 			sp->weight[3] = muted >> i & 1 ? 0 : sp->weight[1];
-			sp->bucket = (t - apu->sampleStart) / SAMPLE_DOTS;
-			sp->boundary = apu->sampleStart + (sp->bucket + 1) * SAMPLE_DOTS;
 			out[i] = chs[i]->dac && (sp->weight[0] || sp->weight[1]) ? sp : NULL;
 		}
 		runSquare(gb, 0, t, cycles, out[0]);
 		runSquare(gb, 1, t, cycles, out[1]);
 		runWave(gb, t, cycles, out[2]);
 		runNoise(gb, t, cycles, out[3]);
+		bool any = false;
+		for (int i = 0; i < 4; ++i) {
+			endSpans(out[i], t + cycles * 2);
+			any = any || out[i];
+		}
+		// The slopes added up: every sample gets the whole samples' worth of each level before it.
+		if (any) {
+			int32_t run[4] = { 0, 0, 0, 0 };
+			for (uint32_t k = 1; k <= complete; ++k) {
+				for (int i = 0; i < 4; ++i) {
+					run[i] += slopes[k][i];
+					mix[k][i] += run[i];
+				}
+			}
+		}
 		// A sample is the mean over its 128 dots, times 64: all four channels at full volume reach 30720.
 		// The sample being built carries over what it has, mixed as it was.
 		bool dacs = apu->square[0].dac || apu->square[1].dac || apu->wave.dac || apu->noise.dac;
@@ -1426,7 +1487,7 @@ void gbApuWrite(struct GB* gb, uint8_t address, uint8_t value) {
 			apu->wavePulsed = false;
 			if (apu->wave.on) {
 				if (apu->wave.countdown == 0 && gb->model != GB_MODEL_AGB) {
-					apu->waveByte = gb->io[0x30 + (gb->cpu.pc & 0xF)];
+					apu->waveByte = gb->io[0x30 + (gbJitPc(gb) & 0xF)];
 				} else if (apu->waveJustRead && !gbColor(gb)) {
 					apu->waveByte = gb->io[0x30 + 0xA];
 				}
