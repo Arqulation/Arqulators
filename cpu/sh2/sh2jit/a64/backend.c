@@ -615,6 +615,9 @@ struct Ctx {
 		uint32_t line[8];
 		unsigned n;
 	} icSeen;
+	// The timestamp is known to be at or past MA_until (a fetch waited for it, and nothing has moved
+	// MA_until since): a fetch's wait would change nothing.
+	bool maBehind;
 };
 
 // Whether the work RAM's code from A to A + n changes itself (sh2.h sh2CodeSmc).
@@ -647,6 +650,9 @@ static struct Thunk* newThunk(struct Ctx* x, unsigned kind)
 	struct Thunk* t = &x->thunks[x->nthunks++];
 	memset(t, 0, sizeof(*t));
 	t->kind = kind;
+	if (kind == TH_ICMISS || kind == TH_ICABORT) {
+		x->maBehind = false;
+	}
 	return t;
 }
 
@@ -767,6 +773,7 @@ static void callHelper(struct Ctx* x, const void* fn)
 	x->helped = true;
 	x->repZero = false;
 	x->icSeen.n = 0;
+	x->maBehind = false;
 	for (unsigned h = 0; h < NHELPERS; h++) {
 		if (Helpers[h] == fn) {
 			a64_patch(a64_bl(&x->e), StubHelper[x->which][h]);
@@ -809,9 +816,11 @@ static void setTCond(struct Ctx* x, int cond)
 static void fetchTiming(struct Ctx* x, uint32_t addr, bool forceFill)
 {
 	struct A64* e = &x->e;
-	if (!Lean) {
-		a64_cmp_w(e, RTS, (!forceFill && (addr & 2)) ? RMAK : RMA);
+	if (!Lean && !x->maBehind) {
+		const bool whole = forceFill || !(addr & 2);
+		a64_cmp_w(e, RTS, whole ? RMA : RMAK);
 		a64_csel_w(e, RTS, RMA, RTS, A64_LT);
+		x->maBehind = whole;
 	}
 	tsStep(x);
 }
@@ -1177,6 +1186,7 @@ static void emitMulTiming(struct Ctx* x, unsigned extra)
 	a64_cmp_w(e, 9, 10);
 	a64_csel_w(e, RMA, 9, 10, A64_GT);
 	st(x, RMA, OFF(MA_until));
+	x->maBehind = false;
 	a64_add_w_imm(e, 9, RMA, extra);
 	st(x, 9, OFF(MM_until));
 	updateMAK(e);
@@ -1199,6 +1209,7 @@ static void emitMacWait(struct Ctx* x, bool own)
 		a64_csel_w(e, RMA, RMA, 10, A64_GT);
 	}
 	st(x, RMA, OFF(MA_until));
+	x->maBehind = false;
 	updateMAK(e);
 }
 
@@ -1324,6 +1335,7 @@ static void emitRamReadFast(struct Ctx* x, unsigned size, const void* fn)
 	a64_cmp_w(e, RMA, 9);
 	a64_csel_w(e, RMA, 9, RMA, A64_LT);
 	st(x, RMA, OFF(MA_until));
+	x->maBehind = false;
 	updateMAK(e);
 	a64ins* const from[3] = { slow, off, vars };
 	callHelperCold(x, fn, from, 3);
@@ -1992,6 +2004,7 @@ static void fetchDynamicIc(struct Ctx* x, int r, bool forceFill)
 	a64_and_w(e, 1, r, 1);
 	a64_patch(a64_bl(e), StubIcMiss[x->which]);
 	x->icSeen.n = 0;
+	x->maBehind = false;
 	ld(x, r, OFF(jit_ictmp));
 	a64_patch(a64_b(e), back);
 	if (odd) {
@@ -2010,6 +2023,7 @@ static void fetchDynamicIc(struct Ctx* x, int r, bool forceFill)
 		a64_csel_w(e, 15, 10, 15, A64_NE);
 	}
 	x->icSeen.n = 0;
+	x->maBehind = false;
 }
 
 // After a delayed branch has set Pipe_ID (the slot, marked), Pipe_IF (the target's word) and
@@ -2436,6 +2450,7 @@ void* backendCompile(struct Sh2* c, unsigned which, void** fast)
 				const bool helped = x.helped;
 				const bool repZero = x.repZero;
 				const struct IcSeen icSeen = x.icSeen;
+				const bool maBehind = x.maBehind;
 #ifdef SH2_POLL_PORTS
 				if (!Lean && !Ic && (op == OP_BF || op == OP_BT)) {
 					const struct Poll poll = pollRoundShape(constTarget, A);
@@ -2515,6 +2530,7 @@ void* backendCompile(struct Sh2* c, unsigned which, void** fast)
 				x.helped = helped;
 				x.repZero = repZero;
 				x.icSeen = icSeen;
+				x.maBehind = maBehind;
 			} else if (isPcRelOp(op)) {
 				emitPcRel(&x, op, w, A + 4);
 			} else {

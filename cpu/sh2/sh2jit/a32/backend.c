@@ -727,6 +727,9 @@ struct Ctx {
 		uint32_t line[8];
 		unsigned n;
 	} icSeen;
+	// The timestamp is known to be at or past MA_until (a fetch waited for it, and nothing has moved
+	// MA_until since): a fetch's wait would change nothing.
+	bool maBehind;
 };
 
 static void tsStep(struct Ctx* x)
@@ -764,6 +767,9 @@ static struct Thunk* newThunk(struct Ctx* x, unsigned kind)
 	struct Thunk* t = &x->thunks[x->nthunks++];
 	memset(t, 0, sizeof(*t));
 	t->kind = kind;
+	if (kind == TH_ICMISS || kind == TH_ICABORT) {
+		x->maBehind = false;
+	}
 	return t;
 }
 
@@ -863,6 +869,7 @@ static void callHelper(struct Ctx* x, const void* fn)
 	x->helped = true;
 	x->repZero = false;
 	x->icSeen.n = 0;
+	x->maBehind = false;
 	for (unsigned h = 0; h < NHELPERS; h++) {
 		if (Helpers[h] == fn) {
 			aBl(&x->e, StubHelper[x->which][h]);
@@ -909,14 +916,16 @@ static void setTCond(struct Ctx* x, int c)
 static void fetchTiming(struct Ctx* x, uint32_t addr, bool forceFill)
 {
 	struct Emitter* e = &x->e;
-	if (!Lean) {
-		if (!forceFill && (addr & 2)) {
+	if (!Lean && !x->maBehind) {
+		const bool whole = forceFill || !(addr & 2);
+		if (!whole) {
 			aDpI(e, C_AL, D_SUB, false, 12, RMA, 0x20000000);
 			cmpR(e, RTS, 12);
 		} else {
 			cmpR(e, RTS, RMA);
 		}
 		movC(e, C_LT, RTS, RMA);
+		x->maBehind = whole;
 	}
 	tsStep(x);
 }
@@ -1291,6 +1300,7 @@ static void emitMulTiming(struct Ctx* x, unsigned extra)
 	movC(e, C_GT, RMA, 12);
 	movC(e, C_LE, RMA, LR);
 	st(x, RMA, OFF(MA_until));
+	x->maBehind = false;
 	aAddI(e, 12, RMA, (int32_t) extra, LR);
 	st(x, 12, OFF(MM_until));
 }
@@ -1312,6 +1322,7 @@ static void emitMacWait(struct Ctx* x, bool own)
 		movC(e, C_LE, RMA, 12);
 	}
 	st(x, RMA, OFF(MA_until));
+	x->maBehind = false;
 }
 
 // A helper called out of line, from the main path's branches in `from` (0 where there's none): in the
@@ -1433,6 +1444,7 @@ static void emitRamReadFast(struct Ctx* x, unsigned size, const void* fn)
 	cmpR(e, RMA, 12);
 	movC(e, C_LT, RMA, 12);
 	st(x, RMA, OFF(MA_until));
+	x->maBehind = false;
 	uint8_t* const from[3] = { slow, off, vars };
 	callHelperCold(x, fn, from, 3);
 }
@@ -2066,6 +2078,7 @@ static void fetchDynamicIc(struct Ctx* x, bool forceFill)
 	aDpI(e, C_AL, D_BIC, false, 1, 1, 3);
 	aBl(e, StubIcMiss[x->which]);
 	x->icSeen.n = 0;
+	x->maBehind = false;
 	ld(x, 1, OFF(jit_ictmp));
 	branchTo(e, C_AL, back);
 	if (odd) {
@@ -2084,6 +2097,7 @@ static void fetchDynamicIc(struct Ctx* x, bool forceFill)
 		movC(e, C_NE, RFW, 2);
 	}
 	x->icSeen.n = 0;
+	x->maBehind = false;
 }
 
 // After a delayed branch has set Pipe_ID (the slot, marked), Pipe_IF (the target's word) and
@@ -2499,6 +2513,7 @@ void* backendCompile(struct Sh2* c, unsigned which, void** fast)
 				const bool helped = x.helped;
 				const bool repZero = x.repZero;
 				const struct IcSeen icSeen = x.icSeen;
+				const bool maBehind = x.maBehind;
 #ifdef SH2_POLL_PORTS
 				if (!Lean && !Ic && (op == OP_BF || op == OP_BT)) {
 					const struct Poll poll = pollRoundShape(constTarget, A);
@@ -2577,6 +2592,7 @@ void* backendCompile(struct Sh2* c, unsigned which, void** fast)
 				x.helped = helped;
 				x.repZero = repZero;
 				x.icSeen = icSeen;
+				x.maBehind = maBehind;
 			} else if (isPcRelOp(op)) {
 				emitPcRel(&x, op, w, A + 4);
 			} else {

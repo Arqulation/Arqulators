@@ -615,6 +615,9 @@ struct Ctx {
 		uint32_t line[8];
 		unsigned n;
 	} icSeen;
+	// The timestamp is known to be at or past MA_until (a fetch waited for it, and nothing has moved
+	// MA_until since): a fetch's wait would change nothing.
+	bool maBehind;
 };
 
 // A jump at site pointed at target, if both are in the code memory (an emitter past its end leaves
@@ -667,6 +670,9 @@ static struct Thunk* newThunk(struct Ctx* x, unsigned kind)
 	memset(t, 0, sizeof(*t));
 	t->kind = kind;
 	t->mat = ~0u;
+	if (kind == TH_ICMISS || kind == TH_ICABORT) {
+		x->maBehind = false;
+	}
 	return t;
 }
 
@@ -721,6 +727,7 @@ static void callHelper(struct Ctx* x, const void* fn)
 	x->helped = true;
 	x->repZero = false;
 	x->icSeen.n = 0;
+	x->maBehind = false;
 	for (unsigned h = 0; h < NHELPERS; h++) {
 		if (Helpers[h] == fn) {
 			xCall(&x->e, StubHelper[x->which][h]);
@@ -759,15 +766,18 @@ static void setTCond(struct Ctx* x, int cc)
 static void updateMAK(struct Ctx* x)
 {
 	xLea(&x->e, 4, RMAK, M(RMA, -0x20000000));
+	x->maBehind = false;
 }
 
 // The timing of FetchIF() at addr (forceFill: FetchIF_ForceIBufferFill()), without the load.
 static void fetchTiming(struct Ctx* x, uint32_t addr, bool forceFill)
 {
 	struct Emitter* e = &x->e;
-	if (!Lean) {
-		xAluRR(e, X_CMP, 4, R(RTS), (!forceFill && (addr & 2)) ? RMAK : RMA);
+	if (!Lean && !x->maBehind) {
+		const bool whole = forceFill || !(addr & 2);
+		xAluRR(e, X_CMP, 4, R(RTS), whole ? RMA : RMAK);
 		xCmov(e, CC_L, 4, RTS, R(RMA));
+		x->maBehind = whole;
 	}
 	tsStep(x);
 }
@@ -1916,6 +1926,7 @@ static void fetchDynamicIc(struct Ctx* x, bool forceFill)
 	xAluI(e, X_AND, 4, R(RSI), ~3);
 	xCall(e, StubIcMiss[x->which]);
 	x->icSeen.n = 0;
+	x->maBehind = false;
 	ld(x, RDI, OFF(jit_ictmp));
 	xJmp(e, back);
 	if (odd) {
@@ -1933,6 +1944,7 @@ static void fetchDynamicIc(struct Ctx* x, bool forceFill)
 		xCmov(e, CC_NE, 4, RCX, R(RDX));
 	}
 	x->icSeen.n = 0;
+	x->maBehind = false;
 }
 
 // Pipe_ID from Pipe_IF's word (its op, and what's pending) into memory.
@@ -2350,6 +2362,7 @@ void* backendCompile(struct Sh2* c, unsigned which, void** fast)
 				const bool helped = x.helped;
 				const bool repZero = x.repZero;
 				const struct IcSeen icSeen = x.icSeen;
+				const bool maBehind = x.maBehind;
 #ifdef SH2_POLL_PORTS
 				if (!Lean && !Ic && (op == OP_BF || op == OP_BT)) {
 					const struct Poll poll = pollRoundShape(constTarget, A);
@@ -2417,6 +2430,7 @@ void* backendCompile(struct Sh2* c, unsigned which, void** fast)
 				x.helped = helped;
 				x.repZero = repZero;
 				x.icSeen = icSeen;
+				x.maBehind = maBehind;
 			} else if (isPcRelOp(op)) {
 				emitPcRel(&x, op, w, A + 4);
 			} else {
