@@ -2159,6 +2159,11 @@ static void emitPollRound(struct Ctx* x, const struct Poll* p, uint32_t head)
 		a64_add_w_imm(e, 2, 2, p->disp);
 	}
 	a64_lsr_w_imm(e, 9, 2, 4);
+#ifdef SH2_POLL_TIMED
+	a64_mov_w_imm(e, 10, SH2_POLL_TIMED >> 4);
+	a64_cmp_w(e, 9, 10);
+	a64ins* const timed = a64_bcond(e, A64_EQ);
+#endif
 	a64_mov_w_imm(e, 10, SH2_POLL_PORTS >> 4);
 	a64_cmp_w(e, 9, 10);
 #ifdef SH2_POLL_RAM_MASK
@@ -2171,6 +2176,9 @@ static void emitPollRound(struct Ctx* x, const struct Poll* p, uint32_t head)
 	a64_patch(port, e->p);
 #else
 	a64ins* const elsewhere = a64_bcond(e, A64_NE);
+#endif
+#ifdef SH2_POLL_TIMED
+	a64_patch(timed, e->p);
 #endif
 	a64_mov_w_imm(e, 1, head);
 	callHelper(x, (const void*) sh2JitPoll);

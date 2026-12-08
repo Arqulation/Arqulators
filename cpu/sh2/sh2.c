@@ -3394,6 +3394,16 @@ static INLINE bool pollAt(uint32_t A)
 	return (A >> 4) == (SH2_POLL_PORTS >> 4);
 }
 
+static INLINE bool pollTimed(uint32_t A)
+{
+#ifdef SH2_POLL_TIMED
+	return (A >> 4) == (SH2_POLL_TIMED >> 4);
+#else
+	(void) A;
+	return false;
+#endif
+}
+
 void sh2JitPoll(struct Sh2* c, uint32_t head, uint32_t A)
 {
 	const unsigned w = c->which;
@@ -3407,7 +3417,8 @@ void sh2JitPoll(struct Sh2* c, uint32_t head, uint32_t A)
 	P->other = other;
 	P->at = at;
 	P->full = false;
-	if (!pollAt(A) || c->jit_drop || c->DMA_PenaltyKludgeAccum || c->DMA_PenaltyKludgeAmount || (c->EPending & (0xFFu << EPENDING_PEXBITS_SHIFT))) {
+	const bool timed = pollTimed(A);
+	if ((!pollAt(A) && !timed) || c->jit_drop || c->DMA_PenaltyKludgeAccum || c->DMA_PenaltyKludgeAmount || (c->EPending & (0xFFu << EPENDING_PEXBITS_SHIFT))) {
 		return;
 	}
 	int32_t t[POLL_NT];
@@ -3436,7 +3447,16 @@ void sh2JitPoll(struct Sh2* c, uint32_t head, uint32_t A)
 		moving |= (uint32_t) (d == D) << i;
 		apart |= (uint32_t) (d != D && (d != 0 || t[i] > P->t[0]));
 	}
-	const bool same = !apart && t[IDLE_NTIMES + 1] == P->t[IDLE_NTIMES + 1] && !memcmp(r, P->r, sizeof(r));
+	bool same = !apart && t[IDLE_NTIMES + 1] == P->t[IDLE_NTIMES + 1] && !memcmp(r, P->r, sizeof(r));
+#ifdef SH2_POLL_TIMED
+	if (same && timed) {
+		// The rounds to skip read before the value can change (each round's read comes D after the
+		// last one's, which was no sooner than the last round's end).
+		const int64_t until = (moving & (1u << IDLE_NTIMES)) ? SH2_POLL_UNTIL(w, A, P->t[IDLE_NTIMES]) : 0;
+		k = MIN(k, (until - 1 - SH7095_mem_timestamp) / D);
+		same = k > 1;
+	}
+#endif
 	if (!same) {
 		P->full = true;
 		P->ops = c->park_ops;

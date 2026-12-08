@@ -2084,6 +2084,10 @@ static void emitPollRound(struct Ctx* x, const struct Poll* p, uint32_t head)
 	}
 	xMovRR(e, 4, RAX, RDX);
 	xShiftI(e, X_SHR, 4, R(RAX), 4);
+#ifdef SH2_POLL_TIMED
+	xAluI(e, X_CMP, 4, R(RAX), (int32_t) (SH2_POLL_TIMED >> 4));
+	uint8_t* const timed = xJcc(e, CC_E, NULL);
+#endif
 	xAluI(e, X_CMP, 4, R(RAX), (int32_t) (SH2_POLL_PORTS >> 4));
 #ifdef SH2_POLL_RAM_MASK
 	uint8_t* const port = xJcc(e, CC_E, NULL);
@@ -2094,6 +2098,9 @@ static void emitPollRound(struct Ctx* x, const struct Poll* p, uint32_t head)
 	patchHere(e, port);
 #else
 	uint8_t* const elsewhere = xJcc(e, CC_NE, NULL);
+#endif
+#ifdef SH2_POLL_TIMED
+	patchHere(e, timed);
 #endif
 	xMovI(e, RSI, head);
 	callHelper(x, (const void*) sh2JitPoll);
