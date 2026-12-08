@@ -63,7 +63,7 @@ static a64ins* StubIcTry[2];
 static const void* const Helpers[] = {
 	sh2JitRead8, sh2JitRead16, sh2JitRead32, sh2JitRead16I, sh2JitRead32I,
 	sh2JitWrite8, sh2JitWrite16, sh2JitWrite32, sh2JitMacL, sh2JitLdcSr, sh2JitMacW, sh2JitFetch, sh2JitFetchIf, sh2JitStale,
-	sh2JitMacLSum,
+	sh2JitMacLSum, sh2JitCount,
 #ifdef SH2_POLL_PORTS
 	sh2JitPoll,
 #endif
@@ -2127,6 +2127,14 @@ static void emitPollSkip(struct Ctx* x, const struct Poll* p)
 	a64_patch(low, e->p);
 }
 
+// A countdown loop's round (Fast): sh2JitCount with its head and register.
+static void emitCountRound(struct Ctx* x, uint32_t head, unsigned n)
+{
+	a64_mov_w_imm(&x->e, 1, head);
+	a64_mov_w_imm(&x->e, 2, n);
+	callHelper(x, (const void*) sh2JitCount);
+}
+
 #ifdef SH2_POLL_PORTS
 // A wait loop's round (Fast): sh2JitPoll with its head and the address it read, if one of the ports.
 static void emitPollRound(struct Ctx* x, const struct Poll* p, uint32_t head)
@@ -2426,6 +2434,10 @@ void* backendCompile(struct Sh2* c, unsigned which, void** fast)
 					}
 				}
 #endif
+				unsigned countReg;
+				if (!Lean && !Ic && op == OP_BF && countLoopShape(constTarget, A, &countReg)) {
+					emitCountRound(&x, constTarget, countReg);
+				}
 				const uintptr_t host = wordHost(x.which, constTarget), host2 = wordHost(x.which, constTarget + 2);
 				if (bfLazy) {
 					icAbort(&x, constTarget, exBefore, true, (op == OP_BF || op == OP_BT) && !((constTarget + 2) & 2) && ((constTarget + 2) & ~0xFu) != (constTarget & ~0xFu) ? constTarget + 2 : 0);

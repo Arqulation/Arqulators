@@ -153,6 +153,8 @@ struct Poll {
 };
 
 struct Poll pollLoop(uint32_t T, uint32_t B);
+// Fast: a countdown loop (from T to its bf back at B) of one dt Rn and nops, for sh2JitCount.
+bool countLoopShape(uint32_t T, uint32_t B, unsigned* n);
 #ifdef SH2_POLL_PORTS
 // Fast: a wait loop (from T to its branch back at B) of one load, the constants and register ops
 // around it and nothing else, for sh2JitPoll; base and disp as above.

@@ -3290,18 +3290,75 @@ void sh2ParkSync(void)
 	}
 }
 
+// ---- Loops that only count or wait (Fast)
+//
+// Nothing outside a CPU changes it while its turn or catch-up runs (the other CPU runs before or after
+// it, the rest between slices: PollSlice counts them), so some loops go round the same way to the CPU's
+// limit, and the rounds that fit before the last can go by at once.
+static uint32_t PollSlice;
+
+// The limit compiled code runs to (the backends' emitLimit) for a CPU at at, the other at other; the
+// master's turn also ends once the bus time reaches the next event.
+static int64_t jitLimit(const struct Sh2* c, int32_t at, int32_t other)
+{
+	int64_t lim = MIN(c->FRT_WDT_NextTS, other);
+	if (!c->which) {
+		lim = MIN(c->FRT_WDT_NextTS, SH2_TURN() ? c->jit_turn_until : other == SH2_TS_DISABLED ? (int64_t) SH2_TS_DISABLED : (int64_t) other + 1);
+		lim = MIN(lim, (int64_t) *c->jit_next_event);
+		if (SH7095_mem_timestamp > at) {
+			lim = MIN(lim, (int64_t) *c->jit_next_event - SH7095_mem_timestamp + at);
+		}
+	}
+	return lim;
+}
+
+// A countdown loop (dt Rn and nops, bf back to its head) calls this each time round. When the round
+// since the last call ran alone (the same head, register, slice and other CPU's time, the register one
+// less, and no bus access, register access or interrupt change: park_ops) and unstalled (no memory
+// access or load into Rn pending at its start), every round to the count's end takes as long and only
+// moves the time and Rn.
+static struct {
+	uint32_t head, n, slice, r, ops;
+	int32_t other, at;
+} CountRound[2];
+
+void sh2JitCount(struct Sh2* c, uint32_t head, uint32_t n)
+{
+	__typeof__(&CountRound[0]) const P = &CountRound[c->which];
+	const int32_t at = c->timestamp, other = CPU[c->which ^ 1].timestamp, D = at - P->at;
+	const uint32_t r = c->R[n];
+	const bool alone = P->head == head && P->n == n && P->slice == PollSlice && P->other == other && P->r == r + 1 && P->ops == c->park_ops && D > 0 && D < 0x10000;
+	P->head = head;
+	P->n = n;
+	P->slice = PollSlice;
+	P->other = other;
+	P->r = r;
+	P->ops = c->park_ops;
+	P->at = at;
+	if (!alone || c->MA_until > at - D || c->WB_until[n] > at - D || c->jit_drop || c->DMA_PenaltyKludgeAccum || c->DMA_PenaltyKludgeAmount || (c->EPending & (0xFFu << EPENDING_PEXBITS_SHIFT))) {
+		return;
+	}
+	// The rounds that fit before the last under the limit, the last of the count run as usual.
+	const int64_t k = MIN((jitLimit(c, at, other) - 1 - at) / D - 1, (int64_t) r - 1);
+	if (k < 1) {
+		return;
+	}
+	c->R[n] = r - (uint32_t) k;
+	c->timestamp = at + (int32_t) (k * D);
+	P->r = c->R[n];
+	P->at = c->timestamp;
+}
+
 #ifdef SH2_POLL_PORTS
-// ---- Wait loops on a port (Fast)
+// ---- Wait loops on a port
 //
 // A recompiled wait loop of one read and register ops calls this each time round when what it read is
 // one of the ports (sh2config.h SH2_POLL_PORTS; head: the loop's first instruction). Nothing writes the
-// ports while one CPU's turn or catch-up runs (the other CPU runs before or after it, the rest between
-// slices), so once a round has left the CPU as the round before did but for its times, all moved on by
-// the same D as that round's (or left behind where it started), with nothing else run in between (the
-// other CPU's time and the slice), every round up to the CPU's limit does the same: those that fit before
-// the last go by at once. Most rounds only compare the head, the slice, the other's time and the length.
+// ports in a turn, so once a round has left the CPU as the round before did but for its times, all moved
+// on by the same D as that round's (or left behind where it started), with nothing else run in between
+// (the other CPU's time and the slice), every round up to the CPU's limit does the same. Most rounds only
+// compare the head, the slice, the other's time and the length.
 enum { POLL_NT = IDLE_NTIMES + 2, POLL_NR = 26 };
-static uint32_t PollSlice;
 static struct {
 	uint32_t head, slice;
 	int32_t other, at, D;  // at: the timestamp at the last round's end; D: that round's length
@@ -3339,17 +3396,8 @@ void sh2JitPoll(struct Sh2* c, uint32_t head, uint32_t A)
 	if (!near || (A >> 4) != (SH2_POLL_PORTS >> 4) || c->jit_drop || c->DMA_PenaltyKludgeAccum || c->DMA_PenaltyKludgeAmount || (c->EPending & (0xFFu << EPENDING_PEXBITS_SHIFT))) {
 		return;
 	}
-	// The rounds that fit before the last under the limit (the master's turn also ends once the bus
-	// time reaches the next event): none worth a look, or none to skip.
-	int64_t lim = MIN(c->FRT_WDT_NextTS, other);
-	if (!w) {
-		lim = MIN(c->FRT_WDT_NextTS, SH2_TURN() ? c->jit_turn_until : other == SH2_TS_DISABLED ? (int64_t) SH2_TS_DISABLED : (int64_t) other + 1);
-		lim = MIN(lim, (int64_t) *c->jit_next_event);
-		if (SH7095_mem_timestamp > at) {
-			lim = MIN(lim, (int64_t) *c->jit_next_event - SH7095_mem_timestamp + at);
-		}
-	}
-	const int64_t k = (lim - 1 - at) / D - 1;
+	// The rounds that fit before the last under the limit: none worth a look, or none to skip.
+	const int64_t k = (jitLimit(c, at, other) - 1 - at) / D - 1;
 	if (k <= 1) {
 		return;
 	}
@@ -3559,9 +3607,7 @@ static NO_INLINE int32_t jitTurns(const int32_t* next_event_ts, const int32_t tu
 int32_t sh2RunSlice(const int32_t* next_event_ts)
 {
 	int32_t eff_ts;
-#ifdef SH2_POLL_PORTS
 	PollSlice++;
-#endif
 	Sync = SH2_MODE == SH2_MODE_EXACT;
 	TurnIc = SH2_MODE == SH2_MODE_BALANCED;
 	if (!Sync) {

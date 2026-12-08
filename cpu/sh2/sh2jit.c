@@ -835,6 +835,24 @@ struct Poll pollLoop(uint32_t T, uint32_t B)
 	return p;
 }
 
+bool countLoopShape(uint32_t T, uint32_t B, unsigned* n)
+{
+	unsigned dts = 0;
+	if (T >= B || B - T > 16) {
+		return false;
+	}
+	for (uint32_t A = T; A < B; A += 2) {
+		const uint16_t w = wordAt(A);
+		if ((w & 0xF0FF) == 0x4010) {
+			*n = (w >> 8) & 0xF;
+			dts++;
+		} else if (w != 0x0009) {
+			return false;
+		}
+	}
+	return dts == 1;
+}
+
 #ifdef SH2_POLL_PORTS
 struct Poll pollRoundShape(uint32_t T, uint32_t B)
 {
