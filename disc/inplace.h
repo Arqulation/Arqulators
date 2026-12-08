@@ -7,6 +7,12 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
+
+// A file the disc and archive readers open for reading: fopen's, or when fopen can't, the opener a
+// frontend gives (libretro's VFS, for paths only it can reach).
+void arqSetFopen(FILE* (*open)(const char* path));
+FILE* arqFopen(const char* path, const char* mode);
 
 // The in-place backend of archive.h (from arqSAT): a .zip's members read where they are. A file is on
 // its own, or a member of a .zip read in place. A deflated member is read

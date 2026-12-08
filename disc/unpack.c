@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: GPL-2.0-or-later */
 #define _GNU_SOURCE
 #include "unpack.h"
+#include "inplace.h"
 
 #include <dirent.h>
 #include <stdio.h>
@@ -64,7 +65,7 @@ static bool packedOpen(struct Packed* a, const char* path) {
 	memset(a, 0, sizeof *a);
 	a->sevenZip = hasExtension(path, ".7z");
 	if (!a->sevenZip) {
-		a->f = fopen(path, "rb");
+		a->f = arqFopen(path, "rb");
 		if (!a->f) return false;
 		fseeko(a->f, 0, SEEK_END);
 		off_t size = ftello(a->f);

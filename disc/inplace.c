@@ -9,6 +9,17 @@
 #include <miniz.h>
 #include "inplace.h"
 
+static FILE* (*opener)(const char* path);
+
+void arqSetFopen(FILE* (*open)(const char* path)) {
+	opener = open;
+}
+
+FILE* arqFopen(const char* path, const char* mode) {
+	FILE* f = fopen(path, mode);
+	return f || !opener ? f : opener(path);
+}
+
 enum { POINT_SPACING = 2 << 20, IN_BUF = 1 << 16, CURSORS = 4, HISTORY = 1 << 18 };
 
 // The decompressor at some place in a member, enough to go on from there.
@@ -74,7 +85,7 @@ static uint64_t rd64(const uint8_t* p) { return rd32(p) | (uint64_t) rd32(p + 4)
 
 struct InPlaceFile* inPlaceFileOpen(const char* path)
 {
-	FILE* f = fopen(path, "rb");
+	FILE* f = arqFopen(path, "rb");
 	if (!f) {
 		return NULL;
 	}
@@ -229,7 +240,7 @@ static bool readDeflated(struct InPlaceFile* s, int64_t off, uint8_t* buf, size_
 			c = malloc(sizeof *c);
 			if (c) {
 				c->history = malloc(HISTORY);
-				c->file = c->history ? fopen(s->path, "rb") : NULL;
+				c->file = c->history ? arqFopen(s->path, "rb") : NULL;
 			}
 			if (c && c->file) {
 				cursorStart(c, NULL);
@@ -348,7 +359,7 @@ static void* indexer(void* arg)
 	struct InPlace* a = arg;
 	struct Cursor* c = malloc(sizeof *c);
 	c->history = NULL;  // (the indexer keeps none)
-	c->file = fopen(a->path, "rb");
+	c->file = arqFopen(a->path, "rb");
 	for (;;) {
 		struct InPlaceFile* s = NULL;
 		pthread_mutex_lock(&a->lock);
@@ -389,7 +400,7 @@ static void* indexer(void* arg)
 
 struct InPlace* inPlaceOpen(const char* path)
 {
-	FILE* f = fopen(path, "rb");
+	FILE* f = arqFopen(path, "rb");
 	if (!f) {
 		return NULL;
 	}

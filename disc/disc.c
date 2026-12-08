@@ -15,6 +15,7 @@
 #include "disc.h"
 #include "archive.h"
 #include "discaudio.h"
+#include "inplace.h"
 
 // Disc images: .cue sheets with their .bin files, CloneCD .ccd files with their .img (and .sub), .iso
 // (one track of 2048-byte sectors), .chd, .mds/.mdf, .ecm, a PlayStation .pbp, and .m3u lists of any
@@ -33,7 +34,7 @@ void discSetPlayStation(bool on) {
 // A file of the disc: one of an archive's (archive.h), or one on storage
 static FILE* discFopen(const char* path, const char* mode) {
 	FILE* f = archiveFopen(path);
-	return f ? f : fopen(path, mode);
+	return f ? f : arqFopen(path, mode);
 }
 
 enum { FORMAT_AUDIO = DISC_FORMAT_AUDIO, FORMAT_MODE1 = DISC_FORMAT_MODE1_2048, FORMAT_MODE1_RAW = DISC_FORMAT_MODE1, FORMAT_MODE2_RAW = DISC_FORMAT_MODE2 };
@@ -119,6 +120,7 @@ struct Disc {
 	// The archive discOpen opened it from (a .zip or .7z given to it), closed with it
 	struct Archive* archive;
 	chd_file* chd;
+	FILE* chdFile;  // (libchdr reads it but leaves closing it to us)
 	uint8_t* hunk;
 	uint32_t hunkBytes, hunks;
 	int64_t hunkNumber;
@@ -243,11 +245,14 @@ static struct Disc* newDisc(void) {
 
 static struct Disc* openChd(const char* path) {
 	chd_file* chd;
-	if (chd_open(path, CHD_OPEN_READ, NULL, &chd) != CHDERR_NONE) {
+	FILE* f = discFopen(path, "rb");
+	if (!f || chd_open_file(f, CHD_OPEN_READ, NULL, &chd) != CHDERR_NONE) {
+		if (f) fclose(f);
 		return NULL;
 	}
 	struct Disc* d = newDisc();
 	d->chd = chd;
+	d->chdFile = f;
 	d->hunkBytes = chd_get_header(chd)->hunkbytes;
 	d->hunks = chd_get_header(chd)->totalhunks;
 	d->hunk = malloc(d->hunkBytes);
@@ -305,6 +310,7 @@ static struct Disc* openChd(const char* path) {
 	}
 	if (!d->last) {
 		chd_close(chd);
+		fclose(f);
 		free(d->hunk);
 		free(d);
 		return NULL;
@@ -910,9 +916,16 @@ static bool hasExtension(const char* path, const char* ext) {
 // A folder named like a list file holds that list file and its discs.
 static const char* folderList(const char* path, char* out, size_t size) {
 	struct stat st;
-	if (stat(path, &st) || !S_ISDIR(st.st_mode)) return path;
+	bool seen = !stat(path, &st);
+	if (seen && !S_ISDIR(st.st_mode)) return path;
 	const char* slash = strrchr(path, '/');
 	snprintf(out, size, "%s/%s", path, slash ? slash + 1 : path);
+	if (!seen) {
+		// (a path only the frontend's file system reaches: a folder if the list file opens inside it)
+		FILE* f = arqFopen(out, "rb");
+		if (!f) return path;
+		fclose(f);
+	}
 	return out;
 }
 
@@ -1523,6 +1536,7 @@ void discClose(struct Disc* d) {
 	}
 	archiveClose(d->archive);
 	if (d->chd) chd_close(d->chd);
+	if (d->chdFile) fclose(d->chdFile);
 	if (d->chd) {
 		for (int i = 0; i < HUNK_SLOTS; i++) free(d->slots[i]);
 	} else {
