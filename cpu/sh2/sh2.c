@@ -522,6 +522,11 @@ static INLINE void DMA_DoTransfer(struct Sh2* c, unsigned ch)
 	c->DMACH[ch].SAR = sar;
 	c->DMACH[ch].DAR = dar;
 	c->DMACH[ch].TCR = tcr;
+#ifdef SH2_DACK
+	if (!(c->DMACH[ch].CHCR & 0x200)) {
+		SH2_DACK(c, ch);
+	}
+#endif
 }
 
 static int32_t DMA_Update(struct Sh2* c, int32_t et);
@@ -935,6 +940,62 @@ static void SCI_Reset(struct Sh2* c)
 	RecalcPendingIntPEX(c);
 }
 
+#ifdef SH2_SCI_LINK
+// A machine whose two SH-2s' serial ports are wired together: a byte goes straight to the other
+// CPU's receiver once it is enabled.
+static void SCI_Run(struct Sh2* c)
+{
+	struct Sh2* o = &CPU[c->which ^ 1];
+	if (!(c->SCI.SCR & 0x20) || (c->SCI.SSR & 0x80) || !(o->SCI.SCR & 0x10)) {
+		return;
+	}
+	IDLE_HOOK(o);
+	if (o->SCI.SSR & 0x40) {
+		o->SCI.SSR |= 0x20;
+		o->SCI.SSRM |= 0x20;
+	} else {
+		o->SCI.RDR = c->SCI.TDR;
+		o->SCI.SSR |= 0x40;
+		o->SCI.SSRM |= 0x40;
+	}
+	c->SCI.SSR |= 0x84;
+	c->SCI.SSRM |= 0x80;
+	RecalcPendingIntPEX(o);
+}
+
+static void SCI_Write(struct Sh2* c, unsigned A, uint8_t V)
+{
+	switch (A) {
+	case 0x00:
+		c->SCI.SMR = V;
+		break;
+	case 0x01:
+		c->SCI.BRR = V;
+		break;
+	case 0x02:
+		if ((c->SCI.SCR & 0x20) && !(V & 0x20)) {
+			c->SCI.SSR |= 0x80;
+			c->SCI.SSRM |= 0x80;
+		}
+		c->SCI.SCR = V;
+		SCI_Run(c);
+		SCI_Run(&CPU[c->which ^ 1]);
+		break;
+	case 0x03:
+		c->SCI.TDR = V;
+		break;
+	case 0x04:
+		c->SCI.SSR = (c->SCI.SSR & (c->SCI.SSRM | V | 0x06) & ~0x01) | (V & 0x01);
+		if (!(c->SCI.SSR & 0x80)) {
+			c->SCI.SSR &= ~0x04;
+		}
+		SCI_Run(c);
+		break;
+	}
+	RecalcPendingIntPEX(c);
+}
+#endif
+
 // ---- On-chip registers. Misaligned or wrong-sized accesses aren't handled correctly (Mednafen:
 // "it's a mess, but probably doesn't matter").
 
@@ -1093,6 +1154,22 @@ static NO_INLINE void OnChipRegWrite(struct Sh2* c, uint32_t A, uint32_t V, unsi
 		default:
 			SH2_DBG("[SH2-%u] Unhandled %u-byte write to on-chip low register area; address=0x%08x value=0x%08x\n", c->which, size, A, V);
 			break;
+
+#ifdef SH2_SCI_LINK
+		case 0x00:
+		case 0x01:
+		case 0x02:
+		case 0x03:
+		case 0x04:
+		case 0x05:
+			if (size == 2) {
+				SCI_Write(c, A & 0xFE, V >> 8);
+				SCI_Write(c, (A & 0xFE) + 1, V);
+			} else {
+				SCI_Write(c, A & 0xFF, V);
+			}
+			break;
+#endif
 
 		// Free-running timer
 		case 0x10:
@@ -1394,6 +1471,27 @@ static INLINE uint32_t OnChipRegRead(struct Sh2* c, uint32_t A, unsigned size)
 			default:
 				SH2_DBG("[SH2-%u] Unhandled %u-byte read from on-chip low register area; address=0x%08x\n", c->which, size, A);
 				break;
+#ifdef SH2_SCI_LINK
+			case 0x00:
+				ret = c->SCI.SMR;
+				break;
+			case 0x01:
+				ret = c->SCI.BRR;
+				break;
+			case 0x02:
+				ret = c->SCI.SCR;
+				break;
+			case 0x03:
+				ret = c->SCI.TDR;
+				break;
+			case 0x04:
+				ret = c->SCI.SSR;
+				c->SCI.SSRM = 0x00;
+				break;
+			case 0x05:
+				ret = c->SCI.RDR;
+				break;
+#endif
 			// FRT; 16-bit reads' upper-byte weirdness is not emulated.
 			case 0x10:
 				ret = c->FRT.TIER | 1;
@@ -2012,6 +2110,14 @@ void sh2SetNMI(struct Sh2* c, bool level)
 	c->NMILevel = level;
 }
 
+// The cache emptied, as a write of CCR's CP bit does: for a machine that switches modes, as Fast and
+// Fastest leave the cache behind memory.
+void sh2CachePurge(struct Sh2* c)
+{
+	IDLE_HOOK(c);
+	SetCCR(c, c->CCR | CCR_CP);
+}
+
 void sh2SetMD5(struct Sh2* c, bool level)
 {
 	IDLE_HOOK(c);
@@ -2068,6 +2174,21 @@ static INLINE uint8_t GetPendingInt(struct Sh2* c, uint8_t* vecnum_out)
 		ipr = tmp_ipr;
 		vecnum = (c->VCRWDT >> 8) & 0x7F;
 	}
+#ifdef SH2_SCI_LINK
+	const unsigned sci_ip = c->SCI.SSR & (((c->SCI.SCR & 0x40) ? 0x78 : 0) | ((c->SCI.SCR & 0x80) ? 0x80 : 0) | ((c->SCI.SCR & 0x04) ? 0x04 : 0));
+	if (sci_ip && (tmp_ipr = ((c->IPRB >> 12) & 0xF)) > ipr) {
+		ipr = tmp_ipr;
+		if (sci_ip & 0x38) {
+			vecnum = (c->VCRA >> 8) & 0x7F;  // ERI
+		} else if (sci_ip & 0x40) {
+			vecnum = c->VCRA & 0x7F;  // RXI
+		} else if (sci_ip & 0x80) {
+			vecnum = (c->VCRB >> 8) & 0x7F;  // TXI
+		} else {
+			vecnum = c->VCRB & 0x7F;  // TEI
+		}
+	}
+#endif
 	const uint32_t frt_ip_tmp = (c->FRT.FTCSR & c->FRT.TIER & 0x8E);
 	if (frt_ip_tmp && (tmp_ipr = ((c->IPRB >> 8) & 0xF)) > ipr) {
 		ipr = tmp_ipr;
@@ -2088,7 +2209,7 @@ static INLINE uint8_t GetPendingInt(struct Sh2* c, uint8_t* vecnum_out)
 	return ipr;
 }
 
-// After changes to IRL, SR, IPRA, IPRB, DMACH[*].CHCR, DVCR, FRT.FTCSR, FRT.TIER.
+// After changes to IRL, SR, IPRA, IPRB, DMACH[*].CHCR, DVCR, FRT.FTCSR, FRT.TIER, SCI.SCR, SCI.SSR.
 static NO_INLINE void RecalcPendingIntPEX(struct Sh2* c)
 {
 	c->park_ops++;  // (so the level of the interrupt lines matters to a parked loop only through EPending)

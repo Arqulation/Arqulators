@@ -252,13 +252,15 @@ void sh2ForceInternalEventUpdates(struct Sh2* c);
 void sh2SetNMI(struct Sh2* c, bool level);
 void sh2SetIRL(struct Sh2* c, unsigned level);
 void sh2SetMD5(struct Sh2* c, bool level);
+void sh2CachePurge(struct Sh2* c);
 void sh2SetFTI(struct Sh2* c, bool state);
 void sh2SetFTCI(struct Sh2* c, bool state);
 void sh2SetExtHalt(struct Sh2* c, bool state);
 void sh2SetExtHaltDMAKludgeFromVDP2(struct Sh2* c, bool state);
 int32_t sh2DmaUpdate(struct Sh2* c, int32_t et);
 void sh2DmaBusTimingKludge(struct Sh2* c);
-// A machine with DMA request lines (sh2config.h SH2_DREQ(c, ch), its level): one went active.
+// A machine with DMA request lines (sh2config.h SH2_DREQ(c, ch), its level, and optionally
+// SH2_DACK(c, ch) after each transfer they asked for): one went active.
 void sh2DmaRequest(struct Sh2* c);
 void sh2CacheWriteUpdate8(struct Sh2* c, uint32_t A, uint8_t V);
 // One instruction (the pipeline's next stage) of the master or slave.
