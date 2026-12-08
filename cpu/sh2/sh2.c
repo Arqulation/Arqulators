@@ -60,6 +60,16 @@ static uint8_t IdleDirty;
 static void idleHook(struct Sh2* c);
 static void idleReset(void);
 static bool idleQuietIRL(struct Sh2* c, unsigned level);
+
+// Compiled code taken from this SH-2's cache data array goes (all of it is about to change).
+static void cacheCodeDrop(const struct Sh2* c)
+{
+	for (unsigned l = 0; l < 256; l++) {
+		if (sh2CacheCode[c->which][l]) {
+			sh2CacheCodeWritten(c->which, l, 0xFF);
+		}
+	}
+}
 #define IDLE_HOOK(c) \
 	do { \
 		if (UNLIKELY(IdleMode[0] | IdleMode[1])) \
@@ -152,6 +162,7 @@ void sh2TruePowerOn(struct Sh2* c)
 	c->Pipe_ID = 0;
 	c->Pipe_IF = 0;
 	c->IBuffer = 0;
+	cacheCodeDrop(c);
 	memset(c->Cache, 0, sizeof(c->Cache));
 	memset(c->Cache_LRU, 0, sizeof(c->Cache_LRU));
 	c->CCRC_Replace_OR[0] = 0;
@@ -1726,6 +1737,7 @@ static INLINE void Cache_WriteUpdate(struct Sh2* c, uint32_t A, uint32_t V, unsi
 		}
 		// Cache hit; the CCR OD bit is ignored here.
 		c->Cache_LRU[ena] = (c->Cache_LRU[ena] & LRU_Update_Tab[way_match].AND) | LRU_Update_Tab[way_match].OR;
+		sh2CacheWrite(c->which, way_match, ena, SH2_LINE_WORDS(A, size));
 		lineWrite(cent->Data[way_match], A, V, size);
 	}
 }
@@ -1879,6 +1891,7 @@ static INLINE uint32_t MemRead(struct Sh2* c, uint32_t A, unsigned size, int isI
 				// Load the cache line.
 				cent->Tag[way_match] = ATM;
 				c->ic_way[(A >> 4) & 0x3F][way_match] = 1;
+				sh2CacheWrite(c->which, way_match, (A >> 4) & 0x3F, 0xFF);
 				ExitResume(c);
 				{
 					unsigned di = (A + 4 + 0) & 0xC;
@@ -2001,6 +2014,7 @@ static INLINE void MemWrite(struct Sh2* c, uint32_t A, uint32_t V, unsigned size
 		c->park_ops++;
 		icDrop(c, (A >> 4) & 0x3F);
 		c->ic_way[(A >> 4) & 0x3F][(A >> 10) & 0x3] = 1;
+		sh2CacheWrite(c->which, (A >> 10) & 0x3, (A >> 4) & 0x3F, SH2_LINE_WORDS(A, size));
 		lineWrite(c->Cache[(A >> 4) & 0x3F].Data[(A >> 10) & 0x3], A, V, size);
 		break;
 	case 7:
@@ -2604,6 +2618,9 @@ void sh2StateAction(struct Sh2* c, SH2_STATE* sm, bool load)
 {
 	IDLE_HOOK(c);
 	// The CPU's state up to its fixed identity (which, event, vector function).
+	if (load) {
+		cacheCodeDrop(c);
+	}
 	SH2_STATE_BYTES(sm, load, c, offsetof(struct Sh2, which));
 	if (load) {
 		SetCCR(c, c->CCR);

@@ -2014,7 +2014,7 @@ static void emitSlotAndOn(struct Ctx* x, uint32_t constTarget, uint16_t slotWord
 		fetchConstIc(x, constTarget + 2, false);
 	} else if (constTarget != ~0u) {
 		fetchTiming(x, constTarget + 2, false);
-		a64_mov_x_imm(e, 16, SH7095_FastMap[(constTarget + 2) >> SH7095_EXT_MAP_GRAN_BITS] + constTarget + 2);
+		a64_mov_x_imm(e, 16, wordHost(x->which, constTarget + 2));
 		a64_ldrh_w(e, 15, 16, 0);
 	} else {
 		ld(x, 5, OFF(PC));
@@ -2249,7 +2249,7 @@ void* backendCompile(struct Sh2* c, unsigned which, void** fast)
 				imm(&x, 9, constTarget + 2);
 			} else if (constTarget != ~0u) {
 				fetchTiming(&x, constTarget, true);
-				a64_mov_x_imm(e, 16, SH7095_FastMap[constTarget >> SH7095_EXT_MAP_GRAN_BITS] + constTarget);
+				a64_mov_x_imm(e, 16, wordHost(x.which, constTarget));
 				a64_ldrh_w(e, 15, 16, 0);
 				imm(&x, 9, constTarget + 2);
 			} else {
@@ -2369,7 +2369,7 @@ void* backendCompile(struct Sh2* c, unsigned which, void** fast)
 				const bool helped = x.helped;
 				const bool repZero = x.repZero;
 				const struct IcSeen icSeen = x.icSeen;
-				const uintptr_t host = SH7095_FastMap[constTarget >> SH7095_EXT_MAP_GRAN_BITS] + constTarget;
+				const uintptr_t host = wordHost(x.which, constTarget), host2 = wordHost(x.which, constTarget + 2);
 				if (bfLazy) {
 					icAbort(&x, constTarget, exBefore, true, (op == OP_BF || op == OP_BT) && !((constTarget + 2) & 2) && ((constTarget + 2) & ~0xFu) != (constTarget & ~0xFu) ? constTarget + 2 : 0);
 				}
@@ -2405,7 +2405,8 @@ void* backendCompile(struct Sh2* c, unsigned which, void** fast)
 						fetchConstIc(&x, constTarget + 2, false);
 					} else {
 						fetchTiming(&x, constTarget + 2, false);
-						a64_ldrh_w(e, 15, 16, 2);
+						a64_mov_x_imm(e, 16, host2);
+						a64_ldrh_w(e, 15, 16, 0);
 					}
 					st(&x, 15, OFF(Pipe_IF));
 					imm(&x, 9, constTarget + 4);

@@ -985,10 +985,10 @@ static void fetchConstIc(struct Ctx* x, uint32_t addr, bool forceFill)
 	}
 }
 
-// The host address of the SH-2 address A (compilable).
-static uintptr_t hostAt(uint32_t A)
+// The host address of the instruction word at A (compilable).
+static uintptr_t hostAt(const struct Ctx* x, uint32_t A)
 {
-	return SH7095_FastMap[A >> SH7095_EXT_MAP_GRAN_BITS] + A;
+	return wordHost(x->which, A);
 }
 
 // DoIDIF() inside the block: the snapshot of EPending, the fetch at addr checked against the
@@ -1015,7 +1015,7 @@ static void emitDoIDIF(struct Ctx* x, uint32_t addr, uint16_t want, bool intPrev
 		return;
 	}
 	if (!Ic) {
-		movAbs(e, 12, hostAt(addr));
+		movAbs(e, 12, hostAt(x, addr));
 		aMemH(e, true, H_HALF, RFW, 12, 0);
 	} else if ((addr & 2) && addr == x->pageAddr + 4) {
 		// (The block's first fetch: its word was checked where the block was entered.)
@@ -1108,9 +1108,9 @@ static void emitChainOrExit(struct Ctx* x, uint32_t pc, unsigned what, const str
 	stat(x, what);
 	// (A state in memory may carry pending exceptions in Pipe_ID: Fastest's link compares it first.)
 	if (x->noFetch && (lazy || Lean) && SH2_JIT_IN_RAM(pc) && !(pc & 1) && !smcNear(pc - 4, 2)) {
-		const uint16_t w = *(const uint16_t*) hostAt(pc - 4);
+		const uint16_t w = *(const uint16_t*) hostAt(x, pc - 4);
 		const uint32_t pid = w | (uint32_t) Decode[w] << 24;
-		const uint32_t pif = *(const uint16_t*) hostAt(pc - 2);
+		const uint32_t pif = *(const uint16_t*) hostAt(x, pc - 2);
 		const struct Entry* en = &Table[x->which][TABLE_INDEX(pc)];
 		if (!lazy) {
 			ld(x, 1, OFF(Pipe_ID));
@@ -2088,7 +2088,7 @@ static void emitSlotAndOn(struct Ctx* x, uint32_t constTarget, uint16_t slotWord
 		fetchConstIc(x, constTarget + 2, false);
 	} else if (constTarget != ~0u) {
 		fetchTiming(x, constTarget + 2, false);
-		movAbs(e, 12, hostAt(constTarget + 2));
+		movAbs(e, 12, hostAt(x, constTarget + 2));
 		aMemH(e, true, H_HALF, RFW, 12, 0);
 	} else {
 		ld(x, 1, OFF(PC));
@@ -2318,7 +2318,7 @@ void* backendCompile(struct Sh2* c, unsigned which, void** fast)
 				imm(&x, 0, constTarget + 2);
 			} else if (constTarget != ~0u) {
 				fetchTiming(&x, constTarget, true);
-				movAbs(e, 12, hostAt(constTarget));
+				movAbs(e, 12, hostAt(&x, constTarget));
 				aMemH(e, true, H_HALF, RFW, 12, 0);
 				imm(&x, 0, constTarget + 2);
 			} else {
@@ -2434,7 +2434,7 @@ void* backendCompile(struct Sh2* c, unsigned which, void** fast)
 				const bool helped = x.helped;
 				const bool repZero = x.repZero;
 				const struct IcSeen icSeen = x.icSeen;
-				const uintptr_t host = hostAt(constTarget);
+				const uintptr_t host = hostAt(&x, constTarget), host2 = hostAt(&x, constTarget + 2);
 				if (bfLazy) {
 					icAbort(&x, constTarget, exBefore, true, (op == OP_BF || op == OP_BT) && !((constTarget + 2) & 2) && ((constTarget + 2) & ~0xFu) != (constTarget & ~0xFu) ? constTarget + 2 : 0);
 				}
@@ -2469,7 +2469,7 @@ void* backendCompile(struct Sh2* c, unsigned which, void** fast)
 						fetchConstIc(&x, constTarget + 2, false);
 					} else {
 						fetchTiming(&x, constTarget + 2, false);
-						movAbs(e, 12, host + 2);
+						movAbs(e, 12, host2);
 						aMemH(e, true, H_HALF, RFW, 12, 0);
 					}
 					st(&x, RFW, OFF(Pipe_IF));

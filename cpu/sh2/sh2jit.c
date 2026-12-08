@@ -60,6 +60,16 @@ void sh2CodeWritten(uint32_t A, unsigned size)
 	}
 }
 
+uint8_t sh2CacheCode[2][256];
+static void (*CacheKill)(unsigned which, unsigned line, unsigned words);
+
+void sh2CacheCodeWritten(unsigned which, unsigned line, unsigned words)
+{
+	if (CacheKill) {
+		CacheKill(which, line, words);
+	}
+}
+
 void sh2CodeHit(uint32_t A, unsigned size)
 {
 	if (sh2CodeKill) {
@@ -264,6 +274,24 @@ static struct {
 	int32_t blk, next;
 } Members[MEMBERS];
 static int32_t MemberCount, RegionHeads[REGIONS];
+// By line of a cache's data array (sh2.h sh2CacheCode): the blocks taken from it.
+static int32_t CacheHeads[2][256];
+
+// A block of code from a cache's data array (area 6), and the line of the array an address is in.
+static bool blkInCache(const struct Blk* b)
+{
+	return (b->lo >> 29) == 6;
+}
+
+static unsigned cacheLine(uint32_t A)
+{
+	return ((A >> 10) & 3) << 6 | ((A >> 4) & 0x3F);
+}
+
+static void cacheWord(unsigned which, uint32_t a)
+{
+	sh2CacheCode[which][cacheLine(a)] |= 1u << ((a >> 1) & 7);
+}
 
 
 #define BLK_HASH(which, pc) ((TABLE_INDEX(pc) ^ ((which) << 13)) & (BLK_HEADS - 1))
@@ -279,6 +307,12 @@ void blocksReset(void)
 	for (unsigned i = 0; i < REGIONS; i++) {
 		RegionHeads[i] = -1;
 	}
+	for (unsigned w = 0; w < 2; w++) {
+		for (unsigned i = 0; i < 256; i++) {
+			CacheHeads[w][i] = -1;
+		}
+	}
+	memset(sh2CacheCode, 0, sizeof(sh2CacheCode));
 }
 
 static bool blocksRoom(void)
@@ -302,6 +336,16 @@ static void blkCountWord(uint32_t a, int d)
 
 static void blkCount(const struct Blk* b, int d)
 {
+	if (blkInCache(b)) {
+		// (A cache's words are cleared where a write finds them gone: cacheKill.)
+		for (uint32_t a = b->lo; d > 0 && a <= b->hi; a += 2) {
+			cacheWord(b->which, a);
+		}
+		for (unsigned i = 0; d > 0 && i < b->nmarks; i++) {
+			cacheWord(b->which, blkMark(b, i));
+		}
+		return;
+	}
 	for (uint32_t a = b->lo; a <= b->hi; a += 2) {
 		blkCountWord(a, d);
 	}
@@ -329,11 +373,11 @@ static bool blkUses(const struct Blk* b, uint32_t off)
 
 static void blkJoin(int32_t id, uint32_t a)
 {
-	const uint32_t r = (a & SH2_JIT_RAM_MASK) >> REGION_BITS;
-	if (RegionHeads[r] < 0 || Members[RegionHeads[r]].blk != id) {
+	int32_t* const head = blkInCache(&Blks[id]) ? &CacheHeads[Blks[id].which][cacheLine(a)] : &RegionHeads[(a & SH2_JIT_RAM_MASK) >> REGION_BITS];
+	if (*head < 0 || Members[*head].blk != id) {
 		Members[MemberCount].blk = id;
-		Members[MemberCount].next = RegionHeads[r];
-		RegionHeads[r] = MemberCount++;
+		Members[MemberCount].next = *head;
+		*head = MemberCount++;
 	}
 }
 
@@ -429,8 +473,45 @@ static void codeKill(uint32_t A, unsigned size, bool cpu)
 // Whether a block from A0 is compiled without comparing its instructions with memory as it runs.
 bool noFetchAt(uint32_t A0)
 {
-	// (Code an SH-2 keeps writing over gets the compare back.)
-	return SH2_JIT_IN_RAM(A0) && !smcNear(A0, BLOCK_MAX * 2 + 8);
+	// (Code an SH-2 keeps writing over gets the compare back; a cache's array has no compare.)
+	return (SH2_JIT_IN_RAM(A0) && !smcNear(A0, BLOCK_MAX * 2 + 8)) || (A0 >> 29) == 6;
+}
+
+// The words of a line of a cache's data array (as sh2.h sh2CacheCode) that a block taken from it uses.
+static unsigned blkLineWords(const struct Blk* b, unsigned line)
+{
+	unsigned words = 0;
+	for (uint32_t a = b->lo; a <= b->hi; a += 2) {
+		words |= cacheLine(a) == line ? 1u << ((a >> 1) & 7) : 0;
+	}
+	for (unsigned i = 0; i < b->nmarks; i++) {
+		const uint32_t a = blkMark(b, i);
+		words |= cacheLine(a) == line ? 1u << ((a >> 1) & 7) : 0;
+	}
+	return words;
+}
+
+// A write to words of a line of a cache's data array: the blocks taken from them go, and the line
+// keeps the words of the rest.
+static void cacheKill(unsigned which, unsigned line, unsigned words)
+{
+	bool any = false;
+	unsigned left = 0;
+	for (int32_t m = CacheHeads[which][line]; m >= 0; m = Members[m].next) {
+		struct Blk* b = &Blks[Members[m].blk];
+		const unsigned uses = b->live ? blkLineWords(b, line) : 0;
+		if (uses & words) {
+			blkKill(b, false);
+			any = true;
+		} else {
+			left |= uses;
+		}
+	}
+	sh2CacheCode[which][line] = (uint8_t) left;
+	if (any) {
+		CPU[0].jit_drop = CPU[1].jit_drop = 1;
+		StatDrops++;
+	}
 }
 
 // A kept block for this CPU's state whose instructions are unchanged (NULL: none).
@@ -499,6 +580,7 @@ void sh2JitInit(const int32_t* next_event_ts)
 	Ic = SH2_MODE == SH2_MODE_BALANCED;
 	sh2CodeDrop = dropCode;
 	sh2CodeKill = codeKill;
+	CacheKill = cacheKill;
 	memset(sh2CodeMap, 0, sizeof(sh2CodeMap));
 	memset(sh2CodeSmc, 0, sizeof(sh2CodeSmc));
 	backendStubs();
@@ -585,14 +667,31 @@ bool smcNear(uint32_t A, uint32_t n)
 	return false;
 }
 
-uint16_t wordAt(uint32_t A)
+// The CPU a block is looked up or compiled for: whose cache array area 6 is.
+static const struct Sh2* WordCpu;
+
+// The host address of the instruction word at A (compilable) for CPU which. (In a cache's data array
+// the two words of each 32 bits are the other way round, sh2.c lineIndex.)
+uintptr_t wordHost(unsigned which, uint32_t A)
 {
-	return *(const uint16_t*) (SH7095_FastMap[A >> SH7095_EXT_MAP_GRAN_BITS] + A);
+	if (UNLIKELY((A >> 29) == 6)) {
+		return (uintptr_t) &CPU[which].Cache[(A >> 4) & 0x3F].Data[(A >> 10) & 3][(A & 0xE) ^ 2];
+	}
+	return SH7095_FastMap[A >> SH7095_EXT_MAP_GRAN_BITS] + A;
 }
 
-// Code where the fast map is plain memory (sh2config.h SH2_CODE), cached or cache-through.
+uint16_t wordAt(uint32_t A)
+{
+	return *(const uint16_t*) wordHost(WordCpu->which, A);
+}
+
+// Code where the fast map is plain memory (sh2config.h SH2_CODE), cached or cache-through; and
+// without the instruction cache, its data array's first 4 KiB in area 6 (as RAM in two-way mode).
 bool compilableAddr(uint32_t A)
 {
+	if ((A >> 29) == 6) {
+		return !Ic && A < 0xC0001000;
+	}
 	if ((A >> 29) > (Ic ? 0 : 1)) {
 		return false;
 	}
@@ -747,7 +846,9 @@ static void noteInterp(const struct Sh2* c)
 struct Entry* lookupOrCompile(struct Sh2* c, unsigned which, bool mayFlush)
 {
 	c->jit_drop = 0;
-	if ((c->Pipe_ID & 0x80FF0000) != 0) {
+	WordCpu = c;
+	// (Not where code is compiled from: leaves the table's entries for code that is.)
+	if ((c->Pipe_ID & 0x80FF0000) != 0 || !compilableAddr(c->PC)) {
 		return NULL;
 	}
 	if (Ic && ((c->CCR & (CCR_CE | CCR_ID)) != CCR_CE || ((c->PC & 2) && (!compilableAddr(c->PC - 4) || c->IBuffer != ((uint32_t) wordAt(c->PC - 2) << 16 | wordAt(c->PC)))))) {

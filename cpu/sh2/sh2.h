@@ -329,6 +329,18 @@ static INLINE void sh2IcWrite(uint32_t A)
 		}
 	}
 }
+// The same for code taken from a cache's data array (area 6, read directly): by line (way * 64 +
+// entry) for each SH-2, the words compiled code came from (bit n: the word at 2n; some may stay set
+// after their code has gone), and for a write the words it changes (SH2_LINE_WORDS: size bytes at A).
+extern uint8_t sh2CacheCode[2][256];
+void sh2CacheCodeWritten(unsigned which, unsigned line, unsigned words);
+#define SH2_LINE_WORDS(A, size) ((2u << ((((A) + (size) - 1) >> 1) & 7)) - (1u << (((A) >> 1) & 7)))
+static INLINE void sh2CacheWrite(unsigned which, unsigned way, unsigned entry, unsigned words)
+{
+	if (UNLIKELY(sh2CacheCode[which][way << 6 | entry] & words)) {
+		sh2CacheCodeWritten(which, way << 6 | entry, words);
+	}
+}
 static INLINE void sh2CodeWrite(uint32_t A, unsigned size)
 {
 	sh2IcWrite(A);

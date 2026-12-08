@@ -772,7 +772,7 @@ static void fetchTiming(struct Ctx* x, uint32_t addr, bool forceFill)
 // The word at addr (known now) into ecx.
 static void loadWordAt(struct Ctx* x, uint32_t addr)
 {
-	xMovI64(&x->e, RAX, SH7095_FastMap[addr >> SH7095_EXT_MAP_GRAN_BITS] + addr);
+	xMovI64(&x->e, RAX, wordHost(x->which, addr));
 	xMovzx(&x->e, RCX, 2, M(RAX, 0));
 }
 

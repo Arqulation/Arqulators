@@ -128,6 +128,7 @@ void* linkTarget(const struct Entry* en);
 void blockKeep(unsigned which, const struct Sh2* c, uint32_t lo, uint32_t hi, const uint32_t* marks, unsigned nmarks, bool noFetch, void* code, void* fast);
 bool smcNear(uint32_t A, uint32_t n);
 bool noFetchAt(uint32_t A0);
+uintptr_t wordHost(unsigned which, uint32_t A);
 uint16_t wordAt(uint32_t A);
 bool compilableAddr(uint32_t A);
 uint32_t icKeyOf(uint32_t L);
