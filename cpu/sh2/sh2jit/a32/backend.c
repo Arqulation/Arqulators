@@ -1437,8 +1437,8 @@ static void emitRamReadFast(struct Ctx* x, unsigned size, const void* fn)
 	callHelperCold(x, fn, from, 3);
 }
 
-// WB_READx(n, ea in r1)
-static void emitWbRead(struct Ctx* x, unsigned n, unsigned size)
+// MemReadN(ea in r1) into r0.
+static void emitRead(struct Ctx* x, unsigned size)
 {
 	const void* const fn = size == 1 ? (const void*) sh2JitRead8 : size == 2 ? (const void*) sh2JitRead16 : (const void*) sh2JitRead32;
 	if (Lean) {
@@ -1448,6 +1448,12 @@ static void emitWbRead(struct Ctx* x, unsigned n, unsigned size)
 	} else {
 		callHelper(x, fn);
 	}
+}
+
+// WB_READx(n, ea in r1)
+static void emitWbRead(struct Ctx* x, unsigned n, unsigned size)
+{
+	emitRead(x, size);
 	if (size == 1) {
 		aExtend(&x->e, X_SXTB, 0, 0);
 	} else if (size == 2) {
@@ -1597,6 +1603,16 @@ static void emitSimpleBody(struct Ctx* x, unsigned op, uint16_t w)
 		ld(x, 0, OFF_R(n));
 		ld(x, 1, OFF_R(m));
 		aDpR(e, C_AL, D_TST, true, 0, 0, 1, S_LSL, 0);
+		setTCond(x, C_EQ);
+		break;
+	case OP_TST_B_IMM_IDXGBRINDIR:
+		ld(x, 1, OFF(GBR));
+		ld(x, 3, OFF_R(0));
+		dpr(e, D_ADD, 1, 1, 3);
+		emitRead(x, 1);
+		tsStep(x);
+		tsStep(x);
+		aDpI(e, C_AL, D_TST, true, 0, 0, (uint8_t) w);
 		setTCond(x, C_EQ);
 		break;
 	case OP_CMP_EQ_IMM_REG0:

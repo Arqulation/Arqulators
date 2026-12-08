@@ -1295,10 +1295,9 @@ static void emitMacWait(struct Ctx* x, bool own)
 	updateMAK(x);
 }
 
-// WB_READx(n, ea in esi)
-static void emitWbRead(struct Ctx* x, unsigned n, unsigned size)
+// MemReadN(ea in esi) into eax.
+static void emitRead(struct Ctx* x, unsigned size)
 {
-	struct Emitter* e = &x->e;
 	const void* const fn = size == 1 ? (const void*) sh2JitRead8 : size == 2 ? (const void*) sh2JitRead16 : (const void*) sh2JitRead32;
 	if (Lean) {
 		emitRamAccess(x, size, false, fn);
@@ -1307,6 +1306,13 @@ static void emitWbRead(struct Ctx* x, unsigned n, unsigned size)
 	} else {
 		callHelper(x, fn);
 	}
+}
+
+// WB_READx(n, ea in esi)
+static void emitWbRead(struct Ctx* x, unsigned n, unsigned size)
+{
+	struct Emitter* e = &x->e;
+	emitRead(x, size);
 	if (size < 4) {
 		xMovsx(e, RAX, size, R(RAX));
 	}
@@ -1440,6 +1446,15 @@ static void emitSimpleBody(struct Ctx* x, unsigned op, uint16_t w)
 		wbCheck(x, m);
 		ld(x, RAX, OFF_R(m));
 		xTest(e, 4, REG_AT(n), RAX);
+		setTCond(x, CC_E);
+		break;
+	case OP_TST_B_IMM_IDXGBRINDIR:
+		ld(x, RSI, OFF(GBR));
+		xAluRM(e, X_ADD, 4, RSI, REG_AT(0));
+		emitRead(x, 1);
+		tsStep(x);
+		tsStep(x);
+		xTestI(e, 4, R(RAX), (uint8_t) w);
 		setTCond(x, CC_E);
 		break;
 	case OP_CMP_EQ_IMM_REG0:
