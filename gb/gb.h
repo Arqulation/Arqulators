@@ -538,6 +538,9 @@ struct GB {
 	// Set when the CPU must look again before its next instruction: an interrupt requested or enabled,
 	// HALT, STOP, EI, RETI, a lock-up or the frame's end.
 	bool attention;
+	// Always 0. 64-bit builds pad the state to 8 bytes before the pointers that follow; this fills
+	// that room, so the state is as long on 32-bit builds and loads on either.
+	uint32_t stateEnd;
 
 	// Not saved: the cartridge and where it is mapped, and the frontend's hooks.
 	const uint8_t* rom;

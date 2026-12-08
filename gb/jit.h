@@ -9,8 +9,9 @@
 
 // The recompiler: the cartridge's code compiled to the host's, laid out as arqGBA's recompiler is.
 // Its entry points are in gb.h (gbJitInit and the rest). GB_JIT_BACKEND says whether this host has a
-// backend; without one nojit.c stands in and the interpreter runs.
-#if (defined(__x86_64__) || defined(__aarch64__)) && defined(__linux__)
+// backend; without one nojit.c stands in and the interpreter runs. 32-bit ARM needs ARMv7 (MOVW,
+// UBFX, BFI).
+#if (defined(__x86_64__) || defined(__aarch64__) || (defined(__arm__) && defined(__ARM_ARCH) && __ARM_ARCH >= 7)) && defined(__linux__)
 #define GB_JIT_BACKEND 1
 #else
 #define GB_JIT_BACKEND 0

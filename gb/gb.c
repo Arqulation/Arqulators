@@ -348,6 +348,9 @@ void gbBlankFrame(struct GB* gb) {
 }
 
 // A state is the struct up to the cartridge's pointer: everything after it is set again on loading.
+// It must not end in padding, which 64-bit builds have and 32-bit ones don't (see stateEnd).
+_Static_assert(offsetof(struct GB, rom) % 8 == 0, "a state is as long on 32-bit and 64-bit builds");
+
 size_t gbStateSize(void) {
 	return offsetof(struct GB, rom);
 }
@@ -357,6 +360,7 @@ void gbSaveState(const struct GB* gb, void* data) {
 	// The device's time the clock last went by isn't the machine's: a load takes it from now
 	// (gbLoadState), so a state loaded and saved again comes out the same.
 	memset((uint8_t*) data + offsetof(struct GB, cart.rtc.lastHost), 0, sizeof(gb->cart.rtc.lastHost));
+	memset((uint8_t*) data + offsetof(struct GB, stateEnd), 0, sizeof(gb->stateEnd));
 }
 
 bool gbLoadState(struct GB* gb, const void* data, size_t size) {
@@ -364,6 +368,7 @@ bool gbLoadState(struct GB* gb, const void* data, size_t size) {
 		return false;
 	}
 	memcpy(gb, data, gbStateSize());
+	gb->stateEnd = 0;
 	gb->colorsBuilt = false;
 	gbMapRom(gb);
 	if (gb->jit) {
