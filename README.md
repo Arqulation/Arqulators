@@ -43,8 +43,10 @@ layout every core's options follow, in RetroArch and in the app alike.
   out the channels and the DAC a chip lacks.
 - `snd/ay8910`: General Instrument's AY-3-8910 family of PSGs (`arqulators-ay8910`), written from GI's
   data sheet for arqCLSC's Intellivision: as the AY-3-8910, 8912 or 8913, or as the AY-3-8914
-  (`AY8910_8914`), with its own register map and its envelope at full, half or quarter strength.
-  arqMOS's Gamate has its own copy until it moves here.
+  (`AY8910_8914`), with its own register map and its envelope at full, half or quarter strength. It
+  steps one step at a time, or in runs that leave the levels of the channels heard as they are (`Skip`),
+  for a machine that adds up its output a run at a time. arqMOS's Gamate has its own copy until it moves
+  here.
 - `vdp/tms9918`: the TMS9918A and TMS9929A video chips, from arqGEN's SG-1000, a port of ares's
   (`arqulators-tms9918`), for arqMOS's CreatiVision: drawn a dot at a time into the emulator's picture,
   with 262 lines a frame or the TMS9929A's 313.

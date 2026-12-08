@@ -96,6 +96,18 @@ target_compile_definitions(opnfuzz-opnb PRIVATE OPN_OPNB=1 OPN_CHANNELS=0x36 OPN
 add_test(NAME opn-opnb COMMAND opnfuzz-opnb 1 1000000)
 set_tests_properties(opn-opnb PROPERTIES PASS_REGULAR_EXPRESSION "1000000 0 0 5bc0d547fe4617ab")
 
+# The AY-3-8910 (snd/ay8910) and AY-3-8914: Skip, which takes steps in runs, against Step taking them one at
+# a time, for a million runs between random register writes (tests/ayskip.c).
+foreach(form ayskip ayskip-8914)
+	add_executable(${form} ayskip.c)
+	set_target_properties(${form} PROPERTIES C_STANDARD 11)
+	target_compile_options(${form} PRIVATE -Wall -Wextra -Wno-unused-function -O1)
+	target_link_libraries(${form} arqulators-ay8910)
+endforeach()
+target_compile_definitions(ayskip-8914 PRIVATE AY8910_8914=1)
+add_test(NAME ay8910-skip COMMAND ayskip 1 1000000)
+add_test(NAME ay8914-skip COMMAND ayskip-8914 1 1000000)
+
 # The gfx tests run on the machine's Vulkan. They have their own folder because it enables C++. The tests
 # above build without C++, so arqulators-spirv is built on its own for them, while this folder builds it
 # as part of the main build.
