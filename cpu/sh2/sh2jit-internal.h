@@ -153,6 +153,11 @@ struct Poll {
 };
 
 struct Poll pollLoop(uint32_t T, uint32_t B);
+#ifdef SH2_POLL_PORTS
+// Fast: a wait loop (from T to its branch back at B) of one load, the constants and register ops
+// around it and nothing else, for sh2JitPoll; base and disp as above.
+struct Poll pollRoundShape(uint32_t T, uint32_t B);
+#endif
 
 // The backend's part.
 // Into compiled code: EnterStub(c, code).

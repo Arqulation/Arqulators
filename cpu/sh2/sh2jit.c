@@ -835,6 +835,59 @@ struct Poll pollLoop(uint32_t T, uint32_t B)
 	return p;
 }
 
+#ifdef SH2_POLL_PORTS
+struct Poll pollRoundShape(uint32_t T, uint32_t B)
+{
+	struct Poll p = { false, 0, 0 };
+	unsigned loads = 0;
+	uint32_t written = 0, constant = 0;
+	if (T >= B || B - T > 12) {
+		return p;
+	}
+	for (uint32_t A = T; A < B; A += 2) {
+		const uint16_t w = wordAt(A);
+		const unsigned n = (w >> 8) & 0xF, m = (w >> 4) & 0xF;
+		unsigned base = 0, wr = 32;
+		bool load = false;
+		if ((w & 0xF00C) == 0x6000 && (w & 3) != 3) {
+			load = true, base = m, wr = n, p.disp = 0;  // mov.b/w/l @Rm,Rn
+		} else if ((w & 0xFE00) == 0x8400) {
+			load = true, base = m, wr = 0, p.disp = (w & 0xF) << ((w >> 8) & 1);  // mov.b/w @(disp,Rm),R0
+		} else if ((w & 0xF000) == 0x5000) {
+			load = true, base = m, wr = n, p.disp = (w & 0xF) << 2;  // mov.l @(disp,Rm),Rn
+		} else if ((w & 0xFC00) == 0xC400 && ((w >> 8) & 3) != 3) {
+			load = true, base = 16, wr = 0, p.disp = (w & 0xFF) << ((w >> 8) & 3);  // mov.b/w/l @(disp,GBR),R0
+		} else if ((w & 0xB000) == 0x9000 || (w & 0xF000) == 0xE000) {
+			wr = n;  // mov.w/l @(disp,PC),Rn, mov #imm,Rn
+		} else if ((w & 0xF00C) == 0x2008) {
+			wr = (w & 3) ? n : 32;  // tst, and, xor, or
+		} else if ((w & 0xF00F) == 0x3000 || (w & 0xF00F) == 0x3002 || (w & 0xF00F) == 0x3003 || (w & 0xF00F) == 0x3006 ||
+		           (w & 0xF00F) == 0x3007 || (w & 0xF0FB) == 0x4011 || (w & 0xFF00) == 0x8800 || w == 0x0009) {
+			// cmp/eq, cmp/hs, cmp/ge, cmp/hi, cmp/gt, cmp/pz, cmp/pl, cmp/eq #imm,R0, nop
+		} else if ((w & 0xFC00) == 0xC800) {
+			wr = (w & 0x0300) ? 0 : 32;  // tst, and, xor, or #imm,R0
+		} else if ((w & 0xF00F) == 0x6003 || (w & 0xF00E) == 0x6008 || (w & 0xF00C) == 0x600C) {
+			wr = n;  // mov Rm,Rn, swap, extu, exts
+		} else {
+			return p;
+		}
+		if (load) {
+			if (loads++ || (base < 16 && (written & (1u << base)) && !(constant & (1u << base)))) {
+				return p;
+			}
+			p.base = base;
+			written = 0;
+		}
+		if (wr < 16) {
+			written |= 1u << wr;
+			constant = (constant & ~(1u << wr)) | (uint32_t) (!load && ((w & 0xB000) == 0x9000 || (w & 0xF000) == 0xE000)) << wr;
+		}
+	}
+	p.ok = loads == 1 && (p.base == 16 || !(written & (1u << p.base)));
+	return p;
+}
+#endif
+
 static void noteInterp(const struct Sh2* c)
 {
 	if (WantStats) {

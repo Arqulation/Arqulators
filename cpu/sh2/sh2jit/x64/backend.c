@@ -55,6 +55,9 @@ static const void* const Helpers[] = {
 	sh2JitRead8, sh2JitRead16, sh2JitRead32, sh2JitRead16I, sh2JitRead32I,
 	sh2JitWrite8, sh2JitWrite16, sh2JitWrite32, sh2JitMacL, sh2JitLdcSr, sh2JitMacW, sh2JitFetch, sh2JitFetchIf, sh2JitStale,
 	sh2JitMacLSum,
+#ifdef SH2_POLL_PORTS
+	sh2JitPoll,
+#endif
 };
 #define NHELPERS (sizeof(Helpers) / sizeof(Helpers[0]))
 static uint8_t* StubHelper[2][NHELPERS];
@@ -2035,6 +2038,25 @@ static void emitPollSkip(struct Ctx* x, const struct Poll* p)
 	patchHere(e, low);
 }
 
+#ifdef SH2_POLL_PORTS
+// A wait loop's round (Fast): sh2JitPoll with its head and the address it read, if one of the ports.
+static void emitPollRound(struct Ctx* x, const struct Poll* p, uint32_t head)
+{
+	struct Emitter* e = &x->e;
+	ld(x, RDX, p->base < 16 ? OFF_R(p->base) : OFF(GBR));
+	if (p->disp) {
+		xLea(e, 4, RDX, M(RDX, (int32_t) p->disp));
+	}
+	xMovRR(e, 4, RAX, RDX);
+	xShiftI(e, X_SHR, 4, R(RAX), 4);
+	xAluI(e, X_CMP, 4, R(RAX), (int32_t) (SH2_POLL_PORTS >> 4));
+	uint8_t* const elsewhere = xJcc(e, CC_NE, NULL);
+	xMovI(e, RSI, head);
+	callHelper(x, (const void*) sh2JitPoll);
+	patchHere(e, elsewhere);
+}
+#endif
+
 void* backendCompile(struct Sh2* c, unsigned which, void** fast)
 {
 	const uint32_t A0 = c->PC - 4;
@@ -2296,6 +2318,14 @@ void* backendCompile(struct Sh2* c, unsigned which, void** fast)
 				const bool helped = x.helped;
 				const bool repZero = x.repZero;
 				const struct IcSeen icSeen = x.icSeen;
+#ifdef SH2_POLL_PORTS
+				if (!Lean && !Ic && (op == OP_BF || op == OP_BT)) {
+					const struct Poll poll = pollRoundShape(constTarget, A);
+					if (poll.ok) {
+						emitPollRound(&x, &poll, constTarget);
+					}
+				}
+#endif
 				if (bfLazy) {
 					icAbort(&x, constTarget, exBefore, true, (op == OP_BF || op == OP_BT) && !((constTarget + 2) & 2) && ((constTarget + 2) & ~0xFu) != (constTarget & ~0xFu) ? constTarget + 2 : 0);
 				}

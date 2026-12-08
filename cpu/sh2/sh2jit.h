@@ -35,5 +35,8 @@ void sh2JitMacL(struct Sh2* c, uint32_t nm);
 void sh2JitMacLSum(struct Sh2* c, uint32_t m1, uint32_t m0);
 void sh2JitMacW(struct Sh2* c, uint32_t nm);
 void sh2JitLdcSr(struct Sh2* c, uint32_t v);
+#ifdef SH2_POLL_PORTS
+void sh2JitPoll(struct Sh2* c, uint32_t head, uint32_t A);
+#endif
 
 #endif

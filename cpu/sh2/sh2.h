@@ -18,6 +18,9 @@
 #define SH2_FETCH_MAP(c, A) SH7095_FastMap[(A) >> SH7095_EXT_MAP_GRAN_BITS]
 #endif
 
+// A machine may have 16 bytes of ports that only a write changes, at SH2_POLL_PORTS (cache-through):
+// in Fast, a wait loop on one goes round only as often as it must (sh2JitPoll).
+
 enum {
 	PEX_POWERON = 0,
 	PEX_RESET = 1,
