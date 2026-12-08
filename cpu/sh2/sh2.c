@@ -698,11 +698,25 @@ static INLINE void FRT_ClockFRC(struct Sh2* c)
 	FRT_CheckOCR(c);
 }
 
+// Whether the timer's events would set nothing new: OVF, OCFA and OCFB are all set already, so they
+// only move FRC, which a read brings up to date (FRT_WDT_Update()).
+static INLINE bool FRT_Quiet(const struct Sh2* c)
+{
+	return (c->FRT.FTCSR & 0x0E) == 0x0E;
+}
+
 // n FRC clocks: between overflows and compare matches a clock only counts, so FRC jumps to the next.
 static void FRT_ClockFRCs(struct Sh2* c, uint32_t n)
 {
 	while (n) {
 		const uint32_t f = c->FRT.FRC;
+		// Cleared on compare match A, with nothing new to set: whole rounds back to 0 change nothing.
+		if (!f && (c->FRT.FTCSR & 0x01) && c->FRT.OCR[0] && FRT_Quiet(c)) {
+			n %= c->FRT.OCR[0];
+			if (!n) {
+				return;
+			}
+		}
 		uint32_t k = 0x10000 - f;
 		k = MIN(k, ((c->FRT.OCR[0] - f - 1) & 0xFFFF) + 1u);
 		k = MIN(k, ((c->FRT.OCR[1] - f - 1) & 0xFFFF) + 1u);
@@ -719,11 +733,14 @@ static void FRT_ClockFRCs(struct Sh2* c, uint32_t n)
 static const uint8_t wdt_cstab[8] = { 1, 6, 7, 8, 9, 10, 12, 13 };
 
 // After WDT.WTCSR, WDT.WTCNT, FRT.TCR, FRT.OCR[0], FRT.OCR[1] change by a register write or similar,
-// and when timestamp >= FRT_WDT_NextTS (after FRT_WDT_Update()).
+// and when timestamp >= FRT_WDT_NextTS (after FRT_WDT_Update()). The counters are as of FRT.lastts,
+// which may be behind (no update since), so the time is from there.
 static void FRT_WDT_Recalc_NET(struct Sh2* c)
 {
 	int32_t rt = 1000;
-	if ((c->FRT.TCR & 0x3) != 0x3) {
+	if (FRT_Quiet(c)) {
+		rt = 1 << 24;
+	} else if ((c->FRT.TCR & 0x3) != 0x3) {
 		// When == 3, counts on the rising edge of the external clock (not handled here).
 		const uint32_t frt_clockshift = 3 + ((c->FRT.TCR & 0x3) << 1);  // /8, /32, /128, count at falling edge
 		int32_t next_frc = 0x10000;
@@ -742,7 +759,7 @@ static void FRT_WDT_Recalc_NET(struct Sh2* c)
 		rt = MIN(rt, wdt_rt);
 	}
 	assert(rt > 0);
-	c->FRT_WDT_NextTS = c->timestamp + rt;
+	c->FRT_WDT_NextTS = c->FRT.lastts + rt;
 }
 
 static void FRT_WDT_Update(struct Sh2* c)
@@ -1182,6 +1199,7 @@ static NO_INLINE void OnChipRegWrite(struct Sh2* c, uint32_t A, uint32_t V, unsi
 			c->FRT.FTCSR = (c->FRT.FTCSR & (c->FRT.FTCSRM | V) & 0x8E) | (V & 0x01);
 			RecalcPendingIntPEX(c);
 			FRT_CheckOCR(c);
+			FRT_WDT_Recalc_NET(c);
 			break;
 		case 0x12:
 			c->FRT.RW_Temp = V;
@@ -2820,7 +2838,7 @@ static void idleClocks(struct Sh2* c, uint32_t clocks)
 	c->FRT.lastts += clocks;
 	if ((c->FRT.TCR & 0x3) != 0x3) {
 		const unsigned s = 3 + ((c->FRT.TCR & 0x3) << 1);
-		c->FRT.FRC += (c->FRT_WDT_ClockDivider >> s) - (pre >> s);
+		FRT_ClockFRCs(c, (c->FRT_WDT_ClockDivider >> s) - (pre >> s));
 	}
 	if (c->WDT.WTCSR & 0x28) {
 		const unsigned s = wdt_cstab[c->WDT.WTCSR & 0x7];
@@ -2862,7 +2880,7 @@ static void idleMoves(struct IdleLoop* I)
 static int32_t idleEventTS(const struct Sh2* c)
 {
 	int64_t ev = c->FRT_WDT_NextTS;
-	if ((c->FRT.TCR & 0x3) != 0x3) {
+	if ((c->FRT.TCR & 0x3) != 0x3 && !FRT_Quiet(c)) {
 		const unsigned s = 3 + ((c->FRT.TCR & 0x3) << 1);
 		uint32_t k = 0x10000 - c->FRT.FRC;
 		for (unsigned i = 0; i < 2; i++) {
