@@ -2121,7 +2121,8 @@ void* backendCompile(struct Sh2* c, unsigned which, void** fast)
 
 		if (op == OP_BRA || op == OP_BSR || op == OP_BRAF_REG || op == OP_BSRF_REG || op == OP_JMP_REGINDIR || op == OP_JSR_REGINDIR || op == OP_RTS) {
 			// BEGIN_OP_DLYIDIF; UCDelayBranch(target). A target known only at run time that's odd or
-			// at 0x80000000 and up (an address error, the cache's arrays) is left to the interpreter.
+			// at 0x80000000 and up (an address error, the cache's arrays), or in a CPU's own code
+			// (sh2.h SH2_FETCH_OWN), is left to the interpreter.
 			if (constTarget == ~0u) {
 				ld(&x, RDI, op == OP_RTS ? OFF(PR) : OFF_R(n));
 				if (op == OP_BRAF_REG || op == OP_BSRF_REG) {
@@ -2135,6 +2136,13 @@ void* backendCompile(struct Sh2* c, unsigned which, void** fast)
 				xStoreI(e, 4, CPU_AT(jit_icstep), 1);
 				exitSite(exBefore, xJmp(e, NULL));
 				patchHere(e, fine);
+#ifdef SH2_FETCH_OWN
+				xTestI(e, 4, R(RDI), SH2_FETCH_OWN);
+				uint8_t* const shared = xJcc(e, CC_NE, NULL);
+				xStoreI(e, 4, CPU_AT(jit_icstep), 1);
+				exitSite(exBefore, xJmp(e, NULL));
+				patchHere(e, shared);
+#endif
 			}
 			if (op == OP_BSR || op == OP_BSRF_REG || op == OP_JSR_REGINDIR) {
 				xStoreI(e, 4, CPU_AT(PR), A + 4);

@@ -12,7 +12,8 @@
 #include "sh2config.h"
 
 // The fast map's page for an instruction fetch at A without the cache: a machine whose CPUs see
-// different code somewhere has its own in sh2config.h.
+// different code somewhere has its own in sh2config.h, and SH2_FETCH_OWN, the address bits none of
+// which are set where it does.
 #ifndef SH2_FETCH_MAP
 #define SH2_FETCH_MAP(c, A) SH7095_FastMap[(A) >> SH7095_EXT_MAP_GRAN_BITS]
 #endif

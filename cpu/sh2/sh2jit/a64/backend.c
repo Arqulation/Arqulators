@@ -664,7 +664,7 @@ static void reloadRegs(struct Ctx* x)
 
 static void setPage(struct Ctx* x)
 {
-	a64_mov_x_imm(&x->e, RPAGE, (uintptr_t) (SH7095_FastMap[x->pageAddr >> SH7095_EXT_MAP_GRAN_BITS] + x->pageAddr));
+	a64_mov_x_imm(&x->e, RPAGE, wordHost(x->which, x->pageAddr));
 }
 
 // Writes the cached registers that can be ahead of memory (the timestamp; the master's bus time).
@@ -2196,7 +2196,8 @@ void* backendCompile(struct Sh2* c, unsigned which, void** fast)
 
 		if (op == OP_BRA || op == OP_BSR || op == OP_BRAF_REG || op == OP_BSRF_REG || op == OP_JMP_REGINDIR || op == OP_JSR_REGINDIR || op == OP_RTS) {
 			// BEGIN_OP_DLYIDIF; UCDelayBranch(target). A target known only at run time that's odd or
-			// at 0x80000000 and up (an address error, the cache's arrays) is left to the interpreter.
+			// at 0x80000000 and up (an address error, the cache's arrays), or in a CPU's own code
+			// (sh2.h SH2_FETCH_OWN), is left to the interpreter.
 			if (constTarget == ~0u) {
 				if (op == OP_RTS) {
 					ld(&x, 5, OFF(PR));
@@ -2217,6 +2218,15 @@ void* backendCompile(struct Sh2* c, unsigned which, void** fast)
 				st(&x, 9, OFF(jit_icstep));
 				exitSite(exBefore, a64_b(e));
 				a64_patch(fine, e->p);
+#ifdef SH2_FETCH_OWN
+				imm(&x, 9, SH2_FETCH_OWN);
+				a64_tst_w(e, 5, 9);
+				a64ins* const shared = a64_bcond(e, A64_NE);
+				a64_mov_w_imm(e, 9, 1);
+				st(&x, 9, OFF(jit_icstep));
+				exitSite(exBefore, a64_b(e));
+				a64_patch(shared, e->p);
+#endif
 			}
 			if (op == OP_BSR || op == OP_BSRF_REG || op == OP_JSR_REGINDIR) {
 				imm(&x, 9, A + 4);

@@ -677,7 +677,7 @@ uintptr_t wordHost(unsigned which, uint32_t A)
 	if (UNLIKELY((A >> 29) == 6)) {
 		return (uintptr_t) &CPU[which].Cache[(A >> 4) & 0x3F].Data[(A >> 10) & 3][(A & 0xE) ^ 2];
 	}
-	return SH7095_FastMap[A >> SH7095_EXT_MAP_GRAN_BITS] + A;
+	return SH2_FETCH_MAP(&CPU[which], A) + A;
 }
 
 uint16_t wordAt(uint32_t A)
@@ -685,8 +685,9 @@ uint16_t wordAt(uint32_t A)
 	return *(const uint16_t*) wordHost(WordCpu->which, A);
 }
 
-// Code where the fast map is plain memory (sh2config.h SH2_CODE), cached or cache-through; and
-// without the instruction cache, its data array's first 4 KiB in area 6 (as RAM in two-way mode).
+// Code from plain memory (sh2config.h SH2_CODE, read through SH2_FETCH_MAP), cached or
+// cache-through; and without the instruction cache, its data array's first 4 KiB in area 6 (as RAM
+// in two-way mode).
 bool compilableAddr(uint32_t A)
 {
 	if ((A >> 29) == 6) {
