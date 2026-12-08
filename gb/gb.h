@@ -536,7 +536,7 @@ struct GB {
 	// LCD on, a frame goes on to V-blank however late.
 	uint32_t frameLimit;
 	// Set when the CPU must look again before its next instruction: an interrupt requested or enabled,
-	// HALT, STOP, EI, RETI, a lock-up or the frame's end.
+	// HALT, STOP, EI, RETI, a lock-up or the frame's end. Saved clear (gbSaveState).
 	bool attention;
 	// Always 0. 64-bit builds pad the state to 8 bytes before the pointers that follow; this fills
 	// that room, so the state is as long on 32-bit builds and loads on either.

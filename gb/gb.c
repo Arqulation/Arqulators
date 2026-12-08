@@ -360,6 +360,10 @@ void gbSaveState(const struct GB* gb, void* data) {
 	// The device's time the clock last went by isn't the machine's: a load takes it from now
 	// (gbLoadState), so a state loaded and saved again comes out the same.
 	memset((uint8_t*) data + offsetof(struct GB, cart.rtc.lastHost), 0, sizeof(gb->cart.rtc.lastHost));
+	// Whether the CPU looks again before its next instruction means nothing between runs, as every run
+	// looks first, and the recompiler leaves it otherwise than the interpreter (after RETI or EI), so
+	// it is saved clear: the same console comes out the same on either.
+	memset((uint8_t*) data + offsetof(struct GB, attention), 0, sizeof(gb->attention));
 	memset((uint8_t*) data + offsetof(struct GB, stateEnd), 0, sizeof(gb->stateEnd));
 }
 
