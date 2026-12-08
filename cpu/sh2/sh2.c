@@ -3368,9 +3368,13 @@ static struct {
 	uint32_t r[POLL_NR];
 } PollRound[2];
 
+// (IdleTimeOffs starts with timestamp to write_finish_timestamp, then WB_until[], as struct Sh2 has them.)
+_Static_assert(offsetof(struct Sh2, write_finish_timestamp) == offsetof(struct Sh2, timestamp) + 12, "times");
 static void pollState(struct Sh2* c, int32_t* t, uint32_t* r)
 {
-	for (unsigned i = 0; i < IDLE_NTIMES; i++) {
+	memcpy(t, &c->timestamp, 4 * sizeof(int32_t));
+	memcpy(t + 4, c->WB_until, sizeof(c->WB_until));
+	for (unsigned i = 4 + 16; i < IDLE_NTIMES; i++) {
 		t[i] = *idleTime(c, i);
 	}
 	t[IDLE_NTIMES] = SH7095_mem_timestamp;
@@ -3419,14 +3423,20 @@ void sh2JitPoll(struct Sh2* c, uint32_t head, uint32_t A)
 		return;
 	}
 	// (Back in a loop it was in: the state is noted at once, for the next round to compare.)
+	if (!full) {
+		pollState(c, P->t, P->r);
+		P->full = true;
+		P->ops = c->park_ops;
+		return;
+	}
 	pollState(c, t, r);
-	uint32_t moving = 1;
-	bool same = full && t[IDLE_NTIMES + 1] == P->t[IDLE_NTIMES + 1] && !memcmp(r, P->r, sizeof(r));
-	for (unsigned i = 1; same && i <= IDLE_NTIMES; i++) {
+	uint32_t moving = 1, apart = 0;
+	for (unsigned i = 1; i <= IDLE_NTIMES; i++) {
 		const int32_t d = t[i] - P->t[i];
 		moving |= (uint32_t) (d == D) << i;
-		same = d == D || (d == 0 && t[i] <= P->t[0]);
+		apart |= (uint32_t) (d != D && (d != 0 || t[i] > P->t[0]));
 	}
+	const bool same = !apart && t[IDLE_NTIMES + 1] == P->t[IDLE_NTIMES + 1] && !memcmp(r, P->r, sizeof(r));
 	if (!same) {
 		P->full = true;
 		P->ops = c->park_ops;
@@ -3435,10 +3445,8 @@ void sh2JitPoll(struct Sh2* c, uint32_t head, uint32_t A)
 		return;
 	}
 	const int32_t by = (int32_t) (k * D);
-	for (unsigned i = 0; i < IDLE_NTIMES; i++) {
-		if (moving & (1u << i)) {
-			*idleTime(c, i) += by;
-		}
+	for (uint32_t m = moving & ((1u << IDLE_NTIMES) - 1); m; m &= m - 1) {
+		*idleTime(c, (unsigned) __builtin_ctz(m)) += by;
 	}
 	if (moving & (1u << IDLE_NTIMES)) {
 		SH7095_mem_timestamp += by;
