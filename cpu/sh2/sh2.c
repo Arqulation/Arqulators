@@ -3338,8 +3338,8 @@ void sh2JitCount(struct Sh2* c, uint32_t head, uint32_t n)
 	if (!alone || c->MA_until > at - D || c->WB_until[n] > at - D || c->jit_drop || c->DMA_PenaltyKludgeAccum || c->DMA_PenaltyKludgeAmount || (c->EPending & (0xFFu << EPENDING_PEXBITS_SHIFT))) {
 		return;
 	}
-	// The rounds that fit before the last under the limit, the last of the count run as usual.
-	const int64_t k = MIN((jitLimit(c, at, other) - 1 - at) / D - 1, (int64_t) r - 1);
+	// The rounds that end before the limit, the last of the count run as usual.
+	const int64_t k = MIN((jitLimit(c, at, other) - 1 - at) / D, (int64_t) r - 1);
 	if (k < 1) {
 		return;
 	}
@@ -3350,19 +3350,19 @@ void sh2JitCount(struct Sh2* c, uint32_t head, uint32_t n)
 }
 
 #ifdef SH2_POLL_PORTS
-// ---- Wait loops on a port
+// ---- Wait loops on a port or the work RAM
 //
 // A recompiled wait loop of one read and register ops calls this each time round when what it read is
-// one of the ports (sh2config.h SH2_POLL_PORTS; head: the loop's first instruction). Nothing writes the
-// ports in a turn, so once a round has left the CPU as the round before did but for its times, all moved
-// on by the same D as that round's (or left behind where it started), with nothing else run in between
-// (the other CPU's time and the slice), every round up to the CPU's limit does the same. Most rounds only
-// compare the head, the slice, the other's time and the length.
+// one of the ports or in the work RAM (sh2.h; head: the loop's first instruction). Nothing writes them in
+// a turn, so once a round has left the CPU as it found it but for its times, all moved on by the round's
+// length D (or left behind where it started), with nothing else run in between (the other CPU's time and
+// the slice), every round up to the CPU's limit does the same. Most rounds only compare the head, the
+// slice, the other's time and the length.
 enum { POLL_NT = IDLE_NTIMES + 2, POLL_NR = 26 };
 static struct {
 	uint32_t head, slice;
-	int32_t other, at, D;  // at: the timestamp at the last round's end; D: that round's length
-	bool full;             // the state below is that round's end
+	int32_t other, at;  // at: the timestamp at the last round's end
+	bool full;          // the state below is that round's end
 	uint32_t ops;
 	int32_t t[POLL_NT];
 	uint32_t r[POLL_NR];
@@ -3395,24 +3395,30 @@ void sh2JitPoll(struct Sh2* c, uint32_t head, uint32_t A)
 	const unsigned w = c->which;
 	__typeof__(&PollRound[0]) const P = &PollRound[w];
 	const int32_t at = c->timestamp, other = CPU[w ^ 1].timestamp, D = at - P->at;
-	const bool near = P->head == head && P->slice == PollSlice && P->other == other && D > 0 && D < 0x10000;
-	const bool full = P->full && D == P->D;
+	const bool again = P->head == head;
+	const bool near = again && P->slice == PollSlice && P->other == other && D > 0 && D < 0x10000;
+	const bool full = near && P->full;
 	P->head = head;
 	P->slice = PollSlice;
 	P->other = other;
 	P->at = at;
-	P->D = D;
 	P->full = false;
-	if (!near || !pollAt(A) || c->jit_drop || c->DMA_PenaltyKludgeAccum || c->DMA_PenaltyKludgeAmount || (c->EPending & (0xFFu << EPENDING_PEXBITS_SHIFT))) {
-		return;
-	}
-	// The rounds that fit before the last under the limit: none worth a look, or none to skip.
-	const int64_t k = (jitLimit(c, at, other) - 1 - at) / D - 1;
-	if (k <= 1) {
+	if (!pollAt(A) || c->jit_drop || c->DMA_PenaltyKludgeAccum || c->DMA_PenaltyKludgeAmount || (c->EPending & (0xFFu << EPENDING_PEXBITS_SHIFT))) {
 		return;
 	}
 	int32_t t[POLL_NT];
 	uint32_t r[POLL_NR];
+	int64_t k = 0;
+	if (near) {
+		// The rounds that end before the limit: none worth a look, or none to skip.
+		k = (jitLimit(c, at, other) - 1 - at) / D;
+		if (k <= 1) {
+			return;
+		}
+	} else if (!again) {
+		return;
+	}
+	// (Back in a loop it was in: the state is noted at once, for the next round to compare.)
 	pollState(c, t, r);
 	uint32_t moving = 1;
 	bool same = full && t[IDLE_NTIMES + 1] == P->t[IDLE_NTIMES + 1] && !memcmp(r, P->r, sizeof(r));
