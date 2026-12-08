@@ -3312,11 +3312,11 @@ static int64_t jitLimit(const struct Sh2* c, int32_t at, int32_t other)
 	return lim;
 }
 
-// A countdown loop (dt Rn and nops, bf back to its head) calls this each time round. When the round
-// since the last call ran alone (the same head, register, slice and other CPU's time, the register one
-// less, and no bus access, register access or interrupt change: park_ops) and unstalled (no memory
-// access or load into Rn pending at its start), every round to the count's end takes as long and only
-// moves the time and Rn.
+// A countdown loop (Rn one less each round, nops, bf or bf/s back to its head) calls this each time
+// round, before any slot. When the round since the last call ran alone (the same head, register, slice
+// and other CPU's time, the register one less, and no bus access, register access or interrupt change:
+// park_ops) and unstalled (no memory access or load into Rn pending at its start), every round to the
+// count's end takes as long and only moves the time and Rn.
 static struct {
 	uint32_t head, n, slice, r, ops;
 	int32_t other, at;

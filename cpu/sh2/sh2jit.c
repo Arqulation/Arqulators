@@ -835,22 +835,34 @@ struct Poll pollLoop(uint32_t T, uint32_t B)
 	return p;
 }
 
-bool countLoopShape(uint32_t T, uint32_t B, unsigned* n)
+bool countLoopShape(uint32_t T, uint32_t B, bool slot, unsigned* n)
 {
-	unsigned dts = 0;
+	unsigned dts = 0, adds = 0, tsts = 0, reg = 16;
 	if (T >= B || B - T > 16) {
 		return false;
 	}
-	for (uint32_t A = T; A < B; A += 2) {
+	for (uint32_t A = T; A < B + (slot ? 4 : 2); A += 2) {
 		const uint16_t w = wordAt(A);
-		if ((w & 0xF0FF) == 0x4010) {
-			*n = (w >> 8) & 0xF;
-			dts++;
-		} else if (w != 0x0009) {
+		const unsigned r = (w >> 8) & 0xF;
+		if (A == B || w == 0x0009) {
+			continue;
+		}
+		if ((w & 0xF0FF) == 0x4010 && A < B) {
+			dts++;  // dt Rn
+		} else if ((w & 0xF0FF) == 0x70FF) {
+			adds++;  // add #-1,Rn
+		} else if ((w & 0xF00F) == 0x2008 && ((w >> 4) & 0xF) == r && A < B) {
+			tsts++;  // tst Rn,Rn
+		} else {
 			return false;
 		}
+		if (reg != 16 && r != reg) {
+			return false;
+		}
+		reg = r;
 	}
-	return dts == 1;
+	*n = reg;
+	return dts + adds == 1 && tsts == adds;
 }
 
 #ifdef SH2_POLL_PORTS

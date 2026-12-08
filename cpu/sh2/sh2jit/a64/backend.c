@@ -2445,7 +2445,7 @@ void* backendCompile(struct Sh2* c, unsigned which, void** fast)
 				}
 #endif
 				unsigned countReg;
-				if (!Lean && !Ic && op == OP_BF && countLoopShape(constTarget, A, &countReg)) {
+				if (!Lean && !Ic && (op == OP_BF || op == OP_BF_S) && countLoopShape(constTarget, A, op == OP_BF_S, &countReg)) {
 					emitCountRound(&x, constTarget, countReg);
 				}
 				const uintptr_t host = wordHost(x.which, constTarget), host2 = wordHost(x.which, constTarget + 2);
