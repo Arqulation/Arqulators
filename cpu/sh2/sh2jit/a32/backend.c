@@ -2322,6 +2322,10 @@ void* backendCompile(struct Sh2* c, unsigned which, void** fast)
 		if (isIntDisOp(op) && ((w >> 4) & 3) == 3) {
 			ok = false;
 		}
+		// (Lean times them as it always has: by the interpreter.)
+		if (Lean && (op == OP_STC_L || op == OP_LDC_L)) {
+			ok = false;
+		}
 		// The state before this instruction (lazy).
 		const struct State before = { true, A + 4, w | ((uint32_t) op << 24), w1, false };
 		// (A block ends early rather than run out of room for its thunks and exits.)
@@ -2472,6 +2476,28 @@ void* backendCompile(struct Sh2* c, unsigned which, void** fast)
 				if (r < 2) {
 					emitMacWait(&x, false);
 				}
+				break;
+			case OP_STC_L:
+				ld(&x, 1, OFF_R(n));
+				aDpI(e, C_AL, D_SUB, false, 1, 1, 4);
+				st(&x, 1, OFF_R(n));
+				ld(&x, 2, ctrlOff[r]);
+				emitWrite(&x, 4);
+				tsStep(&x);
+				break;
+			case OP_LDC_L:
+				ld(&x, 1, OFF_R(n));
+				aDpI(e, C_AL, D_ADD, false, 12, 1, 4);
+				st(&x, 12, OFF_R(n));
+				tsStep(&x);
+				callHelper(&x, (const void*) sh2JitRead32);
+				if (r == 0) {
+					movC(e, C_AL, 1, 0);
+					callHelper(&x, (const void*) sh2JitLdcSr);
+				} else {
+					st(&x, 0, ctrlOff[r]);
+				}
+				tsStep(&x);
 				break;
 			}
 			emitDoIDIF(&x, A + 4, w2, true);

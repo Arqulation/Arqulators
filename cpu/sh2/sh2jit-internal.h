@@ -61,7 +61,7 @@ enum {
 	OP_MULS_W_REG_REG = 0x42, OP_MULU_W_REG_REG = 0x43, OP_SUBC_REG_REG = 0x47,
 	OP_BF_S = 0x65, OP_BT_S = 0x67, OP_BRAF_REG = 0x69, OP_BSR = 0x6a, OP_BSRF_REG = 0x6b, OP_JMP_REGINDIR = 0x6c,
 	OP_JSR_REGINDIR = 0x6d, OP_RTS = 0x6e, OP_CLRMAC = 0x70, OP_LDC = 0x71, OP_LDS = 0x73, OP_LDS_L = 0x74,
-	OP_STC = 0x79, OP_STS = 0x7b, OP_STS_L = 0x7c,
+	OP_LDC_L = 0x72, OP_STC = 0x79, OP_STC_L = 0x7a, OP_STS = 0x7b, OP_STS_L = 0x7c,
 };
 
 #define OFF(f) ((uint32_t) offsetof(struct Sh2, f))
