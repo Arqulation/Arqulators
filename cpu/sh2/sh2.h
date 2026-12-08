@@ -11,6 +11,12 @@
 #include "sh2base.h"
 #include "sh2config.h"
 
+// The fast map's page for an instruction fetch at A without the cache: a machine whose CPUs see
+// different code somewhere has its own in sh2config.h.
+#ifndef SH2_FETCH_MAP
+#define SH2_FETCH_MAP(c, A) SH7095_FastMap[(A) >> SH7095_EXT_MAP_GRAN_BITS]
+#endif
+
 enum {
 	PEX_POWERON = 0,
 	PEX_RESET = 1,
@@ -252,6 +258,8 @@ void sh2SetExtHalt(struct Sh2* c, bool state);
 void sh2SetExtHaltDMAKludgeFromVDP2(struct Sh2* c, bool state);
 int32_t sh2DmaUpdate(struct Sh2* c, int32_t et);
 void sh2DmaBusTimingKludge(struct Sh2* c);
+// A machine with DMA request lines (sh2config.h SH2_DREQ(c, ch), its level): one went active.
+void sh2DmaRequest(struct Sh2* c);
 void sh2CacheWriteUpdate8(struct Sh2* c, uint32_t A, uint8_t V);
 // One instruction (the pipeline's next stage) of the master or slave.
 void sh2StepMaster(void);

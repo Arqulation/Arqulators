@@ -251,6 +251,12 @@ void sh2AdjustTS(struct Sh2* c, int32_t delta)
 // de=1, dme=1, te=0, nmif=0, ae=0
 static INLINE bool DMA_RunCond(struct Sh2* c, unsigned ch)
 {
+#ifdef SH2_DREQ
+	// Without auto-request, a channel set to the DREQ pin transfers only while it's asserted.
+	if (!(c->DMACH[ch].CHCR & 0x200) && (c->DMACH[ch].DRCR || !SH2_DREQ(c, ch))) {
+		return false;
+	}
+#endif
 	return ((c->DMAOR & 0x07) == 0x01) && ((c->DMACH[ch].CHCR & 0x03) == 0x01);
 }
 
@@ -276,14 +282,14 @@ static void DMA_CheckEnterBurstHack(struct Sh2* c)
 
 // ---- Bus state controller and the external bus
 
-static INLINE void busCs(uint32_t A, uint32_t* DB, unsigned size, bool write, bool burstHax, int32_t* dmaHax)
+static INLINE void busCs(struct Sh2* c, uint32_t A, uint32_t* DB, unsigned size, bool write, bool burstHax, int32_t* dmaHax)
 {
 	if (A < 0x02000000) {
-		SH2_BUS_CS0(A, DB, size, write, burstHax, dmaHax);
+		SH2_BUS_CS0(c, A, DB, size, write, burstHax, dmaHax);
 	} else if (A >= 0x06000000) {
-		SH2_BUS_CS3(A, DB, size, write, burstHax, dmaHax);
+		SH2_BUS_CS3(c, A, DB, size, write, burstHax, dmaHax);
 	} else {
-		SH2_BUS_CS12(A, DB, size, write, burstHax, dmaHax);
+		SH2_BUS_CS12(c, A, DB, size, write, burstHax, dmaHax);
 	}
 }
 
@@ -298,21 +304,21 @@ static INLINE void BSC_BusWrite(struct Sh2* c, uint32_t A, uint32_t V, unsigned 
 		// CS0, configured as 16-bit
 		if (size == 4) {
 			DB = (DB & 0xFFFF0000) | (V >> 16);
-			SH2_BUS_CS0(A, &DB, 2, true, BurstHax, SH2DMAHax);
+			SH2_BUS_CS0(c, A, &DB, 2, true, BurstHax, SH2DMAHax);
 			DB = (DB & 0xFFFF0000) | (uint16_t) V;
-			SH2_BUS_CS0(A | 2, &DB, 2, true, BurstHax, SH2DMAHax);
+			SH2_BUS_CS0(c, A | 2, &DB, 2, true, BurstHax, SH2DMAHax);
 		} else {
 			const uint32_t shift = ((A & 1) ^ (2 - size)) << 3;
 			const uint32_t mask = (0xFFFFu >> ((2 - size) * 8)) << shift;
 			DB = (DB & ~mask) | (V << shift);
-			SH2_BUS_CS0(A, &DB, size, true, BurstHax, SH2DMAHax);
+			SH2_BUS_CS0(c, A, &DB, size, true, BurstHax, SH2DMAHax);
 		}
 	} else if (A >= 0x06000000) {
 		// CS3; 32-bit
 		const uint32_t shift = ((A & 3) ^ (4 - size)) << 3;
 		const uint32_t mask = (0xFFFFFFFFu >> ((4 - size) * 8)) << shift;
 		DB = (DB & ~mask) | (V << shift);
-		SH2_BUS_CS3(A, &DB, size, true, BurstHax, SH2DMAHax);
+		SH2_BUS_CS3(c, A, &DB, size, true, BurstHax, SH2DMAHax);
 		if (!BurstHax) {
 			if (!SH2DMAHax) {
 				if (SH7095_mem_timestamp < c->BSC.sdram_finish_time) {
@@ -329,7 +335,7 @@ static INLINE void BSC_BusWrite(struct Sh2* c, uint32_t A, uint32_t V, unsigned 
 		const uint32_t shift = ((A & 3) ^ (4 - size)) << 3;
 		const uint32_t mask = (0xFFFFFFFFu >> ((4 - size) * 8)) << shift;
 		DB = (DB & ~mask) | (V << shift);
-		SH2_BUS_CS12(A, &DB, size, true, BurstHax, SH2DMAHax);
+		SH2_BUS_CS12(c, A, &DB, size, true, BurstHax, SH2DMAHax);
 	}
 	SH7095_DB = DB;
 	if (!BurstHax) {
@@ -349,16 +355,16 @@ static INLINE uint32_t BSC_BusRead(struct Sh2* c, uint32_t A, unsigned size, boo
 	}
 	if (A < 0x02000000) {
 		if (size == 4) {
-			SH2_BUS_CS0(A, &DB, 2, false, BurstHax, SH2DMAHax);
+			SH2_BUS_CS0(c, A, &DB, 2, false, BurstHax, SH2DMAHax);
 			ret = DB << 16;
-			SH2_BUS_CS0(A | 2, &DB, 2, false, BurstHax, SH2DMAHax);
+			SH2_BUS_CS0(c, A | 2, &DB, 2, false, BurstHax, SH2DMAHax);
 			ret |= (uint16_t) DB;
 		} else {
-			SH2_BUS_CS0(A, &DB, size, false, BurstHax, SH2DMAHax);
+			SH2_BUS_CS0(c, A, &DB, size, false, BurstHax, SH2DMAHax);
 			ret = (DB >> (((A & 1) ^ (2 - size)) << 3)) & typeMask;
 		}
 	} else if (A >= 0x06000000) {
-		SH2_BUS_CS3(A, &DB, size, false, BurstHax, SH2DMAHax);
+		SH2_BUS_CS3(c, A, &DB, size, false, BurstHax, SH2DMAHax);
 		ret = (DB >> (((A & 3) ^ (4 - size)) << 3)) & typeMask;
 		if (!BurstHax) {
 			if (!SH2DMAHax) {
@@ -371,7 +377,7 @@ static INLINE uint32_t BSC_BusRead(struct Sh2* c, uint32_t A, unsigned size, boo
 			}
 		}
 	} else {
-		SH2_BUS_CS12(A, &DB, size, false, BurstHax, SH2DMAHax);
+		SH2_BUS_CS12(c, A, &DB, size, false, BurstHax, SH2DMAHax);
 		ret = (DB >> (((A & 3) ^ (4 - size)) << 3)) & typeMask;
 	}
 	SH7095_DB = DB;
@@ -616,6 +622,16 @@ static NO_INLINE void DMA_RecalcRunning(struct Sh2* c)
 		c->DMA_PenaltyKludgeAmount = 0;
 	}
 }
+
+#ifdef SH2_DREQ
+void sh2DmaRequest(struct Sh2* c)
+{
+	sh2DmaUpdate(c, SH7095_mem_timestamp);
+	DMA_RecalcRunning(c);
+	DMA_StartSG(c);
+	RecalcPendingIntPEX(c);
+}
+#endif
 
 void sh2DmaBusTimingKludge(struct Sh2* c)
 {
@@ -2185,7 +2201,7 @@ typedef int64_t int64;
 		} else { \
 			if (timestamp < (MA_until - ((int32_t) (PC & 0x2) << 28))) \
 				timestamp = MA_until; \
-			Pipe_IF = *(uint16_t*) (SH7095_FastMap[PC >> SH7095_EXT_MAP_GRAN_BITS] + PC); \
+			Pipe_IF = *(uint16_t*) (SH2_FETCH_MAP(c, PC) + PC); \
 			if (UNLIKELY((int32_t) PC < 0)) \
 				Pipe_IF = lineRead(c->Cache[(PC >> 4) & 0x3F].Data[(PC >> 10) & 0x3], PC, 2); \
 		} \
@@ -2202,7 +2218,7 @@ typedef int64_t int64;
 		} else { \
 			if (timestamp < MA_until) \
 				timestamp = MA_until; \
-			Pipe_IF = *(uint16_t*) (SH7095_FastMap[PC >> SH7095_EXT_MAP_GRAN_BITS] + PC); \
+			Pipe_IF = *(uint16_t*) (SH2_FETCH_MAP(c, PC) + PC); \
 			if (UNLIKELY((int32_t) PC < 0)) \
 				Pipe_IF = lineRead(c->Cache[(PC >> 4) & 0x3F].Data[(PC >> 10) & 0x3], PC, 2); \
 		} \
@@ -2311,14 +2327,14 @@ typedef int64_t int64;
 		MemRead32_I(VBR + ((vecnum) << 2), new_PC); \
 		timestamp++; \
 		if (SH2_MODE == SH2_MODE_FASTEST) { \
-			c->storm_rte = stormHandler(new_PC); \
+			c->storm_rte = stormHandler(c, new_PC); \
 		} \
 	}
 
 // Fastest: whether the code at A is RTE; NOP.
-static bool stormHandler(uint32_t A)
+static bool stormHandler(const struct Sh2* c, uint32_t A)
 {
-	const uintptr_t m = SH7095_FastMap[A >> SH7095_EXT_MAP_GRAN_BITS];
+	const uintptr_t m = SH2_FETCH_MAP(c, A);
 	return !(A & 1) && *(const uint16_t*) (m + A) == 0x002B && *(const uint16_t*) (m + A + 2) == 0x0009;
 }
 
@@ -2647,12 +2663,12 @@ static void idleReset(void)
 }
 
 // From B: the memory around the head, where its code is.
-static void idleWatch(struct IdleLoop* I)
+static void idleWatch(const struct Sh2* c, struct IdleLoop* I)
 {
 	const uint32_t lo = I->head - IDLE_WINDOW / 2;
 	I->code = NULL;
 	if ((int32_t) lo >= 0 && (lo >> SH7095_EXT_MAP_GRAN_BITS) == ((lo + IDLE_WINDOW - 1) >> SH7095_EXT_MAP_GRAN_BITS)) {
-		I->code = (const uint8_t*) (SH7095_FastMap[lo >> SH7095_EXT_MAP_GRAN_BITS] + lo);
+		I->code = (const uint8_t*) (SH2_FETCH_MAP(c, lo) + lo);
 		memcpy(I->codeCopy, I->code, IDLE_WINDOW);
 	}
 }
@@ -2883,7 +2899,7 @@ static void idleArrive(unsigned w)
 	}
 	if (I->arrivals == 1) {
 		idleCopy(&I->b, c);
-		idleWatch(I);
+		idleWatch(c, I);
 		I->arrivals = 2;
 		I->budget = 256;
 		I->minPC = I->maxPC = c->PC;
@@ -2924,7 +2940,7 @@ static void idleArrive(unsigned w)
 		}
 		idleCopy(&I->a, &I->b);
 		idleCopy(&I->b, c);
-		idleWatch(I);
+		idleWatch(c, I);
 		I->budget = 256;
 		I->minPC = I->maxPC = c->PC;
 		return;
