@@ -2072,10 +2072,8 @@ void* backendCompile(struct Sh2* c, unsigned which, void** fast)
 		t->site = xJcc(e, CC_NE, NULL);
 		IcEntryLen = (size_t) (e->p - x.fastEntry);
 	}
-	if (Ic) {
-		// (Nothing is pending where a block starts; an exit at its first step writes the snapshot.)
-		imm(&x, RSNAP, 0);
-	}
+	// (Nothing is pending where a block starts; an exit at its first step writes the snapshot.)
+	imm(&x, RSNAP, 0);
 
 	unsigned count = 0;
 	uint32_t A = A0;

@@ -2146,10 +2146,8 @@ void* backendCompile(struct Sh2* c, unsigned which, void** fast)
 		t->site = a64_bcond(e, A64_NE);
 		IcEntryLen = (size_t) (e->p - x.fastEntry);
 	}
-	if (Ic) {
-		// (Nothing is pending where a block starts; an exit at its first step writes the snapshot.)
-		a64_mov_w(e, RSNAP, WZR);
-	}
+	// (Nothing is pending where a block starts; an exit at its first step writes the snapshot.)
+	a64_mov_w(e, RSNAP, WZR);
 	setPage(&x);
 
 	unsigned count = 0;
