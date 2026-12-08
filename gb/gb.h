@@ -593,6 +593,11 @@ struct GB {
 	// leaves for once events have run again (arqGBA's idleHeadRuns); and an idle loop probe under way.
 	uint32_t idleHeadRuns;
 	bool idleProbing;
+	// A speed switch inside compiled code (an event run during an I/O access): when, and the M-cycle's
+	// dots before it. Compiled code leaves after the instruction, and the run loop counts the cycles
+	// since again at the new speed.
+	uint8_t jitSwitchFrom;
+	uint32_t jitSwitchAt;
 	// A frontend's picture, when it wants colors drawn there instead of shades in frame: the four
 	// shades' colors, then the screen's with the LCD off.
 	uint32_t* video;

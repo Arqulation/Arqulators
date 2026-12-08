@@ -92,6 +92,14 @@ enum { SWITCH_CYCLES = 0x20008, SWITCH_TO_DOUBLE = 6 };
 static void setSpeed(struct GB* gb, bool doubleSpeed) {
 	gbApuSync(gb);
 	gbTimerSync(gb);
+	// Compiled code counts its time for one speed (its block's key says which), so code that ran
+	// into the switch (events run during an I/O access) leaves after the instruction, and the run
+	// loop counts that instruction's cycles from here again at the new speed.
+	if (gb->jitRunning) {
+		gb->jitLeave = true;
+		gb->jitSwitchFrom = (uint8_t) gb->mcycle;
+		gb->jitSwitchAt = gb->now;
+	}
 	gb->doubleSpeed = doubleSpeed;
 	gb->mcycle = doubleSpeed ? 2 : 4;
 	gb->io[0x4D] = doubleSpeed ? 0x80 : 0;

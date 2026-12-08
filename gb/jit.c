@@ -1736,6 +1736,11 @@ void gbJitRunLoop(struct GB* gb, uint32_t until) {
 		++jit->entries;
 		int reason = jit->enter(gb, entry);
 		gb->jitRunning = false;
+		if (gb->jitSwitchFrom) {
+			uint32_t const cycles = (gb->now - gb->jitSwitchAt) / gb->jitSwitchFrom;
+			gb->now = gb->jitSwitchAt + cycles * gb->mcycle;
+			gb->jitSwitchFrom = 0;
+		}
 		++jit->exits[reason];
 		// A check stops before the event it saw; the interpreter runs until that time has come.
 		uint32_t seen = gb->jitLimit;
@@ -1789,7 +1794,10 @@ void gbJitRunLoop(struct GB* gb, uint32_t until) {
 					if (twin && link->index < twin->count) {
 						linkExit(jit, link, twin);
 						resume = twin->entries[link->index];
-						resumeKey = keyAt(gb, cpu->pc);
+						// The copy's page, not the one mapped now: the block may have switched its own
+						// bank (work RAM's at FF70, or the ROM's) before the check, and then the
+						// instruction here is another's.
+						resumeKey = (from->key & ~0xFFFFu) | cpu->pc;
 						break;
 					}
 				}
