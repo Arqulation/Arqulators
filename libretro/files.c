@@ -2,16 +2,69 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  * Licensed under the GNU General Public License, version 2 or (at your option) any later version: see LICENSE. */
+#define _GNU_SOURCE
 #include "files.h"
 
 #include <stdarg.h>
 #include <stdio.h>
+#include <sys/types.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
 
+static struct retro_vfs_interface* vfs;
+
+bool arqVfsSetup(retro_environment_t environment) {
+	struct retro_vfs_interface_info info = { 1, NULL };
+	vfs = environment(RETRO_ENVIRONMENT_GET_VFS_INTERFACE, &info) ? info.iface : NULL;
+	return vfs != NULL;
+}
+
+static ssize_t vfsRead(void* cookie, char* buf, size_t n) {
+	int64_t got = vfs->read(cookie, buf, n);
+	return got < 0 ? -1 : (ssize_t) got;
+}
+
+static int vfsSeek(void* cookie, off64_t* offset, int whence) {
+	int from = whence == SEEK_SET ? RETRO_VFS_SEEK_POSITION_START : whence == SEEK_CUR ? RETRO_VFS_SEEK_POSITION_CURRENT : RETRO_VFS_SEEK_POSITION_END;
+	int64_t at = vfs->seek(cookie, *offset, from);
+	if (at < 0) return -1;
+	*offset = at;
+	return 0;
+}
+
+static int vfsClose(void* cookie) {
+	return vfs->close(cookie) ? -1 : 0;
+}
+
+#ifdef __ANDROID__
+// (Android has fopencookie only from API 32, funopen64 from 24)
+static int vfsRead64(void* cookie, char* buf, int n) {
+	return (int) vfsRead(cookie, buf, (size_t) n);
+}
+
+static fpos64_t vfsSeek64(void* cookie, fpos64_t offset, int whence) {
+	off64_t at = offset;
+	return vfsSeek(cookie, &at, whence) ? -1 : at;
+}
+#endif
+
+FILE* arqVfsOpen(const char* path) {
+	struct retro_vfs_file_handle* h = vfs ? vfs->open(path, RETRO_VFS_FILE_ACCESS_READ, RETRO_VFS_FILE_ACCESS_HINT_NONE) : NULL;
+	if (!h) return NULL;
+#ifdef __ANDROID__
+	FILE* f = funopen64(h, vfsRead64, NULL, vfsSeek64, vfsClose);
+#else
+	cookie_io_functions_t io = { vfsRead, NULL, vfsSeek, vfsClose };
+	FILE* f = fopencookie(h, "r", io);
+#endif
+	if (!f) vfs->close(h);
+	return f;
+}
+
 uint8_t* arqReadFile(const char* path, size_t* size) {
 	FILE* f = fopen(path, "rb");
+	if (!f) f = arqVfsOpen(path);
 	if (!f) {
 		return NULL;
 	}

@@ -10,6 +10,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 
 #include "libretro.h"
 
@@ -20,6 +21,11 @@ extern "C" {
 // The whole file, with a zero after it (so a text file reads as a string), in memory the caller
 // frees; NULL when it can't be read whole or is empty.
 uint8_t* arqReadFile(const char* path, size_t* size);
+// The frontend's file system (libretro's VFS), asked for from retro_set_environment; false without one.
+// arqVfsOpen opens a file for reading through it as a FILE*, NULL when it can't; arqReadFile and a
+// disc's files (arqSetFopen) use it for paths fopen can't open, as Android's storage-access ones.
+bool arqVfsSetup(retro_environment_t environment);
+FILE* arqVfsOpen(const char* path);
 // A file in the frontend's system folder (BIOS and firmware), read as arqReadFile reads.
 uint8_t* arqSystemFile(retro_environment_t environment, const char* name, size_t* size);
 // Whether path ends in "." and extension, in any case.
