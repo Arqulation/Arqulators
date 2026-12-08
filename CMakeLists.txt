@@ -19,13 +19,13 @@ add_library(arqulators-m68k INTERFACE)
 target_include_directories(arqulators-m68k INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/cpu/m68k)
 
 # The Hitachi SH-2 (cpu/sh2) with its recompiler: sources compiled into the emulator, which has the
-# machine's side in its own sh2config.h (the bus areas, the events, the mode) and libco.h on its
-# include path.
+# machine's side in its own sh2config.h (the bus areas, the events, the mode). The slave runs on a
+# libco coroutine in Exact (deps/libco).
 add_library(arqulators-sh2 INTERFACE)
-target_include_directories(arqulators-sh2 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/cpu/sh2)
+target_include_directories(arqulators-sh2 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/cpu/sh2 ${CMAKE_CURRENT_SOURCE_DIR}/deps/libco)
 target_sources(arqulators-sh2 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/cpu/sh2/sh2.c ${CMAKE_CURRENT_SOURCE_DIR}/cpu/sh2/sh2jit.c
 	${CMAKE_CURRENT_SOURCE_DIR}/cpu/sh2/sh2jit/a64/backend.c ${CMAKE_CURRENT_SOURCE_DIR}/cpu/sh2/sh2jit/x64/backend.c
-	${CMAKE_CURRENT_SOURCE_DIR}/cpu/sh2/sh2jit/a32/backend.c)
+	${CMAKE_CURRENT_SOURCE_DIR}/cpu/sh2/sh2jit/a32/backend.c ${CMAKE_CURRENT_SOURCE_DIR}/deps/libco/libco.c)
 target_link_libraries(arqulators-sh2 INTERFACE arqulators-emit)
 
 # zlib, as ZLIB::ZLIB for Arqulators' libretro pieces, its archive reading and the emulators: the
