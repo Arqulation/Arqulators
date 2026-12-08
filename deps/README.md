@@ -22,3 +22,8 @@ libretro-common's archive reading, the emulator passes that target to the app in
   build tool's only: nothing of it is in the cores or the app.
 
 glslang and the Vulkan headers are the files arqN64 and arqPSX carried, unchanged but for glslang's README.
+
+# What the SH-2 takes
+
+- `libco/`: ares' libco (ISC, `LICENSE`), unchanged, as arqSAT carried it: the coroutine the slave
+  SH-2 runs on in Exact (`cpu/sh2`).

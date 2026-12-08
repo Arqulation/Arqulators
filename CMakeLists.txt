@@ -41,6 +41,16 @@ target_include_directories(arqulators-opn INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/
 add_library(arqulators-ay8910 INTERFACE)
 target_include_directories(arqulators-ay8910 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/snd/ay8910)
 
+# The Hitachi SH-2 (cpu/sh2) with its recompiler: sources compiled into the emulator, which has the
+# machine's side in its own sh2config.h (the bus areas, the events, the mode). The slave runs on a
+# libco coroutine in Exact (deps/libco).
+add_library(arqulators-sh2 INTERFACE)
+target_include_directories(arqulators-sh2 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/cpu/sh2 ${CMAKE_CURRENT_SOURCE_DIR}/deps/libco)
+target_sources(arqulators-sh2 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/cpu/sh2/sh2.c ${CMAKE_CURRENT_SOURCE_DIR}/cpu/sh2/sh2jit.c
+	${CMAKE_CURRENT_SOURCE_DIR}/cpu/sh2/sh2jit/a64/backend.c ${CMAKE_CURRENT_SOURCE_DIR}/cpu/sh2/sh2jit/x64/backend.c
+	${CMAKE_CURRENT_SOURCE_DIR}/cpu/sh2/sh2jit/a32/backend.c ${CMAKE_CURRENT_SOURCE_DIR}/deps/libco/libco.c)
+target_link_libraries(arqulators-sh2 INTERFACE arqulators-emit)
+
 # zlib, as ZLIB::ZLIB for Arqulators' libretro pieces, its archive reading and the emulators: the
 # system's, or with ARQULATORS_STATIC_ZLIB zlib 1.3.2 from deps/zlib (unchanged from the release),
 # built static, for builds without a sysroot or a system zlib.
