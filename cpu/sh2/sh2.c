@@ -3380,6 +3380,16 @@ static void pollState(struct Sh2* c, int32_t* t, uint32_t* r)
 	memcpy(r + 16, more, sizeof(more));
 }
 
+static INLINE bool pollAt(uint32_t A)
+{
+#ifdef SH2_POLL_RAM_MASK
+	if ((A & SH2_POLL_RAM_MASK) == SH2_POLL_RAM_BASE) {
+		return true;
+	}
+#endif
+	return (A >> 4) == (SH2_POLL_PORTS >> 4);
+}
+
 void sh2JitPoll(struct Sh2* c, uint32_t head, uint32_t A)
 {
 	const unsigned w = c->which;
@@ -3393,7 +3403,7 @@ void sh2JitPoll(struct Sh2* c, uint32_t head, uint32_t A)
 	P->at = at;
 	P->D = D;
 	P->full = false;
-	if (!near || (A >> 4) != (SH2_POLL_PORTS >> 4) || c->jit_drop || c->DMA_PenaltyKludgeAccum || c->DMA_PenaltyKludgeAmount || (c->EPending & (0xFFu << EPENDING_PEXBITS_SHIFT))) {
+	if (!near || !pollAt(A) || c->jit_drop || c->DMA_PenaltyKludgeAccum || c->DMA_PenaltyKludgeAmount || (c->EPending & (0xFFu << EPENDING_PEXBITS_SHIFT))) {
 		return;
 	}
 	// The rounds that fit before the last under the limit: none worth a look, or none to skip.

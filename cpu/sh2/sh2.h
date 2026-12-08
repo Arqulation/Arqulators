@@ -19,7 +19,9 @@
 #endif
 
 // A machine may have 16 bytes of ports that only a write changes, at SH2_POLL_PORTS (cache-through):
-// in Fast, a wait loop on one goes round only as often as it must (sh2JitPoll).
+// in Fast, a wait loop on one goes round only as often as it must (sh2JitPoll). So may a work RAM that
+// only the CPUs write while a slice runs (their DMA between slices), where A & SH2_POLL_RAM_MASK is
+// SH2_POLL_RAM_BASE.
 
 enum {
 	PEX_POWERON = 0,

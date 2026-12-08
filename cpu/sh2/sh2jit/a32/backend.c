@@ -2217,7 +2217,17 @@ static void emitPollRound(struct Ctx* x, const struct Poll* p, uint32_t head)
 	lsrI(e, 0, 2, 4);
 	movAbs(e, 12, SH2_POLL_PORTS >> 4);
 	cmpR(e, 0, 12);
+#ifdef SH2_POLL_RAM_MASK
+	uint8_t* const port = bc(e, C_EQ);
+	movAbs(e, 12, SH2_POLL_RAM_MASK);
+	dpr(e, D_AND, 0, 2, 12);
+	movAbs(e, 12, SH2_POLL_RAM_BASE);
+	cmpR(e, 0, 12);
 	uint8_t* const elsewhere = bc(e, C_NE);
+	patchHere(e, port);
+#else
+	uint8_t* const elsewhere = bc(e, C_NE);
+#endif
 	movAbs(e, 1, head);
 	callHelper(x, (const void*) sh2JitPoll);
 	patchHere(e, elsewhere);
