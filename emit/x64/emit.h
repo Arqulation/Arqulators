@@ -460,4 +460,41 @@ static inline void patchHere(struct Emitter* e, uint8_t* site) {
 	}
 }
 
+// SSE2 scalar floating point. xmm registers are numbered 0-15 like the general ones.
+enum SseX {
+	X_ADDSD = 0x58, X_MULSD = 0x59, X_SUBSD = 0x5C, X_DIVSD = 0x5E,
+};
+
+// [prefix] [REX] 0F op modrm
+static inline void xSse(struct Emitter* e, uint8_t prefix, int width, uint8_t op, int reg, struct Opnd rm) {
+	e8(e, prefix);
+	emitRex(e, width, reg, rm, false);
+	e8(e, 0x0F);
+	e8(e, op);
+	emitModrm(e, reg, rm);
+}
+
+// ADDSD and the others: xmm dst op= xmm src, in double precision.
+static inline void xSseD(struct Emitter* e, enum SseX op, int dst, int src) {
+	xSse(e, 0xF2, 4, op, dst, R(src));
+}
+
+// CVTSS2SD and CVTSD2SS, rounding as MXCSR says.
+static inline void xCvtss2sd(struct Emitter* e, int dst, int src) {
+	xSse(e, 0xF3, 4, 0x5A, dst, R(src));
+}
+
+static inline void xCvtsd2ss(struct Emitter* e, int dst, int src) {
+	xSse(e, 0xF2, 4, 0x5A, dst, R(src));
+}
+
+// MOVD (width 4) or MOVQ (width 8) from a general register to an xmm one, and back.
+static inline void xMovToXmm(struct Emitter* e, int width, int xmm, int reg) {
+	xSse(e, 0x66, width, 0x6E, xmm, R(reg));
+}
+
+static inline void xMovFromXmm(struct Emitter* e, int width, int reg, int xmm) {
+	xSse(e, 0x66, width, 0x7E, xmm, R(reg));
+}
+
 #endif

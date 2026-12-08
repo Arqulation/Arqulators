@@ -548,4 +548,40 @@ static inline uint8_t* aTbnz(struct Emitter* e, int rt, unsigned bit, const void
 	return site;
 }
 
+// Scalar floating point: s and d registers are numbers 0-31.
+enum {
+	A_FMUL_D = 0x1E600800, A_FDIV_D = 0x1E601800, A_FADD_D = 0x1E602800, A_FSUB_D = 0x1E603800,
+};
+
+// FADD and the others: dd = dn op dm.
+static inline void aFpD(struct Emitter* e, uint32_t op, int rd, int rn, int rm) {
+	emit32(e, op | (rm << 16) | (rn << 5) | rd);
+}
+
+// FCVT dd, sn and FCVT sd, dn, rounding as FPCR says.
+static inline void aFcvtDS(struct Emitter* e, int rd, int rn) {
+	emit32(e, 0x1E22C000 | (rn << 5) | rd);
+}
+
+static inline void aFcvtSD(struct Emitter* e, int rd, int rn) {
+	emit32(e, 0x1E624000 | (rn << 5) | rd);
+}
+
+// FMOV between general and floating point registers: sd = wn, wd = sn, dd = xn, xd = dn.
+static inline void aFmovSW(struct Emitter* e, int rd, int rn) {
+	emit32(e, 0x1E270000 | (rn << 5) | rd);
+}
+
+static inline void aFmovWS(struct Emitter* e, int rd, int rn) {
+	emit32(e, 0x1E260000 | (rn << 5) | rd);
+}
+
+static inline void aFmovDX(struct Emitter* e, int rd, int rn) {
+	emit32(e, 0x9E670000 | (rn << 5) | rd);
+}
+
+static inline void aFmovXD(struct Emitter* e, int rd, int rn) {
+	emit32(e, 0x9E660000 | (rn << 5) | rd);
+}
+
 #endif
