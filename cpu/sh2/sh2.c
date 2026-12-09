@@ -2652,6 +2652,15 @@ uint32_t sh2JitFetch(struct Sh2* c, uint32_t A)
 	c->IBuffer = MemRead(c, A, 4, 1);
 	return c->IBuffer;
 }
+// Fast's fetch of the word at a branch's target known only at run time, where it isn't in the fast map:
+// a CPU's own code (sh2.h SH2_FETCH_OWN), or its cache's data array (FetchIF()).
+uint32_t sh2JitFetchWord(struct Sh2* c, uint32_t A)
+{
+	if ((int32_t) A < 0) {
+		return lineRead(c->Cache[(A >> 4) & 0x3F].Data[(A >> 10) & 0x3], A, 2);
+	}
+	return *(const uint16_t*) (SH2_FETCH_MAP(c, A) + A);
+}
 // The fetch for code that took the words at A from memory when it was compiled: not done (1) when
 // the cache holds that line with other words.
 uint32_t sh2JitFetchIf(struct Sh2* c, uint32_t A)

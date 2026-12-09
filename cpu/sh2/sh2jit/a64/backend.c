@@ -67,6 +67,7 @@ static const void* const Helpers[] = {
 #ifdef SH2_POLL_PORTS
 	sh2JitPoll,
 #endif
+	sh2JitFetchWord,
 };
 #define NHELPERS (sizeof(Helpers) / sizeof(Helpers[0]))
 static a64ins* StubHelper[2][NHELPERS];
@@ -1961,10 +1962,28 @@ static void fetchDynamic(struct Ctx* x, int addrReg, bool forceFill)
 		a64_csel_w(e, RTS, RMA, RTS, A64_LT);
 	}
 	tsStep(x);
+	a64ins* const array = a64_tbnz(e, addrReg, 31);
+#ifdef SH2_FETCH_OWN
+	imm(x, 9, SH2_FETCH_OWN);
+	a64_tst_w(e, addrReg, 9);
+	a64ins* const own = a64_bcond(e, A64_EQ);
+#endif
 	a64_mov_x_imm(e, 16, (uintptr_t) SH7095_FastMap);
 	a64_lsr_w_imm(e, 9, addrReg, SH7095_EXT_MAP_GRAN_BITS);
 	a64_ldr_x_reg_lsl3(e, 16, 16, 9);
 	a64_ldrh_w_reg(e, 15, 16, addrReg);
+	// (Not in the fast map: the helper's word, the address register kept in memory over it.)
+	a64ins* const done = a64_b(e);
+	a64_patch(array, e->p);
+#ifdef SH2_FETCH_OWN
+	a64_patch(own, e->p);
+#endif
+	st(x, addrReg, OFF(jit_ictmp));
+	a64_mov_w(e, 1, addrReg);
+	callHelper(x, (const void*) sh2JitFetchWord);
+	a64_mov_w(e, 15, 0);
+	ld(x, addrReg, OFF(jit_ictmp));
+	a64_patch(done, e->p);
 }
 
 // fetchDynamic() through the cache: the line looked up (or sh2JitFetch, the address register kept in
@@ -2295,7 +2314,7 @@ void* backendCompile(struct Sh2* c, unsigned which, void** fast)
 						a64_add_w(e, 5, 5, 9);
 					}
 				}
-				imm(&x, 9, Ic ? 0xE0000001 : 0x80000001);
+				imm(&x, 9, Ic ? 0xE0000001 : 1);
 				a64_tst_w(e, 5, 9);
 				if (!exBefore) {
 					exBefore = lazyExit(&x, &before, NULL);
@@ -2306,13 +2325,15 @@ void* backendCompile(struct Sh2* c, unsigned which, void** fast)
 				exitSite(exBefore, a64_b(e));
 				a64_patch(fine, e->p);
 #ifdef SH2_FETCH_OWN
-				imm(&x, 9, SH2_FETCH_OWN);
-				a64_tst_w(e, 5, 9);
-				a64ins* const shared = a64_bcond(e, A64_NE);
-				a64_mov_w_imm(e, 9, 1);
-				st(&x, 9, OFF(jit_icstep));
-				exitSite(exBefore, a64_b(e));
-				a64_patch(shared, e->p);
+				if (Ic) {
+					imm(&x, 9, SH2_FETCH_OWN);
+					a64_tst_w(e, 5, 9);
+					a64ins* const shared = a64_bcond(e, A64_NE);
+					a64_mov_w_imm(e, 9, 1);
+					st(&x, 9, OFF(jit_icstep));
+					exitSite(exBefore, a64_b(e));
+					a64_patch(shared, e->p);
+				}
 #endif
 			}
 			if (op == OP_BSR || op == OP_BSRF_REG || op == OP_JSR_REGINDIR) {

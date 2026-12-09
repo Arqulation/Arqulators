@@ -25,6 +25,7 @@ uint32_t sh2JitRead32(struct Sh2* c, uint32_t A);
 uint32_t sh2JitFetch(struct Sh2* c, uint32_t A);
 uint32_t sh2JitFetchIf(struct Sh2* c, uint32_t A);
 uint32_t sh2JitStale(struct Sh2* c, uint32_t A);
+uint32_t sh2JitFetchWord(struct Sh2* c, uint32_t A);
 uint32_t sh2LruUpdate(unsigned way);
 uint32_t sh2JitRead16I(struct Sh2* c, uint32_t A);
 uint32_t sh2JitRead32I(struct Sh2* c, uint32_t A);

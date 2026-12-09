@@ -58,6 +58,7 @@ static const void* const Helpers[] = {
 #ifdef SH2_POLL_PORTS
 	sh2JitPoll,
 #endif
+	sh2JitFetchWord,
 };
 #define NHELPERS (sizeof(Helpers) / sizeof(Helpers[0]))
 static uint8_t* StubHelper[2][NHELPERS];
@@ -1876,11 +1877,29 @@ static void fetchDynamic(struct Ctx* x, bool forceFill)
 		xCmov(e, CC_L, 4, RTS, R(RMA));
 	}
 	tsStep(x);
+	xTest(e, 4, R(RDI), RDI);
+	uint8_t* const array = xJcc(e, CC_S, NULL);
+#ifdef SH2_FETCH_OWN
+	xTestI(e, 4, R(RDI), SH2_FETCH_OWN);
+	uint8_t* const own = xJcc(e, CC_E, NULL);
+#endif
 	xMovI64(e, RAX, (uintptr_t) SH7095_FastMap);
 	xMovRR(e, 4, RCX, RDI);
 	xShiftI(e, X_SHR, 4, R(RCX), SH7095_EXT_MAP_GRAN_BITS);
 	xLoad(e, 8, RAX, MI(RAX, RCX, 8, 0));
 	xMovzx(e, RCX, 2, MI(RAX, RDI, 1, 0));
+	// (Not in the fast map: the helper's word, the address kept in memory over it.)
+	uint8_t* const done = xJmp(e, NULL);
+	patchHere(e, array);
+#ifdef SH2_FETCH_OWN
+	patchHere(e, own);
+#endif
+	st(x, RDI, OFF(jit_ictmp));
+	xMovRR(e, 4, RSI, RDI);
+	callHelper(x, (const void*) sh2JitFetchWord);
+	xMovRR(e, 4, RCX, RAX);
+	ld(x, RDI, OFF(jit_ictmp));
+	patchHere(e, done);
 }
 
 // fetchDynamic() through the cache: the line looked up (or sh2JitFetch, the address kept in memory
@@ -2212,17 +2231,19 @@ void* backendCompile(struct Sh2* c, unsigned which, void** fast)
 				if (!exBefore) {
 					exBefore = lazyExit(&x, &before, NULL);
 				}
-				xTestI(e, 4, R(RDI), Ic ? 0xE0000001u : 0x80000001u);
+				xTestI(e, 4, R(RDI), Ic ? 0xE0000001u : 1u);
 				uint8_t* const fine = xJcc(e, CC_E, NULL);
 				xStoreI(e, 4, CPU_AT(jit_icstep), 1);
 				exitSite(exBefore, xJmp(e, NULL));
 				patchHere(e, fine);
 #ifdef SH2_FETCH_OWN
-				xTestI(e, 4, R(RDI), SH2_FETCH_OWN);
-				uint8_t* const shared = xJcc(e, CC_NE, NULL);
-				xStoreI(e, 4, CPU_AT(jit_icstep), 1);
-				exitSite(exBefore, xJmp(e, NULL));
-				patchHere(e, shared);
+				if (Ic) {
+					xTestI(e, 4, R(RDI), SH2_FETCH_OWN);
+					uint8_t* const shared = xJcc(e, CC_NE, NULL);
+					xStoreI(e, 4, CPU_AT(jit_icstep), 1);
+					exitSite(exBefore, xJmp(e, NULL));
+					patchHere(e, shared);
+				}
 #endif
 			}
 			if (op == OP_BSR || op == OP_BSRF_REG || op == OP_JSR_REGINDIR) {

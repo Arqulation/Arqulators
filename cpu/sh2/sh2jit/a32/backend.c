@@ -90,6 +90,7 @@ static const void* const Helpers[] = {
 #ifdef SH2_POLL_PORTS
 	sh2JitPoll,
 #endif
+	sh2JitFetchWord,
 };
 #define NHELPERS (sizeof(Helpers) / sizeof(Helpers[0]))
 static uint8_t* StubHelper[2][NHELPERS];
@@ -2034,10 +2035,27 @@ static void fetchDynamic(struct Ctx* x, bool forceFill)
 		movC(e, C_LT, RTS, RMA);
 	}
 	tsStep(x);
+	cmpI(e, 1, 0, 0);
+	uint8_t* const array = bc(e, C_LT);
+#ifdef SH2_FETCH_OWN
+	tstI(e, 1, SH2_FETCH_OWN, 0);
+	uint8_t* const own = bc(e, C_EQ);
+#endif
 	movAbs(e, 12, (uintptr_t) SH7095_FastMap);
 	lsrI(e, 0, 1, SH7095_EXT_MAP_GRAN_BITS);
 	aMemR(e, true, false, 12, 12, 0, 2);
 	aMemHR(e, true, H_HALF, RFW, 12, 1);
+	// (Not in the fast map: the helper's word, the address register kept in memory over it.)
+	uint8_t* const done = bc(e, C_AL);
+	patchHere(e, array);
+#ifdef SH2_FETCH_OWN
+	patchHere(e, own);
+#endif
+	st(x, 1, OFF(jit_ictmp));
+	callHelper(x, (const void*) sh2JitFetchWord);
+	aMov(e, RFW, 0);
+	ld(x, 1, OFF(jit_ictmp));
+	patchHere(e, done);
 }
 
 // fetchDynamic() through the cache: the line looked up (or sh2JitFetch, the address register kept in
@@ -2364,7 +2382,7 @@ void* backendCompile(struct Sh2* c, unsigned which, void** fast)
 						aAddI(e, 1, 1, (int32_t) (A + 4), 0);
 					}
 				}
-				tstI(e, 1, Ic ? 0xE0000001 : 0x80000001, 0);
+				tstI(e, 1, Ic ? 0xE0000001 : 1, 0);
 				if (!exBefore) {
 					exBefore = lazyExit(&x, &before, NULL);
 				}
@@ -2374,12 +2392,14 @@ void* backendCompile(struct Sh2* c, unsigned which, void** fast)
 				exitSite(exBefore, bc(e, C_AL));
 				patchHere(e, fine);
 #ifdef SH2_FETCH_OWN
-				tstI(e, 1, SH2_FETCH_OWN, 0);
-				uint8_t* const shared = bc(e, C_NE);
-				aMovI(e, 0, 1);
-				st(&x, 0, OFF(jit_icstep));
-				exitSite(exBefore, bc(e, C_AL));
-				patchHere(e, shared);
+				if (Ic) {
+					tstI(e, 1, SH2_FETCH_OWN, 0);
+					uint8_t* const shared = bc(e, C_NE);
+					aMovI(e, 0, 1);
+					st(&x, 0, OFF(jit_icstep));
+					exitSite(exBefore, bc(e, C_AL));
+					patchHere(e, shared);
+				}
 #endif
 			}
 			if (op == OP_BSR || op == OP_BSRF_REG || op == OP_JSR_REGINDIR) {
