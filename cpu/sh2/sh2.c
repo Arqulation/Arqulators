@@ -3565,6 +3565,43 @@ static void jitIdleTick(void)
 	}
 }
 
+// A CPU held off the bus (its DMA's burst, or the SCU's DMA) only counts time, 7 cycles a step,
+// until an event ends that: the steps up to until or its timers' next event at once. With ticks,
+// each step's idle tick too (short of an idle check).
+static bool haltSkip(struct Sh2* c, int32_t until, bool ticks)
+{
+	if ((c->Pipe_ID >> 24) != 0xFE || !((DMA_InBurst)(c) || c->ExtHalt)) {
+		return false;
+	}
+	const int32_t t = MIN(until, c->FRT_WDT_NextTS);
+	if (t - c->timestamp <= 7) {
+		return false;
+	}
+	uint32_t k = (uint32_t) (t - c->timestamp + 6) / 7;
+	if (ticks) {
+		for (unsigned w = 0; w < 2; w++) {
+			if (!IdleMode[w]) {
+				if (CPU[w].PC != JitLastPC[w] || Idle[w].countdown < 3) {
+					return false;
+				}
+				k = MIN(k, Idle[w].countdown - 1);
+			}
+		}
+		for (unsigned w = 0; w < 2; w++) {
+			if (!IdleMode[w]) {
+				Idle[w].countdown -= k - 1;
+			}
+		}
+	}
+	c->timestamp += 7 * k;
+	return true;
+}
+
+bool sh2HaltSkip(struct Sh2* c, int32_t until)
+{
+	return haltSkip(c, until, false);
+}
+
 // Fastest: a slave that takes an interrupt whose handler is RTE; NOP, at the same place each time,
 // goes nowhere until the interrupt's level drops, which it sees only at its next catch-up: it moves on
 // to the master's time (or its timer's next event) at once. Its stack already holds what each round
@@ -3621,7 +3658,7 @@ static NO_INLINE int32_t jitTurns(const int32_t* next_event_ts, const int32_t tu
 				continue;
 			}
 			m->jit_solo = IdleMode[1] != 0;
-			if (!sh2JitRun(m, 0)) {
+			if (!sh2JitRun(m, 0) && !haltSkip(m, m->jit_turn_until, true)) {
 				sh2StepCpu(m);
 			}
 			if (UNLIKELY(m->DMA_PenaltyKludgeAccum)) {
@@ -3645,7 +3682,7 @@ static NO_INLINE int32_t jitTurns(const int32_t* next_event_ts, const int32_t tu
 					if (UNLIKELY(((CPU[1].Pipe_ID >> 24) | 0x80) == 0xFF) && SH2_MODE == SH2_MODE_FASTEST && sh2SlaveStorm(m->timestamp)) {
 						break;
 					}
-					if (!sh2JitRun(&CPU[1], 1)) {
+					if (!sh2JitRun(&CPU[1], 1) && !haltSkip(&CPU[1], m->timestamp, false)) {
 						sh2StepCpu(&CPU[1]);
 					}
 				}

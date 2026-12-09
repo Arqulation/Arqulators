@@ -153,7 +153,9 @@ int SlaveCatchUp(void)
 		if (s->timestamp < s->FRT_WDT_NextTS && lookupOrCompile(s, 1, false)) {
 			return 1;
 		}
-		sh2StepCpu(s);
+		if (!sh2HaltSkip(s, CPU[0].timestamp)) {
+			sh2StepCpu(s);
+		}
 	}
 	return 0;
 }

@@ -275,6 +275,7 @@ void sh2CacheWriteUpdate8(struct Sh2* c, uint32_t A, uint8_t V);
 void sh2StepMaster(void);
 void sh2StepSlave(void);
 void sh2StepCpu(struct Sh2* c);
+bool sh2HaltSkip(struct Sh2* c, int32_t until);
 int32_t sh2RunSlice(const int32_t* next_event_ts);
 // Parking the slave and skipping the master in wait loops (on by default; exact either way), and how
 // much it did: loops found and turns skipped per CPU, slave steps run to bring it up to date.
