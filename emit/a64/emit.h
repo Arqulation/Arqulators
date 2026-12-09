@@ -584,4 +584,36 @@ static inline void aFmovXD(struct Emitter* e, int rd, int rn) {
 	emit32(e, 0x9E660000 | (rn << 5) | rd);
 }
 
+// Vector single precision on all four lanes (v registers 0-31; by an element, the element's register 0-15).
+enum {
+	A_FADD_4S = 0x4E20D400, A_FMUL_4S = 0x6E20DC00, A_FADDP_4S = 0x6E20D400,
+};
+
+static inline void aFp4S(struct Emitter* e, uint32_t op, int rd, int rn, int rm) {
+	emit32(e, op | (rm << 16) | (rn << 5) | rd);
+}
+
+// FMUL vd.4s, vn.4s, vm.s[index]
+static inline void aFmulElem4S(struct Emitter* e, int rd, int rn, int rm, unsigned index) {
+	emit32(e, 0x4F809000 | ((index & 1) << 21) | ((rm & 15) << 16) | ((index >> 1) << 11) | (rn << 5) | rd);
+}
+
+// FADDP sd, vn.2s: the two low lanes added
+static inline void aFaddpS(struct Emitter* e, int rd, int rn) {
+	emit32(e, 0x7E30D800 | (rn << 5) | rd);
+}
+
+// LDR qt, [xn] and STR qt, [xn]; LD1 {vt.4s-vt+3.4s}, [xn]
+static inline void aLdrQ(struct Emitter* e, int rt, int rn) {
+	emit32(e, 0x3DC00000 | (rn << 5) | rt);
+}
+
+static inline void aStrQ(struct Emitter* e, int rt, int rn) {
+	emit32(e, 0x3D800000 | (rn << 5) | rt);
+}
+
+static inline void aLd1x4S(struct Emitter* e, int rt, int rn) {
+	emit32(e, 0x4C402800 | (rn << 5) | rt);
+}
+
 #endif
