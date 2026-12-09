@@ -21,7 +21,9 @@
 // A machine may have 16 bytes of ports that only a write changes, at SH2_POLL_PORTS (cache-through):
 // in Fast, a wait loop on one goes round only as often as it must (sh2JitPoll). So may a work RAM that
 // only the CPUs write while a slice runs (their DMA between slices), where A & SH2_POLL_RAM_MASK is
-// SH2_POLL_RAM_BASE.
+// SH2_POLL_RAM_BASE. And so may 16 bytes of ports at SH2_POLL_TIMED (cache-through) whose value
+// changes with time alone while a slice runs: SH2_POLL_UNTIL(W, A, from) is the time up to which a
+// read of A by CPU W gives what its last read, at from, gave (from when it can't tell).
 
 enum {
 	PEX_POWERON = 0,

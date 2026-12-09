@@ -774,7 +774,7 @@ bool isRegisterOp(unsigned op)
 // (PART_OP_INTDIS), and the 32-bit multiplies (their timing before DoIDIF).
 bool isIntDisOp(unsigned op)
 {
-	return op == OP_STS || op == OP_LDS || op == OP_STS_L || op == OP_LDS_L || op == OP_STC || op == OP_LDC;
+	return op == OP_STS || op == OP_LDS || op == OP_STS_L || op == OP_LDS_L || op == OP_STC || op == OP_LDC || op == OP_STC_L || op == OP_LDC_L;
 }
 
 bool isMulLOp(unsigned op)

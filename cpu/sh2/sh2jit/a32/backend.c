@@ -2229,6 +2229,11 @@ static void emitPollRound(struct Ctx* x, const struct Poll* p, uint32_t head)
 		aAddI(e, 2, 2, (int32_t) p->disp, 0);
 	}
 	lsrI(e, 0, 2, 4);
+#ifdef SH2_POLL_TIMED
+	movAbs(e, 12, SH2_POLL_TIMED >> 4);
+	cmpR(e, 0, 12);
+	uint8_t* const timed = bc(e, C_EQ);
+#endif
 	movAbs(e, 12, SH2_POLL_PORTS >> 4);
 	cmpR(e, 0, 12);
 #ifdef SH2_POLL_RAM_MASK
@@ -2241,6 +2246,9 @@ static void emitPollRound(struct Ctx* x, const struct Poll* p, uint32_t head)
 	patchHere(e, port);
 #else
 	uint8_t* const elsewhere = bc(e, C_NE);
+#endif
+#ifdef SH2_POLL_TIMED
+	patchHere(e, timed);
 #endif
 	movAbs(e, 1, head);
 	callHelper(x, (const void*) sh2JitPoll);
@@ -2312,6 +2320,10 @@ void* backendCompile(struct Sh2* c, unsigned which, void** fast)
 			ok = slotOk;
 		}
 		if (isIntDisOp(op) && ((w >> 4) & 3) == 3) {
+			ok = false;
+		}
+		// (Lean times them as it always has: by the interpreter.)
+		if (Lean && (op == OP_STC_L || op == OP_LDC_L)) {
 			ok = false;
 		}
 		// The state before this instruction (lazy).
@@ -2464,6 +2476,28 @@ void* backendCompile(struct Sh2* c, unsigned which, void** fast)
 				if (r < 2) {
 					emitMacWait(&x, false);
 				}
+				break;
+			case OP_STC_L:
+				ld(&x, 1, OFF_R(n));
+				aDpI(e, C_AL, D_SUB, false, 1, 1, 4);
+				st(&x, 1, OFF_R(n));
+				ld(&x, 2, ctrlOff[r]);
+				emitWrite(&x, 4);
+				tsStep(&x);
+				break;
+			case OP_LDC_L:
+				ld(&x, 1, OFF_R(n));
+				aDpI(e, C_AL, D_ADD, false, 12, 1, 4);
+				st(&x, 12, OFF_R(n));
+				tsStep(&x);
+				callHelper(&x, (const void*) sh2JitRead32);
+				if (r == 0) {
+					movC(e, C_AL, 1, 0);
+					callHelper(&x, (const void*) sh2JitLdcSr);
+				} else {
+					st(&x, 0, ctrlOff[r]);
+				}
+				tsStep(&x);
 				break;
 			}
 			emitDoIDIF(&x, A + 4, w2, true);
