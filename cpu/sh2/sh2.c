@@ -3321,7 +3321,8 @@ static int64_t jitLimit(const struct Sh2* c, int32_t at, int32_t other)
 // round, before any slot. When the round since the last call ran alone (the same head, register, slice
 // and other CPU's time, the register one less, and no bus access, register access or interrupt change:
 // park_ops) and unstalled (no memory access or load into Rn pending at its start), every round to the
-// count's end takes as long and only moves the time and Rn.
+// count's end takes as long and only moves the time and Rn. n = 16: a bra to itself with a nop, which
+// counts nothing and goes round to the limit.
 static struct {
 	uint32_t head, n, slice, r, ops;
 	int32_t other, at;
@@ -3331,8 +3332,9 @@ void sh2JitCount(struct Sh2* c, uint32_t head, uint32_t n)
 {
 	__typeof__(&CountRound[0]) const P = &CountRound[c->which];
 	const int32_t at = c->timestamp, other = CPU[c->which ^ 1].timestamp, D = at - P->at;
-	const uint32_t r = c->R[n];
-	const bool alone = P->head == head && P->n == n && P->slice == PollSlice && P->other == other && P->r == r + 1 && P->ops == c->park_ops && D > 0 && D < 0x10000;
+	const bool counts = n < 16;
+	const uint32_t r = counts ? c->R[n] : 0;
+	const bool alone = P->head == head && P->n == n && P->slice == PollSlice && P->other == other && P->r == (counts ? r + 1 : 0) && P->ops == c->park_ops && D > 0 && D < 0x10000;
 	P->head = head;
 	P->n = n;
 	P->slice = PollSlice;
@@ -3340,17 +3342,19 @@ void sh2JitCount(struct Sh2* c, uint32_t head, uint32_t n)
 	P->r = r;
 	P->ops = c->park_ops;
 	P->at = at;
-	if (!alone || c->MA_until > at - D || c->WB_until[n] > at - D || c->jit_drop || c->DMA_PenaltyKludgeAccum || c->DMA_PenaltyKludgeAmount || (c->EPending & (0xFFu << EPENDING_PEXBITS_SHIFT))) {
+	if (!alone || c->MA_until > at - D || (counts && c->WB_until[n] > at - D) || c->jit_drop || c->DMA_PenaltyKludgeAccum || c->DMA_PenaltyKludgeAmount || (c->EPending & (0xFFu << EPENDING_PEXBITS_SHIFT))) {
 		return;
 	}
 	// The rounds that end before the limit, the last of the count run as usual.
-	const int64_t k = MIN((jitLimit(c, at, other) - 1 - at) / D, (int64_t) r - 1);
+	const int64_t k = MIN((jitLimit(c, at, other) - 1 - at) / D, counts ? (int64_t) r - 1 : INT64_MAX);
 	if (k < 1) {
 		return;
 	}
-	c->R[n] = r - (uint32_t) k;
+	if (counts) {
+		c->R[n] = r - (uint32_t) k;
+		P->r = c->R[n];
+	}
 	c->timestamp = at + (int32_t) (k * D);
-	P->r = c->R[n];
 	P->at = c->timestamp;
 }
 

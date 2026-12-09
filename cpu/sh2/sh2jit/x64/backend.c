@@ -2197,6 +2197,10 @@ void* backendCompile(struct Sh2* c, unsigned which, void** fast)
 		stat(&x, ST_INSTR);
 
 		if (op == OP_BRA || op == OP_BSR || op == OP_BRAF_REG || op == OP_BSRF_REG || op == OP_JMP_REGINDIR || op == OP_JSR_REGINDIR || op == OP_RTS) {
+			// A bra to itself with a nop goes round to the limit (Fast: sh2JitCount skips the rounds).
+			if (!Lean && !Ic && op == OP_BRA && constTarget == A && w1 == 0x0009) {
+				emitCountRound(&x, A, 16);
+			}
 			// BEGIN_OP_DLYIDIF; UCDelayBranch(target). A target known only at run time that's odd or
 			// at 0x80000000 and up (an address error, the cache's arrays), or in a CPU's own code
 			// (sh2.h SH2_FETCH_OWN), is left to the interpreter.
