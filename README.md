@@ -1,6 +1,30 @@
 # Arqulators
 
-Code shared by the Arqulation emulators: arqATR, arqGBA, arqGEN, arqMDL, arqMOS, arqN64, arqNES, arqPSX, arqSAT and arqSNES.
+Code shared by the Arqulation emulators: arqATR, arqCLSC, arqDC, arqGBA, arqGEN, arqJAG, arqMDL, arqMOS,
+arqN64, arqNDS, arqNEO, arqNES, arqPSX, arqSAT and arqSNES.
+
+An emulator is done once it has a release under its arq name. On 2026-12-09 three are: arqGBA,
+arqNES and arqATR. Next come arqN64's and arqPSX's first releases under the arq name, then arqMOS,
+arqGEN and arqSNES, then arqSAT, arqJAG and arqNDS. arqCLSC, arqDC, arqMDL and arqNEO are just
+starting.
+
+| Emulator | Systems | Latest release |
+|---|---|---|
+| arqGBA | Game Boy Advance, Game Boy, Game Boy Color, Mega Duck | 2.3, 2026-12-08 |
+| arqNES | NES and Famicom, Famicom Disk System, VS. System, PlayChoice-10 | 1.6, 2026-12-07 |
+| arqATR | Atari 2600, 5200, 7800, Lynx, 400/800/XL/XE | 1.0, 2026-12-09 |
+| arqN64 | Nintendo 64, 64DD | armN64 1.5, 2026-11-29 |
+| arqPSX | PlayStation | armPSX 1.1, 2026-12-01 |
+| arqSNES | Super NES, Satellaview, Sufami Turbo, Super Game Boy | armSNES 1.1, 2026-11-23 |
+| arqMOS | Supervision, Gamate, CreatiVision | Nightly builds |
+| arqGEN | SG-1000, Master System, Game Gear, Mega Drive, Mega CD, 32X, Pico | Nightly builds |
+| arqSAT | Saturn | Nightly builds |
+| arqJAG | Jaguar, Jaguar CD | Nightly builds |
+| arqNDS | Nintendo DS, DSi | Nightly builds |
+| arqCLSC | Intellivision | Nightly builds |
+| arqDC | Dreamcast, NAOMI, NAOMI 2, Atomiswave | None yet |
+| arqMDL | Sega Model 1, then Models 2 and 3 | None yet |
+| arqNEO | Neo Geo MVS and AES, then the Neo Geo CD | None yet |
 
 `docs/STRUCTURE.md` says what goes here and what stays in an emulator, how a shared chip is written,
 the modes, how hardware behaviour is decided, and how shared code is changed. `docs/OPTIONS.md` is the
