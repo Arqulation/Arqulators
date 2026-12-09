@@ -18,7 +18,6 @@
 #include "lz4.h"
 #include "7z.h"
 #include "7zCrc.h"
-#include "7zFile.h"
 
 static size_t readAt(void* opaque, mz_uint64 offset, void* buf, size_t n) {
 	FILE* f = opaque;
@@ -37,11 +36,16 @@ static bool hasExtension(const char* name, const char* ext);
 // or into RAM as LZ4-compressed blocks read back through a FILE*.
 
 // A .zip or a .7z: its files by index (a 7z's decoded a solid block at a time, kept for the next file)
+struct SzFile {
+	ISeekInStream vt;
+	FILE* f;
+};
+
 struct Packed {
 	bool sevenZip;
 	mz_zip_archive z;
 	FILE* f;
-	CFileInStream file;
+	struct SzFile file;
 	CLookToRead2 look;
 	CSzArEx db;
 	Byte* block;
@@ -61,6 +65,19 @@ static void szFree(ISzAllocPtr p, void* address) {
 
 static const ISzAlloc alloc = { szAlloc, szFree };
 
+static SRes szRead(const ISeekInStream* p, void* buf, size_t* size) {
+	FILE* f = ((const struct SzFile*) p)->f;
+	*size = fread(buf, 1, *size, f);
+	return ferror(f) ? SZ_ERROR_READ : SZ_OK;
+}
+
+static SRes szSeek(const ISeekInStream* p, int64_t* pos, ESzSeek origin) {
+	FILE* f = ((const struct SzFile*) p)->f;
+	if (fseeko(f, *pos, origin == SZ_SEEK_SET ? SEEK_SET : origin == SZ_SEEK_CUR ? SEEK_CUR : SEEK_END)) return SZ_ERROR_READ;
+	*pos = ftello(f);
+	return SZ_OK;
+}
+
 static bool packedOpen(struct Packed* a, const char* path) {
 	memset(a, 0, sizeof *a);
 	a->sevenZip = hasExtension(path, ".7z");
@@ -78,8 +95,10 @@ static bool packedOpen(struct Packed* a, const char* path) {
 	static bool crc;
 	if (!crc) CrcGenerateTable();
 	crc = true;
-	if (InFile_Open(&a->file.file, path)) return false;
-	FileInStream_CreateVTable(&a->file);
+	a->file.f = arqFopen(path, "rb");
+	if (!a->file.f) return false;
+	a->file.vt.Read = szRead;
+	a->file.vt.Seek = szSeek;
 	LookToRead2_CreateVTable(&a->look, False);
 	a->look.buf = malloc(1 << 18);
 	a->look.bufSize = 1 << 18;
@@ -90,7 +109,7 @@ static bool packedOpen(struct Packed* a, const char* path) {
 	if (a->look.buf && SzArEx_Open(&a->db, &a->look.vt, &alloc, &alloc) == SZ_OK) return true;
 	SzArEx_Free(&a->db, &alloc);
 	free(a->look.buf);
-	File_Close(&a->file.file);
+	fclose(a->file.f);
 	return false;
 }
 
@@ -103,7 +122,7 @@ static void packedClose(struct Packed* a) {
 	free(a->block);
 	SzArEx_Free(&a->db, &alloc);
 	free(a->look.buf);
-	File_Close(&a->file.file);
+	fclose(a->file.f);
 }
 
 static unsigned packedCount(struct Packed* a) {

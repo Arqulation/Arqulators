@@ -2,6 +2,7 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 #include "discaudio.h"
+#include "inplace.h"
 
 #define STB_VORBIS_HEADER_ONLY
 #include "../deps/audio/stb_vorbis.c"
@@ -19,7 +20,7 @@ enum { WINDOW = 16384, AHEAD = 1 << 20 };  // samples kept; how far ahead is dec
 struct DiscAudio {
 	int kind;
 	void* decoder;
-	FILE* file;  // FLAC's, read through callbacks
+	FILE* file;  // FLAC's and MP3's, read through callbacks
 	unsigned channels;
 	uint64_t frames, at;  // in samples of each channel; at: where the decoder is
 	// The samples decoded last (left and right), from start on: a drive reads around where it is, and a
@@ -41,8 +42,17 @@ static drflac_bool32 flacTell(void* file, drflac_int64* at) {
 	return *at >= 0;
 }
 
+static drmp3_bool32 mp3Seek(void* file, int offset, drmp3_seek_origin origin) {
+	return !fseek(file, offset, origin == DRMP3_SEEK_SET ? SEEK_SET : origin == DRMP3_SEEK_CUR ? SEEK_CUR : SEEK_END);
+}
+
+static drmp3_bool32 mp3Tell(void* file, drmp3_int64* at) {
+	*at = ftell(file);
+	return *at >= 0;
+}
+
 struct DiscAudio* discAudioOpen(const char* path, uint64_t* bytes) {
-	FILE* file = fopen(path, "rb");
+	FILE* file = arqFopen(path, "rb");
 	uint8_t head[4] = {0};
 	if (!file) {
 		return NULL;
@@ -54,14 +64,15 @@ struct DiscAudio* discAudioOpen(const char* path, uint64_t* bytes) {
 	struct DiscAudio a = {0};
 	unsigned rate = 0;
 	if (got == 4 && !memcmp(head, "OggS", 4)) {
-		stb_vorbis* v = stb_vorbis_open_filename(path, NULL, NULL);
+		FILE* stream = arqFopen(path, "rb");
+		stb_vorbis* v = stream ? stb_vorbis_open_file(stream, 1, NULL, NULL) : NULL;
 		if (v) {
 			stb_vorbis_info info = stb_vorbis_get_info(v);
 			a = (struct DiscAudio) {.kind = VORBIS, .decoder = v, .channels = (unsigned) info.channels, .frames = stb_vorbis_stream_length_in_samples(v)};
 			rate = info.sample_rate;
 		}
 	} else if (got == 4 && !memcmp(head, "fLaC", 4)) {
-		FILE* stream = fopen(path, "rb");
+		FILE* stream = arqFopen(path, "rb");
 		drflac* f = stream ? drflac_open(flacRead, flacSeek, flacTell, stream, NULL) : NULL;
 		if (f) {
 			a = (struct DiscAudio) {.kind = FLAC, .decoder = f, .file = stream, .channels = f->channels, .frames = f->totalPCMFrameCount};
@@ -71,10 +82,12 @@ struct DiscAudio* discAudioOpen(const char* path, uint64_t* bytes) {
 		}
 	} else if (mp3Name) {
 		drmp3* m = malloc(sizeof(drmp3));
-		if (m && drmp3_init_file(m, path, NULL)) {
-			a = (struct DiscAudio) {.kind = MP3, .decoder = m, .channels = m->channels, .frames = drmp3_get_pcm_frame_count(m)};
+		FILE* stream = m ? arqFopen(path, "rb") : NULL;
+		if (stream && drmp3_init(m, flacRead, mp3Seek, mp3Tell, NULL, stream, NULL)) {
+			a = (struct DiscAudio) {.kind = MP3, .decoder = m, .file = stream, .channels = m->channels, .frames = drmp3_get_pcm_frame_count(m)};
 			rate = m->sampleRate;
 		} else {
+			if (stream) fclose(stream);
 			free(m);
 		}
 	}
@@ -151,7 +164,7 @@ void discAudioClose(struct DiscAudio* a) {
 	switch (a->kind) {
 	case VORBIS: stb_vorbis_close(a->decoder); break;
 	case FLAC: drflac_close(a->decoder), fclose(a->file); break;
-	default: drmp3_uninit(a->decoder), free(a->decoder); break;
+	default: drmp3_uninit(a->decoder), free(a->decoder), fclose(a->file); break;
 	}
 	free(a);
 }
