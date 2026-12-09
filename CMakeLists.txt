@@ -112,11 +112,19 @@ endif()
 
 # libchdr (deps/libchdr, with its zstd, LZMA and miniz), for CHD discs: chdr-static, and miniz. An
 # emulator sets libchdr's options (MINIZ_DEFLATE_APIS and so on) before it adds Arqulators.
+option(ARQULATORS_CHDR_ZLIB "Inflate CHD hunks with zlib (ZLIB::ZLIB) rather than miniz" ON)
 if(NOT TARGET chdr-static)
 	# (miniz's zip reading for archives, and its deflate for arqPSX's PNGs)
 	set(MINIZ_DEFLATE_APIS ON CACHE BOOL "" FORCE)
 	set(MINIZ_ARCHIVE_APIS ON CACHE BOOL "" FORCE)
+	# zlib inflates faster than miniz; libchdr's find_package(ZLIB) finds ZLIB::ZLIB through cmake/.
+	set(WITH_SYSTEM_ZLIB ${ARQULATORS_CHDR_ZLIB} CACHE BOOL "" FORCE)
+	list(APPEND CMAKE_MODULE_PATH ${CMAKE_CURRENT_SOURCE_DIR}/cmake)
 	add_subdirectory(deps/libchdr EXCLUDE_FROM_ALL)
+endif()
+# miniz itself, which libchdr leaves out when it uses zlib
+if(NOT TARGET miniz)
+	add_subdirectory(deps/libchdr/deps/miniz-3.1.1 EXCLUDE_FROM_ALL)
 endif()
 
 # A .zip's members read where they are (disc/inplace.h): the discs in archives below, and the other files
