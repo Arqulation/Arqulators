@@ -618,6 +618,15 @@ static inline void aFaddpS(struct Emitter* e, int rd, int rn) {
 	emit32(e, 0x7E30D800 | (rn << 5) | rd);
 }
 
+// LDR st, [xn, #offset] and STR st, [xn, #offset]: offset a multiple of 4 below 16384
+static inline void aLdrS(struct Emitter* e, int rt, int rn, uint32_t offset) {
+	emit32(e, 0xBD400000 | (offset >> 2) << 10 | (rn << 5) | rt);
+}
+
+static inline void aStrS(struct Emitter* e, int rt, int rn, uint32_t offset) {
+	emit32(e, 0xBD000000 | (offset >> 2) << 10 | (rn << 5) | rt);
+}
+
 // LDR qt, [xn] and STR qt, [xn]; LD1 {vt.4s-vt+3.4s}, [xn]
 static inline void aLdrQ(struct Emitter* e, int rt, int rn) {
 	emit32(e, 0x3DC00000 | (rn << 5) | rt);
