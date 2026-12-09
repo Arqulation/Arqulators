@@ -1,0 +1,23 @@
+{
+  "_comment": "Copy to hosts.json (kept out of git) and list your machines. cpus: cores jobs may use (blank = all). max_cores: most cores held by jobs at once. max_job_cores: most cores for one job. ask_first: jobs go there only with --host. mem: default memory cap for jobs (needs systemd-run). mac: lets arqlab follow a machine to a new address.",
+  "hosts": {
+    "desktop": {
+      "addr": "local",
+      "jobdir": "/home/USER/.local/share/arqlab/run",
+      "max_cores": 6,
+      "mem": "2G",
+      "note": "the working machine, shared with every session"
+    },
+    "minipc": {
+      "addr": "192.168.1.10",
+      "jobdir": "/storage/arqlab",
+      "max_job_cores": 8,
+      "note": "x86_64 ROCKNIX box"
+    },
+    "handheld": {
+      "addr": "192.168.1.20",
+      "jobdir": "/storage/arqlab",
+      "note": "arm64 ROCKNIX handheld"
+    }
+  }
+}

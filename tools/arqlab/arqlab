@@ -1,0 +1,1172 @@
+#!/usr/bin/env python3
+"""arqlab: list the lab's machines, watch their cores, and run jobs on them
+without sessions stepping on each other.  Python standard library only.
+
+  arqlab start                 run the daemon (a systemd user service)
+  arqlab hosts                 x86 and arm64 machines, online or not
+  arqlab top [-w] [HOST..]     per-core use, every 5 seconds with -w
+  arqlab submit [opts] -- CMD  queue a job; prints its number
+  arqlab jobs / show / log / wait / cancel
+See README.md for the rest.
+"""
+import argparse, collections, concurrent.futures, ipaddress, json, os, re, shlex, socket, sqlite3, subprocess
+import sys, threading, time, urllib.error, urllib.parse, urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+STATE = os.environ.get('ARQLAB_STATE', os.path.expanduser('~/.local/share/arqlab'))
+HOSTS_FILE = os.environ.get('ARQLAB_HOSTS', os.path.join(HERE, 'hosts.json'))
+PORT = int(os.environ.get('ARQLAB_PORT', '8765'))
+URL = 'http://127.0.0.1:%d' % PORT
+KEY = os.path.expanduser('~/.ssh/rocknix_dev')
+PERIOD = 5           # seconds between samples
+BUSY = 50.0          # a core above this (not ours) is left alone
+QUIET = 20.0         # an exclusive job waits for its cores to drop below this
+FINAL = ('done', 'failed', 'cancelled', 'lost')
+
+# ---------------------------------------------------------------- the agent
+# Runs on every machine (python3 reading this from stdin) and prints one JSON
+# line every PERIOD seconds: per-core counters, load, memory, clocks, and the
+# processes using the most CPU with the core they ran on and their affinity.
+AGENT = r'''
+import os, sys, time, json, platform, shutil, re
+P = float(sys.argv[1]) if len(sys.argv) > 1 else 5.0
+HZ = os.sysconf('SC_CLK_TCK')
+def rd(p, d=''):
+    try:
+        with open(p) as f: return f.read()
+    except Exception: return d
+def stat():
+    r = {}
+    for l in rd('/proc/stat').splitlines():
+        if l.startswith('cpu') and l[3:4].isdigit():
+            p = l.split(); r[int(p[0][3:])] = [int(x) for x in p[1:9]]
+    return r
+def procs():
+    o = {}
+    for d in os.listdir('/proc'):
+        if not d.isdigit(): continue
+        s = rd('/proc/%s/stat' % d)
+        i = s.rfind(')')
+        if i < 0: continue
+        f = s[i+2:].split()
+        try: o[int(d)] = (s[s.find('(')+1:i], int(f[11]) + int(f[12]), int(f[36]))
+        except Exception: pass
+    return o
+def ranges(c):
+    c = sorted(c); out = []; i = 0
+    while i < len(c):
+        j = i
+        while j + 1 < len(c) and c[j+1] == c[j] + 1: j += 1
+        out.append(str(c[i]) if i == j else '%d-%d' % (c[i], c[j])); i = j + 1
+    return ','.join(out)
+FS = {'ext2', 'ext3', 'ext4', 'xfs', 'btrfs', 'vfat', 'exfat', 'ntfs', 'ntfs3', 'fuseblk', 'f2fs', 'zfs'}
+def disks():
+    # Real filesystems only (no network mounts, which can hang), one line per device, biggest mount path skipped.
+    seen = set(); out = []
+    for l in rd('/proc/mounts').splitlines():
+        p = l.split()
+        if len(p) < 3 or p[2] not in FS: continue
+        mp = p[1].replace('\\040', ' ')
+        try: st = os.statvfs(mp); dev = os.stat(mp).st_dev
+        except Exception: continue
+        tot = st.f_blocks * st.f_frsize
+        if dev in seen or tot < (256 << 20): continue
+        seen.add(dev); out.append([mp, p[0], p[2], tot, st.f_bavail * st.f_frsize])
+    return out
+DISK = re.compile(r'^(sd[a-z]+|nvme[0-9]+n[0-9]+|mmcblk[0-9]+|vd[a-z]+)$')
+def dio():
+    r = {}
+    for l in rd('/proc/diskstats').splitlines():
+        p = l.split()
+        if len(p) > 9 and DISK.match(p[2]): r[p[2]] = (int(p[5]), int(p[9]))
+    return r
+def battery():
+    # Each battery in /sys/class/power_supply (not a pad's or a mouse's): its charge (%), what it's doing, and the
+    # power going in or out (W) when the driver says; and whether a charger is plugged in. None without one.
+    base = '/sys/class/power_supply'; cells = []; plugged = None
+    try: names = sorted(os.listdir(base))
+    except Exception: return None
+    for n in names:
+        d = base + '/' + n; t = rd(d + '/type').strip()
+        if t in ('Mains', 'USB', 'USB_C', 'USB_PD', 'USB_PD_DRP', 'Wireless'):
+            on = rd(d + '/online').strip()
+            if on in ('0', '1'): plugged = bool(plugged) or on == '1'
+        elif t == 'Battery' and rd(d + '/scope').strip() != 'Device':
+            cap = rd(d + '/capacity').strip()
+            if not cap.isdigit(): continue
+            w = None; pn = rd(d + '/power_now').strip().lstrip('-'); c = rd(d + '/current_now').strip().lstrip('-')
+            v = rd(d + '/voltage_now').strip()
+            # (current times voltage first: some drivers' power_now is off, the Nova's by 17 times)
+            if c.isdigit() and v.isdigit() and int(v): w = int(c) * int(v) / 1e12
+            elif pn.isdigit(): w = int(pn) / 1e6
+            cells.append({'name': n, 'pct': int(cap), 'status': rd(d + '/status').strip() or 'Unknown',
+                          'watts': round(w, 2) if w is not None else None})
+    return {'cells': cells, 'plugged': plugged} if cells else None
+def mem():
+    m = {}
+    for l in rd('/proc/meminfo').splitlines():
+        k, _, v = l.partition(':')
+        if k in ('MemTotal', 'MemAvailable', 'SwapTotal', 'SwapFree'): m[k] = int(v.split()[0]) * 1024
+    return m
+s0 = stat(); p0 = procs(); d0 = dio(); t0 = time.time(); cpus = sorted(s0)
+info = {'kind': 'info', 'hostname': platform.node(), 'arch': platform.machine(), 'ncpu': len(cpus),
+        'model': '', 'part': [], 'stat': s0, 'mem': mem(),
+        'systemd_run': bool(shutil.which('systemd-run')) and os.path.isdir('/run/systemd/system'),
+        'core': [rd('/sys/devices/system/cpu/cpu%d/topology/physical_package_id' % c, '0').strip() + '.' +
+                 rd('/sys/devices/system/cpu/cpu%d/topology/core_id' % c, str(c)).strip() for c in cpus],
+        'maxfreq': [int(rd('/sys/devices/system/cpu/cpu%d/cpufreq/cpuinfo_max_freq' % c, '0').strip() or 0) for c in cpus]}
+for l in rd('/proc/cpuinfo').splitlines():
+    k, _, v = l.partition(':'); k = k.strip(); v = v.strip()
+    if k in ('model name', 'Hardware') and not info['model']: info['model'] = v
+    if k == 'CPU part': info['part'].append(v)
+if not info['model']: info['model'] = rd('/proc/device-tree/model').strip('\0 \n') or info['hostname']
+print(json.dumps(info), flush=True)
+while True:
+    time.sleep(P)
+    if os.getppid() == 1: break
+    s1 = stat(); p1 = procs(); d1 = dio(); t1 = time.time(); dt = (t1 - t0) * HZ
+    io = {n: [int((v[0] - d0[n][0]) * 512 / (t1 - t0)), int((v[1] - d0[n][1]) * 512 / (t1 - t0))] for n, v in d1.items() if n in d0}
+    top = []
+    for pid, (comm, tk, cpu) in p1.items():
+        pct = 100.0 * (tk - p0[pid][1] if pid in p0 else tk) / dt
+        if pct >= 2: top.append((pct, pid, comm, cpu))
+    top.sort(reverse=True); rows = []
+    for pct, pid, comm, cpu in top[:12]:
+        try: aff = ranges(os.sched_getaffinity(pid))
+        except Exception: aff = '?'
+        rows.append([pid, comm, round(pct, 1), cpu, aff, rd('/proc/%d/cmdline' % pid).replace('\0', ' ').strip()[:200]])
+    print(json.dumps({'kind': 'sample', 't': t1, 'stat': s1, 'load': rd('/proc/loadavg').split()[:3], 'mem': mem(),
+        'freq': [int(rd('/sys/devices/system/cpu/cpu%d/cpufreq/scaling_cur_freq' % c, '0').strip() or 0) for c in cpus],
+        'top': rows, 'disks': disks(), 'io': io, 'battery': battery()}), flush=True)
+    s0, p0, d0, t0 = s1, p1, d1, t1
+'''
+
+# ---------------------------------------------------------------- helpers
+def ranges(c):
+    c = sorted(set(c)); out = []; i = 0
+    while i < len(c):
+        j = i
+        while j + 1 < len(c) and c[j + 1] == c[j] + 1: j += 1
+        out.append(str(c[i]) if i == j else '%d-%d' % (c[i], c[j])); i = j + 1
+    return ','.join(out)
+
+def unranges(s):
+    out = []
+    for part in str(s or '').split(','):
+        part = part.strip()
+        if not part: continue
+        a, _, b = part.partition('-')
+        out += range(int(a), int(b or a) + 1)
+    return out
+
+def seconds(s):
+    if s in (None, '', 0): return 0
+    m = re.fullmatch(r'(\d+(?:\.\d+)?)([smhd]?)', str(s).strip())
+    if not m: raise SystemExit('not a duration: %s (try 90s, 30m, 2h)' % s)
+    return int(float(m.group(1)) * {'': 1, 's': 1, 'm': 60, 'h': 3600, 'd': 86400}[m.group(2)])
+
+def shortmodel(m):
+    m = re.sub(r'\((R|TM)\)|CPU @.*|w/ .*|\d+-Core Processor', '', m or '')
+    return re.sub(r'\s+', ' ', m).strip()
+
+def archname(a):
+    return {'x86_64': 'x86', 'amd64': 'x86', 'aarch64': 'arm64', 'arm64': 'arm64'}.get(a or '', a or '?')
+
+def q(s): return shlex.quote(str(s))
+
+# Files arqlab writes into each job's folder; a --put file may not share a name with one.
+OWN = {'.arqlab-run.sh', 'out', 'pid', 'rc', 'rc.tmp', 'start'}
+
+def ssh_base(addr, user='root'):
+    return ['ssh', '-i', KEY, '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=5', '-o', 'ServerAliveInterval=10',
+            '-o', 'ServerAliveCountMax=3', '-o', 'StrictHostKeyChecking=accept-new',
+            '-o', 'ControlMaster=auto', '-o', 'ControlPath=%s/cm/%%h' % STATE, '-o', 'ControlPersist=120',
+            '%s@%s' % (user, addr)]
+
+def neighbours():
+    """IPv4 address -> network card address, from the kernel's neighbour table."""
+    out = subprocess.run(['ip', '-4', 'neigh'], capture_output=True, text=True).stdout
+    return {m.group(1): m.group(2).lower() for m in re.finditer(r'^(\S+) .*lladdr (\S+)', out, re.M)}
+
+_sweep = [0.0]; _sweeplock = threading.Lock()
+def find_mac(mac):
+    """Where a card is now: the neighbour table, after a ping sweep of the local networks at most every 2 minutes."""
+    with _sweeplock:
+        if time.time() - _sweep[0] > 120:
+            _sweep[0] = time.time()
+            out = subprocess.run(['ip', '-4', '-o', 'addr'], capture_output=True, text=True).stdout
+            nets = {ipaddress.ip_network(m.group(1), strict=False) for m in re.finditer(r'inet (\S+/2[4-9])', out)
+                    if not m.group(1).startswith(('127.', '172.17.'))}
+            with concurrent.futures.ThreadPoolExecutor(64) as ex:
+                list(ex.map(lambda ip: subprocess.run(['ping', '-c1', '-W1', str(ip)], capture_output=True),
+                            [ip for n in nets for ip in n.hosts()]))
+    for ip, m in neighbours().items():
+        if m == mac: return ip
+    return None
+
+def log(*a):
+    print(time.strftime('%H:%M:%S'), *a, flush=True)
+
+# ---------------------------------------------------------------- hosts
+class Host:
+    def __init__(self, name, cfg, cache):
+        self.name, self.cfg = name, cfg
+        self.addr = cfg['addr']; self.local = self.addr == 'local'
+        self.info = cache.get(name); self.prev = None
+        self.util = []; self.hist = collections.deque(maxlen=12); self.sample = None
+        self.t = 0; self.err = 'not seen yet'; self.lock = threading.Lock()
+        self.tier = []; self.tiernames = []; self.core = []
+        if self.info: self.set_tiers()
+
+    def argv(self, cmd):
+        return ['sh', '-c', cmd] if self.local else ssh_base(self.addr, self.cfg.get('user', 'root')) + [cmd]
+
+    def run(self, cmd, inp=None, timeout=30, binary=False):
+        r = subprocess.run(self.argv(cmd), input=inp, capture_output=True, text=not binary, timeout=timeout)
+        if r.returncode == 255 and not self.local:
+            # The shared connection can stop taking new sessions while its first one (the agent) still runs:
+            # ssh then exits 255 with nothing on stderr. Go round it with a connection of its own.
+            argv = self.argv(cmd)
+            argv[argv.index('ControlMaster=auto')] = 'ControlMaster=no'
+            argv[argv.index('ControlPath=%s/cm/%%h' % STATE)] = 'ControlPath=none'
+            r = subprocess.run(argv, input=inp, capture_output=True, text=not binary, timeout=timeout)
+        return r.returncode, r.stdout, r.stderr
+
+    def set_tiers(self):
+        mf = self.info.get('maxfreq') or [0] * self.info['ncpu']
+        fs = sorted(set(mf))
+        names = {1: ['all'], 2: ['little', 'big'], 3: ['little', 'big', 'prime']}.get(len(fs)) \
+            or ['t%d' % i for i in range(len(fs))]
+        self.tier = [fs.index(f) for f in mf]; self.tiernames = names
+        self.core = self.info.get('core') or list(range(self.info['ncpu']))
+
+    def online(self):
+        return time.time() - self.t < 3 * PERIOD + 2
+
+    def feed(self, m):
+        with self.lock:
+            if m['kind'] == 'info':
+                m.pop('stat_unused', None)
+                self.info = {k: v for k, v in m.items() if k != 'stat'}; self.set_tiers()
+                self.prev = {int(k): v for k, v in m['stat'].items()}
+                return True
+            st = {int(k): v for k, v in m['stat'].items()}
+            if self.prev:
+                u = []
+                for c in sorted(st):
+                    a, b = self.prev.get(c), st[c]
+                    tot = sum(b) - sum(a) if a else 0
+                    idle = (b[3] + b[4]) - (a[3] + a[4]) if a else 0
+                    u.append(round(100.0 * (1 - idle / tot), 1) if tot > 0 else 0.0)
+                self.util = u; self.hist.append(u)
+            self.prev = st; self.sample = m; self.t = time.time(); self.err = ''
+        return False
+
+    def recent(self, c, n=2):
+        h = list(self.hist)[-n:]
+        vals = [s[c] for s in h if c < len(s)]
+        return sum(vals) / len(vals) if vals else 0.0
+
+    def allowed(self):
+        n = self.info['ncpu'] if self.info else 0
+        cpus = unranges(self.cfg['cpus']) if self.cfg.get('cpus') else list(range(n))
+        return [c for c in cpus if c < n]
+
+    def summary(self, held, enabled):
+        i = self.info or {}
+        s = self.sample or {}
+        return {'name': self.name, 'addr': self.addr, 'mac': (self.cfg.get('mac') or i.get('mac') or ''), 'arch': archname(i.get('arch') or self.cfg.get('arch')),
+                'online': self.online(), 'age': round(time.time() - self.t, 1) if self.t else None,
+                'err': self.err, 'model': shortmodel(i.get('model', '')), 'hostname': i.get('hostname', ''),
+                'ncpu': i.get('ncpu', 0), 'tier': [self.tiernames[t] for t in self.tier] if self.tier else [],
+                'util': self.util, 'avg': round(sum(self.util) / len(self.util), 1) if self.util else None,
+                'load': s.get('load'), 'mem': s.get('mem') or i.get('mem'), 'freq': s.get('freq'),
+                'top': s.get('top', []), 'disks': s.get('disks', []), 'io': s.get('io', {}), 'battery': s.get('battery'), 'held': held, 'enabled': enabled, 'note': self.cfg.get('note', ''),
+                'ask_first': bool(self.cfg.get('ask_first')), 'max_cores': self.cfg.get('max_cores'),
+                'max_job_cores': self.cfg.get('max_job_cores'),
+                'cpus': ranges(self.allowed()) if self.info else self.cfg.get('cpus', ''),
+                'memcap': bool(self.local or i.get('systemd_run'))}
+
+# ---------------------------------------------------------------- the daemon
+SCHEMA = '''create table if not exists jobs(
+  id integer primary key, kind text, name text, owner text, host text, arch text, ncores int, class text,
+  want text, cpus text, exclusive int, mem text, nice int, workdir text, cmd text, env text, put text,
+  fetch text, timeout int, anyload int, priority int, state text, rc int, submitted real, started real,
+  ended real, until real, note text, rdir text)'''
+
+class Lab:
+    def __init__(self):
+        os.makedirs(os.path.join(STATE, 'cm'), exist_ok=True)
+        os.makedirs(os.path.join(STATE, 'jobs'), exist_ok=True)
+        cfg = json.load(open(HOSTS_FILE))['hosts']
+        try: cache = json.load(open(os.path.join(STATE, 'hostinfo.json')))
+        except Exception: cache = {}
+        self.hosts = collections.OrderedDict((n, Host(n, c, cache)) for n, c in cfg.items())
+        try: self.disabled = set(json.load(open(os.path.join(STATE, 'disabled.json'))))
+        except Exception: self.disabled = set()
+        self.db = sqlite3.connect(os.path.join(STATE, 'jobs.db'), check_same_thread=False)
+        self.db.row_factory = sqlite3.Row
+        self.db.execute(SCHEMA); self.db.commit()
+        self.dblock = threading.RLock(); self.wake = threading.Event(); self.gone = collections.Counter(); self.why = {}
+        # A job still starting (claimed, files being copied: no rdir) when the daemon stopped never ran: queue it again.
+        self.sql("update jobs set state='queued', cpus=null, started=null "
+                 "where state='running' and kind='job' and rdir is null")
+
+    # -- database
+    def sql(self, s, a=()):
+        with self.dblock:
+            cur = self.db.execute(s, a); self.db.commit()
+            return [dict(r) for r in cur.fetchall()], cur.lastrowid
+
+    def job(self, i):
+        r, _ = self.sql('select * from jobs where id=?', (i,))
+        return r[0] if r else None
+
+    def update(self, i, **kw):
+        self.sql('update jobs set %s where id=?' % ','.join('%s=?' % k for k in kw), list(kw.values()) + [i])
+
+    def update_if(self, i, was, **kw):
+        """Update job i only while it is still in `state`; True when it was.  A cancel between reading a job
+        and acting on it then wins instead of being written over."""
+        with self.dblock:
+            cur = self.db.execute('update jobs set %s where id=? and state=?' % ','.join('%s=?' % k for k in kw),
+                                  list(kw.values()) + [i, was])
+            self.db.commit()
+            return cur.rowcount == 1
+
+    def running(self, host=None):
+        r, _ = self.sql("select * from jobs where state='running'" + (' and host=?' if host else ''),
+                        (host,) if host else ())
+        return r
+
+    def held(self):
+        out = collections.defaultdict(dict)
+        for j in self.running():
+            for c in unranges(j['cpus']): out[j['host']][c] = j['id']
+        return out
+
+    def save_info(self):
+        data = {n: h.info for n, h in self.hosts.items() if h.info}
+        with open(os.path.join(STATE, 'hostinfo.json'), 'w') as f: json.dump(data, f)
+
+    # -- watching
+    def monitor(self, h):
+        back = 5
+        while True:
+            err = ''
+            try:
+                p = subprocess.Popen(h.argv('exec python3 -u - %d' % PERIOD), stdin=subprocess.PIPE,
+                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                p.stdin.write(AGENT); p.stdin.close()
+                for line in p.stdout:
+                    try: m = json.loads(line)
+                    except ValueError: continue
+                    if h.feed(m):
+                        mac = h.cfg.get('mac') or (None if h.local else neighbours().get(h.addr))
+                        if mac: h.info['mac'] = mac.lower()
+                        self.save_info(); log(h.name, 'online at', h.addr, h.info.get('model'))
+                    back = 5
+                p.wait(); err = (p.stderr.read() or '').strip().splitlines()
+                err = err[-1] if err else 'agent exited %s' % p.returncode
+            except Exception as e:
+                err = str(e)
+            if h.err != err: log(h.name, 'offline:', err)
+            h.err = err; h.t = 0
+            # Came back under another address?  Follow its network card.
+            mac = (h.cfg.get('mac') or (h.info or {}).get('mac') or '').lower()
+            if mac and not h.local:
+                ip = find_mac(mac)
+                if ip and ip != h.addr:
+                    log(h.name, 'found at', ip, 'by its card', mac); h.addr = ip; back = 5; continue
+            time.sleep(back); back = min(back * 2, 60)
+
+    # -- scheduling
+    def place(self, h, j, held):
+        """(cores for job j on host h now, None) or (None, why not)."""
+        if h.name in self.disabled: return None, 'disabled'
+        if not h.online() or not h.info: return None, 'offline'
+        running = self.running(h.name)
+        if any(r['exclusive'] for r in running): return None, 'an exclusive job is running'
+        if j['exclusive'] and running: return None, 'waiting for %d job(s) to end' % len(running)
+        mine = held.get(h.name, {})
+        n = j['ncores']
+        if h.cfg.get('max_job_cores') and n > h.cfg['max_job_cores']:
+            return None, 'takes at most %d cores for one job' % h.cfg['max_job_cores']
+        if h.cfg.get('max_cores') and len(mine) + n > h.cfg['max_cores']:
+            return None, 'over its %d-core limit' % h.cfg['max_cores']
+        allowed = h.allowed()
+        limit = QUIET if j['exclusive'] else BUSY
+        if j['want']:
+            want = unranges(j['want'])
+            if any(c not in allowed for c in want): return None, 'cores %s not allowed there' % j['want']
+            if any(c in mine for c in want): return None, 'cores %s held' % j['want']
+            if not j['anyload'] and any(h.recent(c) >= limit for c in want):
+                return None, 'cores %s busy' % j['want']
+            return want, ''
+        if j['class']:
+            if j['class'] == 'fast':
+                top = max(h.tier[c] for c in allowed); allowed = [c for c in allowed if h.tier[c] == top]
+            elif j['class'] in h.tiernames: allowed = [c for c in allowed if h.tiernames[h.tier[c]] == j['class']]
+            else: return None, 'no %s cores' % j['class']
+        free = [c for c in allowed if c not in mine and (j['anyload'] or h.recent(c) < limit)]
+        if len(free) < n:
+            return None, '%d of %d free cores (%d held, %d busy)' % (
+                len(free), n, sum(c in mine for c in allowed),
+                sum(c not in mine and h.recent(c) >= limit for c in allowed))
+        core = h.core
+        def taken(c):   # its other hardware thread is ours or busy
+            return any(o != c and core[o] == core[c] and (o in mine or h.recent(o) >= limit) for o in range(len(core)))
+        def pick(cands):
+            chosen = []
+            for strict in (2, 1, 0):
+                for c in cands:
+                    if len(chosen) == n: break
+                    if c in chosen: continue
+                    if strict >= 1 and any(core[o] == core[c] for o in chosen): continue
+                    if strict == 2 and taken(c): continue
+                    chosen.append(c)
+            return sorted(chosen)
+        key = lambda c: (round(h.recent(c) / 10), c)
+        # Fastest kind of core that fits the whole job, one thread per physical core, quietest first.
+        for t in sorted(set(h.tier[c] for c in free), reverse=True):
+            same = sorted((c for c in free if h.tier[c] == t), key=key)
+            if len(same) >= n: return pick(same), ''
+        return pick(sorted(free, key=lambda c: (-h.tier[c],) + key(c))), ''
+
+    def schedule(self):
+        queued, _ = self.sql("select * from jobs where state='queued' order by priority desc, id")
+        draining = set()
+        for j in queued:
+            held = self.held()
+            if j['host']:
+                names = [j['host']]
+            else:
+                names = [n for n, h in self.hosts.items()
+                         if not h.cfg.get('ask_first') and (j['arch'] in (None, '', 'any') or
+                                                             archname((h.info or {}).get('arch')) == j['arch'])]
+            names = [n for n in names if n in self.hosts and n not in draining]
+            if j['host'] in draining: self.why[j['id']] = 'an exclusive job is waiting for %s' % j['host']
+            names.sort(key=lambda n: (self.hosts[n].summary({}, True)['avg'] or 100))
+            why = []
+            for n in names:
+                cpus, reason = self.place(self.hosts[n], j, held)
+                if cpus is not None:
+                    self.begin(self.hosts[n], j, cpus); self.why.pop(j['id'], None); break
+                why.append('%s: %s' % (n, reason))
+            else:
+                self.why[j['id']] = '; '.join(why) or 'no machine matches'
+                if j['exclusive'] and j['host']: draining.add(j['host'])
+
+    def begin(self, h, j, cpus):
+        """Claim the cores for queued job j at once and start it.  A job is claimed as `running` with no `rdir`
+        yet ("starting": its cores count as held, check() leaves it alone) and its files are copied and it is
+        launched on a thread of its own, so a big --put to a slow machine no longer stops the scheduler, and
+        with it every other machine, for minutes.  A job cancelled since the queue was read is not started."""
+        cpustr = ranges(cpus)
+        now = time.time()
+        if j['kind'] == 'hold':
+            if self.update_if(j['id'], 'queued', state='running', host=h.name, cpus=cpustr, started=now,
+                              until=now + j['timeout'] if j['timeout'] else None):
+                log('#%d hold %s cores %s' % (j['id'], h.name, cpustr))
+            return
+        if not self.update_if(j['id'], 'queued', state='running', host=h.name, cpus=cpustr, started=now, rdir=None):
+            return
+        threading.Thread(target=self.start, args=(h, j, cpus, now), daemon=True, name='start-%d' % j['id']).start()
+
+    def start(self, h, j, cpus, now):
+        cpustr = ranges(cpus)
+        rdir = '%s/%d' % (h.cfg['jobdir'].rstrip('/'), j['id'])
+        workdir = j['workdir'] or rdir
+        mem = j['mem'] if j['mem'] is not None else h.cfg.get('mem')
+        note = ''
+        env = ''.join('export %s=%s\n' % (k, q(v)) for k, v in json.loads(j['env'] or '{}').items())
+        inner = 'pin %s nice -n %d sh -c %s' % (','.join(map(str, cpus)), j['nice'] or 0, q(j['cmd']))
+        if mem and not h.local:
+            if (h.info or {}).get('systemd_run'):
+                # pin is this script's function, which systemd-run can't run, so it goes first: the scope's
+                # process keeps the cores pin gave it.
+                inner = 'pin %s systemd-run --scope -q -p MemoryMax=%s -p MemorySwapMax=0 nice -n %d sh -c %s' % (
+                    ','.join(map(str, cpus)), mem, j['nice'] or 0, q(j['cmd']))
+            else:
+                note = 'no memory cap on this machine'
+        script = ('#!/bin/sh\nexec > {d}/out 2>&1 < /dev/null\necho $$ > {d}/pid\ndate +%s > {d}/start\n{env}'
+                  # Pin to the cores: taskset where there is one (Batocera has none), else Python.
+                  'pin() {{ c=$1; shift; if command -v taskset > /dev/null 2>&1; then taskset -c "$c" "$@"; else '
+                  'python3 -c "import os,sys; os.sched_setaffinity(0, {{int(x) for x in sys.argv[1].split(\',\')}}); '
+                  'os.execvp(sys.argv[2], sys.argv[2:])" "$c" "$@"; fi; }}\n'
+                  'cd {w} || {{ echo 127 > {d}/rc; exit 127; }}\n{inner}\nrc=$?\n'
+                  'echo $rc > {d}/rc.tmp && mv {d}/rc.tmp {d}/rc\n').format(d=q(rdir), w=q(workdir), env=env, inner=inner)
+        try:
+            rc, out, err = h.run('rm -rf %s && mkdir -p %s' % (q(rdir), q(rdir)))
+            if rc: raise RuntimeError(err.strip() or 'mkdir failed')
+            puts = json.loads(j['put'] or '[]')
+            if puts:
+                tar = subprocess.run(['tar', '-cf', '-'] + sum((['-C', os.path.dirname(p) or '.', os.path.basename(p)]
+                                                                for p in puts), []), capture_output=True)
+                if tar.returncode: raise RuntimeError('tar: ' + tar.stderr.decode()[-200:])
+                rc, out, err = h.run('tar -C %s -xf -' % q(rdir), inp=tar.stdout, timeout=600, binary=True)
+                if rc: raise RuntimeError('copying files: ' + err.decode()[-200:])
+            if (self.job(j['id']) or {}).get('state') != 'running':     # cancelled while the files were copied
+                h.run('rm -rf %s' % q(rdir), timeout=60)
+                log('#%d cancelled before it started' % j['id']); self.wake.set(); return
+            if h.local:
+                caps = ['-p', 'MemoryMax=%s' % mem, '-p', 'MemorySwapMax=0'] if mem else []
+                launch = 'cat > %s/.arqlab-run.sh && systemd-run --user -q --collect --unit=arqlab-job-%d %s sh %s/.arqlab-run.sh' % (
+                    q(rdir), j['id'], ' '.join(caps), q(rdir))
+            else:
+                launch = ('cat > {d}/.arqlab-run.sh && cd / && (setsid nohup sh {d}/.arqlab-run.sh > /dev/null 2>&1 < /dev/null &)'
+                          ).format(d=q(rdir))
+            rc, out, err = h.run(launch, inp=script)
+            if rc: raise RuntimeError(err.strip() or 'launch failed')
+        except Exception as e:
+            if self.update_if(j['id'], 'running', state='failed', host=h.name, cpus=cpustr, started=now,
+                              ended=time.time(), note='could not start: %s' % e):
+                log('#%d could not start on %s: %s' % (j['id'], h.name, e))
+            self.wake.set(); return
+        if not self.update_if(j['id'], 'running', host=h.name, cpus=cpustr, started=now, rdir=rdir, note=note,
+                              workdir=workdir, mem=mem):
+            # cancelled while it was being launched: stop what was just started
+            self.kill(dict(j, state='running', host=h.name, rdir=rdir), 'cancelled', 'cancelled while starting')
+            log('#%d cancelled while starting' % j['id']); return
+        log('#%d started on %s cores %s: %s' % (j['id'], h.name, cpustr, j['cmd'][:100]))
+        self.wake.set()
+
+    def check(self):
+        now = time.time()
+        by = collections.defaultdict(list)
+        for j in self.running():
+            if j['kind'] == 'hold':
+                if j['until'] and now > j['until']: self.update(j['id'], state='done', ended=now, note='hold ended')
+                continue
+            if j['timeout'] and now - j['started'] > j['timeout']:
+                self.kill(j, 'cancelled', 'timed out after %ds' % j['timeout']); continue
+            if not j['rdir']: continue      # still starting (begin): nothing on the machine to look at yet
+            by[j['host']].append(j)
+        for name, jobs in by.items():
+            h = self.hosts.get(name)
+            if not h or not h.online(): continue
+            cmd = '; '.join('d=%s; if [ -f $d/rc ]; then echo "%d rc $(cat $d/rc)"; elif [ -f $d/pid ] && '
+                            'kill -0 $(cat $d/pid) 2>/dev/null; then echo "%d run"; else echo "%d gone"; fi'
+                            % (q(j['rdir']), j['id'], j['id'], j['id']) for j in jobs)
+            try: rc, out, err = h.run(cmd, timeout=20)
+            except Exception: continue
+            for line in out.splitlines():
+                p = line.split()
+                if len(p) < 2 or not p[0].isdigit(): continue
+                j = next((x for x in jobs if x['id'] == int(p[0])), None)
+                if not j: continue
+                if p[1] == 'rc':
+                    code = int(p[2]) if len(p) > 2 and p[2].lstrip('-').isdigit() else -1
+                    self.finish(h, j, 'done' if code == 0 else 'failed', code)
+                elif p[1] == 'gone':
+                    self.gone[j['id']] += 1
+                    if self.gone[j['id']] >= 3 and now - j['started'] > 15:
+                        self.finish(h, j, 'lost', None, 'the process went away without an exit code')
+                else:
+                    self.gone.pop(j['id'], None)
+
+    def collect(self, h, j):
+        local = os.path.join(STATE, 'jobs', str(j['id']))
+        os.makedirs(local, exist_ok=True)
+        try:
+            rc, out, err = h.run('tail -c 4000000 %s/out' % q(j['rdir']), timeout=120, binary=True)
+            open(os.path.join(local, 'out'), 'wb').write(out)
+            fetch = json.loads(j['fetch'] or '[]')
+            if fetch:
+                rc, out, err = h.run('cd %s && tar -cf - %s' % (q(j['workdir']), ' '.join(fetch)),
+                                     timeout=600, binary=True)
+                subprocess.run(['tar', '-C', local, '-xf', '-'], input=out, capture_output=True)
+        except Exception as e:
+            return 'collecting output failed: %s' % e
+        return ''
+
+    def finish(self, h, j, state, code, note=''):
+        n = self.collect(h, j)
+        self.update(j['id'], state=state, rc=code, ended=time.time(), note='; '.join(x for x in (j['note'], note, n) if x))
+        self.gone.pop(j['id'], None)
+        log('#%d %s rc %s' % (j['id'], state, code)); self.wake.set()
+
+    def kill(self, j, state='cancelled', note=''):
+        h = self.hosts.get(j['host'])
+        if j['state'] == 'running' and j['kind'] != 'hold' and h and j.get('rdir'):
+            d = q(j['rdir'])
+            cmd = 'p=$(cat %s/pid 2>/dev/null); [ -n "$p" ] && { kill -TERM -- -$p 2>/dev/null; sleep 2; ' \
+                  'kill -KILL -- -$p 2>/dev/null; }; true' % d
+            if h.local: cmd += '; systemctl --user stop arqlab-job-%d 2>/dev/null; true' % j['id']
+            try: h.run(cmd, timeout=20)
+            except Exception as e: note += ' (kill failed: %s)' % e
+            self.collect(h, j)
+        self.update(j['id'], state=state, ended=time.time(), note='; '.join(x for x in (j['note'], note) if x))
+        self.wake.set()
+
+    def loop(self):
+        while True:
+            try:
+                self.check(); self.schedule()
+            except Exception as e:
+                log('scheduler:', repr(e))
+            self.wake.wait(2); self.wake.clear()
+
+    # -- API
+    def state(self, alljobs=False):
+        held = self.held()
+        hosts = [h.summary({str(c): i for c, i in held.get(n, {}).items()}, n not in self.disabled)
+                 for n, h in self.hosts.items()]
+        jobs, _ = self.sql('select * from jobs where state in ("queued","running") or ended > ? order by id desc'
+                           + ('' if alljobs else ' limit 200'), (0 if alljobs else time.time() - 86400,))
+        for j in jobs:
+            if j['state'] == 'queued': j['waiting'] = self.why.get(j['id'], '')
+        return {'hosts': hosts, 'jobs': jobs, 'now': time.time(), 'period': PERIOD}
+
+    def submit(self, a):
+        if a.get('host') and a['host'] not in self.hosts: raise ValueError('no host %r' % a['host'])
+        kind = a.get('kind', 'job')
+        if kind == 'job' and not a.get('cmd'): raise ValueError('no command')
+        clash = [p for p in a.get('put') or [] if os.path.basename(p.rstrip('/')) in OWN]
+        if clash: raise ValueError('arqlab keeps its own files by these names in the job folder: %s; rename %s'
+                                   % (', '.join(sorted(OWN)), ', '.join(clash)))
+        want = a.get('cpus') or ''
+        n = len(unranges(want)) if want else int(a.get('cores') or 1)
+        cap = self.hosts[a['host']].cfg.get('max_job_cores') if a.get('host') else None
+        if cap and n > cap:
+            raise ValueError('%s takes at most %d cores for one job (this one asks for %d): split it into smaller jobs'
+                             % (a['host'], cap, n))
+        _, i = self.sql('insert into jobs(kind,name,owner,host,arch,ncores,class,want,exclusive,mem,nice,workdir,cmd,'
+                        'env,put,fetch,timeout,anyload,priority,state,submitted,note) values '
+                        '(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+                        (kind, a.get('name') or '', a.get('owner') or '', a.get('host') or '', a.get('arch') or '',
+                         n, a.get('class') or '', want, int(bool(a.get('exclusive'))), a.get('mem'),
+                         int(a.get('nice') or 0), a.get('dir') or '', a.get('cmd') or '',
+                         json.dumps(a.get('env') or {}), json.dumps(a.get('put') or []),
+                         json.dumps(a.get('fetch') or []), int(a.get('timeout') or 0),
+                         int(bool(a.get('anyload'))), int(a.get('priority') or 0), 'queued', time.time(), ''))
+        self.wake.set()
+        return i
+
+    def logtail(self, j, nbytes=20000):
+        if j['state'] == 'running' and j['kind'] == 'job' and not j['rdir']:
+            return '(starting: copying its files to %s)\n' % j['host']
+        if j['state'] == 'running' and j['kind'] == 'job':
+            h = self.hosts.get(j['host'])
+            try: return h.run('tail -c %d %s/out' % (nbytes, q(j['rdir'])), timeout=20)[1]
+            except Exception as e: return '(could not read: %s)' % e
+        p = os.path.join(STATE, 'jobs', str(j['id']), 'out')
+        if not os.path.exists(p): return ''
+        with open(p, 'rb') as f:
+            f.seek(0, 2); f.seek(max(0, f.tell() - nbytes)); return f.read().decode('utf-8', 'replace')
+
+def serve():
+    lab = Lab()
+    for h in lab.hosts.values():
+        threading.Thread(target=lab.monitor, args=(h,), daemon=True).start()
+    threading.Thread(target=lab.loop, daemon=True).start()
+
+    class H(BaseHTTPRequestHandler):
+        def log_message(self, *a): pass
+        def reply(self, obj, code=200, ctype='application/json'):
+            body = obj.encode() if isinstance(obj, str) else json.dumps(obj).encode()
+            self.send_response(code); self.send_header('Content-Type', ctype)
+            self.send_header('Content-Length', str(len(body))); self.end_headers(); self.wfile.write(body)
+        def do_GET(self):
+            u = urllib.parse.urlparse(self.path); qs = dict(urllib.parse.parse_qsl(u.query))
+            if u.path == '/': return self.reply(PAGE, ctype='text/html; charset=utf-8')
+            if u.path == '/api/state': return self.reply(lab.state(qs.get('all') == '1'))
+            if u.path == '/api/job':
+                j = lab.job(int(qs.get('id', 0)))
+                if not j: return self.reply({'error': 'no such job'}, 404)
+                j['log'] = lab.logtail(j, int(qs.get('bytes', 20000))); return self.reply(j)
+            self.reply({'error': 'not found'}, 404)
+        def do_POST(self):
+            if self.headers.get('Origin') not in (None, URL, 'http://localhost:%d' % PORT):   # only this page and the command line
+                return self.reply({'error': 'forbidden'}, 403)
+            n = int(self.headers.get('Content-Length') or 0)
+            try: a = json.loads(self.rfile.read(n) or b'{}')
+            except ValueError: return self.reply({'error': 'bad json'}, 400)
+            try:
+                if self.path == '/api/submit': return self.reply({'id': lab.submit(a)})
+                if self.path == '/api/cancel':
+                    j = lab.job(int(a['id']))
+                    if not j: return self.reply({'error': 'no such job'}, 404)
+                    if j['state'] in FINAL: return self.reply({'error': 'job already ' + j['state']}, 409)
+                    lab.kill(j, 'cancelled', a.get('why', '')); return self.reply({'ok': True})
+                if self.path == '/api/enable':
+                    (lab.disabled.discard if a['on'] else lab.disabled.add)(a['host'])
+                    json.dump(sorted(lab.disabled), open(os.path.join(STATE, 'disabled.json'), 'w'))
+                    lab.wake.set(); return self.reply({'ok': True})
+            except (ValueError, KeyError) as e:
+                return self.reply({'error': str(e)}, 400)
+            self.reply({'error': 'not found'}, 404)
+
+    class ViewOnly(H):
+        # The phone's view, over Tailscale: it can look, never submit or cancel.
+        def do_GET(self):
+            u = urllib.parse.urlparse(self.path)
+            if u.path == '/': return self.reply(PAGE.replace('<body>', '<body class="viewonly">'), ctype='text/html; charset=utf-8')
+            return H.do_GET(self)
+        def do_POST(self):
+            return self.reply({'error': 'view only here; submit and cancel on the desktop'}, 403)
+
+    def tailnet():
+        while True:
+            try:
+                ip = subprocess.run(['tailscale', 'ip', '-4'], capture_output=True, text=True, timeout=10).stdout.split()
+                if ip and ip[0].startswith('100.'):
+                    srv = ThreadingHTTPServer((ip[0], PORT), ViewOnly)
+                    log('view-only on Tailscale: http://%s:%d' % (ip[0], PORT)); srv.serve_forever()
+            except Exception as e:
+                log('Tailscale listener:', e)
+            time.sleep(60)
+    if os.environ.get('ARQLAB_TAILNET', '1') != '0':
+        threading.Thread(target=tailnet, daemon=True).start()
+
+    log('arqlab on', URL, 'watching', ', '.join(lab.hosts))
+    ThreadingHTTPServer(('127.0.0.1', PORT), H).serve_forever()
+
+# ---------------------------------------------------------------- the command line
+def api(path, data=None, quiet=False):
+    req = urllib.request.Request(URL + path, data=json.dumps(data).encode() if data is not None else None,
+                                 headers={'Content-Type': 'application/json'})
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r: return json.load(r)
+    except urllib.error.HTTPError as e:
+        raise SystemExit('arqlab: ' + json.load(e).get('error', str(e)))
+    except (urllib.error.URLError, ConnectionError):
+        if quiet: return None
+        raise SystemExit('arqlab: the daemon is not running (arqlab start)')
+
+TTY = sys.stdout.isatty()
+def col(s, c): return '\033[%sm%s\033[0m' % (c, s) if TTY else s
+def heat(u):
+    return col('%3d' % round(u), '32' if u < 25 else '33' if u < BUSY else '31;1')
+def gb(b): return '%.1f' % (b / 2**30) if b else '?'
+def age(t):
+    s = int(time.time() - t)
+    return '%ds' % s if s < 120 else '%dm' % (s // 60) if s < 7200 else '%.1fh' % (s / 3600)
+
+def battery_text(b, short=False):
+    # "battery 76% discharging 3.1 W" (several: each); red under 20% unless charging, yellow under 40%
+    if not b or not b.get('cells'): return ''
+    out = []
+    for c in b['cells']:
+        st = c['status'].lower(); charging = st in ('charging', 'full') or b.get('plugged')
+        t = '%d%%' % c['pct'] if short else 'battery %d%% %s%s' % (c['pct'], st, ' %.1f W' % c['watts'] if c.get('watts') else '')
+        out.append(col(t, '31;1' if c['pct'] < 20 and not charging else '33' if c['pct'] < 40 and not charging else '36'))
+    return ' '.join(out)
+
+def cmd_hosts(a):
+    st = api('/api/state')
+    for arch in ('x86', 'arm64'):
+        hs = [h for h in st['hosts'] if h['arch'] == arch and (not a.arch or a.arch == arch)]
+        if not hs: continue
+        print(col('%s servers' % ('x86-64' if arch == 'x86' else 'arm64'), '1'))
+        for h in hs:
+            state = col('online ', '32') if h['online'] else col('offline', '31')
+            flags = ''.join([' ask-first' if h['ask_first'] else '', ' disabled' if not h['enabled'] else '',
+                             ' %d cores a job at most' % h['max_job_cores'] if h.get('max_job_cores') else ''])
+            tiers = collections.Counter(h['tier'])
+            shape = '+'.join('%d %s' % (n, t) for t, n in tiers.items()) if len(tiers) > 1 else '%d cores' % h['ncpu']
+            busy = '  use %3s%%  load %s' % (round(h['avg']) if h['avg'] is not None else '?',
+                                              ' '.join(h['load'] or ['?'])) if h['online'] else ''
+            held = '  jobs on %s' % ranges(map(int, h['held'])) if h['held'] else ''
+            bat = '  ' + battery_text(h.get('battery')) if h['online'] and h.get('battery') else ''
+            print('  %-8s %-15s %s %-24.24s %-22s%s%s%s%s' % (h['name'], h['addr'], state, h['model'] or '?', shape,
+                                                           busy, held, bat, col(flags, '33')))
+            if not h['online'] and a.verbose: print('           ', h['err'])
+    unknown = [h for h in st['hosts'] if h['arch'] not in ('x86', 'arm64')]
+    for h in unknown: print('  %-8s %-15s never seen (%s)' % (h['name'], h['addr'], h['err']))
+
+def size(b):
+    for u in ('B', 'KB', 'MB', 'GB'):
+        if b < 1024 or u == 'GB': return ('%d %s' if u == 'B' else '%.1f %s') % (b, u)
+        b /= 1024.0
+
+def show_top(st, names, procs, storage=False):
+    for h in st['hosts']:
+        if names and h['name'] not in names: continue
+        if not h['online']:
+            print(col('%-8s' % h['name'], '1'), col('offline', '31'), h['err'][:60]); continue
+        m = h['mem'] or {}
+        print(col('%-8s' % h['name'], '1'), '%-5s load %-16s mem %s/%s GB free  %s%s' % (
+            h['arch'], ' '.join(h['load'] or []), gb(m.get('MemAvailable')), gb(m.get('MemTotal')),
+            col('use %d%%' % round(h['avg']), '1') if h['avg'] is not None else '',
+            '  ' + battery_text(h.get('battery')) if h.get('battery') else ''))
+        cells = []
+        for c, u in enumerate(h['util']):
+            t = h['tier'][c][0].upper() if h['tier'] and h['tier'][c] != 'all' else ''
+            mark = col('#%s' % h['held'][str(c)], '36') if str(c) in h['held'] else ''
+            cells.append('%s%d %s%s' % (t, c, heat(u), mark))
+        for i in range(0, len(cells), 8): print('   ', '  '.join(cells[i:i + 8]))
+        if storage:
+            for mp, dev, fs, tot, free in h['disks']:
+                used = 100.0 * (tot - free) / tot if tot else 0
+                print('      %s %5.1f/%-6.1f GB free  %-28s %s' % (col('%3d%%' % round(used), '32' if used < 80 else '33' if used < 95 else '31;1'),
+                                                         free / 2**30, tot / 2**30, mp[:28], dev.split('/')[-1]))
+            busy = {n: v for n, v in (h['io'] or {}).items() if v[0] + v[1] > 0}
+            if busy: print('      disk traffic: ' + '  '.join('%s read %s/s write %s/s' % (n, size(v[0]), size(v[1])) for n, v in busy.items()))
+        if procs:
+            for pid, comm, pct, cpu, aff, cmdline in h['top'][:procs]:
+                print('      %5.0f%% cpu%-2d aff %-7s %6d %s' % (pct, cpu, aff, pid, (cmdline or comm)[:90]))
+
+def cmd_top(a):
+    while True:
+        st = api('/api/state')
+        if a.watch and TTY: print('\033[H\033[2J', end='')
+        print(time.strftime('%H:%M:%S'), '(every %ds)' % st['period'] if a.watch else '')
+        show_top(st, a.host, a.procs, a.storage)
+        if not a.watch: break
+        time.sleep(st['period'])
+
+def cmd_ps(a):
+    st = api('/api/state')
+    show_top(st, [a.host], 12)
+
+def cmd_df(a):
+    st = api('/api/state')
+    for h in st['hosts']:
+        if a.host and h['name'] not in a.host: continue
+        if not h['online']: print(col('%-8s' % h['name'], '1'), col('offline', '31')); continue
+        print(col('%-8s' % h['name'], '1'))
+        for mp, dev, fs, tot, free in h['disks']:
+            used = 100.0 * (tot - free) / tot if tot else 0
+            print('   %s %7.1f GB free of %7.1f  %-6s %-34s %s' % (
+                col('%3d%%' % round(used), '32' if used < 80 else '33' if used < 95 else '31;1'),
+                free / 2**30, tot / 2**30, fs, mp[:34], dev))
+        busy = {n: v for n, v in (h['io'] or {}).items() if v[0] + v[1] > 0}
+        for n, v in busy.items(): print('   %-8s read %9s/s  write %9s/s' % (n, size(v[0]), size(v[1])))
+
+def jobline(j):
+    where = '%s:%s' % (j['host'], j['cpus']) if j['host'] and j['cpus'] else (j['host'] or j['arch'] or 'any')
+    t = j['started'] or j['submitted']
+    dur = age(t) if j['state'] in ('queued', 'running') else '%ds' % int((j['ended'] or t) - t)
+    st = {'running': '36', 'done': '32', 'failed': '31', 'lost': '31', 'cancelled': '33'}.get(j['state'], '0')
+    rc = ' rc %s' % j['rc'] if j['rc'] is not None else ''
+    what = j['name'] or (j['cmd'] if j['kind'] == 'job' else '(hold) ' + j['name'])
+    line = '%5d %-10s %s %-18s %6s  %-10.10s %s%s' % (j['id'], col('%-9s' % j['state'], st), 'X' if j['exclusive'] else ' ',
+                                                    where, dur, j['owner'], what[:70], rc)
+    if j.get('waiting'): line += '\n' + ' ' * 17 + col('waiting: ' + j['waiting'][:140], '2')
+    return line
+
+def cmd_jobs(a):
+    st = api('/api/state?all=1' if a.all else '/api/state')
+    jobs = [j for j in st['jobs'] if (not a.owner or j['owner'] == a.owner) and (a.all or a.done or j['state'] not in FINAL
+                                                                               or j['ended'] > time.time() - 3600)]
+    print('   id state      X where              time  owner      what')
+    for j in reversed(jobs): print(jobline(j))
+
+def cmd_show(a):
+    j = api('/api/job?id=%d' % a.id)
+    for k in ('id', 'kind', 'name', 'owner', 'state', 'rc', 'host', 'cpus', 'exclusive', 'mem', 'nice', 'workdir',
+              'rdir', 'cmd', 'note'):
+        if j.get(k) not in (None, ''): print('%-9s %s' % (k, j[k]))
+    for k in ('submitted', 'started', 'ended'):
+        if j.get(k): print('%-9s %s' % (k, time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(j[k]))))
+    print('%-9s %s' % ('results', os.path.join(STATE, 'jobs', str(j['id']))))
+
+def cmd_log(a):
+    seen = ''
+    while True:
+        j = api('/api/job?id=%d&bytes=%d' % (a.id, a.bytes))
+        text = j['log']
+        if not a.follow: sys.stdout.write(text); return
+        k = len(seen)
+        new = text[text.find(seen[-200:]) + len(seen[-200:]):] if seen and seen[-200:] in text else text
+        sys.stdout.write(new if seen else text); sys.stdout.flush(); seen = text
+        if j['state'] in FINAL: print(col('[%s rc %s]' % (j['state'], j['rc']), '1')); return
+        time.sleep(3)
+
+def wait(i, quiet=False):
+    last = None; down = 0
+    while True:
+        j = api('/api/job?id=%d' % i, quiet=True)
+        if j is None:   # the daemon restarting: give it a minute
+            down += 1
+            if down > 20: raise SystemExit('arqlab: the daemon is not running (arqlab start)')
+            time.sleep(3); continue
+        down = 0
+        if not quiet and j['state'] != last:
+            print(col('#%d %s' % (i, j['state']), '1'), ('on %s cores %s' % (j['host'], j['cpus'])) if j['cpus'] else '',
+                  file=sys.stderr)
+            last = j['state']
+        if j['state'] in FINAL:
+            if not quiet: sys.stdout.write(j['log'])
+            if j['note']: print('note:', j['note'], file=sys.stderr)
+            return j['rc'] if j['rc'] is not None else 1
+        time.sleep(3)
+
+def cmd_wait(a): sys.exit(wait(a.id))
+
+def owner_default():
+    if os.environ.get('ARQLAB_OWNER'): return os.environ['ARQLAB_OWNER']
+    try:
+        top = subprocess.run(['git', 'rev-parse', '--show-toplevel'], capture_output=True, text=True).stdout.strip()
+    except Exception: top = ''
+    return os.path.basename(top or os.getcwd())
+
+def cmd_submit(a):
+    cmd = a.cmd[1:] if a.cmd[:1] == ['--'] else a.cmd
+    if not cmd: raise SystemExit('give the command after --')
+    command = cmd[0] if len(cmd) == 1 else ' '.join(q(c) for c in cmd)
+    if not a.host and not a.arch: raise SystemExit('say where: --host NAME or --arch x86|arm64')
+    put = [os.path.abspath(p) for p in a.put]
+    for p in put:
+        if not os.path.exists(p): raise SystemExit('no such file: ' + p)
+    workdir = a.dir
+    if not workdir and a.host == 'desktop' and not put: workdir = os.getcwd()
+    env = dict(e.split('=', 1) for e in a.env)
+    i = api('/api/submit', dict(cmd=command, host=a.host, arch=a.arch, cores=a.cores, cpus=a.cpus, name=a.name,
+                                owner=a.owner or owner_default(), exclusive=a.exclusive, mem=a.mem, nice=a.nice,
+                                dir=workdir, env=env, put=put, fetch=a.fetch, timeout=seconds(a.timeout),
+                                anyload=a.any_load, priority=a.priority, **{'class': a.cls}))['id']
+    if not a.wait: print(i); return
+    print('#%d queued' % i, file=sys.stderr)
+    sys.exit(wait(i))
+
+def cmd_hold(a):
+    i = api('/api/submit', dict(kind='hold', host=a.host, cores=a.cores, cpus=a.cpus, name=a.why,
+                                owner=a.owner or owner_default(), exclusive=a.exclusive, timeout=seconds(a.time),
+                                anyload=True, **{'class': a.cls}))['id']
+    print(i)
+
+def cmd_cancel(a):
+    for i in a.id: api('/api/cancel', {'id': i, 'why': a.why or ''}); print('#%d cancelled' % i)
+
+def cmd_enable(a, on=True):
+    api('/api/enable', {'host': a.host, 'on': on}); print(a.host, 'enabled' if on else 'disabled')
+
+def cmd_start(a):
+    if api('/api/state', quiet=True): print('already running at', URL); return
+    subprocess.run(['systemd-run', '--user', '-q', '--unit=arqlab', '-p', 'Restart=on-failure', '-p', 'RestartSec=5',
+                    '--setenv=ARQLAB_HOSTS=' + HOSTS_FILE, '--setenv=ARQLAB_STATE=' + STATE,
+                    '--setenv=ARQLAB_PORT=%d' % PORT, sys.executable, os.path.realpath(__file__), 'serve'], check=True)
+    for _ in range(20):
+        time.sleep(0.5)
+        if api('/api/state', quiet=True): print('arqlab running at', URL, '(journalctl --user -u arqlab)'); return
+    raise SystemExit('did not come up: journalctl --user -u arqlab')
+
+def cmd_stop(a):
+    subprocess.run(['systemctl', '--user', 'stop', 'arqlab'])
+    print('stopped (running jobs carry on and are picked up at the next start)')
+
+def cmd_discover(a):
+    st = api('/api/state', quiet=True)
+    known = {h['addr'] for h in st['hosts']} if st else set()
+    nets = set()
+    out = subprocess.run(['ip', '-4', '-o', 'addr'], capture_output=True, text=True).stdout
+    for m in re.finditer(r'inet (\d+\.\d+\.\d+\.\d+)/(\d+)', out):
+        if m.group(1).startswith('127.') or m.group(1).startswith('172.17.') or int(m.group(2)) >= 31: continue
+        nets.add(ipaddress.ip_network('%s/%d' % (m.group(1), max(24, int(m.group(2)))), strict=False))
+    mine = set(re.findall(r'inet (\d+\.\d+\.\d+\.\d+)/', out))
+    addrs = [str(x) for n in nets for x in n.hosts() if str(x) not in mine]
+    def probe(ip):
+        s = socket.socket(); s.settimeout(0.6)
+        try: s.connect((ip, 22)); return ip
+        except OSError: return None
+        finally: s.close()
+    with concurrent.futures.ThreadPoolExecutor(128) as ex: up = sorted(filter(None, ex.map(probe, addrs)),
+                                                                     key=ipaddress.ip_address)
+    def ident(ip):
+        try:
+            r = subprocess.run(['ssh', '-i', KEY, '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=4',
+                                '-o', 'StrictHostKeyChecking=accept-new', 'root@' + ip,
+                                'echo $(uname -m) $(grep -c ^processor /proc/cpuinfo) $(hostname)'],
+                               capture_output=True, text=True, timeout=10, stdin=subprocess.DEVNULL)
+            return r.stdout.strip() or 'ssh: ' + (r.stderr.strip().splitlines() or ['refused'])[-1][:60]
+        except Exception as e: return str(e)
+    with concurrent.futures.ThreadPoolExecutor(16) as ex: ids = list(ex.map(ident, up))
+    print('ssh open on %d of %d addresses in %s' % (len(up), len(addrs), ', '.join(map(str, nets))))
+    for ip, i in zip(up, ids):
+        p = i.split()
+        what = '%s, %s cores, %s' % (archname(p[0]), p[1], p[2]) if len(p) == 3 and p[1].isdigit() else i
+        print('  %-15s %s%s' % (ip, what, '' if ip in known else col('   not in hosts.json', '33')))
+
+PAGE = r'''<!doctype html><html><head><meta charset="utf-8"><title>arqlab</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+body{font:13px/1.35 system-ui,sans-serif;margin:16px;background:#f6f6f4;color:#1c1c1c}
+h2{font-size:14px;margin:18px 0 6px;color:#555;text-transform:uppercase;letter-spacing:.06em}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(330px,1fr));gap:10px}
+.card{background:#fff;border:1px solid #ddd;border-radius:6px;padding:10px}
+.card.off{opacity:.55}.name{font-weight:600;font-size:15px}.dim{color:#777}
+.cores{display:flex;gap:3px;align-items:flex-end;height:54px;margin:8px 0 2px}
+.core{flex:1;position:relative;background:#eee;height:100%;border-radius:2px}
+.core i{position:absolute;bottom:0;left:0;right:0;border-radius:2px}
+.core.held{outline:2px solid #2a7ab8}
+.lbl{display:flex;gap:3px}.lbl span{flex:1;text-align:center;font-size:10px;color:#888}
+table{border-collapse:collapse;width:100%;background:#fff}td,th{padding:3px 6px;border-bottom:1px solid #eee;text-align:left;
+white-space:nowrap}td.cmd{white-space:normal;font-family:ui-monospace,monospace;font-size:12px}
+.running{color:#2a7ab8}.done{color:#2b8a3e}.failed,.lost{color:#c92a2a}.cancelled{color:#b8860b}.queued{color:#666}
+.procs{font-family:ui-monospace,monospace;font-size:11px;color:#555;margin-top:4px}
+.disks{margin-top:6px;font-size:11px}.disk{display:grid;grid-template-columns:1fr 120px 92px;gap:6px;align-items:center;margin:2px 0}
+.disk .bar{height:7px;background:#eee;border-radius:3px;overflow:hidden}.disk .bar i{display:block;height:100%}
+.disk .mp{font-family:ui-monospace,monospace;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#444}
+.io{font-size:11px;color:#777;margin-top:2px}
+.viewonly #sub,.viewonly #subhead,.viewonly td button.x{display:none}
+#jobwrap{overflow-x:auto;-webkit-overflow-scrolling:touch}
+@media (max-width:600px){body{margin:8px}.grid{grid-template-columns:1fr}.cores{height:40px}
+.disk{grid-template-columns:1fr 70px 84px}form{grid-template-columns:1fr 1fr}td.cmd{min-width:200px}
+.procs{font-size:10px;overflow:hidden}}
+form{background:#fff;border:1px solid #ddd;border-radius:6px;padding:10px;display:grid;
+grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px 12px;align-items:end}
+form label{display:flex;flex-direction:column;font-size:11px;color:#666;gap:2px}
+form input,form select,form textarea{font:12px ui-monospace,monospace;padding:4px;border:1px solid #ccc;border-radius:4px}
+form .wide{grid-column:1/-1}form textarea{height:44px}
+button{font:12px system-ui;padding:4px 10px;border:1px solid #bbb;border-radius:4px;background:#f4f4f4;cursor:pointer}
+button.go{background:#2a7ab8;color:#fff;border-color:#2a7ab8}td button{padding:1px 6px;font-size:11px}
+#msg{font-size:12px}#logbox{display:none;background:#111;color:#ddd;font:12px/1.3 ui-monospace,monospace;padding:10px;
+border-radius:6px;white-space:pre-wrap;max-height:420px;overflow:auto;margin-top:8px}
+.owners{font-size:12px;color:#555;margin:4px 0}
+</style></head><body>
+<div><b>arqlab</b> <span class="dim" id="t"></span></div>
+<div id="hosts"></div>
+<h2 id="subhead">Submit a job</h2>
+<form id="sub" onsubmit="return submitJob(event)">
+<label>where<select name="where" id="where"></select></label>
+<label>cores<input name="cores" type="number" min="1" value="1"></label>
+<label>core kind<select name="class"><option value="">fastest that fits</option><option>little</option><option>big</option>
+<option>prime</option><option value="fast">fastest only</option></select></label>
+<label>exact cores<input name="cpus" placeholder="e.g. 3-6"></label>
+<label>timeout<input name="timeout" placeholder="e.g. 30m"></label>
+<label>memory cap<input name="mem" placeholder="e.g. 2G"></label>
+<label>owner<input name="owner" placeholder="e.g. arqNDS" required></label>
+<label>name<input name="name"></label>
+<label class="wide">working directory on that machine (blank: the job's own directory)<input name="dir"></label>
+<label class="wide">command (run by sh)<textarea name="cmd" required></textarea></label>
+<label><span><input type="checkbox" name="exclusive"> exclusive, for timing</span></label>
+<label><span><input type="checkbox" name="anyload"> don't wait for busy cores</span></label>
+<label><span><input type="checkbox" name="home" checked> HOME=/nonexistent</span></label>
+<div><button class="go">Submit</button> <span id="msg"></span></div>
+</form>
+<h2>Jobs</h2><div class="owners" id="owners"></div><div id="jobwrap"><table id="jobs"></table></div><div id="logbox"></div>
+<script>
+const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const color=u=>u<25?'#5aa469':u<50?'#e0a030':'#d04040';
+function card(h){
+  let cores='',lbl='';
+  h.util.forEach((u,c)=>{const held=h.held[c];
+    cores+=`<div class="core${held?' held':''}" title="cpu${c} ${h.tier[c]||''} ${u}%${held?' job #'+held:''}"><i style="height:${u}%;background:${color(u)}"></i></div>`;
+    lbl+=`<span>${(h.tier[c]&&h.tier[c]!='all'?h.tier[c][0].toUpperCase():'')+c}</span>`});
+  const m=h.mem||{},gb=b=>b?(b/2**30).toFixed(1):'?';
+  const procs=(h.top||[]).slice(0,4).map(p=>`${p[2].toFixed(0).padStart(4)}% cpu${p[3]} ${esc((p[5]||p[1]).slice(0,60))}`).join('<br>');
+  const size=b=>b<1024?b+' B':b<2**20?(b/1024).toFixed(0)+' KB':b<2**30?(b/2**20).toFixed(1)+' MB':(b/2**30).toFixed(1)+' GB';
+  const disks=(h.disks||[]).map(([mp,dev,fs,tot,free])=>{const u=tot?100*(tot-free)/tot:0;
+    return `<div class="disk" title="${esc(dev)} · ${esc(fs)}"><span class="mp">${esc(mp)}</span>
+    <span class="bar"><i style="width:${u.toFixed(0)}%;background:${u<80?'#5aa469':u<95?'#e0a030':'#d04040'}"></i></span>
+    <span class="dim">${(free/2**30).toFixed(1)} of ${(tot/2**30).toFixed(0)} GB free</span></div>`}).join('');
+  const io=Object.entries(h.io||{}).filter(([n,v])=>v[0]+v[1]>0).map(([n,v])=>`${esc(n)} read ${size(v[0])}/s, write ${size(v[1])}/s`).join(' · ');
+  const bat=((h.battery||{}).cells||[]).map(c=>{const st=c.status.toLowerCase(),chg=st=='charging'||st=='full'||h.battery.plugged;
+    return ` · <span style="color:${c.pct<20&&!chg?'#d04040;font-weight:bold':c.pct<40&&!chg?'#b8860b':'inherit'}">battery ${c.pct}% ${esc(st)}${c.watts?' '+c.watts.toFixed(1)+' W':''}</span>`}).join('');
+  return `<div class="card ${h.online?'':'off'}"><span class="name">${esc(h.name)}</span> <span class="dim">${esc(h.addr)} · ${esc(h.model)}</span>
+  ${h.ask_first?' <b style="color:#b8860b">ask first</b>':''}${h.max_job_cores?` <b style="color:#b8860b">at most ${h.max_job_cores} cores a job</b>`:''}${h.enabled?'':' <b style="color:#c92a2a">disabled</b>'}
+  <div class="dim">${h.online?`use ${Math.round(h.avg)}% · load ${esc((h.load||[]).join(' '))} · ${gb(m.MemAvailable)}/${gb(m.MemTotal)} GB free${bat}`:'offline: '+esc(h.err)}</div>
+  ${h.online?`<div class="cores">${cores}</div><div class="lbl">${lbl}</div><div class="procs">${procs}</div>
+  <div class="disks">${disks}</div>${io?`<div class="io">disk traffic: ${io}</div>`:''}`:''}
+  <div class="dim" style="margin-top:4px">${esc(h.note)}</div></div>`}
+let hostsSeen='';
+function fillWhere(hosts){
+  const key=hosts.map(h=>h.name+h.arch).join();if(key==hostsSeen)return;hostsSeen=key;
+  const w=document.getElementById('where'),cur=w.value;
+  w.innerHTML='<option value="arch:arm64">any arm64 machine</option><option value="arch:x86">any x86 machine</option>'+
+    hosts.map(h=>`<option value="host:${esc(h.name)}">${esc(h.name)} (${esc(h.arch)}${h.ask_first?', ask first':''}${h.max_job_cores?', at most '+h.max_job_cores+' cores a job':''})</option>`).join('');
+  if(cur)w.value=cur}
+async function post(path,body){const r=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+  const j=await r.json();if(!r.ok)throw new Error(j.error||r.status);return j}
+async function submitJob(ev){ev.preventDefault();const f=new FormData(ev.target),m=document.getElementById('msg');
+  const [kind,val]=f.get('where').split(':');const body={cmd:f.get('cmd'),cores:+f.get('cores')||1,cpus:f.get('cpus'),
+    class:f.get('class'),timeout:secs(f.get('timeout')),mem:f.get('mem')||null,owner:f.get('owner'),name:f.get('name'),
+    dir:f.get('dir'),exclusive:!!f.get('exclusive'),anyload:!!f.get('anyload'),env:f.get('home')?{HOME:'/nonexistent'}:{}};
+  body[kind]=val;
+  try{const r=await post('/api/submit',body);m.textContent='queued as #'+r.id;tick()}catch(e){m.textContent='refused: '+e.message}
+  return false}
+function secs(s){if(!s)return 0;const m=/^(\d+(?:\.\d+)?)([smhd]?)$/.exec(s.trim());if(!m)return 0;
+  return Math.round(+m[1]*({'':1,s:1,m:60,h:3600,d:86400}[m[2]]))}
+async function cancelJob(id){if(!confirm('Cancel job #'+id+'?'))return;try{await post('/api/cancel',{id});tick()}catch(e){alert(e.message)}}
+let logId=0;
+async function showLog(id){logId=id;const b=document.getElementById('logbox');b.style.display='block';
+  const j=await (await fetch('/api/job?id='+id)).json();b.textContent='#'+id+' '+j.state+(j.rc!=null?' rc '+j.rc:'')+'\n'+(j.log||'(no output yet)')}
+function dur(j,now){const t=j.started||j.submitted,e=(j.state=='queued'||j.state=='running')?now:(j.ended||t),s=Math.round(e-t);
+  return s<120?s+'s':s<7200?Math.round(s/60)+'m':(s/3600).toFixed(1)+'h'}
+async function tick(){
+  try{const st=await (await fetch('/api/state')).json();
+  document.getElementById('t').textContent='updated '+new Date().toLocaleTimeString()+' · every '+st.period+' s';
+  let html='';for(const a of ['x86','arm64']){const hs=st.hosts.filter(h=>h.arch==a);
+    if(hs.length)html+=`<h2>${a=='x86'?'x86-64':'arm64'} servers</h2><div class="grid">${hs.map(card).join('')}</div>`}
+  const other=st.hosts.filter(h=>h.arch!='x86'&&h.arch!='arm64');
+  if(other.length)html+=`<h2>Never seen</h2><div class="grid">${other.map(card).join('')}</div>`;
+  document.getElementById('hosts').innerHTML=html;fillWhere(st.hosts);
+  const own={};st.jobs.filter(j=>j.state=='queued'||j.state=='running').forEach(j=>{const o=own[j.owner||'?']??={running:0,queued:0};o[j.state]++});
+  document.getElementById('owners').textContent=Object.keys(own).length?Object.entries(own).map(([o,c])=>`${o}: ${c.running} running, ${c.queued} queued`).join(' · '):'nothing queued or running';
+  if(logId)showLog(logId);
+  document.getElementById('jobs').innerHTML='<tr><th>#</th><th>state</th><th>where</th><th>time</th><th>owner</th><th>what</th><th>rc</th><th></th></tr>'+
+    st.jobs.slice(0,60).map(j=>`<tr><td>${j.id}</td><td class="${j.state}">${j.state}${j.exclusive?' (excl.)':''}</td>
+    <td>${esc(j.host||j.arch)}${j.cpus?':'+esc(j.cpus):''}</td><td>${dur(j,st.now)}</td><td>${esc(j.owner)}</td>
+    <td class="cmd">${esc(j.name?j.name+' — ':'')}${esc(j.kind=='hold'?'(hold)':j.cmd)}${j.note?'<br><span class=dim>'+esc(j.note)+'</span>':''}${j.waiting?'<br><span class=dim>waiting: '+esc(j.waiting)+'</span>':''}</td><td>${j.rc??''}</td><td>${j.kind=='job'?`<button onclick="showLog(${j.id})">log</button>`:''}
+    ${j.state=='queued'||j.state=='running'?`<button class="x" onclick="cancelJob(${j.id})">${j.kind=='hold'?'release':'cancel'}</button>`:''}</td></tr>`).join('');
+  }catch(e){document.getElementById('t').textContent='daemon not answering'}}
+tick();setInterval(tick,5000);
+</script></body></html>'''
+
+def main():
+    p = argparse.ArgumentParser(prog='arqlab', description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest='what', required=True)
+    sub.add_parser('serve', help='run the daemon in the foreground').set_defaults(f=lambda a: serve())
+    sub.add_parser('start', help='run the daemon as a systemd user service').set_defaults(f=cmd_start)
+    sub.add_parser('stop', help='stop the daemon').set_defaults(f=cmd_stop)
+    s = sub.add_parser('hosts', help='list x86 and arm64 machines'); s.add_argument('--arch', choices=['x86', 'arm64'])
+    s.add_argument('-v', '--verbose', action='store_true'); s.set_defaults(f=cmd_hosts)
+    s = sub.add_parser('top', help='per-core use'); s.add_argument('host', nargs='*')
+    s.add_argument('-w', '--watch', action='store_true', help='refresh every 5 seconds')
+    s.add_argument('-p', '--procs', type=int, default=0, metavar='N', help='show the N busiest processes')
+    s.add_argument('-s', '--storage', action='store_true', help='show disk space and disk traffic')
+    s.set_defaults(f=cmd_top)
+    s = sub.add_parser('df', help='disk space and disk traffic on every machine'); s.add_argument('host', nargs='*')
+    s.set_defaults(f=cmd_df)
+    s = sub.add_parser('ps', help='busiest processes on a machine, with core and affinity'); s.add_argument('host')
+    s.set_defaults(f=cmd_ps)
+    s = sub.add_parser('submit', help='queue a job: arqlab submit --arch arm64 --cores 2 -- ./run.sh')
+    s.add_argument('--host'); s.add_argument('--arch', choices=['x86', 'arm64'])
+    s.add_argument('-c', '--cores', type=int, default=1, help='how many cores (default 1)')
+    s.add_argument('--cpus', help='exactly these cores, e.g. 3-6')
+    s.add_argument('--class', dest='cls', help='core type: little, big, prime or fast (the fastest kind)')
+    s.add_argument('-x', '--exclusive', action='store_true', help='for timing: nothing else of ours runs there, '
+                   'and its cores must be under %d%%%% busy' % QUIET)
+    s.add_argument('--any-load', action='store_true', help="don't wait for busy cores to calm down")
+    s.add_argument('--mem', help='memory cap, e.g. 2G (desktop default 2G)')
+    s.add_argument('--nice', type=int, default=0); s.add_argument('--priority', type=int, default=0)
+    s.add_argument('-d', '--dir', help='working directory on the machine (default: the job directory; '
+                   'on the desktop, the current directory)')
+    s.add_argument('--put', action='append', default=[], metavar='PATH', help='copy into the job directory first')
+    s.add_argument('--fetch', action='append', default=[], metavar='GLOB',
+                   help='bring back afterwards (relative to the working directory)')
+    s.add_argument('--env', action='append', default=[], metavar='K=V')
+    s.add_argument('-t', '--timeout', help='kill it after this long, e.g. 30m')
+    s.add_argument('-n', '--name'); s.add_argument('--owner', help='default: $ARQLAB_OWNER or the repo name')
+    s.add_argument('-w', '--wait', action='store_true', help='wait, print the output, exit with its code')
+    s.add_argument('cmd', nargs=argparse.REMAINDER); s.set_defaults(f=cmd_submit)
+    s = sub.add_parser('jobs', help='queued, running and recent jobs'); s.add_argument('--all', action='store_true')
+    s.add_argument('--done', action='store_true', help='include finished ones from the last day')
+    s.add_argument('--owner'); s.set_defaults(f=cmd_jobs)
+    s = sub.add_parser('show', help='one job in full'); s.add_argument('id', type=int); s.set_defaults(f=cmd_show)
+    s = sub.add_parser('log', help="a job's output"); s.add_argument('id', type=int)
+    s.add_argument('-f', '--follow', action='store_true'); s.add_argument('--bytes', type=int, default=20000)
+    s.set_defaults(f=cmd_log)
+    s = sub.add_parser('wait', help='wait for a job; exit with its code'); s.add_argument('id', type=int)
+    s.set_defaults(f=cmd_wait)
+    s = sub.add_parser('cancel', help='cancel or kill jobs, or release holds'); s.add_argument('id', type=int, nargs='+')
+    s.add_argument('--why'); s.set_defaults(f=cmd_cancel)
+    s = sub.add_parser('hold', help='reserve cores without running anything (release with cancel)')
+    s.add_argument('host'); s.add_argument('-c', '--cores', type=int, default=1); s.add_argument('--cpus')
+    s.add_argument('--class', dest='cls'); s.add_argument('-x', '--exclusive', action='store_true')
+    s.add_argument('--for', dest='time', default='2h', help='how long (default 2h)')
+    s.add_argument('--why', default=''); s.add_argument('--owner'); s.set_defaults(f=cmd_hold)
+    s = sub.add_parser('enable', help='let jobs go to a machine again'); s.add_argument('host')
+    s.set_defaults(f=lambda a: cmd_enable(a, True))
+    s = sub.add_parser('disable', help='keep new jobs off a machine'); s.add_argument('host')
+    s.set_defaults(f=lambda a: cmd_enable(a, False))
+    sub.add_parser('discover', help='find machines with ssh open on the local networks').set_defaults(f=cmd_discover)
+    sub.add_parser('web', help='print the address of the live page').set_defaults(f=lambda a: print(URL))
+    a = p.parse_args()
+    a.f(a)
+
+if __name__ == '__main__':
+    main()
