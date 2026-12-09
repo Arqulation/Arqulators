@@ -118,7 +118,7 @@ int main(void) {
 	put("ra/saves/armGBA/armGBA/Player 2/Game.srm", "ra two");
 	put("ra/saves/armGBA player 2 games.txt", "list");
 	put(".config/retroarch/states/armGBA/Game.state", "state");
-	put("system/armN64/TransferPak1/Pokemon.gb", "rom");
+	put("system/armN64/TransferPak1/Game.gb", "rom");
 	put("system/arqPSX/sticks.txt", "new");
 	put("system/armPSX/sticks.txt", "old");
 	put("system/armgba_libretro.so", "not ours");
@@ -141,7 +141,7 @@ int main(void) {
 	arqMigrateCore(environment, "arq_n64");  // Once a run: a core's library is one emulator.
 	expectMissing("system/arqN64");
 	arqMigrateFolder(systemPath, "arq_n64");
-	expect("system/arqN64/TransferPak1/Pokemon.gb", "rom");
+	expect("system/arqN64/TransferPak1/Game.gb", "rom");
 	arqMigrateFolder(systemPath, "arq_psx");
 	expect("system/arqPSX/sticks.txt", "new");
 	expectMissing("system/arq_gba_libretro.so");

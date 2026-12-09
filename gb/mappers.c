@@ -27,8 +27,9 @@ static uint8_t reorder(uint8_t value, const uint8_t order[8]) {
 static void sachenBanks(struct GB* gb) {
 	struct GBCart* cart = &gb->cart;
 	unsigned base = cart->sachenBase & cart->sachenMask;
-	// A 512 KiB cartridge of two games (Rocman X Gold + 4 in 1) has the second game in its upper half
-	// and picks it with the base's bit 6, as its own start-up code shows by comparing the two headers.
+	// A 512 KiB cartridge of two games (a pirate action platformer and a 4-in-1) has the second game in
+	// its upper half and picks it with the base's bit 6, as its own start-up code shows by comparing the
+	// two headers.
 	if (banks(gb) == 32 && (base & 0x40)) {
 		base = (base & 0x1F) | 0x10;
 	}

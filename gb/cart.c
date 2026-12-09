@@ -71,12 +71,12 @@ static uint8_t variantOf(const struct GB* gb) {
 	if (gb->romSize < 0x8000) {
 		return GB_PLAIN;
 	}
-	// Vast Fame's logos ("V.fame", "SOUL", "DIGI" in italics) by the sum of their bytes (hhugboy).
+	// Vast Fame's logos ("V.fame", a game's own, "DIGI" in italics) by the sum of their bytes (hhugboy).
 	unsigned sum = 0;
 	for (int i = 0x184; i < 0x1B4; ++i) {
 		sum += rom[i];
 	}
-	// Vast Fame's logo, Soul Falchion's, an italic DIGI, two its games carry elsewhere, and one GGB-81's
+	// Vast Fame's logo, one of its RPGs', an italic DIGI, two its games carry elsewhere, and one GGB-81's
 	// games carry too (arqGBA's list).
 	if (sum == 4844 || sum == 6127 || sum == 4406 || sum == 3209 || sum == 2981) {
 		return GB_VAST_FAME;
@@ -114,12 +114,13 @@ static uint8_t variantOf(const struct GB* gb) {
 	default:
 		break;
 	}
-	// The Telefang pirate sold as Pokemon Jade, on a Li Cheng cartridge (arqGBA's).
+	// A pirate of a 2000 monster-collecting RPG, sold under a better-known series' name, on a Li Cheng
+	// cartridge (arqGBA's).
 	return arqCrc32(rom + 0x100, 0x50) == 0x3EF5AFB2 ? GB_LI_CHENG : GB_PLAIN;
 }
 
 // Sintax's games end each bank in its number, with the bits in the lock's order. Where banks 2, 4 and 8
-// end in just those the dump runs without the lock (arqGBA's rule: Emo Cheng DX, Luke Yingxiong Chuan 3).
+// end in just those the dump runs without the lock (arqGBA's rule, from two of its pirate platformers).
 static bool sintaxLocked(const struct GB* gb) {
 	const uint8_t* rom = gb->rom;
 	if (rom[0x7FFF] <= 0x01) {
@@ -138,33 +139,38 @@ static uint8_t ntMapper(const struct GB* gb) {
 	}
 	uint32_t header = arqCrc32(rom + 0x100, 0x50);
 	switch (header) {
-	case 0xE1147E75: // Rockman 8
-	case 0xEFF88FAA: // True Color 25 in 1
+	case 0xE1147E75: // a pirate action platformer
+	case 0xEFF88FAA: // a 25-in-1 multicart in colour
 		return GB_NT_OLD1;
-	case 0x811925D9: // 23 in 1
-	case 0x62A8016A: // 29 in 1
-	case 0x5758D6D9: // Caise Gedou 24 in 1
-	case 0x80265A64: // Rockman X4
-	case 0x805459DE: // Sonic Adventure 8
-	case 0x0B1B808A: // Super Donkey Kong 5
-	case 0x4650EB9A: // Super Mario Special 3
+	case 0x811925D9: // a 23-in-1 multicart
+	case 0x62A8016A: // a 29-in-1 multicart
+	case 0x5758D6D9: // a 24-in-1 multicart of fighting games
+	case 0x80265A64: // a second pirate action platformer
+	case 0x805459DE: // a pirate high-speed platformer
+	case 0x0B1B808A: // a pirate jungle platformer
+	case 0x4650EB9A: // a pirate platformer
 		return GB_NT_OLD2;
-	case 0xB289D95A: // Capcom vs SNK - Millennium Fight 2001
-	case 0x688D6713: // Digimon 02 4
-	case 0x8931A272: // Digimon 2
-	case 0x79083C6B: // Digimon Pocket
-	case 0x0C5047EE: // Harry Potter 3
-	case 0x8AC634B7: // Pokemon Diamond (Special Pikachu Edition)
-	case 0x8628A287: // Pokemon Jade (Special Pikachu Edition)
-	case 0xBC75D7B8: // Pokemon - Mewtwo Strikes Back
-	case 0xFF0B60CC: // Shuma Baolong 02 4
-	case 0x14A992A6: // Street Fighter Zero 4
+	case 0xB289D95A: // a pirate crossover fighting game of 2001
+	case 0x688D6713: // a pirate monster-raising RPG
+	case 0x8931A272: // a second pirate monster-raising RPG
+	case 0x79083C6B: // a third pirate monster-raising RPG
+	case 0x0C5047EE: // a pirate fantasy adventure after a film
+	case 0x8AC634B7: // a pirate monster-collecting RPG
+	case 0x8628A287: // a second pirate monster-collecting RPG
+	case 0xBC75D7B8: // a third pirate monster-collecting RPG, after a 1998 film
+	case 0xFF0B60CC: // a fourth pirate monster-raising RPG
+	case 0x14A992A6: // a pirate one-on-one fighting game
 		return GB_NT_NEW;
 	}
 	if ((rom[0x144] == 'M' && rom[0x145] == 'K') || (rom[0x144] == 'G' && rom[0x145] == 'C')) {
-		static const char* const early[] = { "SONIC 7", "SUPER MARIO 3", "DONKEY\x09KONG 5", "ROCKMAN 99" };
+		// The early ones (four pirate platformers: a high-speed one, a plain one, a jungle one and an
+		// action one) by their header titles: the CRC of the title and the zero that ends it.
+		static const struct {
+			uint8_t size;
+			uint32_t crc;
+		} early[] = { { 8, 0x4D926EFF }, { 14, 0x7110791A }, { 14, 0x453B04D4 }, { 11, 0x341BBF9E } };
 		for (unsigned i = 0; i < sizeof(early) / sizeof(early[0]); ++i) {
-			if (!strcmp((const char*) rom + 0x134, early[i])) {
+			if (arqCrc32(rom + 0x134, early[i].size) == early[i].crc) {
 				return rom[0x148] == 3 ? GB_NT_OLD2 : 0;
 			}
 		}
@@ -488,14 +494,15 @@ bool gbCartInit(struct GB* gb) {
 	    || (cart->mapper == GB_HUC1 && rom[0x148] > 0x08)) {
 		cart->mapper = banks > 2 ? GB_MBC1 : GB_MBC_NONE;
 	}
-	// The Telefang pirates sold as Pokemon Jade and Diamond: Telefang's title on an MBC3 header that
-	// gives a tenth of the ROM's size.
-	if (cart->mapper == GB_MBC3 && !memcmp(rom + 0x134, "TELEFANG", 8) && rom[0x148] < 5) {
+	// Two pirates of a 2000 monster-collecting RPG, sold under a better-known series' name: that RPG's
+	// header title (by its CRC) on an MBC3 header that gives a tenth of the ROM's size.
+	if (cart->mapper == GB_MBC3 && arqCrc32(rom + 0x134, 8) == 0x0391330B && rom[0x148] < 5) {
 		cart->mapper = GB_PKJD;
 	}
-	// Prototypes of Zelda DX were built for MBC5, as the game shipped, under a header that still says
-	// MBC1: they write whole bank numbers past 31 to one register.
-	if (cart->mapper == GB_MBC1 && banks == 64 && (rom[0x143] & 0x80) && !memcmp(rom + 0x134, "ZELDA", 6)) {
+	// Prototypes of a 1998 Color edition of a top-down action adventure were built for MBC5, as the game
+	// shipped, under a header that still says MBC1: they write whole bank numbers past 31 to one
+	// register. They're told by their header title (the CRC of it and the zero that ends it).
+	if (cart->mapper == GB_MBC1 && banks == 64 && (rom[0x143] & 0x80) && arqCrc32(rom + 0x134, 6) == 0xC3F7E1D6) {
 		cart->mapper = GB_MBC5;
 	}
 	// MBC1 can't address more than 512 KiB of ROM along with more than 8 KiB of RAM; games that claim
