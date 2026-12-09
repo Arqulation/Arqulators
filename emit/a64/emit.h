@@ -551,9 +551,24 @@ static inline uint8_t* aTbnz(struct Emitter* e, int rt, unsigned bit, const void
 // Scalar floating point: s and d registers are numbers 0-31.
 enum {
 	A_FMUL_D = 0x1E600800, A_FDIV_D = 0x1E601800, A_FADD_D = 0x1E602800, A_FSUB_D = 0x1E603800,
+	A_FMUL_S = 0x1E200800, A_FDIV_S = 0x1E201800, A_FADD_S = 0x1E202800, A_FSUB_S = 0x1E203800,
 };
 
-// FADD and the others: dd = dn op dm.
+// FCVTZS wd, sn (toward zero; out of range saturates) and SCVTF sd, wn
+static inline void aFcvtzsWS(struct Emitter* e, int rd, int rn) {
+	emit32(e, 0x1E380000 | (rn << 5) | rd);
+}
+
+static inline void aScvtfSW(struct Emitter* e, int rd, int rn) {
+	emit32(e, 0x1E220000 | (rn << 5) | rd);
+}
+
+// FSQRT sd, sn
+static inline void aFsqrtS(struct Emitter* e, int rd, int rn) {
+	emit32(e, 0x1E21C000 | (rn << 5) | rd);
+}
+
+// FADD and the others: dd = dn op dm (sd = sn op sm with the _S ones).
 static inline void aFpD(struct Emitter* e, uint32_t op, int rd, int rn, int rm) {
 	emit32(e, op | (rm << 16) | (rn << 5) | rd);
 }

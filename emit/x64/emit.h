@@ -479,6 +479,17 @@ static inline void xSseD(struct Emitter* e, enum SseX op, int dst, int src) {
 	xSse(e, 0xF2, 4, op, dst, R(src));
 }
 
+// ADDSS and the others (the same opcodes as the double ones, SQRTSS 0x51): xmm dst op= xmm src, in single
+// precision.
+static inline void xSseS(struct Emitter* e, uint8_t op, int dst, int src) {
+	xSse(e, 0xF3, 4, op, dst, R(src));
+}
+
+// CVTTSS2SI r32, xmm (toward zero; out of range gives H'80000000)
+static inline void xCvttss2si(struct Emitter* e, int reg, int xmm) {
+	xSse(e, 0xF3, 4, 0x2C, reg, R(xmm));
+}
+
 // CVTSS2SD and CVTSD2SS, rounding as MXCSR says.
 static inline void xCvtss2sd(struct Emitter* e, int dst, int src) {
 	xSse(e, 0xF3, 4, 0x5A, dst, R(src));
