@@ -47,6 +47,10 @@ layout every core's options follow, in RetroArch and in the app alike.
   steps one step at a time, or in runs that leave the levels of the channels heard as they are (`Skip`),
   for a machine that adds up its output a run at a time. arqMOS's Gamate has its own copy until it moves
   here.
+- `snd/scsp`: Sega's SCSP (the YMF292) with its DSP, timers, DMA and MIDI ports (`arqulators-scsp`), from
+  arqSAT, a C port of Mednafen's (GPL-2.0-or-later), for arqMDL's Model 2 boards: one sample at a time,
+  with hooks for its interrupts and the bytes its MIDI port sends. arqSAT keeps its own copy, tied to its
+  68000's timing and threads, until this one is measured as fast there.
 - `vdp/tms9918`: the TMS9918A and TMS9929A video chips, from arqGEN's SG-1000, a port of ares's
   (`arqulators-tms9918`), for arqMOS's CreatiVision: drawn a dot at a time into the emulator's picture,
   with 262 lines a frame or the TMS9929A's 313.

@@ -41,6 +41,10 @@ target_include_directories(arqulators-opn INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/
 add_library(arqulators-ay8910 INTERFACE)
 target_include_directories(arqulators-ay8910 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/snd/ay8910)
 
+# Sega's SCSP (snd/scsp), the same way: scsp.h has its state, scsp.inc its steps.
+add_library(arqulators-scsp INTERFACE)
+target_include_directories(arqulators-scsp INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/snd/scsp)
+
 # The Hitachi SH-2 (cpu/sh2) with its recompiler: sources compiled into the emulator, which has the
 # machine's side in its own sh2config.h (the bus areas, the events, the mode). The slave runs on a
 # libco coroutine in Exact (deps/libco).
