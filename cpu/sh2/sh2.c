@@ -1991,6 +1991,11 @@ static INLINE void MemWrite(struct Sh2* c, uint32_t A, uint32_t V, unsigned size
 		}
 		// Fall through
 	case 1:
+		if (SH2_MODE <= SH2_MODE_FAST && region == 1 && (A & 0x06000000) == 0x06000000 && SH2_RAM_CACHED(A)) {
+			// Fast: nothing else goes through the cache to push the line out, so a write past it
+			// drops the writer's own copy.
+			Cache_AssocPurge(c, A);
+		}
 		c->MA_until = MAX(c->MA_until, c->write_finish_timestamp + 1);
 		if (!SH7095_BusLock) {
 			ExitResume(c);
