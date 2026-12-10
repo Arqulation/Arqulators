@@ -4,9 +4,11 @@
  * Licensed under the GNU General Public License, version 2 or (at your option) any later version: see LICENSE. */
 
 // The ARM's modes and banked registers, and CPSR writes. Included by the emulator with ARM_CTX (its machine pointer type), ARM_CPU_TYPE, ARM_CPU(ctx) and
-// ARM(name) defined (see arm.h).
+// ARM(name) defined (see arm.h). ARM(Loaded)(ctx) is for after a save state is put back into the CPU.
 
 #include "arm.h"
+
+#include <string.h>
 
 enum {
 	ARM_BANK_NONE,
@@ -72,4 +74,21 @@ void ARM(cpuSetPrivilegeMode)(ARM_CTX ctx, unsigned mode) {
 void ARM(cpuWriteCpsr)(ARM_CTX ctx, uint32_t cpsr) {
 	ARM_CPU(ctx)->cpsr = cpsr;
 	ARM(cpuSetPrivilegeMode)(ctx, cpsr & 0x1F);
+}
+
+// After a state is loaded into the CPU, before the pipeline is refilled (ARM(stepReset)): what a
+// crafted state could leave wrong is put right, and a state the CPU saved stays as it was. The two
+// bools are read as bytes and made 0 or 1, since a crafted state's 2 to 255 isn't a bool. Between
+// instructions the banked registers in r[] are always the CPSR mode's (mode is its mode bits), so a
+// state whose mode differs has them swapped to the CPSR's, a mode that doesn't exist being one without
+// banked registers, as ARM(selectBank) has it.
+_Static_assert(sizeof(bool) == 1, "a bool is a byte");
+__attribute__((cold)) void ARM(Loaded)(ARM_CTX ctx) {
+	ARM_CPU_TYPE* cpu = ARM_CPU(ctx);
+	unsigned char b;
+	memcpy(&b, &cpu->irqMasked, 1);
+	cpu->irqMasked = b != 0;
+	memcpy(&b, &cpu->fetchSeq, 1);
+	cpu->fetchSeq = b != 0;
+	ARM(cpuSetPrivilegeMode)(ctx, cpu->cpsr & 0x1F);
 }

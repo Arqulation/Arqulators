@@ -285,6 +285,8 @@ extern bool sh2IdleOn;
 void sh2ParkSync(void);
 void sh2IdleStats(uint64_t found[2], uint64_t turns[2], uint64_t* steps);
 void sh2SlaveSettle(void);
+// Saves or loads a CPU's state (load: true). A loaded one is checked first: whatever a crafted state
+// could make go wrong is brought back to what the CPU itself leaves (sh2.c loadedCheck()).
 void sh2StateAction(struct Sh2* c, SH2_STATE* sm, bool load);
 
 // The recompiler's RAM (sh2config.h SH2_JIT_RAM): area 3, from 0x06000000, 1 << SH2_JIT_RAM_BITS bytes

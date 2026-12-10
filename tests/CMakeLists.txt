@@ -118,6 +118,23 @@ target_compile_options(chipstatefuzz PRIVATE -Wall -Wextra -Wno-unused-function 
 target_link_libraries(chipstatefuzz arqulators-ay8910 arqulators-sn76489 arqulators-tms9918 arqulators-opn m)
 add_test(NAME chip-states COMMAND chipstatefuzz 1 200)
 
+# Save states for the CPUs from elsewhere (a file, a netplay host): the Z80, 68000, 6502, ARM and SH-2
+# given spoilt states, each brought into range by its Loaded (the SH-2's in sh2StateAction), which
+# must change nothing in a state the CPU saved itself (tests/cpustatefuzz.c). Built with
+# -fsanitize=address,undefined -fno-sanitize=shift-base,alignment in CMAKE_C_FLAGS it also stops at a
+# read past a table, a bool that is neither 0 nor 1 or a time that overflows. (The random code itself
+# reaches the 68000's MOVEP and the 6502's SBC shifting into the sign bit, and the SH-2 fetching from an
+# odd address, hence the two left out.) The SH-2's machine is in the test: the sh2config.h made here
+# gives it to the SH-2's sources.
+file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/cpustatefuzz-sh2/sh2config.h
+	"#define CPUSTATEFUZZ_SH2CONFIG 1\n#include \"${CMAKE_CURRENT_SOURCE_DIR}/cpustatefuzz.c\"\n")
+add_executable(cpustatefuzz cpustatefuzz.c)
+set_target_properties(cpustatefuzz PROPERTIES C_STANDARD 11)
+target_compile_options(cpustatefuzz PRIVATE -Wall -Wextra -Wno-unused-function -O1)
+target_include_directories(cpustatefuzz PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/cpustatefuzz-sh2)
+target_link_libraries(cpustatefuzz arqulators-z80 arqulators-m68k arqulators-m6502 arqulators-arm arqulators-sh2)
+add_test(NAME cpu-states COMMAND cpustatefuzz 1 300)
+
 # Disc images made to break disc/'s readers (tests/discfuzz.c): too many files in a cue sheet, a track
 # with no file, a .ccd that names its track again and again, lists that name themselves, a CHD whose hunks
 # aren't whole frames, a zip whose Zip64 size is past what an int64_t holds; and a good image of each kind.

@@ -2619,6 +2619,103 @@ void sh2SlaveSettle(void)
 
 // ---- Save states
 
+// A time from a state brought within span of base (in 64 bits, so the bounds can't overflow).
+static int32_t loadedTime(int32_t t, int32_t base, int32_t span)
+{
+	const int64_t lo = (int64_t) base - span, hi = (int64_t) base + span;
+	return t < lo ? (int32_t) lo : t > hi ? (int32_t) hi : t;
+}
+
+// A bool from a state as 0 or 1. Its byte is read as a byte: a crafted state's 2 to 255 isn't a bool,
+// and code compiled to use one as 0 or 1 (an index, a mask) would go wrong.
+_Static_assert(sizeof(bool) == 1, "a bool is a byte");
+static void loadedBool(bool* b)
+{
+	unsigned char v;
+	memcpy(&v, b, 1);
+	*b = v != 0;
+}
+
+// After a state is loaded, what a crafted one could make read past an array, run the wrong handler or
+// run on for minutes, brought back to what the CPU itself leaves there. Each is a no-op for any state
+// the CPU saved, so such a state loads as it was.
+static __attribute__((cold)) void loadedCheck(struct Sh2* c)
+{
+	// The fetched word is 16 bits: DoID looks it up in InstrDecodeTab and ORs it into Pipe_ID.
+	c->Pipe_IF &= 0xFFFF;
+	// Pending exceptions are bits 16-23 with the op field all ones (SetPEX), or nothing (ClearPEX). DoID
+	// ORs EPending into Pipe_ID, so any other bits would change the word or the op that runs.
+	const uint32_t pex = c->EPending & (0xFFu << EPENDING_PEXBITS_SHIFT);
+	c->EPending = pex ? pex | EPENDING_OP_OR : 0;
+	// Pipe_ID's op is its word's from InstrDecodeTab (0x80 added in a delay slot), or a pseudo-op that
+	// decodes the word again before running it (0x7E standby, 0xFE a DMA burst or external halt, 0x7F and
+	// 0xFF a pending exception). The ops trust the table: STC run on a word whose register field is 3
+	// would read past CtrlRegs. An op that isn't its word's is decoded again, keeping the slot's bit.
+	const unsigned op = c->Pipe_ID >> 24, own = InstrDecodeTab[(uint16_t) c->Pipe_ID];
+	if ((op & 0x7F) < 0x7E && (op & 0x7F) != own) {
+		c->Pipe_ID = (c->Pipe_ID & 0x00FFFFFF) | (own | (op & 0x80)) << 24;
+	}
+	// SR's unused bits read as 0 (LDC, RTE), and the interrupt line's level is 0-15 (sh2SetIRL).
+	c->SR &= 0x3F3;
+	c->IRL &= 0xF;
+	// Flags: UCRead_IF_Kludge is a mask on the time taken back after a branch (Branch()), the last
+	// access's type is added to the bus time (BSC_BusWrite()), DMA_RoundRobinRockinBoppin picks the
+	// channel DMA_Update() runs (DMACH's index), ExtHaltDMA is its two bits.
+	c->UCRead_IF_Kludge = c->UCRead_IF_Kludge != 0;
+	c->BSC.last_mem_type &= 1;
+	c->ExtHaltDMA &= 3;
+	loadedBool(&c->NMILevel);
+	loadedBool(&c->Standby);
+	loadedBool(&c->FRT.FTI);
+	loadedBool(&c->FRT.FTCI);
+	loadedBool(&c->DMA_RoundRobinRockinBoppin);
+	loadedBool(&c->ExtHalt);
+	loadedBool(&c->storm_seen);
+	loadedBool(&c->storm_rte);
+	// The LRU bits are six (LRU_Replace_Tab's index), and a DMA count is 24 bits (TCR's write).
+	for (unsigned e = 0; e < 64; e++) {
+		c->Cache_LRU[e] &= 0x3F;
+	}
+	for (unsigned ch = 0; ch < 2; ch++) {
+		c->DMACH[ch].TCR &= 0xFFFFFF;
+	}
+	// DMA_RecalcRunning()'s 0, 19 or 23 clocks, added up with each bus access.
+	c->DMA_PenaltyKludgeAmount = MIN(c->DMA_PenaltyKludgeAmount, 23u);
+	// The times. The machine moves them all back by each frame's length (sh2AdjustTS()), so a running
+	// CPU's stay within a frame or so of 0, or no further back than sh2AdjustTS()'s floor of -1000000;
+	// the timers' are the exception, their next event up to 2^24 clocks after their last count
+	// (FRT_WDT_Recalc_NET()), which is never after the time (FRT_WDT_Update()). Further out, a crafted
+	// state's times would overflow, or have the CPUs and their DMA run for minutes to catch up. A slave
+	// held in reset has SH2_TS_DISABLED for its time (the master is never held), and its others as its
+	// reset left them in the frame it was held (sh2AdjustTS() leaves them), near 0 as well: unused until
+	// sh2SetActive() sets them again, but for its DMA's, should a machine's event run it.
+	enum { NEAR = 1 << 21, TIMER = 1 << 25 };
+	const bool held = c->which && c->timestamp == SH2_TS_DISABLED;
+	if (!held) {
+		c->timestamp = loadedTime(c->timestamp, 0, NEAR);
+	}
+	int32_t* const times[] = {
+		&c->MA_until, &c->MM_until, &c->write_finish_timestamp, &c->BSC.sdram_finish_time, &c->BSC.last_mem_time,
+		&c->DMA_Timestamp, &c->DMA_SGEndTimestamp, &c->divide_finish_timestamp,
+	};
+	for (unsigned i = 0; i < sizeof(times) / sizeof(times[0]); i++) {
+		*times[i] = loadedTime(*times[i], 0, NEAR);
+	}
+	for (unsigned i = 0; i < 16; i++) {
+		c->WB_until[i] = loadedTime(c->WB_until[i], 0, NEAR);
+	}
+	if (!held) {
+		const int32_t t = c->timestamp;
+		c->FRT.lastts = MIN(loadedTime(c->FRT.lastts, t, TIMER), t);
+		c->FRT_WDT_NextTS = loadedTime(c->FRT_WDT_NextTS, t, TIMER);
+	}
+	// The master's penalty goes into its time after each step, so a state holds none to speak of (the
+	// slave's only adds up, and may hold anything).
+	if (!c->which) {
+		c->DMA_PenaltyKludgeAccum = MIN(c->DMA_PenaltyKludgeAccum, (uint32_t) NEAR);
+	}
+}
+
 void sh2StateAction(struct Sh2* c, SH2_STATE* sm, bool load)
 {
 	IDLE_HOOK(c);
@@ -2628,6 +2725,7 @@ void sh2StateAction(struct Sh2* c, SH2_STATE* sm, bool load)
 	}
 	SH2_STATE_BYTES(sm, load, c, offsetof(struct Sh2, which));
 	if (load) {
+		loadedCheck(c);
 		SetCCR(c, c->CCR);
 		icClear(c);
 		if (c == &CPU[1]) {

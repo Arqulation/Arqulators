@@ -11,7 +11,8 @@
 // The ARM CPU shared by the emulators: the ARM7TDMI (ARMv4T) and, with ARM_V5TE, the ARMv5TE of the
 // ARM946E-S. This header has the types; the code is in include files the emulator includes after
 // defining its bus (see arm-step.inc), so the compiler inlines the bus into the CPU:
-//   arm-psr.inc     modes, banked registers and CPSR writes
+//   arm-psr.inc     modes, banked registers and CPSR writes, and ARM(Loaded)(ctx) to call after a
+//                   save state is put back into the CPU (a crafted one checked, a saved one unchanged)
 //   arm-flags.inc   the ARM7TDMI multiplier's carry, and MSR
 //   arm-decode.inc  ARM and Thumb instructions decoded into struct Inst
 //   arm-step.inc    the exact interpreter's instructions, their bus accesses in order

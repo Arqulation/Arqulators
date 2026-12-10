@@ -25,8 +25,9 @@
 //                                            must not return: it longjmps back to the machine's loop, whose
 //                                            next m68kInstruction() processes the exception. Without it bit 0
 //                                            of the address is ignored (ares's).
-// and gets m68kPower, m68kInstruction, m68kInterrupt(vector, level) and the m_ helpers (m_prefetch,
-// m_readSR, m_writeSR...).
+// and gets m68kPower, m68kInstruction, m68kInterrupt(vector, level), the m_ helpers (m_prefetch,
+// m_readSR, m_writeSR...), and m68kLoaded to call after a save state is put back into m68k (a crafted
+// one checked, a saved one unchanged).
 //
 // The program counter is the address of the next word to prefetch: at the start of an instruction, the
 // instruction's address + 4, with the instruction in ir and the word after it in irc. A machine that sets
@@ -777,6 +778,29 @@ static void m68kPower(void) {
 	m68k.r.irc = 0x4e71;  // nop
 	m68k.r.ir = 0x4e71;
 	m68k.r.ird = 0x4e71;
+}
+
+// After a save state is put back into m68k: what a crafted state could leave wrong is put right, and a
+// state the CPU saved stays as it was. The bools are read as bytes and made 0 or 1, since a crafted
+// state's 2 to 255 isn't a bool (m_readSR shifts them into place). The interrupt mask is SR's three
+// bits, and an address error's status five (m_addressError).
+static __attribute__((cold, unused)) void m68kLoaded(void) {
+	bool* const flags[] = {
+		&m68k.r.c, &m68k.r.v, &m68k.r.z, &m68k.r.n, &m68k.r.x, &m68k.r.s, &m68k.r.t, &m68k.r.stop, &m68k.r.reset,
+#ifdef M68K_FAULTS
+		&m68k.r.fault, &m68k.r.faulting, &m68k.r.halt,
+#endif
+	};
+	_Static_assert(sizeof(bool) == 1, "a bool is a byte");
+	for (size_t n = 0; n < sizeof(flags) / sizeof(flags[0]); ++n) {
+		unsigned char b;
+		memcpy(&b, flags[n], 1);
+		*flags[n] = b != 0;
+	}
+	m68k.r.i &= 7;
+#ifdef M68K_FAULTS
+	m68k.r.faultStatus &= 0x1f;
+#endif
 }
 
 #undef auto

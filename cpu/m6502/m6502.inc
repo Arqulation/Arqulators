@@ -10,9 +10,13 @@
 //   M6502_CMOS          0 for the NMOS chip with its undocumented opcodes; 1 for a 65C02 without
 //                       the bit instructions (the 65SC02, Synertek's); 2 with them (Rockwell's);
 //                       3 with WAI and STP too (WDC's)
-// and gets M6502_NAME(Step), which runs one instruction or interrupt, and M6502_NAME(Reset).
+// and gets M6502_NAME(Step), which runs one instruction or interrupt, M6502_NAME(Reset), and
+// M6502_NAME(Loaded)(c) to call after a save state is put back into c (a crafted one checked, a saved
+// one unchanged).
 //
 // Checked cycle by cycle against Tom Harte's SingleStepTests (tests/sst.c).
+
+#include <string.h>
 
 #ifndef M6502_CMOS
 #define M6502_CMOS 0
@@ -76,6 +80,26 @@ static void M6502_NAME(Interrupt)(M6502_BUS* m, struct M6502* c, bool brk) {
 	c->pc = lo | RD(vector + 1) << 8;
 	// The handler's first instruction always runs
 	c->intPrev = false;
+}
+
+// After a save state is put back into c: what a crafted state could leave wrong is put right, and a
+// state the CPU saved stays as it was. The bools are read as bytes and made 0 or 1, since a crafted
+// state's 2 to 255 isn't a bool. A chip is never stopped in a way it can't stop: only the NMOS chip's
+// jam opcodes and WDC's STP jam it, only WDC's WAI makes it wait.
+static __attribute__((cold, unused)) void M6502_NAME(Loaded)(struct M6502* c) {
+	bool* const flags[] = { &c->nmi, &c->intNow, &c->intPrev, &c->jammed, &c->held, &c->waiting };
+	_Static_assert(sizeof(bool) == 1, "a bool is a byte");
+	for (unsigned n = 0; n < sizeof(flags) / sizeof(flags[0]); n++) {
+		unsigned char b;
+		memcpy(&b, flags[n], 1);
+		*flags[n] = b != 0;
+	}
+#if M6502_CMOS == 1 || M6502_CMOS == 2
+	c->jammed = false;
+#endif
+#if M6502_CMOS < 3
+	c->waiting = false;
+#endif
 }
 
 // Reset: the interrupt sequence with the three pushes turned into reads.
