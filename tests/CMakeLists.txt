@@ -108,6 +108,16 @@ target_compile_definitions(ayskip-8914 PRIVATE AY8910_8914=1)
 add_test(NAME ay8910-skip COMMAND ayskip 1 1000000)
 add_test(NAME ay8914-skip COMMAND ayskip-8914 1 1000000)
 
+# Save states from elsewhere (a file, a netplay host): the AY-3-8910, SN76489, TMS9918 and OPN given random
+# states, each brought into range by its Loaded, which must change nothing in a state the chip saved
+# itself (tests/chipstatefuzz.c). Built with -fsanitize=address,undefined in CMAKE_C_FLAGS it also stops
+# at a read past a table or a shift out of range.
+add_executable(chipstatefuzz chipstatefuzz.c)
+set_target_properties(chipstatefuzz PROPERTIES C_STANDARD 11)
+target_compile_options(chipstatefuzz PRIVATE -Wall -Wextra -Wno-unused-function -O1)
+target_link_libraries(chipstatefuzz arqulators-ay8910 arqulators-sn76489 arqulators-tms9918 arqulators-opn m)
+add_test(NAME chip-states COMMAND chipstatefuzz 1 200)
+
 # Disc images made to break disc/'s readers (tests/discfuzz.c): too many files in a cue sheet, a track
 # with no file, a .ccd that names its track again and again, lists that name themselves, a CHD whose hunks
 # aren't whole frames, a zip whose Zip64 size is past what an int64_t holds; and a good image of each kind.

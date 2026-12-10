@@ -26,6 +26,8 @@
 //   TMS9918_NAME(Status)(m), TMS9918_NAME(DataRead)(m), TMS9918_NAME(DataWrite)(m, data),
 //   TMS9918_NAME(Control)(m, data): its two ports, read and written.
 //   TMS9918_NAME(Power)(m), which keeps the video RAM and the frame's lines.
+//   TMS9918_NAME(Loaded)(m): after a save state is put back into the machine's struct Tms9918, to bring
+//                            what it says into range (it asks TMS9918_ROW again).
 
 #ifndef TMS9918_SYNC
 #define TMS9918_SYNC(m) ((void) 0)
@@ -339,6 +341,37 @@ static void TMS9918_NAME(Control)(TMS9918_BUS* m, uint8_t data) {
 	}
 	if (!TMS9918_BIT(v->io.controlValue, 14)) {
 		TMS9918_NAME(DataRead)(m);  // read ahead
+	}
+}
+
+// After a save state is put back: the frame's lines, the line, the stage and the dot to where the VDP
+// can be, the sprites' size bits (shifts) to one bit, the colours to 0 to 15, and the line being drawn
+// asked for again, so that a state from
+// elsewhere can't draw outside the picture or stop the lines going round. (No-ops for any state the
+// VDP saved itself, as long as TMS9918_ROW gives the same rows.)
+static inline void TMS9918_NAME(Loaded)(TMS9918_BUS* m) {
+	struct Tms9918* v = &TMS9918_STATE(m);
+	if (v->lines != TMS9918_LINES_PAL) {
+		v->lines = TMS9918_LINES_NTSC;
+	}
+	v->io.vcounter %= v->lines;
+	v->io.videoMode &= 7;
+	v->sprite.io.zoom &= 1;
+	v->sprite.io.size &= 1;
+	v->stage &= 3;
+	if (v->x > 256) {
+		v->x = 256;
+	}
+	if (v->stage == 1 && v->x == 256) {
+		v->stage = 2;
+	}
+	v->background.color &= 15;
+	v->sprite.color &= 15;
+	v->dac.io.colorBackground &= 15;
+	v->dac.io.colorForeground &= 15;
+	// (Before a line's start the row isn't used: it's asked for then.)
+	if (v->stage) {
+		v->dac.output = (int32_t) (TMS9918_ROW(m, v->io.vcounter));
 	}
 }
 

@@ -26,7 +26,8 @@
 // samples. OPN_NAME(ClockWide)(y, out) makes the same sample without the final clamp to 16 bits, for a
 // chip that mixes more in before its DAC (the YM2610's ADPCM). OPN_NAME(Csm)(y) keys the third
 // channel's four operators on for the next sample, as timer A's overflow does in the CSM mode (register
-// 0x27's bits 6-7 at 2): for a machine that runs the chip's timers itself.
+// 0x27's bits 6-7 at 2): for a machine that runs the chip's timers itself. OPN_NAME(Loaded)(y): after a
+// save state is put back into y, to bring what it says into range.
 
 #ifndef OPN_YM3438
 #define OPN_YM3438 0
@@ -610,6 +611,36 @@ static inline void OPN_NAME(Clock)(OPN_Y, int16_t out[2]) {
 	OPN_NAME(ClockWide)(y, wide);
 	out[0] = (int16_t) OPN_NAME(ClampBits)(wide[0], 1 << 15);
 	out[1] = (int16_t) OPN_NAME(ClampBits)(wide[1], 1 << 15);
+}
+
+// After a save state is put back: what picks from a table, sets a shift or counts up to a value it
+// waits for, to the range the chip's registers give it, so that a state from elsewhere can't read past
+// a table or stop the envelopes. (No-ops for any state the chip saved itself.)
+static inline void OPN_NAME(Loaded)(OPN_Y) {
+	y->io.address &= 0x1ff;
+	y->lfo.rate &= 7;
+	y->envelope.divider %= 3;
+	for (int c = 0; c < 6; ++c) {
+		OPN_C = &y->channels[c];
+		channel->algorithm &= 7;
+		channel->feedback &= 7;
+		channel->vibrato &= 7;
+		channel->tremolo &= 3;
+		for (int n = 0; n < 4; ++n) {
+			OPN_O = &channel->operators[n];
+			op->tremoloEnable &= 1;
+			op->keyScale &= 0x1f;
+			op->octave.value &= 7;
+			op->octave.reload &= 7;
+			op->octave.latch &= 7;
+			op->envelope.state &= 3;
+			op->envelope.rateScaling &= 3;
+			// (the shift each step of the envelope waits for: 0 to 11, from opnEnvelopeRates)
+			if ((uint32_t) op->envelope.divider > 11) {
+				op->envelope.divider = 11;
+			}
+		}
+	}
 }
 
 static inline void OPN_NAME(Power)(OPN_Y) {

@@ -14,7 +14,8 @@
 // by the AY-3-8910's numbering, AY8910_NAME(Step)(s, level): one step of the chip, which takes one
 // every 8 of its input clock's cycles, AY8910_NAME(Levels)(s, level): the levels as they stand, and
 // AY8910_NAME(Skip)(s, steps, channels): as many steps at once as leave some channels' levels as they
-// stand, for a machine that steps the chip in runs instead of one step at a time.
+// stand, for a machine that steps the chip in runs instead of one step at a time, and
+// AY8910_NAME(Loaded)(s): after a save state is put back into s, to bring what it says into range.
 //
 // From GI's data sheet: a tone's square has a period of 16 clocks times its 12-bit period register, so
 // it changes level every 8 times it; the noise register shifts every 16 clocks times its 5-bit period;
@@ -77,6 +78,17 @@ static uint8_t AY8910_NAME(Load)(struct Ay8910* s, int r) {
 		return AY8910_PORT_IN(s, 1);
 	}
 	return s->regs[r];
+}
+
+// After a save state is put back: each register to the bits it keeps, and the envelope's step and
+// direction to 0 to 15, as a machine takes a level to be. (No-ops for any state the chip saved itself.)
+static inline void AY8910_NAME(Loaded)(struct Ay8910* s) {
+	for (int r = 0; r < 16; r++) {
+		s->regs[r] &= AY8910_NAME(Kept)[r];
+	}
+	s->envelopeStep &= 15;
+	s->envelopeAttack &= 15;
+	s->noiseShift &= 0x1FFFF;
 }
 
 // The envelope's level now, 0 to 15

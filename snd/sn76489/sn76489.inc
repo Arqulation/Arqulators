@@ -12,8 +12,9 @@
 //                             as ares has it: a period of 0 lasts one step, and the noise register has
 //                             16 bits, fed from bits 0 and 3.
 //   SN76489_WRITTEN(s, data)  (optional) told of each byte written, before the chip takes it
-// and gets SN76489_NAME(Power)(s), SN76489_NAME(Write)(s, data) and SN76489_NAME(Clock)(s, output):
-// one step of the chip, which takes one every 16 of its input clock's cycles.
+// and gets SN76489_NAME(Power)(s), SN76489_NAME(Write)(s, data), SN76489_NAME(Clock)(s, output):
+// one step of the chip, which takes one every 16 of its input clock's cycles, and
+// SN76489_NAME(Loaded)(s): after a save state is put back into s, to bring what it says into range.
 
 #ifndef SN76489_TI
 #define SN76489_TI 0
@@ -95,6 +96,19 @@ static void SN76489_NAME(Write)(struct Sn76489* s, uint8_t data) {
 		s->noise.enable = data >> 2 & 1;
 		s->noise.lfsr = 0x8000;
 	}
+}
+
+// After a save state is put back: the volumes to 0 to 15, as a machine takes them to be, and the latch
+// and the noise's bits to theirs. (No-ops for any state the chip saved itself.)
+static inline void SN76489_NAME(Loaded)(struct Sn76489* s) {
+	for (int n = 0; n < 3; n++) {
+		s->tone[n].volume &= 15;
+	}
+	s->noise.volume &= 15;
+	s->noise.rate &= 3;
+	s->noise.enable &= 1;
+	s->latch.type &= 1;
+	s->latch.channel &= 3;
 }
 
 static void SN76489_NAME(Power)(struct Sn76489* s) {

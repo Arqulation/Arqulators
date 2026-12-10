@@ -1308,6 +1308,8 @@ static void SCSP_NAME(Loaded)(struct Scsp* y)
 	for (unsigned i = 0; i < 32; i++) {
 		y->Slots[i].EnvLevel &= 0x3FF;
 		y->Slots[i].EnvPhase &= 0x3;
+		y->Slots[i].ToDSPSelect &= 0xF;
+		y->Slots[i].ToDSPLevel &= 0x7;
 	}
 	y->SlotMonitorWhich &= 0x1F;
 	y->MIDI.InputRP &= 0x3;

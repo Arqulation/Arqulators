@@ -1,0 +1,219 @@
+/* Copyright (c) 2026 Magnominus
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later */
+
+// chipstatefuzz seed rounds: save states for the shared sound and video chips (the AY-3-8910, the
+// SN76489, the TMS9918 and the OPN), as a frontend or a netplay host could hand them over. Each round runs
+// a chip from power-on with random register writes and checks that its Loaded changes nothing in the
+// state it saved; then fills the chip's state with random bytes, lets Loaded bring it into range, and
+// runs the chip on, checking that every level it gives is one a machine can look up (0 to 15). Built
+// with the address and undefined behaviour sanitizers, a read past a table or a shift out of range
+// stops it.
+#include "ay8910.h"
+#include "opn.h"
+#include "sn76489.h"
+#include "tms9918.h"
+
+#include <stddef.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define AY8910_NAME(x) fuzzAy##x
+#include "ay8910.inc"
+
+#define SN76489_NAME(x) fuzzSn##x
+#include "sn76489.inc"
+
+#define OPN_NAME(x) fuzzOpn##x
+#include "opn.inc"
+
+// The TMS9918 drawing into 192 lines and a spare row for the lines not shown
+struct Vdp {
+	struct Tms9918 vdp;
+	uint8_t picture[193 * TMS9918_DOTS];
+};
+#define TMS9918_NAME(x) fuzzVdp##x
+#define TMS9918_BUS struct Vdp
+#define TMS9918_STATE(m) ((m)->vdp)
+#define TMS9918_DOT uint8_t
+#define TMS9918_PICTURE(m) ((m)->picture)
+#define TMS9918_ROW(m, y) ((int32_t) ((y) < 192 ? (y) : 192) * TMS9918_DOTS)
+#define TMS9918_IRQ(m, level) ((void) (m), (void) (level))
+#define TMS9918_FRAME(m) ((void) (m))
+#include "tms9918.inc"
+
+// (Built with CHIPSTATE_UNCHECKED, the random states go in unchecked: what the checks are for.)
+#ifdef CHIPSTATE_UNCHECKED
+#define CHECKED(call) ((void) 0)
+#else
+#define CHECKED(call) call
+#endif
+
+static uint64_t fuzzRandom;
+
+static uint32_t next(void) {
+	fuzzRandom = fuzzRandom * 6364136223846793005ull + 1442695040888963407ull;
+	return (uint32_t) (fuzzRandom >> 33);
+}
+
+static void randomBytes(void* p, size_t n) {
+	uint8_t* b = p;
+	for (size_t i = 0; i < n; i++) {
+		// Mostly any byte; now and then the ends of a range
+		uint32_t const r = next();
+		b[i] = r % 8 == 0 ? 0xFF : r % 8 == 1 ? 0 : (uint8_t) (r >> 8);
+	}
+}
+
+static unsigned failures;
+
+static void check(bool ok, const char* chip, const char* what, unsigned round) {
+	if (!ok && failures++ < 20) {
+		printf("%s, round %u: %s\n", chip, round, what);
+	}
+}
+
+static void ayRound(unsigned round) {
+	static struct Ay8910 s;
+	uint8_t level[3];
+	fuzzAyPower(&s);
+	for (int i = 0; i < 20000; i++) {
+		if (next() % 16 == 0) {
+			fuzzAyStore(&s, (int) next(), (uint8_t) next());
+		}
+		fuzzAyStep(&s, level);
+	}
+	struct Ay8910 saved = s;
+	fuzzAyLoaded(&s);
+	check(!memcmp(&saved, &s, sizeof s), "AY-3-8910", "Loaded changed a state the chip saved", round);
+	randomBytes(&s, sizeof s);
+	CHECKED(fuzzAyLoaded(&s));
+	for (int i = 0; i < 20000; i++) {
+		if (next() % 64 == 0) {
+			fuzzAyStep(&s, level);
+		} else {
+			unsigned const steps = fuzzAySkip(&s, 1 + next() % 300, next() & 7);
+			if (!steps) {
+				fuzzAyStep(&s, level);
+			} else {
+				fuzzAyLevels(&s, level);
+			}
+		}
+		check(level[0] < 16 && level[1] < 16 && level[2] < 16, "AY-3-8910", "a level past 15", round);
+	}
+}
+
+static void snRound(unsigned round) {
+	static struct Sn76489 s;
+	uint8_t output[4];
+	fuzzSnPower(&s);
+	for (int i = 0; i < 20000; i++) {
+		if (next() % 16 == 0) {
+			fuzzSnWrite(&s, (uint8_t) next());
+		}
+		fuzzSnClock(&s, output);
+	}
+	struct Sn76489 saved = s;
+	fuzzSnLoaded(&s);
+	check(!memcmp(&saved, &s, sizeof s), "SN76489", "Loaded changed a state the chip saved", round);
+	randomBytes(&s, sizeof s);
+	CHECKED(fuzzSnLoaded(&s));
+	for (int i = 0; i < 20000; i++) {
+		if (next() % 64 == 0) {
+			fuzzSnWrite(&s, (uint8_t) next());
+		}
+		fuzzSnClock(&s, output);
+		check(output[0] < 16 && output[1] < 16 && output[2] < 16 && output[3] < 16, "SN76489", "a volume past 15", round);
+	}
+}
+
+static void vdpRound(unsigned round) {
+	static struct Vdp m;
+	memset(&m, 0, sizeof m);
+	fuzzVdpPower(&m);
+	// About a frame and a half, with the ports used along the way
+	for (int i = 0; i < 120000; i++) {
+		uint32_t const r = next();
+		if (r % 97 == 0) {
+			fuzzVdpControl(&m, (uint8_t) next());
+		} else if (r % 97 == 1) {
+			fuzzVdpDataWrite(&m, (uint8_t) next());
+		} else if (r % 97 == 2) {
+			fuzzVdpStatus(&m);
+		}
+		fuzzVdpStep(&m);
+	}
+	struct Tms9918 saved = m.vdp;
+	fuzzVdpLoaded(&m);
+	check(!memcmp(&saved, &m.vdp, sizeof saved), "TMS9918", "Loaded changed a state the VDP saved", round);
+	// (The video RAM is all its values already: the rest is what's random.)
+	randomBytes(&m.vdp, offsetof(struct Tms9918, vram));
+	randomBytes((uint8_t*) &m.vdp + sizeof m.vdp.vram + offsetof(struct Tms9918, vram),
+		sizeof m.vdp - sizeof m.vdp.vram - offsetof(struct Tms9918, vram));
+	CHECKED(fuzzVdpLoaded(&m));
+	uint32_t clocks = 0;
+	for (int i = 0; i < 120000; i++) {
+		if (next() % 97 == 0) {
+			fuzzVdpControl(&m, (uint8_t) next());
+		}
+		clocks += fuzzVdpStep(&m);
+		check(fuzzVdpQuiet(&m) <= 684 * 313, "TMS9918", "the next interrupt more than a frame away", round);
+	}
+	check(clocks > 0, "TMS9918", "no clocks", round);
+	for (size_t i = 0; i < sizeof m.picture; i++) {
+		check(m.picture[i] < 16, "TMS9918", "a colour past 15", round);
+	}
+}
+
+static void opnRound(unsigned round) {
+	static struct Opn y;
+	int16_t out[2];
+	fuzzOpnPower(&y);
+	for (int i = 0; i < 20000; i++) {
+		if (next() % 8 == 0) {
+			uint32_t const a = next();
+			fuzzOpnWriteAddress(&y, (uint16_t) ((a % 8 ? 0x20 + (a >> 8) % 0x98 : a >> 8 & 0xff) | (a >> 20 & 1) << 8));
+			fuzzOpnWriteData(&y, (uint8_t) (next() >> 4));
+		}
+		fuzzOpnClock(&y, out);
+	}
+	struct Opn saved = y;
+	fuzzOpnLoaded(&y);
+	check(!memcmp(&saved, &y, sizeof y), "OPN", "Loaded changed a state the chip saved", round);
+	randomBytes(&y, sizeof y);
+	CHECKED(fuzzOpnLoaded(&y));
+	for (int i = 0; i < 20000; i++) {
+		if (next() % 64 == 0) {
+			fuzzOpnWriteAddress(&y, (uint16_t) (next() & 0x1ff));
+			fuzzOpnWriteData(&y, (uint8_t) next());
+		}
+		fuzzOpnClock(&y, out);
+	}
+}
+
+int main(int argc, char** argv) {
+	if (argc != 3) {
+		return 2;
+	}
+	fuzzRandom = strtoull(argv[1], NULL, 10);
+	unsigned const rounds = (unsigned) strtoul(argv[2], NULL, 10);
+	// (CHIPSTATE_ONLY=ay, sn, vdp or opn: just that chip)
+	char const* const only = getenv("CHIPSTATE_ONLY");
+	for (unsigned round = 0; round < rounds; round++) {
+		if (!only || !strcmp(only, "ay")) {
+			ayRound(round);
+		}
+		if (!only || !strcmp(only, "sn")) {
+			snRound(round);
+		}
+		if (!only || !strcmp(only, "vdp")) {
+			vdpRound(round);
+		}
+		if (!only || !strcmp(only, "opn")) {
+			opnRound(round);
+		}
+	}
+	printf("%u rounds, %u failures\n", rounds, failures);
+	return failures ? 1 : 0;
+}
