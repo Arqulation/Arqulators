@@ -2,7 +2,7 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
-// cpustatefuzz seed rounds: save states for the shared CPUs (the Z80, 68000, 6502, ARM and SH-2), as a
+// cpustatefuzz seed rounds: save states for the shared CPUs (the Z80, 68000, 6502, ARM, SH-2 and V30MZ), as a
 // frontend or a netplay host could hand them over. Each round runs a CPU on random memory of its own
 // from power-on, with interrupts along the way, and checks that its Loaded changes nothing in the state
 // it saved (the SH-2's is in sh2StateAction: a state saved, loaded and saved again is the same). Then it
@@ -10,7 +10,7 @@
 // 0x80000000, or a few bytes changed; lets Loaded bring it into range, and runs the CPU on. Built with
 // the address and undefined behaviour sanitizers, a read past a table, a bool that is neither 0 nor 1 or
 // a time that overflows stops it; a CPU that never gets to the end of its run is a hang.
-// CPUSTATE_ONLY=z80, m68k, 6502, arm or sh2: just that CPU.
+// CPUSTATE_ONLY=z80, m68k, 6502, arm, sh2 or v30: just that CPU.
 //
 // The SH-2 is compiled with a machine's sh2config.h: tests/CMakeLists.txt makes one that includes
 // this file with CPUSTATEFUZZ_SH2CONFIG defined, which gives the part just below.
@@ -70,6 +70,7 @@ static inline void shFuzzStateBytes(struct ShFuzzState* sm, bool load, void* p, 
 #include "m6502.h"
 #include "m68k.h"
 #include "sh2.h"
+#include "v30.h"
 #include "z80.h"
 
 #include <setjmp.h>
@@ -185,6 +186,46 @@ static void z80Round(unsigned round) {
 	spoil(&cpuZ80, sizeof cpuZ80);
 	CHECKED(z80Loaded());
 	z80Run(4000);
+}
+
+// ---- The V30MZ: 1 MiB of RAM, buses of both widths and speeds, ports that answer at random
+
+static struct V30 cpuV30;
+static uint8_t v30Ram[1 << 20];
+#define v30 cpuV30
+#define V30_STEP(clocks) ((void) (clocks))
+#define V30_WIDTH(address) ((address) >> 16 & 1 ? 1u : 2u)
+#define V30_SPEED(address) (1u + ((address) >> 17 & 1))
+#define V30_READ(address) v30Ram[(address) & 0xfffff]
+#define V30_WRITE(address, data) (v30Ram[(address) & 0xfffff] = (data))
+#define V30_IOWIDTH(port) ((port) >= 0xc0 && (port) <= 0xff ? 1u : 2u)
+#define V30_IOSPEED(port) ((void) (port), 1u)
+#define V30_IN(port) ((void) (port), (u8) fuzzNext())
+#define V30_OUT(port, data) ((void) (port), (void) (data))
+#include "v30.inc"
+#undef v30
+
+static void v30Run(unsigned instructions) {
+	for (unsigned n = 0; n < instructions; n++) {
+		uint32_t const r = fuzzNext();
+		v30Nmi(r % 97 == 0);
+		if (r % 13 == 0 && cpuV30.poll) {
+			v30Irq((u8) (r >> 8));
+		}
+		v30Instruction();
+	}
+}
+
+static void v30Round(unsigned round) {
+	fuzzFill(v30Ram, sizeof v30Ram);
+	v30Power();
+	v30Run(4000);
+	struct V30 const saved = cpuV30;
+	CHECKED(v30Loaded());
+	check(!memcmp(&saved, &cpuV30, sizeof saved), "V30MZ", "Loaded changed a state the CPU saved", round);
+	spoil(&cpuV30, sizeof cpuV30);
+	CHECKED(v30Loaded());
+	v30Run(4000);
 }
 
 // ---- The 68000: 64 KiB of RAM mirrored through the address space, with address errors
@@ -620,6 +661,9 @@ int main(int argc, char** argv) {
 		}
 		if (!only || !strcmp(only, "sh2")) {
 			shRound(round);
+		}
+		if (!only || !strcmp(only, "v30")) {
+			v30Round(round);
 		}
 	}
 	printf("%u rounds, %u failures\n", rounds, failures);
