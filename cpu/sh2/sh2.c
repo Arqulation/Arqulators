@@ -2892,6 +2892,8 @@ static struct IdleLoop {
 	uint32_t countdown;  // ticks (idleTick()) to the next try
 	uint32_t backoff;
 	uint32_t head;       // the PC it comes back to
+	uint32_t rehead;     // its head after an interrupt took it out of its loop (1: none)
+	uint32_t reheadWait; // ticks left to wait for that
 	unsigned arrivals;
 	unsigned budget;     // steps left to come back in
 	uint32_t ops;        // park_ops at A
@@ -2929,6 +2931,7 @@ static void idleReset(void)
 	for (unsigned w = 0; w < 2; w++) {
 		IdleMode[w] = IDLE_OFF;
 		Idle[w].countdown = Idle[w].backoff = 1;
+		Idle[w].rehead = 1;
 	}
 }
 
@@ -3237,6 +3240,8 @@ static NO_INLINE void parkSync(void)
 	const int32_t target = Park.target;
 	IdleMode[1] = IDLE_OFF;
 	I->countdown = 1;
+	I->rehead = I->head;
+	I->reheadWait = 64;
 	// Its code changed since the last check (by the master's last step or the events before it; it
 	// was caught up to the target before both): the old code for the catching up.
 	uint8_t now[IDLE_WINDOW];
@@ -3293,8 +3298,8 @@ static void idleHook(struct Sh2* c)
 }
 
 // After a master step, with the slave's IdleMode on: detect (stepping it as usual meanwhile), or stay
-// parked.
-static NO_INLINE void parkAfterMaster(void)
+// parked (jit: back once it's off, for native code to go on with).
+static NO_INLINE void parkAfterMaster(bool jit)
 {
 	struct Sh2* c = &CPU[1];
 	struct IdleLoop* I = &Idle[1];
@@ -3311,6 +3316,9 @@ static NO_INLINE void parkAfterMaster(void)
 		}
 	}
 	while (CPU[0].timestamp > c->timestamp) {
+		if (jit && !IdleMode[1]) {
+			return;
+		}
 		sh2StepCpu(c);
 		if (IdleMode[1] == IDLE_DETECT) {
 			I->minPC = MIN(I->minPC, c->PC);
@@ -3629,7 +3637,7 @@ static NO_INLINE int32_t runTurns(const int32_t* next_event_ts, const int32_t tu
 					if (TurnIc) sh2StepIc(&CPU[1]); else sh2Step(&CPU[1]);
 				}
 			} else {
-				parkAfterMaster();
+				parkAfterMaster(false);
 			}
 			SH7095_mem_timestamp = MAX(bus, SH7095_mem_timestamp);
 		}
@@ -3647,7 +3655,8 @@ static NO_INLINE int32_t runTurns(const int32_t* next_event_ts, const int32_t tu
 // (sh2jit.c Turn); this goes on where it hands back. jit_held: it handed back during a catch-up,
 // with the slave's bus time.
 //
-// Wait loops as in runTurns. A CPU is tried when it comes back here twice near the same PC; while
+// Wait loops as in runTurns. A CPU is tried when it comes back here twice near the same PC, or at
+// once back at the head of the loop an interrupt took it out of (else after 64 ticks); while
 // one is being checked or is in its loop, the interpreter steps it (what the checks count happens
 // there), and with the slave so the master's turns end here (jit_solo).
 static uint32_t JitLastPC[2];
@@ -3658,7 +3667,13 @@ static void jitIdleTick(void)
 	for (unsigned w = 0; w < 2; w++) {
 		if (!IdleMode[w]) {
 			const uint32_t pc = CPU[w].PC;
-			if (pc - JitLastPC[w] + IDLE_WINDOW / 2 < IDLE_WINDOW && !--Idle[w].countdown) {
+			struct IdleLoop* I = &Idle[w];
+			if (I->rehead != 1) {
+				if (pc == I->rehead || !--I->reheadWait) {
+					I->rehead = 1;
+					idleTry(w);
+				}
+			} else if (pc - JitLastPC[w] + IDLE_WINDOW / 2 < IDLE_WINDOW && !--I->countdown) {
 				idleTry(w);
 			}
 			JitLastPC[w] = pc;
@@ -3778,6 +3793,9 @@ static NO_INLINE int32_t jitTurns(const int32_t* next_event_ts, const int32_t tu
 			} else {
 				SH7095_mem_timestamp = CPU[1].timestamp;
 			}
+			if (UNLIKELY(IdleMode[1])) {
+				parkAfterMaster(true);
+			}
 			if (LIKELY(!IdleMode[1])) {
 				while (LIKELY(m->timestamp > CPU[1].timestamp)) {
 					if (UNLIKELY(((CPU[1].Pipe_ID >> 24) | 0x80) == 0xFF) && SH2_MODE == SH2_MODE_TURBO && sh2SlaveStorm(m->timestamp)) {
@@ -3787,8 +3805,6 @@ static NO_INLINE int32_t jitTurns(const int32_t* next_event_ts, const int32_t tu
 						sh2StepCpu(&CPU[1]);
 					}
 				}
-			} else {
-				parkAfterMaster();
 			}
 			SH7095_mem_timestamp = MAX(bus, SH7095_mem_timestamp);
 		}
