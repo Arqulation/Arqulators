@@ -53,6 +53,11 @@ layout every core's options follow, in RetroArch and in the app alike.
   SingleStepTests in arqATR. `m6502.h` has its registers and `m6502.inc` its instructions, which the
   emulator includes with its bus defined as macros, as the NMOS chip with its undocumented opcodes or
   one of three 65C02s.
+- `cpu/mcs48`: Intel's MCS-48 family, the 8048 and its kin (`arqulators-mcs48`), written from Intel's
+  manuals for arqCLSC's Odyssey2 and Videopac: `mcs48.h` has its registers and `mcs48.inc` its
+  instructions, which the emulator includes with its program memory, ports, BUS, test pins, INT and
+  8243 expander defined as macros (`mcs48.inc` lists them), with 64, 128 or 256 bytes of RAM
+  (`MCS48_RAM_MASK`). Checked against the manual's instruction set in `tests/mcs48test.c`.
 - `cpu/z80`: the Zilog Z80, from arqGEN, a port of ares's (`arqulators-z80`), for arqGEN's Mega Drive,
   Master System and SG-1000 and arqMDL's Model 1 I/O board: `z80.h` has its registers and `z80.inc` its
   instructions, which the emulator includes with its bus and clock defined as macros (`z80.inc` lists

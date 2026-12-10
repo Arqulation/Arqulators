@@ -64,6 +64,13 @@ target_compile_options(z80test PRIVATE -Wall -Wextra -Wno-unused-function -O1)
 target_link_libraries(z80test arqulators-z80)
 add_test(NAME z80-manual COMMAND z80test)
 
+# The MCS-48's cycles, instructions, stack, interrupts and timer, from Intel's manual (tests/mcs48test.c).
+add_executable(mcs48test mcs48test.c)
+set_target_properties(mcs48test PROPERTIES C_STANDARD 11)
+target_compile_options(mcs48test PRIVATE -Wall -Wextra -Wno-unused-function -O1)
+target_link_libraries(mcs48test arqulators-mcs48)
+add_test(NAME mcs48-manual COMMAND mcs48test)
+
 # ZEXALL, the instruction exerciser whose CRCs come from a real Z80 (tests/z80zexall.c), given MAME's
 # zexall set: cmake -DARQULATORS_ZEXALL=path/to/zexall.zip. It runs 46.7 billion clocks, about a
 # minute.
@@ -145,8 +152,8 @@ target_link_libraries(gbstatefuzz arqulators-gb)
 add_test(NAME gb-states COMMAND gbstatefuzz 1 1000)
 add_test(NAME gb-states-jit COMMAND gbstatefuzz 1 1000 jit)
 
-# Save states for the CPUs from elsewhere (a file, a netplay host): the Z80, 68000, 6502, ARM and SH-2
-# given spoilt states, each brought into range by its Loaded (the SH-2's in sh2StateAction), which
+# Save states for the CPUs from elsewhere (a file, a netplay host): the Z80, 68000, 6502, ARM, SH-2 and
+# MCS-48 given spoilt states, each brought into range by its Loaded (the SH-2's in sh2StateAction), which
 # must change nothing in a state the CPU saved itself (tests/cpustatefuzz.c). Built with
 # -fsanitize=address,undefined in CMAKE_C_FLAGS it also stops at a read past a table, a bool that is
 # neither 0 nor 1, a time that overflows, or a shift or read the random code makes that C leaves
@@ -158,7 +165,8 @@ add_executable(cpustatefuzz cpustatefuzz.c)
 set_target_properties(cpustatefuzz PROPERTIES C_STANDARD 11)
 target_compile_options(cpustatefuzz PRIVATE -Wall -Wextra -Wno-unused-function -O1)
 target_include_directories(cpustatefuzz PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/cpustatefuzz-sh2)
-target_link_libraries(cpustatefuzz arqulators-z80 arqulators-m68k arqulators-m6502 arqulators-arm arqulators-sh2)
+target_link_libraries(cpustatefuzz arqulators-z80 arqulators-m68k arqulators-m6502 arqulators-arm arqulators-sh2
+	arqulators-mcs48)
 add_test(NAME cpu-states COMMAND cpustatefuzz 1 300)
 
 # Disc images made to break disc/'s readers (tests/discfuzz.c): too many files in a cue sheet, a track
