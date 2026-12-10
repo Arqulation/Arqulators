@@ -9,6 +9,7 @@
 
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 // ---- Formats
 
@@ -202,8 +203,15 @@ void* gglStream(GfxDevice* device, size_t size, size_t align, GfxRef* ref) {
 	return b->bytes + offset;
 }
 
+static uint64_t nowNs(void) {
+	struct timespec t;
+	clock_gettime(CLOCK_MONOTONIC, &t);
+	return (uint64_t) t.tv_sec * 1000000000u + (uint64_t) t.tv_nsec;
+}
+
 // Moves on to the next turn. Once that turn's last use is done, its streams are written from the start
-// again, or after enough quiet turns they're freed, to be made again as large as they're needed.
+// again, or after enough quiet turns they're freed, to be made again as large as they're needed. While not
+// running ahead it also waits for the turn after, as with one turn fewer, and times the waits.
 static void turnNext(struct GglDev* d) {
 	struct GglTurn* t = &d->turns[d->turn];
 	size_t used = 0, room = 0;
@@ -217,10 +225,18 @@ static void turnNext(struct GglDev* d) {
 	t->fence = d->gl.FenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
 	d->turn = (d->turn + 1) % GGL_TURNS;
 	t = &d->turns[d->turn];
+	uint64_t const start = d->ahead ? 0 : nowNs();
 	if (t->fence) {
 		d->gl.ClientWaitSync(t->fence, GL_SYNC_FLUSH_COMMANDS_BIT, GL_TIMEOUT_IGNORED);
 		d->gl.DeleteSync(t->fence);
 		t->fence = NULL;
+	}
+	if (!d->ahead) {
+		struct GglTurn* after = &d->turns[(d->turn + 1) % GGL_TURNS];
+		if (after->fence) {
+			d->gl.ClientWaitSync(after->fence, GL_SYNC_FLUSH_COMMANDS_BIT, GL_TIMEOUT_IGNORED);
+		}
+		d->waited += nowNs() - start;
 	}
 	if (t->quiet >= GGL_STREAM_QUIET) {
 		for (int i = 0; i < t->blockCount; ++i) {
@@ -257,6 +273,34 @@ void gglFlush(GfxDevice* device) {
 	turnNext(d);
 	d->gl.Flush();
 	++d->flushes;
+	// Running a turn ahead pays when the CPU would wait for the GPU, and costs when it wouldn't: the GPU,
+	// less busy, may clock down (freedreno's simple_ondemand), and each flush is a submit of its own.
+	++d->modeFlushes;
+	if (d->ahead) {
+		// A driver may hold flushed commands until more come (freedreno does), and a turn's fence is then
+		// only sent with the next frame's: waiting for the turn before then waits for the newest, and the
+		// CPU and GPU take turns. A wait that ends at once sends them.
+		struct GglTurn* last = &d->turns[(d->turn + GGL_TURNS - 1) % GGL_TURNS];
+		if (last->fence) {
+			d->gl.ClientWaitSync(last->fence, GL_SYNC_FLUSH_COMMANDS_BIT, 0);
+		}
+		if (d->modeFlushes >= GGL_AHEAD_FLUSHES) {
+			d->ahead = false;
+			d->modeFlushes = 0;
+			d->lookStart = nowNs();
+			d->waited = 0;
+		}
+	} else if (!d->lookStart) {
+		d->lookStart = nowNs();
+		d->waited = 0;
+		d->modeFlushes = 0;
+	} else if (d->modeFlushes >= GGL_PROBE_FLUSHES) {
+		uint64_t const now = nowNs();
+		d->ahead = d->waited * 100 >= (now - d->lookStart) * GGL_WAITING_PERCENT;
+		d->modeFlushes = 0;
+		d->lookStart = d->ahead ? 0 : now;
+		d->waited = 0;
+	}
 }
 
 void gglFinish(GfxDevice* device) {

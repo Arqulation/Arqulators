@@ -231,9 +231,14 @@ struct GglFunctions {
 };
 
 enum {
-	// The turns in flight, the smallest stream block, the binding point of the push constants' uniform
-	// block, and how many framebuffers are kept for passes.
-	GGL_TURNS = 3,
+	// The turns in flight (one fewer while not running ahead), the flushes a look at the turn waits lasts,
+	// the share of the time they must take to run ahead, and how many flushes it then runs ahead before
+	// looking again; the smallest stream block, the binding point of the push constants' uniform block, and
+	// how many framebuffers are kept for passes.
+	GGL_TURNS = 4,
+	GGL_PROBE_FLUSHES = 60,
+	GGL_WAITING_PERCENT = 20,
+	GGL_AHEAD_FLUSHES = 600,
 	GGL_STREAM_MIN = 256 * 1024,
 	GGL_STREAM_QUIET = 120,
 	GGL_PUSH_BINDING = GFX_BINDINGS_MAX,
@@ -427,6 +432,11 @@ struct GglDev {
 	int turn;
 	// The number of glFlush calls made, to tell what has happened since the last one (GglTex's sampled).
 	unsigned flushes;
+	// Whether it's running a turn ahead; the flushes since it began or stopped, and while looking, when the
+	// look began and the nanoseconds the turn waits took since (see gglFlush).
+	bool ahead;
+	unsigned modeFlushes;
+	uint64_t lookStart, waited;
 
 	// The open pass: its framebuffer, size and targets. passFlip is set when GL shows the target bottom row
 	// first.
