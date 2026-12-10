@@ -18,10 +18,18 @@ struct A64 {
 	uint32_t* p;    // next instruction
 	uint32_t* end;  // the buffer's end
 	bool full;
+	uint32_t spare;  // what a branch that didn't fit is patched into (its block is thrown away)
 };
 
 enum { A64_EQ = 0, A64_NE, A64_HS, A64_LO, A64_MI, A64_PL, A64_VS, A64_VC, A64_HI, A64_LS, A64_GE, A64_LT, A64_GT, A64_LE, A64_AL };
 enum { XZR = 31, WZR = 31, SP = 31 };
+
+// Where the next instruction goes, for a branch to be patched later: once the buffer is full, the
+// spare word, so that patching it writes nothing past the end.
+static inline uint32_t* a64_site(struct A64* e)
+{
+	return e->p < e->end ? e->p : &e->spare;
+}
 
 static inline void a64(struct A64* e, uint32_t ins)
 {
@@ -183,21 +191,21 @@ static inline void a64_stp_x(struct A64* e, int rt, int rt2, int rn, int off) { 
 static inline void a64_ldp_x(struct A64* e, int rt, int rt2, int rn, int off) { a64(e, 0xA9400000 | (((off / 8) & 0x7F) << 15) | (rt2 << 10) | (rn << 5) | rt); }
 
 // ---- Branches. Forward branches are emitted with offset 0 and patched with a64_patch().
-static inline uint32_t* a64_bcond(struct A64* e, int cond) { uint32_t* at = e->p; a64(e, 0x54000000 | cond); return at; }
-static inline uint32_t* a64_b(struct A64* e) { uint32_t* at = e->p; a64(e, 0x14000000); return at; }
-static inline uint32_t* a64_adr(struct A64* e, int rd) { uint32_t* at = e->p; a64(e, 0x10000000 | rd); return at; }
-static inline uint32_t* a64_bl(struct A64* e) { uint32_t* at = e->p; a64(e, 0x94000000); return at; }
-static inline uint32_t* a64_cbz_w(struct A64* e, int rt) { uint32_t* at = e->p; a64(e, 0x34000000 | rt); return at; }
-static inline uint32_t* a64_cbz_x(struct A64* e, int rt) { uint32_t* at = e->p; a64(e, 0xB4000000 | rt); return at; }
-static inline uint32_t* a64_cbnz_x(struct A64* e, int rt) { uint32_t* at = e->p; a64(e, 0xB5000000 | rt); return at; }
-static inline uint32_t* a64_cbnz_w(struct A64* e, int rt) { uint32_t* at = e->p; a64(e, 0x35000000 | rt); return at; }
-static inline uint32_t* a64_tbz(struct A64* e, int rt, int bit) { uint32_t* at = e->p; a64(e, 0x36000000 | ((bit & 0x1F) << 19) | rt); return at; }
-static inline uint32_t* a64_tbnz(struct A64* e, int rt, int bit) { uint32_t* at = e->p; a64(e, 0x37000000 | ((bit & 0x1F) << 19) | rt); return at; }
+static inline uint32_t* a64_bcond(struct A64* e, int cond) { uint32_t* at = a64_site(e); a64(e, 0x54000000 | cond); return at; }
+static inline uint32_t* a64_b(struct A64* e) { uint32_t* at = a64_site(e); a64(e, 0x14000000); return at; }
+static inline uint32_t* a64_adr(struct A64* e, int rd) { uint32_t* at = a64_site(e); a64(e, 0x10000000 | rd); return at; }
+static inline uint32_t* a64_bl(struct A64* e) { uint32_t* at = a64_site(e); a64(e, 0x94000000); return at; }
+static inline uint32_t* a64_cbz_w(struct A64* e, int rt) { uint32_t* at = a64_site(e); a64(e, 0x34000000 | rt); return at; }
+static inline uint32_t* a64_cbz_x(struct A64* e, int rt) { uint32_t* at = a64_site(e); a64(e, 0xB4000000 | rt); return at; }
+static inline uint32_t* a64_cbnz_x(struct A64* e, int rt) { uint32_t* at = a64_site(e); a64(e, 0xB5000000 | rt); return at; }
+static inline uint32_t* a64_cbnz_w(struct A64* e, int rt) { uint32_t* at = a64_site(e); a64(e, 0x35000000 | rt); return at; }
+static inline uint32_t* a64_tbz(struct A64* e, int rt, int bit) { uint32_t* at = a64_site(e); a64(e, 0x36000000 | ((bit & 0x1F) << 19) | rt); return at; }
+static inline uint32_t* a64_tbnz(struct A64* e, int rt, int bit) { uint32_t* at = a64_site(e); a64(e, 0x37000000 | ((bit & 0x1F) << 19) | rt); return at; }
 static inline void a64_blr(struct A64* e, int rn) { a64(e, 0xD63F0000 | (rn << 5)); }
 // A call of a C function (its address in rn).
 static inline void a64_call_c(struct A64* e, int rn) { a64_blr(e, rn); }
 // A place a branch can be written into later (a64_link), a NOP until then.
-static inline uint32_t* a64_link_site(struct A64* e) { uint32_t* at = e->p; a64(e, 0xD503201F); return at; }
+static inline uint32_t* a64_link_site(struct A64* e) { uint32_t* at = a64_site(e); a64(e, 0xD503201F); return at; }
 // Whether the last instruction is BR rn.
 static inline bool a64_ends_br(const struct A64* e, int rn) { return e->p[-1] == (0xD61F0000 | ((uint32_t) rn << 5)); }
 static inline void a64_ret(struct A64* e) { a64(e, 0xD65F03C0); }
