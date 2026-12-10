@@ -32,8 +32,14 @@ from the shared one is folded back after comparing the two (see Changing shared 
   are the emulator's.
 - **Variants are compile-time switches** (NMOS or CMOS 6502, decimal mode, ARMv4T or ARMv5TE, an OPLL's
   instrument ROM), set by the emulator before it includes the core.
-- **State is one flat struct**, saved and loaded as it stands, with nothing in it that points outside.
-  The emulator decides where it sits in its save state.
+- **State is one flat struct**, saved as it stands, with nothing in it that points outside. The
+  emulator decides where it sits in its save state.
+- **A loaded state is checked.** A state can come from a file or a netplay host, so after one is put
+  back the core's `Loaded` (or its load function) brings every field that picks from a table, sets a
+  shift, divides or counts toward a value it waits for into the range the chip can give it, and a
+  state for another cartridge or machine is refused. The check runs once per load, never in the
+  core's loop, and changes nothing in a state the core saved itself. The emulator calls each chip's
+  `Loaded` after its own load, and checks its own state the same way.
 - **Stopping partway through an instruction** (for a bus another chip holds) is one documented way per
   core: the instruction restarts later with nothing done, or a wait callback runs the other chips before
   the access goes ahead.
