@@ -41,6 +41,11 @@ target_include_directories(arqulators-opn INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/
 add_library(arqulators-ay8910 INTERFACE)
 target_include_directories(arqulators-ay8910 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/snd/ay8910)
 
+# General Instrument's SP0256 speech processor and SPB640 speech buffer (snd/sp0256), the same way:
+# sp0256.h has its state, sp0256.inc its steps.
+add_library(arqulators-sp0256 INTERFACE)
+target_include_directories(arqulators-sp0256 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/snd/sp0256)
+
 # Sega's SCSP (snd/scsp), the same way: scsp.h has its state, scsp.inc its steps.
 add_library(arqulators-scsp INTERFACE)
 target_include_directories(arqulators-scsp INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/snd/scsp)

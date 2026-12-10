@@ -3,15 +3,17 @@
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
 // chipstatefuzz seed rounds: save states for the shared sound and video chips (the AY-3-8910, the
-// SN76489, the TMS9918 and the OPN), as a frontend or a netplay host could hand them over. Each round runs
-// a chip from power-on with random register writes and checks that its Loaded changes nothing in the
-// state it saved; then fills the chip's state with random bytes, lets Loaded bring it into range, and
-// runs the chip on, checking that every level it gives is one a machine can look up (0 to 15). Built
-// with the address and undefined behaviour sanitizers, a read past a table or a shift out of range
-// stops it.
+// SN76489, the TMS9918, the OPN and the SP0256), as a frontend or a netplay host could hand them over.
+// Each round runs a chip from power-on with random register writes (the SP0256 random addresses and
+// decles, speaking from random bytes) and checks that its Loaded changes nothing in the state it saved;
+// then fills the chip's state with random bytes, lets Loaded bring it into range, and runs the chip on,
+// checking that every level it gives is one a machine can look up (0 to 15), or for the SP0256 one of
+// its output's steps. Built with the address and undefined behaviour sanitizers, a read past a table or
+// a shift out of range stops it.
 #include "ay8910.h"
 #include "opn.h"
 #include "sn76489.h"
+#include "sp0256.h"
 #include "tms9918.h"
 
 #include <stddef.h>
@@ -42,6 +44,16 @@ struct Vdp {
 #define TMS9918_IRQ(m, level) ((void) (m), (void) (level))
 #define TMS9918_FRAME(m) ((void) (m))
 #include "tms9918.inc"
+
+// The SP0256 with the SPB640, its speech memory random bytes
+struct Speech {
+	uint8_t rom[0x10000];
+};
+#define SP0256_NAME(x) fuzzSp##x
+#define SP0256_BUS struct Speech
+#define SP0256_ROM(m, a) ((m)->rom[(a)])
+#define SP0256_SPB640 1
+#include "sp0256.inc"
 
 // (Built with CHIPSTATE_UNCHECKED, the random states go in unchecked: what the checks are for.)
 #ifdef CHIPSTATE_UNCHECKED
@@ -192,13 +204,67 @@ static void opnRound(unsigned round) {
 	}
 }
 
+// Now and then an address, a decle or a reset of the FIFO and the chip
+static void spWrite(struct Sp0256* s) {
+	uint32_t const r = next();
+	switch (r % 16) {
+	case 0:
+		fuzzSpAld(s, (uint8_t) (r >> 8));
+		break;
+	case 1:
+		fuzzSpSpb640Write(s, 0, (uint16_t) (r >> 8));
+		break;
+	case 2:
+	case 3:
+	case 4:
+		fuzzSpSpb640Write(s, 1, (uint16_t) (r >> 8 & 0x3FF));
+		break;
+	case 5:
+		if ((r >> 8) % 64 == 0) {
+			fuzzSpSpb640Write(s, 1, 0x400);
+		}
+		break;
+	default:
+		break;
+	}
+}
+
+static void spRound(unsigned round) {
+	static struct Speech m;
+	static struct Sp0256 s;
+	int16_t out[128];
+	randomBytes(m.rom, sizeof m.rom);
+	fuzzSpReset(&s);
+	for (int i = 0; i < 1000; i++) {
+		spWrite(&s);
+		fuzzSpRun(&m, &s, out, 1 + next() % 128);
+	}
+	struct Sp0256 saved = s;
+	fuzzSpLoaded(&s);
+	check(!memcmp(&saved, &s, sizeof s), "SP0256", "Loaded changed a state the chip saved", round);
+	randomBytes(&s, sizeof s);
+	CHECKED(fuzzSpLoaded(&s));
+	for (int i = 0; i < 1000; i++) {
+		spWrite(&s);
+		unsigned const n = 1 + next() % 128;
+		fuzzSpRun(&m, &s, out, n);
+		bool steps = true;
+		for (unsigned k = 0; k < n; k++) {
+			steps = steps && out[k] % 256 == 0;
+		}
+		check(steps, "SP0256", "a sample off the output's steps", round);
+		check(s.amplitude >= 0 && s.amplitude <= 31 << 7 && s.fifoCount <= 64 && s.fifoBit < 10 && s.page >= 1 && s.page <= 15 && s.noise,
+			"SP0256", "a register out of range", round);
+	}
+}
+
 int main(int argc, char** argv) {
 	if (argc != 3) {
 		return 2;
 	}
 	fuzzRandom = strtoull(argv[1], NULL, 10);
 	unsigned const rounds = (unsigned) strtoul(argv[2], NULL, 10);
-	// (CHIPSTATE_ONLY=ay, sn, vdp or opn: just that chip)
+	// (CHIPSTATE_ONLY=ay, sn, vdp, opn or sp: just that chip)
 	char const* const only = getenv("CHIPSTATE_ONLY");
 	for (unsigned round = 0; round < rounds; round++) {
 		if (!only || !strcmp(only, "ay")) {
@@ -212,6 +278,9 @@ int main(int argc, char** argv) {
 		}
 		if (!only || !strcmp(only, "opn")) {
 			opnRound(round);
+		}
+		if (!only || !strcmp(only, "sp")) {
+			spRound(round);
 		}
 	}
 	printf("%u rounds, %u failures\n", rounds, failures);

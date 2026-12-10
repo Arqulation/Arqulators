@@ -71,6 +71,14 @@ layout every core's options follow, in RetroArch and in the app alike.
   steps one step at a time, or in runs that leave the levels of the channels heard as they are (`Skip`),
   for a machine that adds up its output a run at a time. arqMOS's Gamate has its own copy until it moves
   here.
+- `snd/sp0256`: General Instrument's SP0256 speech processor (`arqulators-sp0256`), for arqCLSC's
+  Intellivoice (the SP0256-012) and the Odyssey2's The Voice: `sp0256.h` has its state and `sp0256.inc`
+  its steps, which the emulator includes with its speech memory defined as a macro (`sp0256.inc` lists
+  the macros), with the SPB640 speech buffer and its FIFO in front, as in the Intellivoice, or without
+  (`SP0256_SPB640`). From GI's data sheet and the notes from Joe Zbiciak and Frank Palazzolo's reverse
+  engineering, with MAME's behaviour where the notes stop; `sp0256.inc` ends with where they disagree.
+  It makes the chip's own samples, 10,000 a second, n at a time, quickly while it's silent. Checked in
+  `tests/sp0256test.c`, against the SP0256-012's and SP0256A-AL2's ROMs when they're given.
 - `snd/scsp`: Sega's SCSP (the YMF292) with its DSP, timers, DMA and MIDI ports (`arqulators-scsp`), from
   arqSAT, a C port of Mednafen's (GPL-2.0-or-later), for arqMDL's Model 2 boards: one sample at a time,
   with hooks for its interrupts and the bytes its MIDI port sends. arqSAT keeps its own copy, tied to its
