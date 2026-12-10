@@ -236,6 +236,12 @@ void backendStubs(void)
 	a64_ldr_x(e, 13, 12, offsetof(struct Entry, code));
 	toExit[nExit++] = a64_cbz_x(e, 13);
 	a64_str_w(e, WZR, 19, OFF(jit_drop));
+	if (Lean && !Ic) {
+		// (Fastest: from a block, its registers are this CPU's; the slave's way in from C loads them.)
+		a64_ldr_x(e, 14, 12, offsetof(struct Entry, fast));
+		a64_cmp_x(e, 14, XZR);
+		a64_csel_x(e, 13, 14, 13, A64_NE);
+	}
 	a64_br(e, 13);
 
 	// IcWay (x9-x17 and x30 are free here).
@@ -535,8 +541,13 @@ void backendStubs(void)
 	for (unsigned i = 0; i < nExit; i++) {
 		a64_patch(toExit[i], StubExit);
 	}
+	a64ins* const slaveDispatch = e->p;
+	if (Lean && !Ic) {
+		emitReload(e, 1);
+	}
+	a64_patch(a64_b(e), StubDispatch);
 	for (unsigned i = 0; i < nDispatch; i++) {
-		a64_patch(toDispatch[i], StubDispatch);
+		a64_patch(toDispatch[i], slaveDispatch);
 	}
 	CodeBlocks = e->p;
 	__builtin___clear_cache((char*) Code, (char*) e->p);
