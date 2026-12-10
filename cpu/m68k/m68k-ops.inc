@@ -928,7 +928,7 @@ static inline __attribute__((always_inline)) void instructionMOVEP_ED(u32 Size, 
   u32 shift = m_bits(Size);
   for(u32 _ = 0; _ < (m_bytes(Size)); ++_) {
     shift -= 8;
-    data &= ~(0xff << shift);
+    data &= ~(0xffu << shift);
     data |= m_read(Byte, 0, 0, address) << shift;
     address += 2;
   }

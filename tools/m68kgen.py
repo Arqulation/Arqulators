@@ -58,6 +58,8 @@ def body(text, eas):
 	text = re.sub(r'DataRegister\{([^}]*)\}', r'((struct M68kDr) { (\1) & 7 })', text)
 	text = re.sub(r'AddressRegister\{([^}]*)\}', r'((struct M68kAr) { (\1) & 7 })', text)
 	text = text.replace('bit::count(', '__builtin_popcount(')
+	# MOVEP's byte mask, 0xff shifted by up to 24: in C an int shifted into its sign bit is undefined.
+	text = text.replace('~(0xff << shift)', '~(0xffu << shift)')
 	text = re.sub(r'm_exception\(([^(),]+), ([^(),]+)\)', r'm_exception(\1, \2, 0)', text)
 	text = text.replace('lockable()', 'M68K_LOCKABLE')
 	text = re.sub(r'\bAddressRegister (\w+)\{([^}]*)\};', r'struct M68kAr \1 = { (\2) & 7 };', text)

@@ -243,7 +243,8 @@ static inline void M6502_NAME(Sbc)(M6502_BUS* m, struct M6502* c, uint16_t ea, u
 	if (hi & 16) {
 		hi -= 6;
 	}
-	c->a = hi << 4 | (lo & 15);
+	// hi may be below 0 here, and an int below 0 can't be shifted in C: as unsigned, the same byte.
+	c->a = (unsigned) hi << 4 | (lo & 15);
 	(void) m;
 	(void) ea;
 #endif
