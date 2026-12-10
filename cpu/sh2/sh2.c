@@ -3404,7 +3404,7 @@ void sh2ParkSync(void)
 	}
 }
 
-// ---- Loops that only count or wait (Fast)
+// ---- Loops that only count or wait
 //
 // Nothing outside a CPU changes it while its turn or catch-up runs (the other CPU runs before or after
 // it, the rest between slices: PollSlice counts them), so some loops go round the same way to the CPU's
@@ -3423,7 +3423,8 @@ static int64_t jitLimit(const struct Sh2* c, int32_t at, int32_t other)
 			lim = MIN(lim, (int64_t) *c->jit_next_event - SH7095_mem_timestamp + at);
 		}
 	}
-	return lim;
+	// (Fastest's code keeps the limit it had at its block's start.)
+	return SH2_MODE == SH2_MODE_FASTEST ? MIN(lim, c->jit_lim) : lim;
 }
 
 // A countdown loop (Rn one less each round, nops, bf or bf/s back to its head) calls this each time

@@ -71,6 +71,13 @@ static const void* const Helpers[] = {
 };
 #define NHELPERS (sizeof(Helpers) / sizeof(Helpers[0]))
 static a64ins* StubHelper[2][NHELPERS];
+// Fastest's count and wait loop rounds (sh2JitCount, sh2JitPoll): back with the limit it had.
+static a64ins* StubRound[2][2];
+#ifdef SH2_POLL_PORTS
+#define RoundPoll sh2JitPoll
+#else
+#define RoundPoll sh2JitCount
+#endif
 // Fastest's: the RAM (x26) and its code map (x27, the others' MA_until).
 #define RRAM 26
 #define RMAP 27
@@ -479,6 +486,18 @@ void backendStubs(void)
 	}
 
 	for (unsigned w = 0; w < 2; w++) {
+		for (unsigned h = 0; h < 2; h++) {
+			StubRound[w][h] = e->p;
+			stubWriteBack(e, w);
+			a64_stp_x_pre(e, 29, 30, SP, -16);
+			a64_mov_x(e, 0, RC);
+			a64_mov_x_imm(e, 16, h ? (uintptr_t) RoundPoll : (uintptr_t) sh2JitCount);
+			a64_call_c(e, 16);
+			a64_ldr_w(e, RTS, RC, OFF(timestamp));
+			a64_ldr_w(e, RMEM, RMEMP, 0);
+			a64_ldp_x_post(e, 29, 30, SP, 16);
+			a64_ret(e);
+		}
 		for (unsigned h = 0; h < NHELPERS; h++) {
 			StubHelper[w][h] = e->p;
 			stubWriteBack(e, w);
@@ -2285,19 +2304,38 @@ static void emitPollSkip(struct Ctx* x, const struct Poll* p)
 	a64_patch(low, e->p);
 }
 
-// A countdown loop's round (Fast): sh2JitCount with its head and register.
+// Fastest: a loop's round as its code would have run it, to the limit the code has.
+static void roundCall(struct Ctx* x, unsigned h)
+{
+	a64_str_w(&x->e, RLIM, RC, OFF(jit_lim));
+	a64_patch(a64_bl(&x->e), StubRound[x->which][h]);
+	x->repZero = false;
+	x->icSeen.n = 0;
+}
+
+// A countdown loop's round: sh2JitCount with its head and register.
 static void emitCountRound(struct Ctx* x, uint32_t head, unsigned n)
 {
 	a64_mov_w_imm(&x->e, 1, head);
 	a64_mov_w_imm(&x->e, 2, n);
-	callHelper(x, (const void*) sh2JitCount);
+	if (Lean) {
+		roundCall(x, 0);
+	} else {
+		callHelper(x, (const void*) sh2JitCount);
+	}
 }
 
 #ifdef SH2_POLL_PORTS
-// A wait loop's round (Fast): sh2JitPoll with its head and the address it read, if one of the ports.
-static void emitPollRound(struct Ctx* x, const struct Poll* p, uint32_t head)
+// A wait loop's round: sh2JitPoll with its head and the address it read, if one of the ports
+// (timedOnly: the timed ones alone, Fastest's emitPollSkip having taken the rest).
+static void emitPollRound(struct Ctx* x, const struct Poll* p, uint32_t head, bool timedOnly)
 {
 	struct A64* e = &x->e;
+#ifndef SH2_POLL_TIMED
+	if (timedOnly) {
+		return;
+	}
+#endif
 	ld(x, 2, p->base < 16 ? OFF_R(p->base) : OFF(GBR));
 	if (p->disp) {
 		a64_add_w_imm(e, 2, 2, p->disp);
@@ -2308,24 +2346,33 @@ static void emitPollRound(struct Ctx* x, const struct Poll* p, uint32_t head)
 	a64_cmp_w(e, 9, 10);
 	a64ins* const timed = a64_bcond(e, A64_EQ);
 #endif
-	a64_mov_w_imm(e, 10, SH2_POLL_PORTS >> 4);
-	a64_cmp_w(e, 9, 10);
+	a64ins* elsewhere;
+	if (timedOnly) {
+		elsewhere = a64_b(e);
+	} else {
+		a64_mov_w_imm(e, 10, SH2_POLL_PORTS >> 4);
+		a64_cmp_w(e, 9, 10);
 #ifdef SH2_POLL_RAM_MASK
-	a64ins* const port = a64_bcond(e, A64_EQ);
-	a64_mov_w_imm(e, 10, SH2_POLL_RAM_MASK);
-	a64_and_w(e, 9, 2, 10);
-	a64_mov_w_imm(e, 10, SH2_POLL_RAM_BASE);
-	a64_cmp_w(e, 9, 10);
-	a64ins* const elsewhere = a64_bcond(e, A64_NE);
-	a64_patch(port, e->p);
+		a64ins* const port = a64_bcond(e, A64_EQ);
+		a64_mov_w_imm(e, 10, SH2_POLL_RAM_MASK);
+		a64_and_w(e, 9, 2, 10);
+		a64_mov_w_imm(e, 10, SH2_POLL_RAM_BASE);
+		a64_cmp_w(e, 9, 10);
+		elsewhere = a64_bcond(e, A64_NE);
+		a64_patch(port, e->p);
 #else
-	a64ins* const elsewhere = a64_bcond(e, A64_NE);
+		elsewhere = a64_bcond(e, A64_NE);
 #endif
+	}
 #ifdef SH2_POLL_TIMED
 	a64_patch(timed, e->p);
 #endif
 	a64_mov_w_imm(e, 1, head);
-	callHelper(x, (const void*) sh2JitPoll);
+	if (Lean) {
+		roundCall(x, 1);
+	} else {
+		callHelper(x, (const void*) sh2JitPoll);
+	}
 	a64_patch(elsewhere, e->p);
 }
 #endif
@@ -2423,8 +2470,8 @@ void* backendCompile(struct Sh2* c, unsigned which, void** fast)
 		stat(&x, ST_INSTR);
 
 		if (op == OP_BRA || op == OP_BSR || op == OP_BRAF_REG || op == OP_BSRF_REG || op == OP_JMP_REGINDIR || op == OP_JSR_REGINDIR || op == OP_RTS) {
-			// A bra to itself with a nop goes round to the limit (Fast: sh2JitCount skips the rounds).
-			if (!Lean && !Ic && op == OP_BRA && constTarget == A && w1 == 0x0009) {
+			// A bra to itself with a nop goes round to the limit (sh2JitCount skips the rounds).
+			if (!Ic && op == OP_BRA && constTarget == A && w1 == 0x0009) {
 				emitCountRound(&x, A, 16);
 			}
 			// BEGIN_OP_DLYIDIF; UCDelayBranch(target). A target known only at run time that's odd or
@@ -2640,15 +2687,15 @@ void* backendCompile(struct Sh2* c, unsigned which, void** fast)
 				const struct IcSeen icSeen = x.icSeen;
 				const bool maBehind = x.maBehind;
 #ifdef SH2_POLL_PORTS
-				if (!Lean && !Ic && (op == OP_BF || op == OP_BT)) {
+				if (!Ic && (op == OP_BF || op == OP_BT)) {
 					const struct Poll poll = pollRoundShape(constTarget, A);
 					if (poll.ok) {
-						emitPollRound(&x, &poll, constTarget);
+						emitPollRound(&x, &poll, constTarget, Lean && pollLoop(constTarget, A).ok);
 					}
 				}
 #endif
 				unsigned countReg;
-				if (!Lean && !Ic && (op == OP_BF || op == OP_BF_S) && countLoopShape(constTarget, A, op == OP_BF_S, &countReg)) {
+				if (!Ic && (op == OP_BF || op == OP_BF_S) && countLoopShape(constTarget, A, op == OP_BF_S, &countReg)) {
 					emitCountRound(&x, constTarget, countReg);
 				}
 				const uintptr_t host = wordHost(x.which, constTarget), host2 = wordHost(x.which, constTarget + 2);

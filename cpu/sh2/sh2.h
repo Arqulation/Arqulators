@@ -241,6 +241,7 @@ struct Sh2 {
 	int32_t jit_solo;  // the master's turns end in C (the slave in a wait loop: parked, or being checked)
 	uint32_t jit_drop;  // compiled code was written over: this CPU's native code leaves at its next boundary
 	uint32_t jit_mac;   // Fastest's compiled MAC.L: the first operand over the second read
+	int32_t jit_lim;    // Fastest's limit in its compiled code, for a count or wait loop's round
 };
 
 extern struct Sh2 CPU[2];
