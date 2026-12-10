@@ -10,7 +10,10 @@
 #include <stdint.h>
 
 // arqGB: the Game Boy and Game Boy Color. Everything the machine is lives in struct GB, so a state
-// is the struct itself; pointers into it are set again from offsets when a state loads.
+// is the struct itself; pointers into it are set again from offsets when a state loads. A state
+// loaded is checked first (gb.c's stateFits and stateChecked, and ppu.c's gbPpuChecked): a field
+// added to the state that is set from the cartridge, or used as an index, a divisor, a shift or a
+// loop's bound, or a bool, gets its check there.
 //
 // Time is counted in dots, the PPU's 4.194304 MHz clock, which no speed switch changes. A CPU
 // M-cycle is 4 dots, or 2 in the Color's double speed. Times are 32-bit and compared by their
@@ -27,6 +30,8 @@ enum {
 	GB_SIZE_OAM = 0xA0,
 	GB_SIZE_HRAM = 0x7F,
 	GB_SAMPLE_RATE = 32768,
+	// Dots a sample takes.
+	GB_SAMPLE_DOTS = 4194304 / GB_SAMPLE_RATE,
 	// What the frame holds where the LCD shows nothing (off, or its first frame on), besides the shades
 	// 0 (lightest) to 3.
 	GB_SHADE_OFF = 4,
@@ -678,7 +683,16 @@ static inline uint64_t gbTime(const struct GB* gb) {
 }
 size_t gbStateSize(void);
 void gbSaveState(const struct GB*, void* data);
+// Refuses a state made for another cartridge or model, leaving the console as it was, and brings the
+// rest of one into the ranges the console keeps.
 bool gbLoadState(struct GB*, const void* data, size_t size);
+// Whether a part's own time in a loaded state is near enough now to be the console's: each it keeps
+// is within a frame or two of it (the timer's within its slowest overflow, 2^18 dots), so 2^24 either
+// way leaves room. Catching up from further runs line by line, sample by sample or overflow by
+// overflow, through up to 2^31 dots.
+static inline bool gbNearNow(const struct GB* gb, uint32_t t) {
+	return (uint32_t) (gb->now - t + (1u << 24)) <= 1u << 25;
+}
 // The Mega Duck laptop's slot: the cartridge there takes the running ROM's place (a power of two in
 // size), its mapper as at power on; the memory card's RAM stays.
 // cheats.c
@@ -778,6 +792,8 @@ void gbTimerSwitchReset(struct GB*, bool toSingle);
 
 // ppu.c
 void gbPpuReset(struct GB*);
+// A loaded state's PPU brought into the ranges its steps keep (gbLoadState).
+void gbPpuChecked(struct GB*);
 void gbPpuSync(struct GB*);
 uint8_t gbPpuRead(struct GB*, uint8_t reg);
 void gbPpuWrite(struct GB*, uint8_t reg, uint8_t value);

@@ -367,13 +367,171 @@ void gbSaveState(const struct GB* gb, void* data) {
 	memset((uint8_t*) data + offsetof(struct GB, stateEnd), 0, sizeof(gb->stateEnd));
 }
 
+// A state comes from a file, or from another console over netplay, so it is checked before it is
+// taken. What gbLoad set up from the cartridge and the frontend's choices must be this console's own
+// (stateFits), or the state is refused and the console left as it was. Past that, each value used as
+// an index, a divisor, a shift, a loop's bound or an event's slot is brought into its range
+// (stateChecked), in ways that leave every value the console itself makes as it is, so a state it
+// saved loads as it always did.
+#define AT(field) offsetof(struct GB, field)
+
+// What gbCartInit sets from the ROM: cartridge RAM and ROM are indexed through these. (The Mega Duck laptop's slot sets some from the cartridge in it, so a state saved with
+// one there loads after gbSwapMegaDuckRom puts it back, the ROM being no part of a state.)
+static const struct {
+	uint32_t offset, size;
+} stateFixed[] = {
+#define FIXED(field) { AT(field), sizeof(((struct GB*) 0)->field) }
+	FIXED(cart.mapper), FIXED(cart.hasRam), FIXED(cart.hasBattery), FIXED(cart.hasRtc),
+	FIXED(cart.mbc1Multicart), FIXED(cart.romBanks), FIXED(cart.ramSize), FIXED(cart.variant), FIXED(cart.mbc30),
+	FIXED(cart.bank0Mapped), FIXED(cart.duckKind),
+#undef FIXED
+};
+
+// Every other bool a state holds, by its offset: a byte other than 0 or 1 there is no bool, and the
+// compiler may count on that, in arithmetic or as an index.
+static const uint32_t stateBools[] = {
+	AT(cpu.ime), AT(cpu.imePending), AT(cpu.halted), AT(cpu.justHalted), AT(cpu.haltBug), AT(cpu.stopped),
+	AT(cpu.locked), AT(cpu.stalled), AT(cgbMode), AT(doubleSpeed), AT(timer.held), AT(timer.reloading),
+	AT(ppu.coincidence), AT(ppu.lycLine), AT(ppu.statLine), AT(ppu.windowSeen), AT(ppu.firstLine), AT(ppu.halfDotLate),
+	AT(ppu.hiddenFrame), AT(ppu.oamReadBlocked), AT(ppu.oamWriteBlocked), AT(ppu.vramReadBlocked),
+	AT(ppu.vramWriteBlocked), AT(serial.linked), AT(serial.clocked), AT(cart.ramEnabled), AT(cart.romTransformed),
+	AT(cart.vf.config), AT(cart.vf.decided), AT(cart.vf.opened), AT(cart.irMode), AT(cart.mbc7.secondary),
+	AT(cart.mbc7.cs), AT(cart.mbc7.clk), AT(cart.mbc7.di), AT(cart.mbc7.dout), AT(cart.mbc7.writeEnabled),
+	AT(cart.huc3.alarmOn), AT(cart.camera.mapped), AT(cart.halves), AT(cart.ntSwapped), AT(cart.ntSplit),
+	AT(cart.mmm01Locked), AT(dma.active), AT(dma.overlap), AT(apu.power), AT(apu.duringDivWrite),
+	AT(apu.envelopePending), AT(apu.sweepUnshifted), AT(apu.sweepInstantDone), AT(apu.waveJustRead), AT(apu.wavePulsed),
+	AT(apu.narrow), AT(apu.lfsrSample), AT(apu.lfsrSteppedNarrow), AT(apu.lfsrBit7), AT(apu.noiseDelayed),
+	AT(apu.noiseReloaded), AT(apu.noiseDidStep), AT(apu.noiseCounting), AT(apu.noiseBackground),
+	AT(apu.noiseStartedDacOff), AT(cgb.compatShades), AT(cgb.hdmaHblank), AT(cgb.hdmaDue), AT(bootMapped),
+	AT(frameEnded), AT(attention),
+};
+
+// And each sound channel's.
+static const uint8_t channelBools[] = {
+#define CH(field) offsetof(struct GBChannel, field)
+	CH(on), CH(dac), CH(lengthOn), CH(envClock), CH(envShouldLock), CH(envLocked), CH(suppressed), CH(didTick),
+	CH(justReloaded),
+#undef CH
+};
+
+static bool stateFits(const struct GB* gb, const uint8_t* data) {
+	for (size_t i = 0; i < sizeof(stateFixed) / sizeof(stateFixed[0]); ++i) {
+		if (memcmp((const uint8_t*) gb + stateFixed[i].offset, data + stateFixed[i].offset, stateFixed[i].size)) {
+			return false;
+		}
+	}
+	// Another model's state is taken, as it always was (a state saved as a Color goes on as one, whatever
+	// the frontend chose since), but not in its boot ROM, which is this console's and may be shorter: a
+	// state saved in the boot ROM goes on in this console's (gbRead reads it).
+	const uint8_t model = data[AT(model)];
+	if (model > GB_MODEL_AGB || (data[AT(bootMapped)] && (!gb->boot || model != gb->model))) {
+		return false;
+	}
+	return true;
+}
+
+static void stateChecked(struct GB* gb) {
+	uint8_t* bytes = (uint8_t*) gb;
+	for (size_t i = 0; i < sizeof(stateBools) / sizeof(stateBools[0]); ++i) {
+		bytes[stateBools[i]] = bytes[stateBools[i]] != 0;
+	}
+	struct GBApu* apu = &gb->apu;
+	struct GBChannel* channels[4] = { &apu->square[0], &apu->square[1], &apu->wave, &apu->noise };
+	for (int c = 0; c < 4; ++c) {
+		for (size_t i = 0; i < sizeof(channelBools); ++i) {
+			uint8_t* b = (uint8_t*) channels[c] + channelBools[i];
+			*b = *b != 0;
+		}
+	}
+	// The Color's hardware only on a Color, and an M-cycle as the speed has it: time moves by it, and
+	// cpu.c's idle and wake divide by it. The CPU Clock's carry is left under its quarters (255 at
+	// most) by each M-cycle, and from more gbCpuOverclockedCycle would move time on by up to 2^30 dots.
+	if (!gbColor(gb)) {
+		gb->cgbMode = false;
+		gb->doubleSpeed = false;
+	}
+	gb->mcycle = gb->doubleSpeed ? 2 : 4;
+	if (gb->cpuCarry > 0xFF) {
+		gb->cpuCarry = 0;
+	}
+	// Only the events there are: updateNext and gbRunEvents index events by these bits.
+	gb->eventsOn &= (1u << GB_EVENTS) - 1;
+	// JOYP's select bits go to a Super Game Boy's ICD2 as they are; the banks as their registers keep them.
+	gb->joypadSelect &= 0x30;
+	gb->wramBank &= 7;
+	gb->vramBank &= 1;
+	// The frame's sound goes on from audioCount (render), up to the end of audio.
+	if (gb->audioCount > sizeof(gb->audio) / sizeof(gb->audio[0])) {
+		gb->audioCount = sizeof(gb->audio) / sizeof(gb->audio[0]);
+	}
+
+	gbPpuChecked(gb);
+
+	// The timer catches up an overflow at a time (gbTimerSync).
+	if ((gb->timer.tac & 4) && !gbNearNow(gb, gb->timer.lastSync)) {
+		gb->timer.lastSync = gb->now;
+	}
+	// OAM DMA's bytes go to oam[done], 160 of them, a byte every step dots (dmaIndex divides by it).
+	if (gb->dma.done > GB_SIZE_OAM) {
+		gb->dma.done = GB_SIZE_OAM;
+	}
+	if (gb->dma.active && !gb->dma.step) {
+		gb->dma.step = gb->mcycle;
+	}
+	// One under way started within 162 of those of now; from further it would wait, OAM locked, for
+	// up to 2^31 dots.
+	if (gb->dma.active && !gbNearNow(gb, gb->dma.start)) {
+		gb->dma.start = gb->now;
+	}
+
+	// The sound: the squares' place in their duty (squareLevel shifts by 7 less it), and the wave's in
+	// its 32 nibbles (read from io[0x30 + position / 2]).
+	apu->square[0].position &= 7;
+	apu->square[1].position &= 7;
+	apu->wave.position &= 31;
+	// It is rendered from lastSync, near now, into the sample that starts at sampleStart: render() sizes
+	// its mix, and indexes it, by the samples between, so lastSync is always within that sample.
+	if (!gbNearNow(gb, apu->lastSync)) {
+		// On a whole cycle from power on, as render() keeps it.
+		apu->lastSync = gb->now - ((gb->now - apu->epoch) & 1);
+	}
+	if ((uint32_t) (apu->lastSync - apu->sampleStart) >= GB_SAMPLE_DOTS) {
+		apu->sampleStart = apu->lastSync;
+	}
+	// That sample's sums so far, which render() adds to: all four channels at full volume make 61440.
+	int32_t* partials[4] = { &apu->partialLeft, &apu->partialRight, &apu->partialHeardLeft, &apu->partialHeardRight };
+	for (int i = 0; i < 4; ++i) {
+		if (*partials[i] > 1 << 20 || *partials[i] < -(1 << 20)) {
+			*partials[i] = 0;
+		}
+	}
+
+	// The unlicensed variants' bit orders, rows of tables (romScramble, variantWrite): Sintax has 16
+	// bank orders, the others 8.
+	struct GBCart* cart = &gb->cart;
+	cart->bankOrder &= cart->variant == GB_SINTAX ? 0xF : 7;
+	cart->dataOrder &= 7;
+	cart->vf.dataMode &= 7;
+	// Vast Fame's armed read gives at7000[4 + length - left - 1], left being at most the length, 4.
+	if (cart->vf.left > 4) {
+		cart->vf.left = 4;
+	}
+	// MBC7's EEPROM takes 16 bits after a write command, and mbc7Write shifts 1 by those left.
+	if (cart->mbc7.argumentBits > 16) {
+		cart->mbc7.argumentBits = 16;
+	}
+}
+
+#undef AT
+
 bool gbLoadState(struct GB* gb, const void* data, size_t size) {
-	if (size < gbStateSize()) {
+	if (size < gbStateSize() || !stateFits(gb, data)) {
 		return false;
 	}
 	memcpy(gb, data, gbStateSize());
 	gb->stateEnd = 0;
 	gb->colorsBuilt = false;
+	stateChecked(gb);
 	gbMapRom(gb);
 	if (gb->jit) {
 		gbJitStateLoaded(gb);

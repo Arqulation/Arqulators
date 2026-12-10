@@ -274,7 +274,9 @@ static void drawLineDmg(struct GB* gb) {
 			line = height - 1 - line;
 		}
 		uint8_t tile = height == 16 ? object[2] & 0xFE : object[2];
-		uint64_t pixels = tileRow(gb, tile * 16 + line * 2);
+		// Within VRAM: the object was found on this line, but OAM (by DMA) or LCDC's height may have
+		// changed since, or a state given any objects, leaving the row outside it.
+		uint64_t pixels = tileRow(gb, (tile * 16 + line * 2) & 0x1FFE);
 		uint8_t colors[8];
 		memcpy(colors, &pixels, 8);
 		uint8_t palette = flags & 0x10 ? ppu->obp1 : ppu->obp0;
@@ -447,7 +449,8 @@ static void drawLineCgb(struct GB* gb) {
 			}
 			uint8_t tile = height == 16 ? object[2] & 0xFE : object[2];
 			uint16_t bank = color && (flags & 0x08) ? 0x2000 : 0;
-			uint64_t pixels = flipRow(tileRow(gb, bank + tile * 16 + row * 2), flags & 0x20);
+			// Within the bank, as on the original.
+			uint64_t pixels = flipRow(tileRow(gb, bank + ((tile * 16 + row * 2) & 0x1FFE)), flags & 0x20);
 			uint8_t indices[8];
 			memcpy(indices, &pixels, 8);
 			const uint32_t* colors = obj[color ? flags & 7 : flags >> 4 & 1];
@@ -983,6 +986,94 @@ void gbPpuReset(struct GB* gb) {
 	ppu->bgp = 0xFC;
 	ppu->modeForInterrupt = -1;
 	lcdOn(gb);
+}
+
+// Whether the step to come is where the steps before it put it, offset dots into a line length long:
+// each of a line's steps at its own dot, mode 3's end anywhere before the line's last steps.
+static bool stepPlaced(const struct GB* gb, uint32_t offset, uint32_t length) {
+	switch (gb->ppu.step) {
+	case STEP_OAM_WRITE:
+	case STEP_V_LY:
+	case STEP_L153_LY:
+		return offset == 2;
+	case STEP_LY:
+		return offset == 3;
+	case STEP_OAM:
+	case STEP_V_COMPARE:
+		return offset == 4;
+	case STEP_OAM_LATE:
+		return offset == 80;
+	case STEP_MODE3:
+		return offset == 84;
+	case STEP_DRAW:
+		return offset == 89;
+	case STEP_MODE0:
+		return offset <= length - 3;
+	case STEP_HBLANK_INT:
+		return offset <= length - 2;
+	case STEP_PRE_OAM:
+		return offset == length - 2;
+	case STEP_LINE_END:
+		return offset == length;
+	case STEP_FIRST:
+		return offset == 0;
+	case STEP_FIRST_OAM_WRITE:
+		return offset == 76;
+	case STEP_FIRST_MODE3:
+		return offset == 78;
+	case STEP_FIRST_VRAM:
+		return offset == 83;
+	case STEP_V_BLANK:
+		return offset == 5;
+	case STEP_L153_ZERO:
+		return offset == (gbColor(gb) ? 4u : 6u);
+	case STEP_L153_LYC0:
+		return offset == 8;
+	case STEP_L153_COMPARE:
+		return offset == 12;
+	default:
+		return false;
+	}
+}
+
+void gbPpuChecked(struct GB* gb) {
+	struct GBPpu* ppu = &gb->ppu;
+	// A line there is, and the objects found on the line, which drawing reads OAM by: ten at most, of
+	// 40. (A step there is not, which advance() would never move on from, is out of place below.)
+	if (ppu->line >= GB_LINES) {
+		ppu->line = 0;
+	}
+	if (ppu->objectCount > 10) {
+		ppu->objectCount = 10;
+	}
+	for (int i = 0; i < 10; ++i) {
+		if (ppu->objects[i] >= GB_SIZE_OAM / 4) {
+			ppu->objects[i] = 0;
+		}
+	}
+	if (!(ppu->lcdc & LCDC_ON)) {
+		return;
+	}
+	// With the LCD on, its times as the steps keep them: a line GB_LINE_DOTS long (the first after the
+	// LCD goes on 8 short), and the next step where the ones before put it. Otherwise catching up, or
+	// the event planned from there (plan()), could go back in time and never end: a step out of place
+	// ends the line instead. Then all of them near now.
+	uint32_t length = ppu->lineEnd - ppu->lineStart;
+	if (length != GB_LINE_DOTS && length != GB_LINE_DOTS - 8) {
+		length = GB_LINE_DOTS;
+		ppu->lineEnd = ppu->lineStart + length;
+	}
+	if (!stepPlaced(gb, ppu->nextAt - ppu->lineStart, length)) {
+		ppu->step = STEP_LINE_END;
+		ppu->nextAt = ppu->lineEnd;
+	}
+	if (!gbNearNow(gb, ppu->nextAt)) {
+		uint32_t by = gb->now - ppu->nextAt;
+		ppu->lineStart += by;
+		ppu->lineEnd += by;
+		ppu->drawStart += by;
+		ppu->nextAt += by;
+	}
 }
 
 uint8_t gbPpuRead(struct GB* gb, uint8_t reg) {

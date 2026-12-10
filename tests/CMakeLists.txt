@@ -118,6 +118,19 @@ target_compile_options(chipstatefuzz PRIVATE -Wall -Wextra -Wno-unused-function 
 target_link_libraries(chipstatefuzz arqulators-ay8910 arqulators-sn76489 arqulators-tms9918 arqulators-opn m)
 add_test(NAME chip-states COMMAND chipstatefuzz 1 200)
 
+# Save states from elsewhere for arqGB (a file, a netplay host), on cartridges the test makes for each
+# mapper: a state the console saved loads and saves again the same, one for another cartridge is
+# refused (another model's is taken, outside the boot ROM), and damaged ones are brought into range by
+# gbLoadState and run (tests/gbstatefuzz.c), with the interpreter and the recompiler. Built with
+# -fsanitize=address,undefined in CMAKE_C_FLAGS it also stops at an index past an array, a shift out of
+# range or a bool that is neither.
+add_executable(gbstatefuzz gbstatefuzz.c)
+set_target_properties(gbstatefuzz PROPERTIES C_STANDARD 11)
+target_compile_options(gbstatefuzz PRIVATE -Wall -Wextra -O1)
+target_link_libraries(gbstatefuzz arqulators-gb)
+add_test(NAME gb-states COMMAND gbstatefuzz 1 1000)
+add_test(NAME gb-states-jit COMMAND gbstatefuzz 1 1000 jit)
+
 # Save states for the CPUs from elsewhere (a file, a netplay host): the Z80, 68000, 6502, ARM and SH-2
 # given spoilt states, each brought into range by its Loaded (the SH-2's in sh2StateAction), which
 # must change nothing in a state the CPU saved itself (tests/cpustatefuzz.c). Built with
