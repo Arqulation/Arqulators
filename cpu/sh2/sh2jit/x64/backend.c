@@ -1796,6 +1796,21 @@ static void emitPcRel(struct Ctx* x, unsigned op, uint16_t w, uint32_t pc)
 	if (op == OP_MOVA_PCREL_REG0) {
 		wbCheck(x, 0);
 	}
+	const uint32_t L = (word ? pc : (pc & ~3u)) + disp;
+	if (op != OP_MOVA_PCREL_REG0 && Lean && pc != ~0u && x->noFetch && (L >> 25) == 3 && !SH2_RAM_CACHED(L) && !smcNear(L, 4) && x->nmarks + 2 <= sizeof(x->marks) / sizeof(x->marks[0])) {
+		// A literal of the work RAM's: its words are marks, so a write over them drops the block.
+		x->marks[x->nmarks++] = L;
+		if (word) {
+			imm(x, RAX, (uint32_t) (int16_t) wordAt(L));
+		} else {
+			x->marks[x->nmarks++] = L + 2;
+			imm(x, RAX, (uint32_t) wordAt(L) << 16 | wordAt(L + 2));
+		}
+		tsStep(x);
+		st(x, RAX, OFF_R(n));
+		x->wbDone &= ~(1u << n);
+		return;
+	}
 	if (pc != ~0u) {
 		imm(x, RSI, (word ? pc : (pc & ~3u)) + disp);
 	} else {
