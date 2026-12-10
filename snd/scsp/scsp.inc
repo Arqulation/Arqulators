@@ -14,6 +14,9 @@
 //   SCSP_SOUND_IRQ(y, level)  the interrupt level (0-7) to its sound CPU, a 68000, each time it's worked out
 //   SCSP_MAIN_IRQ(y, on)      (optional) its interrupt line to the main CPU, each time it's worked out
 //   SCSP_MIDI_OUT(y, byte)    (optional) a byte its MIDI port starts to send (ten bits at 31.25 kHz)
+//   SCSP_DAC18_SHIFT          (optional, 1 if not defined) whether a sample with the 18-bit DAC selected
+//                             comes out shifted left two (Mednafen's): 0 keeps it at the 16-bit level, as
+//                             MAME's SCSP does (an 18-bit DAC's full scale), so that it doesn't wrap
 // and gets SCSP_NAME(Reset)(y, powering_up); SCSP_NAME(Rw)(y, address, &value, size, is_write): an
 // access to it, of size 1 or 2 bytes, at an address below 0x100000 for its RAM (the first 512 KB; the
 // rest reads 0) or from 0x100000 for its registers, the value in the low bits (a byte at an even address
@@ -27,6 +30,9 @@
 #endif
 #ifndef SCSP_MIDI_OUT
 #define SCSP_MIDI_OUT(y, byte) ((void) (y), (void) (byte))
+#endif
+#ifndef SCSP_DAC18_SHIFT
+#define SCSP_DAC18_SHIFT 1
 #endif
 #include <string.h>
 #include "scsp.h"
@@ -1255,7 +1261,7 @@ static INLINE void scspRunSample(struct Scsp* y, int16_t* outlr)
 	out_accum[1] = (out_accum[1] * y->MasterVolume) >> 8;
 	out_accum[0] = SCSP_MIN(32767, SCSP_MAX(-32768, out_accum[0]));
 	out_accum[1] = SCSP_MIN(32767, SCSP_MAX(-32768, out_accum[1]));
-	if (y->DAC18bit) {
+	if (SCSP_DAC18_SHIFT && y->DAC18bit) {
 		// Doesn't seem to improve precision (Mednafen).
 		out_accum[0] = (uint32_t) out_accum[0] << 2;
 		out_accum[1] = (uint32_t) out_accum[1] << 2;
