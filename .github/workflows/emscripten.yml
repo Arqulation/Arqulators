@@ -1,0 +1,52 @@
+# The libretro cores as WebAssembly static archives (<core>_libretro_emscripten.a, zipped with the
+# .info), built with a pinned emsdk. Called by an emulator's release and nightly workflows, which
+# attach the files to the release.
+name: emscripten
+
+on:
+  workflow_call:
+    inputs:
+      cores:
+        description: The libretro cores, by name, space-separated (arq_nes arq_nes_arcade).
+        type: string
+        required: true
+      version:
+        description: The version in the file names (a release tag, a leading v dropped; empty gives the short commit).
+        type: string
+        default: nightly
+      emsdk:
+        description: The emsdk release to build with. A static archive links only with an emcc of the same major version.
+        type: string
+        default: 7.0.1
+
+jobs:
+  # On the runner itself, not in the cores job's Debian 11 container: a wasm archive doesn't depend on the
+  # system's glibc, only on the emsdk release.
+  wasm:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - uses: actions/checkout@v4
+        with:
+          repository: emscripten-core/emsdk
+          ref: ${{ inputs.emsdk }}
+          path: emsdk
+      - shell: bash
+        env:
+          CORES: ${{ inputs.cores }}
+          VERSION: ${{ inputs.version }}
+          EMSDK_VERSION: ${{ inputs.emsdk }}
+        run: |
+          sudo apt-get install -y --no-install-recommends ninja-build zip
+          emsdk/emsdk install "$EMSDK_VERSION"
+          emsdk/emsdk activate "$EMSDK_VERSION"
+          source emsdk/emsdk_env.sh
+          export CMAKE_GENERATOR=Ninja
+          version=${VERSION#v}
+          arqulators/package/cores/build-emscripten.sh "${version:-$(git rev-parse --short HEAD)}" $CORES
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wasm
+          path: files/*.zip
