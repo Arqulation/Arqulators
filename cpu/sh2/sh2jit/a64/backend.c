@@ -578,10 +578,15 @@ struct Thunk {
 	uint32_t addr;
 	uint32_t expect;
 	bool cmp;
+	// EXITLAZY: the timestamp's steps its branches leave with, still to be added.
+	uint16_t tsPend;
 };
 
 struct Ctx {
 	struct A64 e;
+	// Fastest: the timestamp's steps not added yet (tsFlush), added where it's looked at, where code
+	// branches or is branched to.
+	uint16_t tsPend;
 	struct A64 cold;  // where emitThunks() puts the out-of-line pieces
 	uint64_t* stats;
 	unsigned which;
@@ -621,11 +626,56 @@ struct Ctx {
 	bool maBehind;
 };
 
+static struct Ctx* TsCtx;
+
+static void tsFlush(struct Ctx* x)
+{
+	if (x->tsPend) {
+		a64_add_w_imm(&x->e, RTS, RTS, x->tsPend);
+		x->tsPend = 0;
+	}
+}
+
 // Whether the work RAM's code from A to A + n changes itself (sh2.h sh2CodeSmc).
 static void tsStep(struct Ctx* x)
 {
-	a64_add_w_imm(&x->e, RTS, RTS, 1);
+	if (TsCtx == x && x->tsPend < 4095) {
+		x->tsPend++;
+	} else {
+		a64_add_w_imm(&x->e, RTS, RTS, 1);
+	}
 }
+
+static inline void tsBranch(const struct A64* e)
+{
+	if (TsCtx && e == &TsCtx->e) {
+		tsFlush(TsCtx);
+	}
+}
+
+static inline void tsPatch(a64ins* at, const a64ins* target)
+{
+	if (TsCtx && target == TsCtx->e.p && TsCtx->tsPend) {
+		tsFlush(TsCtx);
+		target = TsCtx->e.p;
+	}
+	(a64_patch)(at, target);
+}
+
+// (A branch, and a place branched to, has the pending steps added first.)
+#define a64_bcond(e, c) (tsBranch(e), (a64_bcond)((e), (c)))
+#define a64_b(e) (tsBranch(e), (a64_b)(e))
+#define a64_bl(e) (tsBranch(e), (a64_bl)(e))
+#define a64_br(e, r) (tsBranch(e), (a64_br)((e), (r)))
+#define a64_ret(e) (tsBranch(e), (a64_ret)(e))
+#define a64_cbz_w(e, r) (tsBranch(e), (a64_cbz_w)((e), (r)))
+#define a64_cbz_x(e, r) (tsBranch(e), (a64_cbz_x)((e), (r)))
+#define a64_cbnz_w(e, r) (tsBranch(e), (a64_cbnz_w)((e), (r)))
+#define a64_cbnz_x(e, r) (tsBranch(e), (a64_cbnz_x)((e), (r)))
+#define a64_tbz(e, r, b) (tsBranch(e), (a64_tbz)((e), (r), (b)))
+#define a64_tbnz(e, r, b) (tsBranch(e), (a64_tbnz)((e), (r), (b)))
+#define a64_link_site(e) (tsBranch(e), (a64_link_site)(e))
+#define a64_patch(at, target) tsPatch((at), (target))
 
 static void stat(struct Ctx* x, unsigned what)
 {
@@ -638,8 +688,21 @@ static void stat(struct Ctx* x, unsigned what)
 	a64_str_x(&x->e, 17, 16, 0);
 }
 
-static void ld(struct Ctx* x, int rt, uint32_t off) { a64_ldr_w(&x->e, rt, RC, off); }
-static void st(struct Ctx* x, int rt, uint32_t off) { a64_str_w(&x->e, rt, RC, off); }
+static void ld(struct Ctx* x, int rt, uint32_t off)
+{
+	if (rt == RTS) {
+		tsFlush(x);
+	}
+	a64_ldr_w(&x->e, rt, RC, off);
+}
+
+static void st(struct Ctx* x, int rt, uint32_t off)
+{
+	if (rt == RTS) {
+		tsFlush(x);
+	}
+	a64_str_w(&x->e, rt, RC, off);
+}
 static void imm(struct Ctx* x, int rd, uint32_t v) { a64_mov_w_imm(&x->e, rd, v); }
 
 static struct Thunk* newThunk(struct Ctx* x, unsigned kind)
@@ -795,6 +858,7 @@ static void wbCheck(struct Ctx* x, unsigned r)
 	}
 	x->wbDone |= 1u << r;
 	ld(x, 9, OFF_WB(r));
+	tsFlush(x);
 	a64_cmp_w(&x->e, RTS, 9);
 	a64_csel_w(&x->e, RTS, 9, RTS, A64_LT);
 }
@@ -819,6 +883,7 @@ static void fetchTiming(struct Ctx* x, uint32_t addr, bool forceFill)
 	struct A64* e = &x->e;
 	if (!Lean && !x->maBehind) {
 		const bool whole = forceFill || !(addr & 2);
+		tsFlush(x);
 		a64_cmp_w(e, RTS, whole ? RMA : RMAK);
 		a64_csel_w(e, RTS, RMA, RTS, A64_LT);
 		x->maBehind = whole;
@@ -838,6 +903,7 @@ static void icCheck(struct Ctx* x, uint32_t addr, bool cmp, uint32_t expect)
 	icCmp(x, L);
 	struct Thunk* t = newThunk(x, TH_ICMISS);
 	t->site = a64_bcond(e, A64_NE);
+	tsFlush(x);
 	t->back = e->p;
 	t->addr = addr & ~3u;
 	t->cmp = cmp;
@@ -859,6 +925,7 @@ static void icAbort(struct Ctx* x, uint32_t addr, struct Thunk* ex, bool restore
 	icCmp(x, L);
 	struct Thunk* t = newThunk(x, TH_ICABORT);
 	t->site = a64_bcond(e, A64_NE);
+	tsFlush(x);
 	t->back = e->p;
 	t->addr = addr & ~3u;
 	t->exitThunk = ex - x->thunks;
@@ -935,6 +1002,7 @@ static void emitDoIDIF(struct Ctx* x, uint32_t addr, uint16_t want, bool intPrev
 	a64_cmp_w(e, 15, 9);
 	struct Thunk* t = newThunk(x, TH_FMISS);
 	t->site = a64_bcond(e, A64_NE);
+	tsFlush(x);
 	t->back = e->p;
 	x->repZero = false;
 }
@@ -962,6 +1030,23 @@ static void exitSite(struct Thunk* ex, a64ins* br)
 	}
 }
 
+// The exit for a branch with the timestamp's steps now pending: ex, or one like it if ex's branches
+// leave with others.
+static struct Thunk* exitFor(struct Ctx* x, struct Thunk* ex)
+{
+	if (!ex->nsites) {
+		ex->tsPend = x->tsPend;
+	}
+	if (ex->tsPend == x->tsPend) {
+		return ex;
+	}
+	struct Thunk* const t = newThunk(x, TH_EXITLAZY);
+	t->st = ex->st;
+	t->mat = ex->mat;
+	t->tsPend = x->tsPend;
+	return t;
+}
+
 static struct Thunk* emitLoopWork(struct Ctx* x, const struct State* s, bool inner)
 {
 	struct A64* e = &x->e;
@@ -973,7 +1058,8 @@ static struct Thunk* emitLoopWork(struct Ctx* x, const struct State* s, bool inn
 		// Inside a block only the pipeline's snapshot is looked at.
 		if (s->lazy && !s->inSlot && !x->repZero) {
 			ex = lazyExit(x, s, &mat);
-			exitSite(ex, a64_cbnz_w(e, RSNAP));
+			struct Thunk* const t = exitFor(x, ex);
+			exitSite(t, (a64_cbnz_w)(e, RSNAP));
 			x->repZero = x->snapWhole;
 		}
 		return ex;
@@ -983,6 +1069,7 @@ static struct Thunk* emitLoopWork(struct Ctx* x, const struct State* s, bool inn
 		ex = lazyExit(x, s, &mat);
 	}
 	// Fast path: below the limit, the master's bus time on, nothing pending in the snapshot.
+	tsFlush(x);
 	struct Thunk* slow = newThunk(x, TH_SLOW);
 	slow->mat = mat ? (unsigned) (mat - x->thunks) : ~0u;
 	slow->back = e->p;
@@ -1146,6 +1233,9 @@ static void emitThunksCold(struct Ctx* x)
 			for (unsigned k = 0; k < t->nsites; k++) {
 				a64_patch(t->sites[k], e->p);
 			}
+			if (t->tsPend) {
+				a64_add_w_imm(e, RTS, RTS, t->tsPend);
+			}
 			stat(x, ST_X_EVENT);
 			if (x->thunks[t->mat].site) {
 				t->site = a64_adr(e, 9);
@@ -1183,6 +1273,7 @@ static void emitMulTiming(struct Ctx* x, unsigned extra)
 	ld(x, 9, OFF(MM_until));
 	a64_cmp_w(e, RMA, 9);
 	a64_csel_w(e, 9, RMA, 9, A64_GT);
+	tsFlush(x);
 	a64_add_w_imm(e, 10, RTS, 1);
 	a64_cmp_w(e, 9, 10);
 	a64_csel_w(e, RMA, 9, 10, A64_GT);
@@ -1205,6 +1296,7 @@ static void emitMacWait(struct Ctx* x, bool own)
 	a64_cmp_w(e, RMA, 9);
 	a64_csel_w(e, RMA, RMA, 9, A64_GT);
 	if (own) {
+		tsFlush(x);
 		a64_add_w_imm(e, 10, RTS, 1);
 		a64_cmp_w(e, RMA, 10);
 		a64_csel_w(e, RMA, RMA, 10, A64_GT);
@@ -1219,7 +1311,9 @@ static void emitMacWait(struct Ctx* x, bool own)
 static void callHelperCold(struct Ctx* x, const void* fn, a64ins* const* from, unsigned n)
 {
 	const struct A64 hot = x->e;
+	const uint16_t tsPend = x->tsPend;
 	x->e = x->cold;
+	x->tsPend = 0;
 	for (unsigned i = 0; i < n; i++) {
 		if (from[i]) {
 			a64_patch(from[i], x->e.p);
@@ -1229,6 +1323,7 @@ static void callHelperCold(struct Ctx* x, const void* fn, a64ins* const* from, u
 	a64ins* const back = a64_b(&x->e);
 	x->cold = x->e;
 	x->e = hot;
+	x->tsPend = tsPend;
 	x->e.full |= x->cold.full;
 	a64_patch(back, x->e.p);
 }
@@ -1332,6 +1427,7 @@ static void emitRamReadFast(struct Ctx* x, unsigned size, const void* fn)
 		a64_ldr_w_reg(e, 0, RRAM, 9);
 		a64_ror_w_imm(e, 0, 0, 16);
 	}
+	tsFlush(x);
 	a64_add_w_imm(e, 9, RTS, 1);
 	a64_cmp_w(e, RMA, 9);
 	a64_csel_w(e, RMA, 9, RMA, A64_LT);
@@ -1970,9 +2066,11 @@ static void fetchDynamic(struct Ctx* x, int addrReg, bool forceFill)
 		a64_ubfm_w(e, 9, addrReg, 1, 1);
 		a64_lsl_w_imm(e, 9, 9, 29);
 		a64_sub_w(e, 9, RMA, 9);
+		tsFlush(x);
 		a64_cmp_w(e, RTS, 9);
 		a64_csel_w(e, RTS, RMA, RTS, A64_LT);
 	} else {
+		tsFlush(x);
 		a64_cmp_w(e, RTS, RMA);
 		a64_csel_w(e, RTS, RMA, RTS, A64_LT);
 	}
@@ -2169,6 +2267,7 @@ static void emitPollSkip(struct Ctx* x, const struct Poll* p)
 #else
 	a64ins* const low = a64_bcond(e, A64_LO);
 #endif
+	tsFlush(x);
 	a64_cmp_w(e, RTS, RLIM);
 	a64_csel_w(e, RTS, RLIM, RTS, A64_LT);
 	a64_patch(area, e->p);
@@ -2241,6 +2340,7 @@ void* backendCompile(struct Sh2* c, unsigned which, void** fast)
 	x.cold.end = ColdEnd;
 	x.noFetch = noFetchAt(A0);
 	x.icSeen.n = 0;
+	TsCtx = Lean && !Ic ? &x : NULL;
 	const int32_t link0 = LinkCount;
 	a64ins* const start = CodeNext;
 	struct A64* e = &x.e;
@@ -2337,7 +2437,10 @@ void* backendCompile(struct Sh2* c, unsigned which, void** fast)
 				a64ins* const fine = a64_bcond(e, A64_EQ);
 				a64_mov_w_imm(e, 9, 1);
 				st(&x, 9, OFF(jit_icstep));
-				exitSite(exBefore, a64_b(e));
+				{
+					struct Thunk* const t = exitFor(&x, exBefore);
+					exitSite(t, (a64_b)(e));
+				}
 				a64_patch(fine, e->p);
 #ifdef SH2_FETCH_OWN
 				if (Ic) {
@@ -2376,7 +2479,7 @@ void* backendCompile(struct Sh2* c, unsigned which, void** fast)
 			}
 			imm(&x, 9, w1 | ((uint32_t) (Decode[w1] | 0x80) << 24));
 			st(&x, 9, OFF(Pipe_ID));
-			a64_add_w_imm(e, RTS, RTS, 1);
+			tsStep(&x);
 			if (constTarget != ~0u && Ic) {
 				fetchConstIc(&x, constTarget, true);
 				imm(&x, 9, constTarget + 2);
@@ -2476,7 +2579,7 @@ void* backendCompile(struct Sh2* c, unsigned which, void** fast)
 			emitDoIDIF(&x, A + 4, w2, true);
 		} else if (isMulLOp(op)) {
 			// BEGIN_OP_DLYIDIF: timestamp++, the multiplier's timing, DoIDIF(false), the product.
-			a64_add_w_imm(e, RTS, RTS, 1);
+			tsStep(&x);
 			emitMulTiming(&x, 4);
 			emitDoIDIF(&x, A + 4, w2, false);
 			ld(&x, 10, OFF_R(n));
