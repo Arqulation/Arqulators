@@ -2347,7 +2347,9 @@ typedef int64_t int64;
 
 // With instruction-cache emulation (Exact), a 32-bit fetch through the cache every other
 // instruction, into IBuffer. Without, fetches read memory directly through the fast map (the cache
-// data array for addresses with bit 31 set).
+// data array for addresses with bit 31 set). A branch to an odd address leaves PC odd for one fetch
+// before its address error is taken; that fetch is from the even address below, as the word is
+// never used, and an odd one could read a byte past the end of the map's page.
 #define FetchIF() \
 	{ \
 		if (EmulateICache) { \
@@ -2359,7 +2361,7 @@ typedef int64_t int64;
 		} else { \
 			if (timestamp < (MA_until - ((int32_t) (PC & 0x2) << 28))) \
 				timestamp = MA_until; \
-			Pipe_IF = *(uint16_t*) (SH2_FETCH_MAP(c, PC) + PC); \
+			Pipe_IF = *(uint16_t*) (SH2_FETCH_MAP(c, PC) + (PC & ~1u)); \
 			if (UNLIKELY((int32_t) PC < 0)) \
 				Pipe_IF = lineRead(c->Cache[(PC >> 4) & 0x3F].Data[(PC >> 10) & 0x3], PC, 2); \
 		} \
@@ -2376,7 +2378,7 @@ typedef int64_t int64;
 		} else { \
 			if (timestamp < MA_until) \
 				timestamp = MA_until; \
-			Pipe_IF = *(uint16_t*) (SH2_FETCH_MAP(c, PC) + PC); \
+			Pipe_IF = *(uint16_t*) (SH2_FETCH_MAP(c, PC) + (PC & ~1u)); \
 			if (UNLIKELY((int32_t) PC < 0)) \
 				Pipe_IF = lineRead(c->Cache[(PC >> 4) & 0x3F].Data[(PC >> 10) & 0x3], PC, 2); \
 		} \
