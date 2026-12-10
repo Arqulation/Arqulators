@@ -2,6 +2,7 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 #include <pthread.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -308,7 +309,8 @@ static bool readDeflated(struct InPlaceFile* s, int64_t off, uint8_t* buf, size_
 
 bool inPlaceFileRead(struct InPlaceFile* s, int64_t off, void* buf, size_t n)
 {
-	bool ok = off >= 0 && off + (int64_t) n <= s->size;
+	// (unsigned, so a size past what an int64_t holds doesn't wrap into range)
+	bool ok = off >= 0 && off <= s->size && (uint64_t) n <= (uint64_t) (s->size - off);
 	if (ok && s->deflated) {
 		ok = readDeflated(s, off, buf, n);
 	} else if (ok) {
@@ -437,8 +439,8 @@ struct InPlace* inPlaceOpen(const char* path)
 		dirOfs = rd64(r + 48);
 	}
 	free(tail);
-	uint8_t* dir = malloc(dirSize ? dirSize : 1);
-	if (count > 65536 || dirSize > (64u << 20) || fseeko(f, dirOfs, SEEK_SET) || fread(dir, 1, dirSize, f) != dirSize) {
+	uint8_t* dir = count > 65536 || dirSize > (64u << 20) ? NULL : malloc(dirSize ? dirSize : 1);
+	if (!dir || dirOfs > INT64_MAX || fseeko(f, (off_t) dirOfs, SEEK_SET) || fread(dir, 1, dirSize, f) != dirSize) {
 		free(dir);
 		fclose(f);
 		return NULL;
@@ -523,7 +525,9 @@ struct InPlaceFile* inPlaceMember(struct InPlace* a, int index)
 		return had;
 	}
 	uint8_t h[30];
-	if ((m->method != 0 && m->method != 8) || fseeko(a->file, m->headerOfs, SEEK_SET) || fread(h, 1, 30, a->file) != 30 || rd32(h) != 0x04034B50) {
+	// (A Zip64 size or offset is read as 64 bits unsigned: past what an int64_t holds, it's no file's.)
+	if ((m->method != 0 && m->method != 8) || m->size < 0 || m->compSize < 0 || m->headerOfs < 0 ||
+		fseeko(a->file, m->headerOfs, SEEK_SET) || fread(h, 1, 30, a->file) != 30 || rd32(h) != 0x04034B50) {
 		return NULL;
 	}
 	struct InPlaceFile* s = calloc(1, sizeof *s);

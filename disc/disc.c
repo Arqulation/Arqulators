@@ -4,6 +4,7 @@
 #define _GNU_SOURCE
 #include <ctype.h>
 #include <pthread.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -255,7 +256,14 @@ static struct Disc* openChd(const char* path) {
 	d->chdFile = f;
 	d->hunkBytes = chd_get_header(chd)->hunkbytes;
 	d->hunks = chd_get_header(chd)->totalhunks;
-	d->hunk = malloc(d->hunkBytes);
+	// A CD's hunks hold whole frames of 2448 bytes (libchdr doesn't check a version 5 header's)
+	d->hunk = d->hunkBytes && d->hunkBytes % 2448 == 0 ? malloc(d->hunkBytes) : NULL;
+	if (!d->hunk) {
+		chd_close(chd);
+		fclose(f);
+		free(d);
+		return NULL;
+	}
 	d->hunkNumber = -1;
 	int32_t plba = -150;
 	int64_t offset = 0;
@@ -594,6 +602,11 @@ static FILE* openImage(struct Disc* d, const char* name, int64_t* size) {
 		f = discFopen(ecm, "rb");
 	}
 	if (!f) return NULL;
+	// (A sheet can name more files than a disc has tracks; the rest aren't opened.)
+	if (d->fileCount == 100) {
+		fclose(f);
+		return NULL;
+	}
 	int i = d->fileCount++;
 	d->files[i] = f;
 	uint8_t head[4];
@@ -681,6 +694,12 @@ static struct Disc* openCueFile(FILE* f, const char* path) {
 			if (!number || !type) continue;
 			track = atoi(number);
 			if (track < 1 || track > 99) continue;
+			// A track with no file before it has nothing to be read from: the sheet is broken.
+			if (!current) {
+				fclose(f);
+				discClose(d);
+				return NULL;
+			}
 			struct Track* t = &d->tracks[track];
 			for (int k = 0; k < 100; k++) t->index[k] = -1;
 			if (!d->first) d->first = track;
@@ -851,12 +870,20 @@ static struct Disc* openCcdSheet(const char* path) {
 	fclose(f);
 	if (!text) return NULL;
 	(void) size;
-	char* out = malloc(100 * 96 + strlen(path) + 64);
+	// The sheet: its FILE line, then each track once (a .ccd that names one twice keeps the first),
+	// at most 84 bytes a track
+	size_t const cap = 100 * 96 + strlen(path) + 64;
+	char* out = malloc(cap);
+	if (!out) {
+		free(text);
+		return NULL;
+	}
 	char img[1024];
 	snprintf(img, sizeof img, "%s", fileName(path));
 	char* dot = strrchr(img, '.');
 	if (dot) memcpy(dot, ".img", 5);
-	int n = sprintf(out, "FILE \"%s\" BINARY\n", img);
+	int n = snprintf(out, cap, "FILE \"%s\" BINARY\n", img);
+	bool written[100] = { false };
 	int track = 0, mode = -1;
 	long index0 = -1, index1 = -1;
 	char line[1024];
@@ -866,7 +893,8 @@ static struct Disc* openCcdSheet(const char* path) {
 		int v;
 		long l;
 		if (!more || sscanf(line, " [TRACK %d]", &v) == 1 || sscanf(line, " [Track %d]", &v) == 1) {
-			if (track >= 1 && track <= 99 && index1 >= 0) {
+			if (track >= 1 && track <= 99 && index1 >= 0 && !written[track]) {
+				written[track] = true;
 				n += sprintf(out + n, "TRACK %02d %s\n", track, mode == 0 ? "AUDIO" : mode == 1 ? "MODE1/2352" : "MODE2/2352");
 				if (index0 >= 0 && index0 < index1) n += sprintf(out + n, "INDEX 00 %02ld:%02ld:%02ld\n", index0 / 4500, index0 / 75 % 60, index0 % 75);
 				n += sprintf(out + n, "INDEX 01 %02ld:%02ld:%02ld\n", index1 / 4500, index1 / 75 % 60, index1 % 75);
@@ -1475,14 +1503,16 @@ static struct Disc* openImageFile(const char* path, int index) {
 	return NULL;
 }
 
-struct Disc* discOpenIndex(const char* path, int index) {
+// (depth: the lists and archives this one is in, so that one which names itself ends)
+static struct Disc* openIndex(const char* path, int index, int depth) {
+	if (depth > 4) return NULL;
 	char inner[1024];
 	path = folderList(path, inner, sizeof inner);
 	if (archiveIs(path)) {
 		// Read in place where it can be (a core that offers the other ways uses archive.h itself)
 		char error[256];
 		struct Archive* archive = archiveOpen(path, ARCHIVE_IN_PLACE, NULL, error, sizeof error);
-		struct Disc* d = archive ? discOpenIndex(archiveImage(archive), index) : NULL;
+		struct Disc* d = archive ? openIndex(archiveImage(archive), index, depth + 1) : NULL;
 		if (d) d->archive = archive;
 		else archiveClose(archive);
 		return d;
@@ -1490,7 +1520,7 @@ struct Disc* discOpenIndex(const char* path, int index) {
 	if (hasExtension(path, ".m3u")) {
 		char entry[1024];
 		if (!m3uEntry(path, index, entry, sizeof entry)) return NULL;
-		return discOpenIndex(entry, 0);
+		return openIndex(entry, 0, depth + 1);
 	}
 	struct Disc* d = openImageFile(path, index);
 	if (d && playStation) {
@@ -1501,6 +1531,10 @@ struct Disc* discOpenIndex(const char* path, int index) {
 		loadPpf(d, base);
 	}
 	return d;
+}
+
+struct Disc* discOpenIndex(const char* path, int index) {
+	return openIndex(path, index, 0);
 }
 
 struct Disc* discOpen(const char* path) {
@@ -1554,6 +1588,7 @@ bool discPreload(struct Disc* d) {
 			while (d->busy) pthread_cond_wait(&d->changed, &d->lock);
 			pthread_mutex_unlock(&d->lock);
 		}
+		if ((uint64_t) d->hunks * d->hunkBytes > SIZE_MAX) return false;
 		uint8_t* all = malloc((size_t) d->hunks * d->hunkBytes);
 		if (!all) return false;
 		for (uint32_t h = 0; h < d->hunks; h++) {
@@ -1713,8 +1748,12 @@ static void readData(struct Disc* d, const struct Track* t, int32_t lba, uint8_t
 		int64_t frame = t->fileOffset + sector;
 		uint32_t perHunk = d->hunkBytes / 2448;
 		const uint8_t* s;
+		if (frame < 0) {
+			memset(buf, 0, 2352);
+			return;
+		}
 		if (d->preloaded) {
-			if (frame < 0 || frame / perHunk >= d->hunks) {
+			if (frame / perHunk >= d->hunks) {
 				memset(buf, 0, 2352);
 				return;
 			}

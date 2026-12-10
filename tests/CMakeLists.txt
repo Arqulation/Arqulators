@@ -108,6 +108,16 @@ target_compile_definitions(ayskip-8914 PRIVATE AY8910_8914=1)
 add_test(NAME ay8910-skip COMMAND ayskip 1 1000000)
 add_test(NAME ay8914-skip COMMAND ayskip-8914 1 1000000)
 
+# Disc images made to break disc/'s readers (tests/discfuzz.c): too many files in a cue sheet, a track
+# with no file, a .ccd that names its track again and again, lists that name themselves, a CHD whose hunks
+# aren't whole frames, a zip whose Zip64 size is past what an int64_t holds; and a good image of each kind.
+add_executable(discfuzz discfuzz.c)
+set_target_properties(discfuzz PROPERTIES C_STANDARD 11)
+target_compile_options(discfuzz PRIVATE -Wall -Wextra -O1)
+target_link_libraries(discfuzz arqulators-disc)
+file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/discfuzz-files)
+add_test(NAME disc-images COMMAND discfuzz ${CMAKE_CURRENT_BINARY_DIR}/discfuzz-files)
+
 # The gfx tests run on the machine's Vulkan. They have their own folder because it enables C++. The tests
 # above build without C++, so arqulators-spirv is built on its own for them, while this folder builds it
 # as part of the main build.
