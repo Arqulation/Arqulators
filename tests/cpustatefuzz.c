@@ -2,15 +2,16 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
-// cpustatefuzz seed rounds: save states for the shared CPUs (the Z80, 68000, 6502, ARM and SH-2), as a
-// frontend or a netplay host could hand them over. Each round runs a CPU on random memory of its own
-// from power-on, with interrupts along the way, and checks that its Loaded changes nothing in the state
-// it saved (the SH-2's is in sh2StateAction: a state saved, loaded and saved again is the same). Then it
-// spoils the state: all of it random, or a few fields set to 0, 0xFF, 0x7FFFFFFF, 0xFFFFFFFF or
-// 0x80000000, or a few bytes changed; lets Loaded bring it into range, and runs the CPU on. Built with
-// the address and undefined behaviour sanitizers, a read past a table, a bool that is neither 0 nor 1 or
-// a time that overflows stops it; a CPU that never gets to the end of its run is a hang.
-// CPUSTATE_ONLY=z80, m68k, 6502, arm or sh2: just that CPU.
+// cpustatefuzz seed rounds: save states for the shared CPUs (the Z80, 68000, 6502, ARM, SH-2 and
+// MCS-48), as a frontend or a netplay host could hand them over. Each round runs a CPU on random
+// memory of its own from power-on, with interrupts along the way, and checks that its Loaded
+// changes nothing in the state it saved (the SH-2's is in sh2StateAction: a state saved, loaded and
+// saved again is the same). Then it spoils the state: all of it random, or a few fields set to 0,
+// 0xFF, 0x7FFFFFFF, 0xFFFFFFFF or 0x80000000, or a few bytes changed; lets Loaded bring it into
+// range, and runs the CPU on. Built with the address and undefined behaviour sanitizers, a read
+// past a table, a bool that is neither 0 nor 1 or a time that overflows stops it; a CPU that never
+// gets to the end of its run is a hang.
+// CPUSTATE_ONLY=z80, m68k, 6502, arm, sh2 or mcs48: just that CPU.
 //
 // The SH-2 is compiled with a machine's sh2config.h: tests/CMakeLists.txt makes one that includes
 // this file with CPUSTATEFUZZ_SH2CONFIG defined, which gives the part just below.
@@ -68,6 +69,7 @@ static inline void shFuzzStateBytes(struct ShFuzzState* sm, bool load, void* p, 
 #define M68K_FAULTS
 #include "arm.h"
 #include "m6502.h"
+#include "mcs48.h"
 #include "m68k.h"
 #include "sh2.h"
 #include "z80.h"
@@ -313,6 +315,56 @@ static const struct FuzzMosChip mosChips[] = {
 	{ "65SC02", fuzzSc02Reset, fuzzSc02Step, MOS_LOADED(fuzzSc02) },
 	{ "WDC 65C02", fuzzWdcReset, fuzzWdcStep, MOS_LOADED(fuzzWdc) },
 };
+
+// ---- The MCS-48: 4 KiB of program memory, 256 bytes of external data memory, the ports, the 8243
+// and the test pins at random, as the 8049 (128 bytes of RAM)
+
+struct FuzzMcs48 {
+	uint8_t rom[4096], xram[256], expander[8];
+	uint32_t pins;
+};
+#define MCS48_NAME(x) fuzzMcs48##x
+#define MCS48_BUS struct FuzzMcs48
+#define MCS48_ROM(m, a) ((m)->rom[(a)])
+#define MCS48_XRD(m, a) ((m)->xram[(a)])
+#define MCS48_XWR(m, a, v) ((m)->xram[(a)] = (v))
+#define MCS48_IN(m, p) ((uint8_t) ((m)->pins >> (8 * (p))))
+#define MCS48_OUT(m, p, v) ((void) (m), (void) (p), (void) (v))
+#define MCS48_T0(m) ((m)->pins >> 24 & 1)
+#define MCS48_T1(m) ((m)->pins >> 25 & 1)
+#define MCS48_INT(m) ((m)->pins >> 26 & 1)
+#define MCS48_EXPANDER(m, op, p, v) fuzzExpander((m), (op), (p), (v))
+static uint8_t fuzzExpander(struct FuzzMcs48* m, int op, unsigned p, uint8_t v) {
+	uint8_t* const port = &m->expander[p];
+	*port = (uint8_t) (op == 1 ? v : op == 2 ? (*port | v) : op == 3 ? (*port & v) : *port);
+	return *port;
+}
+#define MCS48_RAM_MASK 0x7F
+#include "mcs48.inc"
+
+static void mcs48Run(struct FuzzMcs48* m, struct Mcs48* c, unsigned instructions) {
+	for (unsigned n = 0; n < instructions; n++) {
+		if (n % 16 == 0) {
+			m->pins = fuzzNext();
+		}
+		fuzzMcs48Step(m, c);
+	}
+}
+
+static void mcs48Round(unsigned round) {
+	static struct FuzzMcs48 m;
+	static struct Mcs48 c;
+	fuzzFill(&m, sizeof m);
+	memset(&c, 0, sizeof c);
+	fuzzMcs48Reset(&c);
+	mcs48Run(&m, &c, 4000);
+	struct Mcs48 const saved = c;
+	CHECKED(fuzzMcs48Loaded(&c));
+	check(!memcmp(&saved, &c, sizeof saved), "MCS-48", "Loaded changed a state the CPU saved", round);
+	spoil(&c, sizeof c);
+	CHECKED(fuzzMcs48Loaded(&c));
+	mcs48Run(&m, &c, 4000);
+}
 
 // ---- The ARM (ARMv4T): 64 KiB of RAM mirrored through the address space, an IRQ line at random
 
@@ -620,6 +672,9 @@ int main(int argc, char** argv) {
 		}
 		if (!only || !strcmp(only, "sh2")) {
 			shRound(round);
+		}
+		if (!only || !strcmp(only, "mcs48")) {
+			mcs48Round(round);
 		}
 	}
 	printf("%u rounds, %u failures\n", rounds, failures);

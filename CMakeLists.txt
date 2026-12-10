@@ -26,6 +26,11 @@ target_include_directories(arqulators-z80 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/
 add_library(arqulators-m6502 INTERFACE)
 target_include_directories(arqulators-m6502 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/cpu/m6502)
 
+# Intel's MCS-48 (cpu/mcs48), the 8048 family, the same way: mcs48.h has its registers, mcs48.inc its
+# instructions.
+add_library(arqulators-mcs48 INTERFACE)
+target_include_directories(arqulators-mcs48 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/cpu/mcs48)
+
 # The SN76489 sound chip (snd/sn76489) and the TMS9918 video chip (vdp/tms9918), the same way: each
 # one's .h has its state, its .inc its steps.
 add_library(arqulators-sn76489 INTERFACE)
