@@ -71,14 +71,14 @@ static const void* const Helpers[] = {
 };
 #define NHELPERS (sizeof(Helpers) / sizeof(Helpers[0]))
 static a64ins* StubHelper[2][NHELPERS];
-// Fastest's count and wait loop rounds (sh2JitCount, sh2JitPoll): back with the limit it had.
+// Turbo's count and wait loop rounds (sh2JitCount, sh2JitPoll): back with the limit it had.
 static a64ins* StubRound[2][2];
 #ifdef SH2_POLL_PORTS
 #define RoundPoll sh2JitPoll
 #else
 #define RoundPoll sh2JitCount
 #endif
-// Fastest's: the RAM (x26) and its code map (x27, the others' MA_until).
+// Turbo's: the RAM (x26) and its code map (x27, the others' MA_until).
 #define RRAM 26
 #define RMAP 27
 
@@ -244,7 +244,7 @@ void backendStubs(void)
 	toExit[nExit++] = a64_cbz_x(e, 13);
 	a64_str_w(e, WZR, 19, OFF(jit_drop));
 	if (Lean && !Ic) {
-		// (Fastest: from a block, its registers are this CPU's; the slave's way in from C loads them.)
+		// (Turbo: from a block, its registers are this CPU's; the slave's way in from C loads them.)
 		a64_ldr_x(e, 14, 12, offsetof(struct Entry, fast));
 		a64_cmp_x(e, 14, XZR);
 		a64_csel_x(e, 13, 14, 13, A64_NE);
@@ -508,7 +508,7 @@ void backendStubs(void)
 			a64_mov_w(e, 17, 0);
 			emitReload(e, w);
 			if (Lean) {
-				// (Fastest's code doesn't wait for a register's load or the pipeline, but what went
+				// (Turbo's code doesn't wait for a register's load or the pipeline, but what went
 				// through the bus or a chip takes its time: the timestamp on to where the access ends.)
 				a64_ldr_w(e, 9, RC, OFF(MA_until));
 				a64_cmp_w(e, RTS, 9);
@@ -614,7 +614,7 @@ struct Thunk {
 
 struct Ctx {
 	struct A64 e;
-	// Fastest: the timestamp's steps not added yet (tsFlush), added where it's looked at, where code
+	// Turbo: the timestamp's steps not added yet (tsFlush), added where it's looked at, where code
 	// branches or is branched to.
 	uint16_t tsPend;
 	struct A64 cold;  // where emitThunks() puts the out-of-line pieces
@@ -635,10 +635,10 @@ struct Ctx {
 	// code map drops it when they're written, and running code leaves at its next boundary, where
 	// its pipeline holds what was fetched before the write).
 	bool noFetch;
-	// Fastest: a helper has been called since the limit was last looked at (what it did may have
+	// Turbo: a helper has been called since the limit was last looked at (what it did may have
 	// moved the limit, or need the run loop at once), so the next instruction's boundary looks.
 	bool helped;
-	// Fastest: EPending (x28) is known to be 0 here, and with it the snapshot (x29): no helper since a
+	// Turbo: EPending (x28) is known to be 0 here, and with it the snapshot (x29): no helper since a
 	// snapshot taken whole was looked at.
 	bool repZero;
 	bool snapWhole;
@@ -1122,7 +1122,7 @@ static void emitChainOrExit(struct Ctx* x, uint32_t pc, unsigned what, const str
 {
 	struct A64* e = &x->e;
 	stat(x, what);
-	// (A state in memory may carry pending exceptions in Pipe_ID: Fastest's link compares it first.)
+	// (A state in memory may carry pending exceptions in Pipe_ID: Turbo's link compares it first.)
 	if (x->noFetch && (lazy || Lean) && SH2_JIT_IN_RAM(pc) && !(pc & 1) && !smcNear(pc - 4, 2)) {
 		const uint16_t w = *(const uint16_t*) (SH7095_FastMap[(pc - 4) >> SH7095_EXT_MAP_GRAN_BITS] + (pc - 4));
 		const uint32_t pid = w | (uint32_t) Decode[w] << 24;
@@ -1282,7 +1282,7 @@ static void emitThunksCold(struct Ctx* x)
 
 
 
-// Fastest: whether an instruction's boundary only looks at the pipeline's snapshot, not at the
+// Turbo: whether an instruction's boundary only looks at the pipeline's snapshot, not at the
 // limit. Not the slave's before an instruction that reads or writes memory: it may not do that
 // ahead of the master's time, where the master could yet write what it read or write over what it
 // wrote (a flag set and then cleared, and both wait for the other).
@@ -1373,7 +1373,7 @@ static a64ins* cachedPageCheck(struct Ctx* x)
 #endif
 }
 
-// Fastest: a read or write of the RAM in line (ea in w1; a read's value into w0 unextended
+// Turbo: a read or write of the RAM in line (ea in w1; a read's value into w0 unextended
 // past its size's load, a write's from w2), anything else through the helper. A write still counts
 // against a wait loop.
 static void emitRamAccess(struct Ctx* x, unsigned size, bool write, const void* fn)
@@ -1871,7 +1871,7 @@ static void emitSimpleBody(struct Ctx* x, unsigned op, uint16_t w)
 		break;
 	case OP_MAC_L:
 		if (Lean) {
-			// Fastest: in line, without the multiplier's timing; with S set the sum saturates in C.
+			// Turbo: in line, without the multiplier's timing; with S set the sum saturates in C.
 			ld(x, 1, OFF_R(n));
 			a64_add_w_imm(e, 10, 1, 4);
 			st(x, 10, OFF_R(n));
@@ -2304,7 +2304,7 @@ static void emitPollSkip(struct Ctx* x, const struct Poll* p)
 	a64_patch(low, e->p);
 }
 
-// Fastest: a loop's round as its code would have run it, to the limit the code has.
+// Turbo: a loop's round as its code would have run it, to the limit the code has.
 static void roundCall(struct Ctx* x, unsigned h)
 {
 	a64_str_w(&x->e, RLIM, RC, OFF(jit_lim));
@@ -2327,7 +2327,7 @@ static void emitCountRound(struct Ctx* x, uint32_t head, unsigned n)
 
 #ifdef SH2_POLL_PORTS
 // A wait loop's round: sh2JitPoll with its head and the address it read, if one of the ports
-// (timedOnly: the timed ones alone, Fastest's emitPollSkip having taken the rest).
+// (timedOnly: the timed ones alone, Turbo's emitPollSkip having taken the rest).
 static void emitPollRound(struct Ctx* x, const struct Poll* p, uint32_t head, bool timedOnly)
 {
 	struct A64* e = &x->e;

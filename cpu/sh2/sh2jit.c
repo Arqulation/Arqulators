@@ -85,7 +85,7 @@ struct Entry Table[2][1u << TABLE_BITS];
 jitins* CodeBlocks;
 // Balanced and Fast: the master's turn in cycles before the slave catches up (sh2.c runTurns); 0 in Exact
 int32_t Turn;
-// Fastest: compiled code without the write-back, fetch and multiplier timing, and with the turn's
+// Turbo: compiled code without the write-back, fetch and multiplier timing, and with the turn's
 // limit looked at only where a block ends.
 bool Lean;
 // Balanced: instruction fetches go through the cache (sh2.c FetchLine). The code looks up a line
@@ -553,7 +553,7 @@ static void* blockAgain(const struct Sh2* c, unsigned which, void** fast)
 }
 
 // The code map's: a write over compiled code. No block is found again, and a running one leaves at
-// its next boundary (Fastest: where it next looks at its limit); the code's room is reused at the
+// its next boundary (Turbo: where it next looks at its limit); the code's room is reused at the
 // next flush.
 static void dropCode(void)
 {
@@ -576,7 +576,7 @@ void sh2JitInit(const int32_t* next_event_ts)
 		}
 	}
 	Turn = SH2_TURN();
-	Lean = SH2_MODE == SH2_MODE_FASTEST;
+	Lean = SH2_MODE == SH2_MODE_TURBO;
 	// Lean blocks don't time like the interpreter: compiled on first sight, a loaded state runs the same.
 	Threshold = Lean ? 1 : 2;
 	Ic = SH2_MODE == SH2_MODE_BALANCED;

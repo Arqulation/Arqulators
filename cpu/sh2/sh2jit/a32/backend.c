@@ -44,7 +44,7 @@ void backendUnlink(jitins* site)
 // 12-bit offset), r5 the timestamp, r6 the bus time (the master's, written back before memory
 // accesses, switches and exits), r7 the limit a boundary compares the timestamp with, r8 EPending,
 // r9 EPending as the last DoID saw it (bit 0: the last fetch found a word other than the compiled one,
-// Pipe_IF holding it), r10 MA_until (Fastest: the code map), r11 the RAM (Fast: NULL while
+// Pipe_IF holding it), r10 MA_until (Turbo: the code map), r11 the RAM (Fast: NULL while
 // the cache is off). Scratch: r0-r3, r12, lr. The other CPU, &SH7095_mem_timestamp and the code page
 // are constants in each CPU's code.
 // r7: master: the lower of the slave's timestamp + 1, the next event and the timers, or 0x80000000
@@ -600,7 +600,7 @@ void backendStubs(void)
 			aMov(e, 3, 0);
 			emitReload(e, w);
 			if (Lean) {
-				// (Fastest's code doesn't wait for a register's load or the pipeline, but what went
+				// (Turbo's code doesn't wait for a register's load or the pipeline, but what went
 				// through the bus or a chip takes its time: the timestamp on to where the access ends.)
 				ldf(e, 12, RC, OFF(MA_until));
 				cmpR(e, RTS, 12);
@@ -712,10 +712,10 @@ struct Ctx {
 	// code map drops it when they're written, and running code leaves at its next boundary, where
 	// its pipeline holds what was fetched before the write).
 	bool noFetch;
-	// Fastest: a helper has been called since the limit was last looked at (what it did may have
+	// Turbo: a helper has been called since the limit was last looked at (what it did may have
 	// moved the limit, or need the run loop at once), so the next instruction's boundary looks.
 	bool helped;
-	// Fastest: EPending (r8) is known to be 0 here, and with it the snapshot (r9): no helper since a
+	// Turbo: EPending (r8) is known to be 0 here, and with it the snapshot (r9): no helper since a
 	// snapshot taken whole was looked at.
 	bool repZero;
 	bool snapWhole;
@@ -1119,7 +1119,7 @@ static void emitChainOrExit(struct Ctx* x, uint32_t pc, unsigned what, const str
 {
 	struct Emitter* e = &x->e;
 	stat(x, what);
-	// (A state in memory may carry pending exceptions in Pipe_ID: Fastest's link compares it first.)
+	// (A state in memory may carry pending exceptions in Pipe_ID: Turbo's link compares it first.)
 	if (x->noFetch && (lazy || Lean) && SH2_JIT_IN_RAM(pc) && !(pc & 1) && !smcNear(pc - 4, 2)) {
 		const uint16_t w = *(const uint16_t*) hostAt(x, pc - 4);
 		const uint32_t pid = w | (uint32_t) Decode[w] << 24;
@@ -1276,7 +1276,7 @@ static void emitThunksCold(struct Ctx* x)
 	}
 }
 
-// Fastest: whether an instruction's boundary only looks at the pipeline's snapshot, not at the
+// Turbo: whether an instruction's boundary only looks at the pipeline's snapshot, not at the
 // limit. Not the slave's before an instruction that reads or writes memory: it may not do that
 // ahead of the master's time, where the master could yet write what it read or write over what it
 // wrote (a flag set and then cleared, and both wait for the other).
@@ -1370,7 +1370,7 @@ static void ramCheck(struct Ctx* x, unsigned size)
 	}
 }
 
-// Fastest: a read or write of the RAM in line (ea in r1; a read's value into r0 unextended
+// Turbo: a read or write of the RAM in line (ea in r1; a read's value into r0 unextended
 // past its size's load, a write's from r2), anything else through the helper. A write still counts
 // against a wait loop. r3, r12.
 static void emitRamAccess(struct Ctx* x, unsigned size, bool write, const void* fn)
@@ -1828,7 +1828,7 @@ static void emitSimpleBody(struct Ctx* x, unsigned op, uint16_t w)
 		break;
 	case OP_MAC_L:
 		if (Lean) {
-			// Fastest: in line, without the multiplier's timing; with S set the sum saturates in C.
+			// Turbo: in line, without the multiplier's timing; with S set the sum saturates in C.
 			ld(x, 1, OFF_R(n));
 			aDpI(e, C_AL, D_ADD, false, 12, 1, 4);
 			st(x, 12, OFF_R(n));

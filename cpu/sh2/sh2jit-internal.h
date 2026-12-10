@@ -142,7 +142,7 @@ bool isMulLOp(unsigned op);
 bool isPcRelOp(unsigned op);
 // BRA's and BSR's target from the instruction at A.
 uint32_t braTarget(uint32_t A, uint16_t w);
-// Fastest: a loop that only reads one word and tests it, then branches back to its start (from T to
+// Turbo: a loop that only reads one word and tests it, then branches back to its start (from T to
 // the branch at B). Each pass is the same until something else writes that word, and nothing else
 // runs in a CPU's turn, so where the word is in work RAM its time goes on to its limit at once (and the
 // word is read again after). base: the address register, or 16 for GBR.

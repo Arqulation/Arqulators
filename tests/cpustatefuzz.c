@@ -553,7 +553,7 @@ static void shState(uint8_t* p, bool load) {
 
 static void shRound(unsigned round) {
 	static uint8_t saved[2 * SH_STATE_BYTES], again[2 * SH_STATE_BYTES];
-	static const int modes[] = { SH2_MODE_FASTEST, SH2_MODE_FAST, SH2_MODE_BALANCED, SH2_MODE_EXACT };
+	static const int modes[] = { SH2_MODE_TURBO, SH2_MODE_FAST, SH2_MODE_BALANCED, SH2_MODE_EXACT };
 	shFuzzMode = modes[fuzzNext() % 4];
 	fuzzFill(shFuzzRam, sizeof shFuzzRam);
 	SH7095_mem_timestamp = 0;

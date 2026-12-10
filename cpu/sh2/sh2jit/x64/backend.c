@@ -16,10 +16,10 @@
 
 // Registers. rbx the CPU running, r12 the timestamp, r13 the limit a boundary compares it with,
 // r14 EPending, r15 EPending as the last DoID saw it (bit 0: the last fetch found a word other than
-// the compiled one, Pipe_IF holding it), rbp MA_until (not Fastest). C keeps those. Then, loaded
+// the compiled one, Pipe_IF holding it), rbp MA_until (not Turbo). C keeps those. Then, loaded
 // again after every call of C: r8 the bus time (the master's, written back before memory accesses
 // and exits), r9 MA_until - 0x20000000 (a fetch at PC & 2), r10 the RAM (Fast: 0 while the
-// cache is off), r11 the code map (Fastest). rax, rcx, rdx, rsi and rdi are scratch; a helper takes
+// cache is off), r11 the code map (Turbo). rax, rcx, rdx, rsi and rdi are scratch; a helper takes
 // its arguments in esi and edx and returns in eax.
 //
 // x25 and x26 in the AArch64 backend's terms: the limit is the master's: the slave's timestamp + 1,
@@ -62,7 +62,7 @@ static const void* const Helpers[] = {
 };
 #define NHELPERS (sizeof(Helpers) / sizeof(Helpers[0]))
 static uint8_t* StubHelper[2][NHELPERS];
-// Fastest's count and wait loop rounds (sh2JitCount, sh2JitPoll): back with the limit it had.
+// Turbo's count and wait loop rounds (sh2JitCount, sh2JitPoll): back with the limit it had.
 static uint8_t* StubRound[2][2];
 #ifdef SH2_POLL_PORTS
 #define RoundPoll sh2JitPoll
@@ -516,7 +516,7 @@ void backendStubs(void)
 			xMovRR(e, 4, RDI, RAX);
 			emitReload(e, w);
 			if (Lean) {
-				// (Fastest's code doesn't wait for a register's load or the pipeline, but what went
+				// (Turbo's code doesn't wait for a register's load or the pipeline, but what went
 				// through the bus or a chip takes its time: the timestamp on to where the access ends.)
 				xLoad(e, 4, RCX, CPU_AT(MA_until));
 				xAluRR(e, X_CMP, 4, R(RTS), RCX);
@@ -623,9 +623,9 @@ struct Ctx {
 	uint16_t wbDone;
 	// A block from the RAM: its instructions aren't compared with memory as it runs.
 	bool noFetch;
-	// Fastest: a helper has been called since the limit was last looked at.
+	// Turbo: a helper has been called since the limit was last looked at.
 	bool helped;
-	// Fastest: EPending (r14) is known to be 0 here, and with it the snapshot (r15).
+	// Turbo: EPending (r14) is known to be 0 here, and with it the snapshot (r15).
 	bool repZero;
 	bool snapWhole;
 	uint32_t marks[2 * BLOCK_MAX + 8];
@@ -1027,7 +1027,7 @@ static void emitChainOrExit(struct Ctx* x, uint32_t pc, unsigned what, const str
 {
 	struct Emitter* e = &x->e;
 	stat(x, what);
-	// (A state in memory may carry pending exceptions in Pipe_ID: Fastest's link compares it first.)
+	// (A state in memory may carry pending exceptions in Pipe_ID: Turbo's link compares it first.)
 	if (x->noFetch && (lazy || Lean) && SH2_JIT_IN_RAM(pc) && !(pc & 1) && !smcNear(pc - 4, 2)) {
 		const uint16_t w = wordAt(pc - 4);
 		const uint32_t pid = w | (uint32_t) Decode[w] << 24;
@@ -1214,7 +1214,7 @@ static uint8_t* cachedPageCheck(struct Ctx* x)
 #endif
 }
 
-// Fastest: a read or write of the RAM in line (ea in esi; a read's value into eax
+// Turbo: a read or write of the RAM in line (ea in esi; a read's value into eax
 // zero-extended from its size, a write's from edx), anything else through the helper. A write still
 // counts against a wait loop.
 static void emitRamAccess(struct Ctx* x, unsigned size, bool write, const void* fn)
@@ -1663,7 +1663,7 @@ static void emitSimpleBody(struct Ctx* x, unsigned op, uint16_t w)
 		break;
 	case OP_MAC_L:
 		if (Lean) {
-			// Fastest: in line, without the multiplier's timing; with S set the sum saturates in C.
+			// Turbo: in line, without the multiplier's timing; with S set the sum saturates in C.
 			ld(x, RSI, OFF_R(n));
 			xLea(e, 4, RAX, M(RSI, 4));
 			st(x, RAX, OFF_R(n));
@@ -1873,7 +1873,7 @@ static void emitSlotBody(struct Ctx* x, unsigned slotOp, uint16_t slotWord, uint
 	}
 }
 
-// Fastest: whether an instruction's boundary only looks at the pipeline's snapshot, not at the limit.
+// Turbo: whether an instruction's boundary only looks at the pipeline's snapshot, not at the limit.
 // Not the slave's before an instruction that reads or writes memory: it may not do that ahead of
 // the master's time.
 static bool leanBoundary(const struct Ctx* x, unsigned op)
@@ -2119,7 +2119,7 @@ static void emitPollSkip(struct Ctx* x, const struct Poll* p)
 	patchHere(e, low);
 }
 
-// Fastest: a loop's round as its code would have run it, to the limit the code has.
+// Turbo: a loop's round as its code would have run it, to the limit the code has.
 static void roundCall(struct Ctx* x, unsigned h)
 {
 	xStore(&x->e, 4, CPU_AT(jit_lim), RLIM);
@@ -2142,7 +2142,7 @@ static void emitCountRound(struct Ctx* x, uint32_t head, unsigned n)
 
 #ifdef SH2_POLL_PORTS
 // A wait loop's round: sh2JitPoll with its head and the address it read, if one of the ports
-// (timedOnly: the timed ones alone, Fastest's emitPollSkip having taken the rest).
+// (timedOnly: the timed ones alone, Turbo's emitPollSkip having taken the rest).
 static void emitPollRound(struct Ctx* x, const struct Poll* p, uint32_t head, bool timedOnly)
 {
 	struct Emitter* e = &x->e;

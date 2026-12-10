@@ -13,7 +13,7 @@
  *
  * Mednafen's notes on what it leaves approximate apply here too: overall timing, DMA timing and
  * bus priority, misaligned accesses, address errors one instruction early, SCI/UBC/BSC mostly
- * unemulated. The data cache is emulated in every mode but Fast and Fastest's work RAM reads (other
+ * unemulated. The data cache is emulated in every mode but Fast and Turbo's work RAM reads (other
  * than the BIOS's variables at 0x06000300-0x060003FF). In
  * Exact, instruction fetches go through the cache too and the slave catches up with the master at
  * its bus accesses (Mednafen's instruction-cache emulation, which it turns on only for a few games),
@@ -2148,7 +2148,7 @@ void sh2SetNMI(struct Sh2* c, bool level)
 }
 
 // The cache emptied, as a write of CCR's CP bit does: for a machine that switches modes, as Fast and
-// Fastest leave the cache behind memory.
+// Turbo leave the cache behind memory.
 void sh2CachePurge(struct Sh2* c)
 {
 	IDLE_HOOK(c);
@@ -2486,12 +2486,12 @@ typedef int64_t int64;
 		timestamp++; \
 		MemRead32_I(VBR + ((vecnum) << 2), new_PC); \
 		timestamp++; \
-		if (SH2_MODE == SH2_MODE_FASTEST) { \
+		if (SH2_MODE == SH2_MODE_TURBO) { \
 			c->storm_rte = stormHandler(c, new_PC); \
 		} \
 	}
 
-// Fastest: whether the code at A is RTE; NOP.
+// Turbo: whether the code at A is RTE; NOP.
 static bool stormHandler(const struct Sh2* c, uint32_t A)
 {
 	const uintptr_t m = SH2_FETCH_MAP(c, A);
@@ -3423,8 +3423,8 @@ static int64_t jitLimit(const struct Sh2* c, int32_t at, int32_t other)
 			lim = MIN(lim, (int64_t) *c->jit_next_event - SH7095_mem_timestamp + at);
 		}
 	}
-	// (Fastest's code keeps the limit it had at its block's start.)
-	return SH2_MODE == SH2_MODE_FASTEST ? MIN(lim, c->jit_lim) : lim;
+	// (Turbo's code keeps the limit it had at its block's start.)
+	return SH2_MODE == SH2_MODE_TURBO ? MIN(lim, c->jit_lim) : lim;
 }
 
 // A countdown loop (Rn one less each round, nops, bf or bf/s back to its head) calls this each time
@@ -3703,7 +3703,7 @@ bool sh2HaltSkip(struct Sh2* c, int32_t until)
 	return haltSkip(c, until, false);
 }
 
-// Fastest: a slave that takes an interrupt whose handler is RTE; NOP, at the same place each time,
+// Turbo: a slave that takes an interrupt whose handler is RTE; NOP, at the same place each time,
 // goes nowhere until the interrupt's level drops, which it sees only at its next catch-up: it moves on
 // to the master's time (or its timer's next event) at once. Its stack already holds what each round
 // writes there; the bus timings of the rounds are left out.
@@ -3780,7 +3780,7 @@ static NO_INLINE int32_t jitTurns(const int32_t* next_event_ts, const int32_t tu
 			}
 			if (LIKELY(!IdleMode[1])) {
 				while (LIKELY(m->timestamp > CPU[1].timestamp)) {
-					if (UNLIKELY(((CPU[1].Pipe_ID >> 24) | 0x80) == 0xFF) && SH2_MODE == SH2_MODE_FASTEST && sh2SlaveStorm(m->timestamp)) {
+					if (UNLIKELY(((CPU[1].Pipe_ID >> 24) | 0x80) == 0xFF) && SH2_MODE == SH2_MODE_TURBO && sh2SlaveStorm(m->timestamp)) {
 						break;
 					}
 					if (!sh2JitRun(&CPU[1], 1) && !haltSkip(&CPU[1], m->timestamp, false)) {
@@ -3894,7 +3894,7 @@ void sh2JitMacL(struct Sh2* c, uint32_t nm)
 	c->timestamp++;
 }
 
-// MAC.L's sum when it saturates (S), for Fastest's compiled code: m1 from @Rn, m0 from @Rm.
+// MAC.L's sum when it saturates (S), for Turbo's compiled code: m1 from @Rn, m0 from @Rm.
 void sh2JitMacLSum(struct Sh2* c, uint32_t m1, uint32_t m0)
 {
 	MacLSum(c, m0, m1);

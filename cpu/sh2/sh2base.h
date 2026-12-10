@@ -47,6 +47,6 @@ static INLINE void ne16_wbo_be32(void* base, size_t off, uint32_t v)
 }
 
 // How closely the SH-2s follow the hardware (the machine's choice; see its own description).
-enum { SH2_MODE_FASTEST = -1, SH2_MODE_FAST, SH2_MODE_BALANCED, SH2_MODE_EXACT };
+enum { SH2_MODE_TURBO = -1, SH2_MODE_FAST, SH2_MODE_BALANCED, SH2_MODE_EXACT };
 
 #endif

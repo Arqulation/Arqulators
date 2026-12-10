@@ -197,7 +197,7 @@ struct Sh2 {
 	bool ExtHalt;
 	uint8_t ExtHaltDMA;
 
-	// Fastest: the state at the last interrupt's acceptance, and whether its handler was RTE; NOP.
+	// Turbo: the state at the last interrupt's acceptance, and whether its handler was RTE; NOP.
 	uint32_t storm_pc, storm_sr, storm_r15;
 	bool storm_seen, storm_rte;
 	// Not saved: which CPU (0 master, 1 slave), its DMA event, the SCU's vector for its external
@@ -240,8 +240,8 @@ struct Sh2 {
 	int32_t jit_held;  // jit_bus is the master's while the slave's catch-up runs
 	int32_t jit_solo;  // the master's turns end in C (the slave in a wait loop: parked, or being checked)
 	uint32_t jit_drop;  // compiled code was written over: this CPU's native code leaves at its next boundary
-	uint32_t jit_mac;   // Fastest's compiled MAC.L: the first operand over the second read
-	int32_t jit_lim;    // Fastest's limit in its compiled code, for a count or wait loop's round
+	uint32_t jit_mac;   // Turbo's compiled MAC.L: the first operand over the second read
+	int32_t jit_lim;    // Turbo's limit in its compiled code, for a count or wait loop's round
 };
 
 extern struct Sh2 CPU[2];
