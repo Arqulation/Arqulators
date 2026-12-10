@@ -16,8 +16,9 @@
 //
 // The core is ares's, and where ares times a form differently from the wiki, the form is listed with
 // ares's count and the number of its entry in arqPCKT's docs/OPEN.md, and checked against that count:
-// the difference is known and not yet settled (NEC's manual and a hardware test will settle it), and a
-// change to either shows. The run prints how many there are.
+// the difference is known and not yet settled (NEC's V30MZ manual gives the wiki's count for all of them
+// but IN and OUT; a hardware test will settle them), and a change to either shows. The run prints how
+// many there are.
 #include "v30.h"
 
 #include <stdio.h>
@@ -427,8 +428,55 @@ static void interruptTests(void) {
 	v30Instruction();
 	check("chkind out of range", vectorTaken(), 5);
 
-	// The coprocessor's escapes do nothing: no INT 7, no register changed. (Whether they take a ModRM
-	// byte the wiki doesn't say: ares takes none, entry 12.)
+	// Where a maskable interrupt comes in, as asie's ws-test-suite (MIT) has it on the WonderSwan
+	// ("interrupt_timing"): the address it returns to, the machine asking after each instruction that
+	// allows one. IRET's stack goes back to the next byte with IE set.
+	static const struct {
+		const char* name;
+		uint8_t code[4];
+		uint8_t stack[6];
+		int returnTo;
+	} irqs[] = {
+		{ "irq after iret that set ie: after the next", { 0xcf, 0x90, 0x90 }, { 0x01, 0x10, 0, 0, 0x02, 0x02 }, 0x1002 },
+		{ "irq after sti, sti: after the second", { 0xfb, 0xfb, 0x90 }, { 0 }, 0x1002 },
+		{ "irq after sti, popf (ie): after the popf", { 0xfb, 0x9d, 0x90 }, { 0x00, 0x02 }, 0x1002 },
+		{ "irq after iret (ie), sti: after the sti", { 0xcf, 0xfb, 0x90 }, { 0x01, 0x10, 0, 0, 0x02, 0x02 }, 0x1002 },
+		{ "irq after sti, mov aw,ss: after the mov", { 0xfb, 0x8c, 0xd0, 0x90 }, { 0 }, 0x1003 },
+		{ "irq after sti, ds0: lodsb: after the lodsb", { 0xfb, 0x3e, 0xac, 0x90 }, { 0 }, 0x1003 },
+		{ "irq after sti, lock lodsb: after the lodsb", { 0xfb, 0xf0, 0xac, 0x90 }, { 0 }, 0x1003 },
+	};
+	for (size_t n = 0; n < sizeof irqs / sizeof irqs[0]; ++n) {
+		start(irqs[n].code, sizeof irqs[n].code);
+		memcpy(ram + 0x8000, irqs[n].stack, sizeof irqs[n].stack);
+		int returnTo = -1;
+		for (int step = 0; step < 4 && returnTo < 0; ++step) {
+			v30Instruction();
+			if (cpu.poll && v30Irq(0x20)) {
+				returnTo = ram[cpu.r[4]] | ram[cpu.r[4] + 1] << 8;
+			}
+		}
+		check(irqs[n].name, returnTo, irqs[n].returnTo);
+	}
+	// A POPF that sets BRK, then STI: the trap after the STI
+	static const uint8_t popfSti[] = { 0x9d, 0xfb, 0x90, 0x90 };
+	start(popfSti, sizeof popfSti);
+	ram[0x8000] = 0x00; ram[0x8001] = 0x01; // BRK
+	v30Instruction();
+	v30Instruction();
+	check("brk after popf (brk), sti: after the sti", vectorTaken(), 1);
+	check("brk after popf (brk), sti: returns to", ram[cpu.r[4]] | ram[cpu.r[4] + 1] << 8, 0x1002);
+	// A divide by 0 returns after the divide, a REP before it too
+	start(divide, sizeof divide);
+	v30Instruction();
+	check("divide by 0 returns after it", ram[cpu.r[4]] | ram[cpu.r[4] + 1] << 8, 0x1002);
+	static const uint8_t repDivide[] = { 0xf3, 0xf6, 0xf3 };
+	start(repDivide, sizeof repDivide);
+	v30Instruction();
+	v30Instruction();
+	check("rep, divide by 0 returns after it", ram[cpu.r[4]] | ram[cpu.r[4] + 1] << 8, 0x1003);
+
+	// The coprocessor's escapes do nothing: no INT 7, no register changed. (ares takes the ModRM byte
+	// and no displacement; whether the chip takes a displacement is entry 12.)
 	for (uint8_t op = 0xd8; op <= 0xdf; ++op) {
 		const uint8_t escape[] = { op, 0x90, 0x90 };
 		start(escape, sizeof escape);
