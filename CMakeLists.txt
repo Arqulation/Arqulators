@@ -155,9 +155,21 @@ target_link_libraries(arqulators-disc PUBLIC arqulators-zip arqulators-discaudio
 target_compile_options(arqulators-disc PRIVATE -O2)
 set_target_properties(arqulators-disc PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
+# The IR experiment (ir/): a shared intermediate form recompilers can go through.
+file(GLOB ARQULATORS_IR_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/ir/*.c)
+add_library(arqulators-ir STATIC EXCLUDE_FROM_ALL ${ARQULATORS_IR_SOURCES})
+target_include_directories(arqulators-ir PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/ir PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/emit)
+target_compile_options(arqulators-ir PRIVATE -O3)
+set_target_properties(arqulators-ir PROPERTIES POSITION_INDEPENDENT_CODE ON)
+option(ARQULATORS_GB_IR "The Game Boy recompiler goes through the IR (an experiment)" OFF)
+
 # arqGB, the Game Boy and Game Boy Color: arqGBA's, and the Super Game Boy's in arqSNES.
-file(GLOB ARQULATORS_GB_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/gb/*.c ${CMAKE_CURRENT_SOURCE_DIR}/gb/x64/*.c ${CMAKE_CURRENT_SOURCE_DIR}/gb/a64/*.c ${CMAKE_CURRENT_SOURCE_DIR}/gb/a32/*.c)
+file(GLOB ARQULATORS_GB_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/gb/*.c ${CMAKE_CURRENT_SOURCE_DIR}/gb/x64/*.c ${CMAKE_CURRENT_SOURCE_DIR}/gb/a64/*.c ${CMAKE_CURRENT_SOURCE_DIR}/gb/a32/*.c ${CMAKE_CURRENT_SOURCE_DIR}/gb/ir/*.c)
 add_library(arqulators-gb STATIC EXCLUDE_FROM_ALL ${ARQULATORS_GB_SOURCES})
+if(ARQULATORS_GB_IR)
+	target_compile_definitions(arqulators-gb PRIVATE ARQ_GB_IR)
+	target_link_libraries(arqulators-gb PRIVATE arqulators-ir)
+endif()
 target_include_directories(arqulators-gb PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/gb)
 target_include_directories(arqulators-gb PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/emit)
 target_link_libraries(arqulators-gb PRIVATE arqulators-common)

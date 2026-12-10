@@ -582,6 +582,8 @@ struct GB {
 	uint32_t jitUntil;
 	uint16_t jitWord;
 	uint8_t jitByte;
+	// The IR experiment's flags, one byte each (Z, N, H, C), while its compiled code runs.
+	uint8_t irFlags[4];
 	bool siteValid;
 	// Compiled code is running; and it is to leave at its next check, whatever the time.
 	bool jitRunning;

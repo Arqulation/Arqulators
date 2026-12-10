@@ -4,7 +4,7 @@
  * Licensed under the GNU General Public License, version 2 or (at your option) any later version: see LICENSE. */
 #include "../jit-internal.h"
 
-#if GB_JIT_BACKEND && defined(__arm__)
+#if GB_JIT_BACKEND && !defined(ARQ_GB_IR) && defined(__arm__)
 
 #include "a32/emit.h"
 
