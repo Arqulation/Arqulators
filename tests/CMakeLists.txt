@@ -108,14 +108,28 @@ target_compile_definitions(ayskip-8914 PRIVATE AY8910_8914=1)
 add_test(NAME ay8910-skip COMMAND ayskip 1 1000000)
 add_test(NAME ay8914-skip COMMAND ayskip-8914 1 1000000)
 
-# Save states from elsewhere (a file, a netplay host): the AY-3-8910, SN76489, TMS9918 and OPN given random
-# states, each brought into range by its Loaded, which must change nothing in a state the chip saved
+# The SP0256 and SPB640 on microcode the test writes, and given the SP0256-012's ROM (its 2 KiB, the
+# Intellivoice's) every entry point's length and sound: cmake -DARQULATORS_SP0256_012=path/to/rom
+# (tests/sp0256test.c). sp0256test-wide is the chip alone, without the SPB640, with the 14-bit output.
+foreach(form sp0256test sp0256test-wide)
+	add_executable(${form} sp0256test.c)
+	set_target_properties(${form} PROPERTIES C_STANDARD 11)
+	target_compile_options(${form} PRIVATE -Wall -Wextra -Wno-unused-function -O2)
+	target_link_libraries(${form} arqulators-sp0256 arqulators-common)
+endforeach()
+target_compile_definitions(sp0256test-wide PRIVATE SP0256_SPB640=0 SP0256_WIDE=1)
+set(ARQULATORS_SP0256_012 "" CACHE FILEPATH "The SP0256-012's 2 KiB ROM, for the sp0256 tests")
+add_test(NAME sp0256 COMMAND sp0256test ${ARQULATORS_SP0256_012})
+add_test(NAME sp0256-wide COMMAND sp0256test-wide ${ARQULATORS_SP0256_012})
+
+# Save states from elsewhere (a file, a netplay host): the AY-3-8910, SN76489, TMS9918, OPN and SP0256 given
+# random states, each brought into range by its Loaded, which must change nothing in a state the chip saved
 # itself (tests/chipstatefuzz.c). Built with -fsanitize=address,undefined in CMAKE_C_FLAGS it also stops
 # at a read past a table or a shift out of range.
 add_executable(chipstatefuzz chipstatefuzz.c)
 set_target_properties(chipstatefuzz PROPERTIES C_STANDARD 11)
 target_compile_options(chipstatefuzz PRIVATE -Wall -Wextra -Wno-unused-function -O1)
-target_link_libraries(chipstatefuzz arqulators-ay8910 arqulators-sn76489 arqulators-tms9918 arqulators-opn m)
+target_link_libraries(chipstatefuzz arqulators-ay8910 arqulators-sn76489 arqulators-tms9918 arqulators-opn arqulators-sp0256 m)
 add_test(NAME chip-states COMMAND chipstatefuzz 1 200)
 
 # Save states from elsewhere for arqGB (a file, a netplay host), on cartridges the test makes for each
