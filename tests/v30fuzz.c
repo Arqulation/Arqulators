@@ -6,7 +6,9 @@
 // and a hash of everything it did: every read, write, port access and clock. ctest checks the last line
 // of a run (tests/CMakeLists.txt), so a change to the core that wasn't meant to change what it does
 // shows. The same run of ares's V30MZ (C++, kept outside the repositories) gave the same lines, which is
-// how the port was checked.
+// how the port was checked, until the core took the chip's flags and NEC's clocks where they differ from
+// ares's (v30.inc lists where); each was checked, instruction by instruction against the port as it was,
+// to change nothing else.
 // TRACE=from prints every instruction from that one on.
 #include "v30.h"
 #include "v30bus.h"

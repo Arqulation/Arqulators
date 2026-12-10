@@ -13,6 +13,10 @@
 //   V30_READ(address), V30_WRITE(address, data)            memory, 20-bit addresses
 //   V30_IOWIDTH(port), V30_IOSPEED(port)                   the same for I/O ports
 //   V30_IN(port), V30_OUT(port, data)
+// and, for the mono WonderSwan, may define:
+//   V30_ASWAN                    non-zero (an expression the machine reads at run time will do) for
+//                                its SoC, ASWAN, whose unsigned multiplies clear Z; the Color's and the
+//                                SwanCrystal's (SPHINX, SPHINX2) set it, which 0, the default, gives
 // and gets v30Power, v30Instruction (one instruction, or one clock while halted), v30Irq (a maskable
 // interrupt, taken if the CPU allows it), v30Nmi (the NMI line), v30Psw (the PSW as the CPU reads it) and
 // v30Loaded, to call after a save state is put back into v30 (a crafted one checked, a saved one
@@ -28,6 +32,19 @@
 // gives ares. Where ares's C++ multiplied or shifted a signed int past its range, this works in unsigned and
 // gets the same bits, and a signed divide of 0x80000000 by -1 (which stops an x86 host) takes the divide
 // error, as its quotient doesn't fit.
+//
+// Where a test that passes on the chip or NEC's V30MZ manual (A13761EJ1V1UM00, Appendix A) shows ares
+// wrong, this follows them instead, each place marked "Not ares's" and logged in arqPCKT's docs/OPEN.md:
+// - the flags of the divides and AAM, the signed divides' results for the lowest number divided by 0 and
+//   for a quotient of -128 or -32768, and unsigned multiplies' Z by SoC (FluBBa's WSCpuTest 0.7.1);
+// - 0x82 as a byte operation on a byte immediate (NEC's encoding, 1000 00sW; and the 8086's);
+// - the clocks NEC's Appendix A gives (as the WSdev wiki does) for MOV mem16,sreg, POP reg16 (8F),
+//   POPA, ENTER with a level above 0, LEAVE, JMP through a register or memory, CALL near and far,
+//   LOOP, LOOPE and LOOPNE not taken, and CHKIND.
+
+#ifndef V30_ASWAN
+#define V30_ASWAN 0
+#endif
 
 enum { V30_BYTE = 1, V30_WORD = 2, V30_LONG = 4 };
 enum {
@@ -431,32 +448,74 @@ static inline u16 v30DEC_(unsigned size, u16 x) {
 	return result;
 }
 
+// Not ares's: the divides' flags and edge cases are the chip's (FluBBa's WSCpuTest, which ares fails).
+// AC, P and S are cleared, and Z is set when the remainder is 0 and the quotient odd, but in a signed
+// 16/8 divide P, Z and S come from the quotient. CY and V are cleared, but an unsigned 16/8 divide, and a
+// signed one's divide error, give back the last multiply's. A divide error sets them before the interrupt
+// pushes them, but for Z, which the test doesn't check there: that stays as it was (ares's). A quotient of
+// -128 or -32768 is a divide error, as on the 8086; the lowest number divided by 0 isn't, but gives -127
+// or -32767 (0x81, 0x8001) and a remainder of 0.
+static inline void v30DivideFlags_(bool carry, bool zero) {
+	v30SetFlag_(V30_CY, carry);
+	v30SetFlag_(V30_P, 0);
+	v30SetFlag_(V30_AC, 0);
+	v30SetFlag_(V30_Z, zero);
+	v30SetFlag_(V30_S, 0);
+	v30SetFlag_(V30_V, carry);
+}
+
+static u32 v30DivideError_(u32 x, bool carry) {
+	v30DivideFlags_(carry, FLAG(V30_Z));
+	v30Interrupt_(0, V30_FROM_CPU);
+	return x;
+}
+
 static u32 v30DIVI_(unsigned size, i32 x, i32 y) {
-	if (y == 0) {
-		return v30Interrupt_(0, V30_FROM_CPU), (u32) x;
-	}
+	bool const carry = size == V30_BYTE && v30.mulCarry;
 	x = size == V30_BYTE ? (i16) x : x;
 	y = size == V30_BYTE ? (i8) y : (i16) y;
+	if (y == 0) {
+		if (x != (size == V30_BYTE ? INT16_MIN : INT32_MIN)) {
+			return v30DivideError_((u32) x, carry);
+		}
+		// Remainder 0, quotient 0x81 or 0x8001
+		v30DivideFlags_(0, size == V30_WORD);
+		if (size == V30_BYTE) {
+			v30SetFlag_(V30_S, 1);
+			v30SetFlag_(V30_P, v30Parity_(0x81));
+			return 0x0081;
+		}
+		return 0x00008001;
+	}
 	if (x == INT32_MIN && y == -1) {
-		return v30Interrupt_(0, V30_FROM_CPU), (u32) x;
+		return v30DivideError_((u32) x, carry);
 	}
 	i32 quotient = x / y;
 	i32 remainder = x % y;
-	if (quotient > (i32) (V30_MASK(size) >> 1) || quotient < -(i32) V30_SIGN(size)) {
-		return v30Interrupt_(0, V30_FROM_CPU), (u32) x;
+	if (quotient > (i32) (V30_MASK(size) >> 1) || quotient < -(i32) (V30_MASK(size) >> 1)) {
+		return v30DivideError_((u32) x, carry);
+	}
+	if (size == V30_BYTE) {
+		v30DivideFlags_(0, (u8) quotient == 0);
+		v30SetFlag_(V30_S, quotient & 0x80);
+		v30SetFlag_(V30_P, v30Parity_((u8) quotient));
+	} else {
+		v30DivideFlags_(0, remainder == 0 && (quotient & 1));
 	}
 	return ((u32) remainder & V30_MASK(size)) << V30_BITS(size) | ((u32) quotient & V30_MASK(size));
 }
 
 static u32 v30DIVU_(unsigned size, u32 x, u32 y) {
+	bool const carry = size == V30_BYTE && v30.mulCarry;
 	if (y == 0) {
-		return v30Interrupt_(0, V30_FROM_CPU), x;
+		return v30DivideError_(x, carry);
 	}
 	u32 quotient = x / y;
 	u32 remainder = x % y;
 	if (quotient > V30_MASK(size)) {
-		return v30Interrupt_(0, V30_FROM_CPU), x;
+		return v30DivideError_(x, carry);
 	}
+	v30DivideFlags_(carry, remainder == 0 && (quotient & 1));
 	return (remainder & V30_MASK(size)) << V30_BITS(size) | (quotient & V30_MASK(size));
 }
 
@@ -470,7 +529,10 @@ static inline u16 v30INC_(unsigned size, u16 x) {
 	return result;
 }
 
-// MUL and IMUL leave P, AC, Z and S at fixed values (undefined in the manuals; ares's choice).
+// MUL and IMUL leave P, AC, Z and S at fixed values, undefined in the manuals; Z is 1 but where an
+// unsigned multiply clears it on the mono WonderSwan (not ares's: FluBBa's WSCpuTest, on the chip). Each
+// keeps its CY and V for a 16/8 divide to give back (the same test). AAD multiplies here too; whether its
+// multiply is kept on the chip is open (arqPCKT's docs/OPEN.md).
 static u32 v30MULI_(unsigned size, i16 x, i16 y) {
 	x = size == V30_BYTE ? (i8) x : x;
 	y = size == V30_BYTE ? (i8) y : y;
@@ -482,6 +544,7 @@ static u32 v30MULI_(unsigned size, i16 x, i16 y) {
 	v30SetFlag_(V30_AC, 0);
 	v30SetFlag_(V30_Z, 1);
 	v30SetFlag_(V30_S, 0);
+	v30.mulCarry = result != truncated;
 	return (u32) result;
 }
 
@@ -491,8 +554,9 @@ static u32 v30MULU_(unsigned size, u16 x, u16 y) {
 	v30SetFlag_(V30_V, result >> V30_BITS(size));
 	v30SetFlag_(V30_P, 0);
 	v30SetFlag_(V30_AC, 0);
-	v30SetFlag_(V30_Z, 1);
+	v30SetFlag_(V30_Z, !(V30_ASWAN));
 	v30SetFlag_(V30_S, 0);
+	v30.mulCarry = (result >> V30_BITS(size)) != 0;
 	return result;
 }
 
@@ -764,18 +828,23 @@ static void v30AsciiAdjust_(bool negate) {
 	v30SetFlag_(V30_P, 1); // undefined
 }
 
+// Not ares's flags: the chip's (FluBBa's WSCpuTest). P, Z and S come from AL, and AC, CY and V are
+// cleared. Divided by 0, AW stays as it was, AC, P and S are cleared, CY and V are the last multiply's,
+// and Z is set when AL is below 0x40, as the test checks it on the chip (its README says the opposite;
+// see arqPCKT's docs/OPEN.md).
 static void v30AdjustAfterMultiply_(void) {
 	v30Wait_(16);
 	u8 imm = (u8) v30FetchB_();
 	if (imm == 0) {
+		v30DivideFlags_(v30.mulCarry, AL < 0x40);
 		v30Interrupt_(0, V30_FROM_CPU);
 		return;
 	}
 	AH = AL / imm;
 	AL %= imm;
+	v30DivideFlags_(0, AL == 0);
+	v30SetFlag_(V30_S, AL & 0x80);
 	v30SetFlag_(V30_P, v30Parity_(AL));
-	v30SetFlag_(V30_S, AW & 0x8000);
-	v30SetFlag_(V30_Z, AW == 0);
 }
 
 static void v30AdjustAfterDivide_(void) {
@@ -872,6 +941,7 @@ static void v30SignExtendWord_(void) {
 
 // instructions-exec.cpp
 
+// Not ares's: not taken, each takes a clock more, as NEC's Appendix A has it (2, 3 and 3).
 static void v30Loop_Op_(void) {
 	v30Wait_(1);
 	i8 offset = (i8) v30FetchB_();
@@ -879,6 +949,8 @@ static void v30Loop_Op_(void) {
 		v30Wait_(3);
 		PC = (u16) (PC + offset);
 		v30Flush_();
+	} else {
+		v30Wait_(1);
 	}
 }
 
@@ -889,6 +961,8 @@ static void v30LoopWhile_(bool value) {
 		v30Wait_(3);
 		PC = (u16) (PC + offset);
 		v30Flush_();
+	} else {
+		v30Wait_(1);
 	}
 }
 
@@ -927,16 +1001,18 @@ static void v30JumpFar_(void) {
 	v30Flush_();
 }
 
+// Not ares's: a clock more, 5 (NEC's Appendix A).
 static void v30CallNear_(void) {
-	v30Wait_(2);
+	v30Wait_(3);
 	i16 offset = (i16) v30FetchW_();
 	v30Push_(PC);
 	PC = (u16) (PC + offset);
 	v30Flush_();
 }
 
+// Not ares's: a clock more, 10 (NEC's Appendix A).
 static void v30CallFar_(void) {
-	v30Wait_(6);
+	v30Wait_(7);
 	u16 pc = v30FetchW_();
 	u16 ps = v30FetchW_();
 	v30Push_(PS);
@@ -1002,6 +1078,8 @@ static void v30Into_(void) {
 	}
 }
 
+// Not ares's clocks: with a level of 1, 14; above, 15 + 4 x level (NEC's Appendix A; 139 at 31, as its
+// chapter 5 says too). ares took 15, and 12 + 4 x level.
 static void v30Enter_(void) {
 	v30Wait_(7);
 	u16 offset = v30FetchW_();
@@ -1010,7 +1088,7 @@ static void v30Enter_(void) {
 	u16 bp = SP;
 
 	if (length) {
-		v30Wait_(length > 1 ? 7 : 6);
+		v30Wait_(length > 1 ? 10 : 5);
 		for (unsigned index = 1; index < length; ++index) {
 			v30Wait_(2);
 			u16 data = (u16) v30Read_(V30_WORD, v30Segment_(SS), (u16) (BP - index * 2));
@@ -1023,8 +1101,9 @@ static void v30Enter_(void) {
 	SP = (u16) (SP - offset);
 }
 
+// Not ares's: 2 clocks (NEC's Appendix A), not 3.
 static void v30Leave_(void) {
-	v30Wait_(2);
+	v30Wait_(1);
 	SP = BP;
 	BP = v30Pop_();
 }
@@ -1079,9 +1158,9 @@ static void v30PushAll_(void) {
 	v30Push_(IY);
 }
 
-// POPA doesn't load SP: the word is read and dropped.
+// POPA doesn't load SP: the word is read and dropped. Not ares's: 8 clocks, its 8 reads (NEC's Appendix
+// A), not 9.
 static void v30PopAll_(void) {
-	v30Wait_(1);
 	IY = v30Pop_();
 	IX = v30Pop_();
 	BP = v30Pop_();
@@ -1100,8 +1179,13 @@ static void v30PushImm_(unsigned size) {
 	}
 }
 
+// Not ares's: to a register, 1 clock, as POP reg16's other form (NEC's Appendix A), not 2. To memory, as
+// ares has it, the clock before the ModRM byte, which the opcode's fetch left at the front of the queue
+// (v30FetchB_ waits for two bytes).
 static void v30PopMem_(void) {
-	v30Wait_(1);
+	if (v30.pf[v30.pfHead] >> 6 != 3) {
+		v30Wait_(1);
+	}
 	v30ModRM_(false);
 	u16 data = v30Pop_();
 	v30SetMem_(V30_WORD, data);
@@ -1136,15 +1220,16 @@ static void v30SetFlagOp_(unsigned bit) {
 
 // instructions-group.cpp
 
-// Group 1 (0x80-0x83). 0x82 takes the byte immediate sign-extended to 16 bits into the byte operation, as
-// ares does: its carry then comes from a 16-bit sum (see docs, an open question).
+// Group 1 (0x80-0x83). Not ares's: 0x82 acts as 0x80, a byte operation on a byte immediate, as NEC's
+// encoding (1000 00sW, then imm8 or imm16) has it and the 8086 does. ares sign-extended its immediate to
+// 16 bits, so its carry came out of a 16-bit sum.
 static void v30Group1MemImm_(unsigned size, bool sign) {
 	v30Wait_(1);
 	v30ModRM_(false);
 	u16 mem = v30GetMem_(size, 0);
 	u16 imm = 0;
 	if (sign) {
-		imm = (u16) (i8) v30FetchB_();
+		imm = (u16) ((i8) v30FetchB_() & V30_MASK(size));
 	} else if (size == V30_BYTE) {
 		imm = v30FetchB_();
 	} else {
@@ -1241,13 +1326,13 @@ static void v30Group4MemImm_(unsigned size) {
 		PS = v30GetMem_(V30_WORD, 2);
 		v30Flush_();
 		break;
-	case 4: // JMP
-		v30Wait_(4);
+	case 4: // JMP (not ares's: 4 through a register, 5 through memory, as NEC's Appendix A has them)
+		v30Wait_(3);
 		PC = v30GetMem_(V30_WORD, 0);
 		v30Flush_();
 		break;
-	case 5: // JMPF
-		v30Wait_(9);
+	case 5: // JMPF (not ares's: 10, as NEC's Appendix A has it, not 12)
+		v30Wait_(7);
 		PC = v30GetMem_(V30_WORD, 0);
 		PS = v30GetMem_(V30_WORD, 2);
 		v30Flush_();
@@ -1331,13 +1416,16 @@ static void v30Translate_(void) {
 	AL = (u8) v30Read_(V30_BYTE, v30Segment_(DS0), (u16) (BW + AL));
 }
 
+// Not ares's clocks: 13 in range, and 20 out of range before the interrupt (NEC's Appendix A, as for
+// BRKV's 6 and 13); ares took 14 either way.
 static void v30Bound_(void) {
-	v30Wait_(12);
+	v30Wait_(11);
 	v30ModRM_(false);
 	i16 lo = (i16) v30GetMem_(V30_WORD, 0);
 	i16 hi = (i16) v30GetMem_(V30_WORD, 2);
 	i16 reg = (i16) v30GetReg_(V30_WORD);
 	if (reg < lo || reg > hi) {
+		v30Wait_(7);
 		v30Interrupt_(5, V30_FROM_CPU);
 	}
 }
@@ -1360,9 +1448,13 @@ static void v30MoveRegMem_(unsigned size) {
 	v30SetReg_(size, v30GetMem_(size, 0));
 }
 
+// Not ares's: to memory, 3 clocks (NEC's Appendix A), not 2.
 static void v30MoveMemSeg_(void) {
 	v30Wait_(1);
 	v30ModRM_(false);
+	if (v30.modrmMod != 3) {
+		v30Wait_(1);
+	}
 	v30SetMem_(V30_WORD, v30GetSegment_());
 }
 
@@ -1567,6 +1659,7 @@ static __attribute__((unused)) void v30Power(void) {
 	v30.interrupt = 0;
 	v30.brk = 0;
 	v30.nmi = 0;
+	v30.mulCarry = 0;
 
 	v30.opcode = 0;
 	v30PrefixFlush_();
@@ -1596,7 +1689,7 @@ static __attribute__((unused)) void v30Power(void) {
 // one-bit ones made 0 or 1. A state the core saved is left as it was.
 static __attribute__((cold, unused)) void v30Loaded(void) {
 	u8* const flags[] = { &v30.halt, &v30.poll, &v30.prefix, &v30.interrupt, &v30.brk, &v30.nmi,
-		&v30.modrmUseAddress };
+		&v30.modrmUseAddress, &v30.mulCarry };
 	for (size_t n = 0; n < sizeof(flags) / sizeof(flags[0]); ++n) {
 		*flags[n] = *flags[n] != 0;
 	}

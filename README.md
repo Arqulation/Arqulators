@@ -59,8 +59,10 @@ layout every core's options follow, in RetroArch and in the app alike.
   them). `z80-ops.inc` is made from ares's source by `tools/z80gen.py`.
 - `cpu/v30`: the NEC V30MZ, a port of ares's (`arqulators-v30`), for arqPCKT's WonderSwans: `v30.h` has
   its registers and `v30.inc` its instructions, which the emulator includes with its bus, its widths and
-  speeds, and its clock defined as macros (`v30.inc` lists them). A million fuzzed instructions end as
-  ares's own did, and the clocks and interrupt rules are checked against the WSdev wiki (`tests/v30test.c`).
+  speeds, and its clock defined as macros (`v30.inc` lists them). It does as ares's does but where NEC's
+  manual or a test that passes on the chip shows otherwise (`v30.inc` lists where): the clocks are
+  checked against NEC's manual, the interrupt rules against the WSdev wiki, and the flags the manual
+  leaves undefined against FluBBa's WSCpuTest (`tests/v30test.c`).
 - `snd/sn76489`: the SN76489 sound chip, from arqGEN, a port of ares's (`arqulators-sn76489`), for
   arqMOS's CreatiVision (arqGEN's SG-1000 has its own copy until it moves here): as the PSG in Sega's
   VDPs, or as Texas Instruments' own SN76489A (`SN76489_TI`), whose noise register and longest

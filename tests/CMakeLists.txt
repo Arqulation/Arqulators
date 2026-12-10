@@ -81,16 +81,17 @@ endif()
 # The V30MZ (cpu/v30) the same way, for a million instructions on 1 MiB of random memory with buses of
 # both widths and speeds (tests/v30bus.h), interrupts and NMIs among them. ares's V30MZ, which this one
 # is ported from, built out of tree in the same machine, gave the same line for this and seven other
-# seeds.
+# seeds, until the core took the chip's flags and NEC's clocks where they differ from ares's (v30.inc).
 add_executable(v30fuzz v30fuzz.c)
 set_target_properties(v30fuzz PROPERTIES C_STANDARD 11)
 target_compile_options(v30fuzz PRIVATE -Wall -Wextra -Wno-unused-function -O1)
 target_link_libraries(v30fuzz arqulators-v30)
 add_test(NAME v30 COMMAND v30fuzz 1 1000000)
 set_tests_properties(v30 PROPERTIES PASS_REGULAR_EXPRESSION
-	"1000000 aw=75fa cw=ee88 dw=ec13 bw=138a sp=bb2e bp=ba78 ix=1939 iy=ba7a ds1=ba78 ps=bc09 ss=38b0 ds0=1faf pc=8584 pfp=8592 psw=f082 halt=0 clock=6004440 hash=32b4c2e0ddfcb761")
+	"1000000 aw=5245 cw=31d9 dw=0000 bw=01ad sp=0500 bp=b11e ix=c9ec iy=b601 ds1=1a26 ps=d2c1 ss=2088 ds0=0bfb pc=a451 pfp=a453 psw=f007 halt=0 clock=6548213 hash=aaeb26471e9cfa5d")
 
-# The V30MZ's clocks and its interrupts' rules, from the WSdev wiki's V30MZ pages (tests/v30test.c).
+# The V30MZ's clocks against NEC's manual, its interrupts' rules against the WSdev wiki's V30MZ pages, and
+# the flags the manual leaves undefined as FluBBa's WSCpuTest finds them on the chip (tests/v30test.c).
 add_executable(v30test v30test.c)
 set_target_properties(v30test PROPERTIES C_STANDARD 11)
 target_compile_options(v30test PRIVATE -Wall -Wextra -Wno-unused-function -O1)

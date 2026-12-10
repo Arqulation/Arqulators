@@ -2,23 +2,26 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
-// v30test: the V30MZ (cpu/v30) against the WSdev wiki's V30MZ pages (ws.nesdev.org, CC0: "NEC V30MZ
-// instruction set", "flags" and "interrupts"), which give the chip's clocks as the WonderSwan runs it.
-// Every form the instruction set page times, both counts for those that branch; the PSW's bits that are
-// always 1 or 0; and when interrupts are taken: after an instruction, not between a prefix and its
-// instruction, not after a load of SS, not after an STI or POPF that sets IE (or BRK) until one more
-// instruction has run; INT 1 with BRK clear while it runs, INT 0 from a divide, INT 4 from BRKV, INT 5
-// from CHKIND, and the coprocessor's escapes (D8-DF) as instructions that do nothing.
+// v30test: the V30MZ (cpu/v30) against NEC's V30MZ manual (A13761EJ1V1UM00), the WSdev wiki's V30MZ
+// pages (ws.nesdev.org, CC0: "NEC V30MZ instruction set", "flags" and "interrupts") and what FluBBa's
+// WSCpuTest 0.7.1, which passes on the chip, finds of the flags the manual leaves undefined.
+// - Clocks: every form the wiki times, both counts for those that branch, against NEC's Appendix A (which
+//   the wiki gives too, but where it marks a count measured otherwise).
+// - The PSW's bits that are always 1 or 0.
+// - When interrupts are taken: after an instruction, not between a prefix and its instruction, not
+//   after a load of SS, not after an STI or POPF that sets IE (or BRK) until one more instruction has
+//   run; INT 1 with BRK clear while it runs, INT 0 from a divide, INT 4 from BRKV, INT 5 from CHKIND, and
+//   the coprocessor's escapes (D8-DF) as instructions that do nothing.
+// - The divides', AAM's and the unsigned multiplies' flags, the divides' edge cases, and 0x82 as 0x80.
 //
 // A count is the clocks from the instruction's start to the next one's, the queue full before it and
 // refilled after a branch (to an even address), on a 16-bit bus of 1 clock: the instruction and the NOP
 // after it, less the NOP's clock.
 //
-// The core is ares's, and where ares times a form differently from the wiki, the form is listed with
-// ares's count and the number of its entry in arqPCKT's docs/OPEN.md, and checked against that count:
-// the difference is known and not yet settled (NEC's V30MZ manual gives the wiki's count for all of them
-// but IN and OUT; a hardware test will settle them), and a change to either shows. The run prints how
-// many there are.
+// Where the core times a form differently from NEC, the form is listed with the core's count and the
+// number of its entry in arqPCKT's docs/OPEN.md, and checked against that count: the difference is known
+// and not yet settled (the wiki's marked counts, which the core keeps, and the interrupts' clocks), and a
+// change to either shows. The run prints how many there are.
 #include "v30.h"
 
 #include <stdio.h>
@@ -29,8 +32,10 @@ static struct V30 cpu;
 static uint8_t ram[1 << 20];
 static uint64_t elapsed;
 static int failures, checks, open;
+static int aswan; // the mono WonderSwan's SoC
 
 #define v30 cpu
+#define V30_ASWAN aswan
 #define V30_STEP(clocks) (elapsed += (clocks))
 #define V30_WIDTH(address) ((void) (address), 2u)
 #define V30_SPEED(address) ((void) (address), 1u)
@@ -84,24 +89,24 @@ static void start(const uint8_t* code, size_t length) {
 	elapsed = 0;
 }
 
-enum Setup { NONE, Z, CY, V, CW2, ZCW2, CW0, DIV8, DIV16, DIVM8, DIVM16, BOUNDS };
+enum Setup { NONE, Z, CY, V, CW2, ZCW2, CW0, DIV8, DIV16, DIVM8, DIVM16, BOUNDS, OUTSIDE };
 
 struct Timing {
 	const char* name;
 	uint8_t code[6];
 	uint8_t length;
 	enum Setup setup;
-	int clocks; // the wiki's
-	int ares;   // when ares's differs: its count, and its entry in arqPCKT's docs/OPEN.md
+	int clocks; // NEC's
+	int core;   // when the core's differs: its count, and its entry in arqPCKT's docs/OPEN.md
 	int entry;
 };
 
-// T(name, clocks, setup, bytes...): a form and the wiki's count; O(name, clocks, ares, entry, setup,
-// bytes...): one ares times differently. Memory operands are [BW] (mod 0, mem 7); a branch lands on an
-// even address.
+// T(name, clocks, setup, bytes...): a form and NEC's count; O(name, clocks, core, entry, setup,
+// bytes...): one the core times differently. Memory operands are [BW] (mod 0, mem 7); a branch lands on
+// an even address.
 #define T(name, clocks, setup, ...) { name, { __VA_ARGS__ }, sizeof((uint8_t[]) { __VA_ARGS__ }), setup, clocks, 0, 0 }
-#define O(name, clocks, ares, entry, setup, ...) \
-	{ name, { __VA_ARGS__ }, sizeof((uint8_t[]) { __VA_ARGS__ }), setup, clocks, ares, entry }
+#define O(name, clocks, core, entry, setup, ...) \
+	{ name, { __VA_ARGS__ }, sizeof((uint8_t[]) { __VA_ARGS__ }), setup, clocks, core, entry }
 static const struct Timing timings[] = {
 	// ALU
 	T("add r8,r8", 1, NONE, 0x00, 0xc0),
@@ -132,7 +137,7 @@ static const struct Timing timings[] = {
 	T("mov m8,imm8", 1, NONE, 0xc6, 0x07, 0x12),
 	T("mov al,[imm16]", 1, NONE, 0xa0, 0x00, 0x20),
 	T("mov [imm16],al", 1, NONE, 0xa2, 0x00, 0x20),
-	O("mov m16,sreg", 3, 2, 2, NONE, 0x8c, 0x07),
+	T("mov m16,sreg", 3, NONE, 0x8c, 0x07),
 	T("mov r16,sreg", 1, NONE, 0x8c, 0xc0),
 	T("mov sreg,m16", 3, NONE, 0x8e, 0x1f),
 	T("mov sreg,r16", 2, NONE, 0x8e, 0xd8),
@@ -155,18 +160,19 @@ static const struct Timing timings[] = {
 	T("push r16 (ff /6)", 1, NONE, 0xff, 0xf0),
 	T("push sreg", 2, NONE, 0x1e),
 	T("pop r16", 1, NONE, 0x58),
-	O("pop r16 (8f /0)", 1, 2, 3, NONE, 0x8f, 0xc0),
+	T("pop r16 (8f /0)", 1, NONE, 0x8f, 0xc0),
 	T("pop m16", 3, NONE, 0x8f, 0x07),
 	T("pop sreg", 3, NONE, 0x1f),
 	T("pusha", 9, NONE, 0x60),
-	O("popa", 8, 9, 4, NONE, 0x61),
+	T("popa", 8, NONE, 0x61),
 	T("pushf", 2, NONE, 0x9c),
 	T("popf", 3, NONE, 0x9d),
 	T("enter imm16,0", 8, NONE, 0xc8, 0x04, 0x00, 0x00),
-	O("enter imm16,1", 14, 15, 5, NONE, 0xc8, 0x04, 0x00, 0x01),
-	O("enter imm16,2", 23, 20, 5, NONE, 0xc8, 0x04, 0x00, 0x02),
-	O("enter imm16,3", 27, 24, 5, NONE, 0xc8, 0x04, 0x00, 0x03),
-	O("leave", 2, 3, 6, NONE, 0xc9),
+	T("enter imm16,1", 14, NONE, 0xc8, 0x04, 0x00, 0x01),
+	T("enter imm16,2", 23, NONE, 0xc8, 0x04, 0x00, 0x02),
+	T("enter imm16,3", 27, NONE, 0xc8, 0x04, 0x00, 0x03),
+	T("enter imm16,31", 139, NONE, 0xc8, 0x04, 0x00, 0x1f),
+	T("leave", 2, NONE, 0xc9),
 	// Branches
 	T("jz not taken", 1, NONE, 0x74, 0x10),
 	T("jz taken", 4, Z, 0x74, 0x10),
@@ -174,32 +180,34 @@ static const struct Timing timings[] = {
 	T("jcxz taken", 4, CW0, 0xe3, 0x10),
 	T("jmp rel8", 4, NONE, 0xeb, 0x10),
 	T("jmp rel16", 4, NONE, 0xe9, 0x0f, 0x00),
-	O("jmp r16", 4, 5, 7, NONE, 0xff, 0xe0),
-	O("jmp m16", 5, 6, 7, NONE, 0xff, 0x27),
+	T("jmp r16", 4, NONE, 0xff, 0xe0),
+	T("jmp m16", 5, NONE, 0xff, 0x27),
 	T("jmp ptr16:16", 7, NONE, 0xea, 0x00, 0x20, 0x00, 0x00),
-	O("jmp m16:16", 10, 12, 7, NONE, 0xff, 0x2f),
-	O("call rel16", 5, 4, 7, NONE, 0xe8, 0x0f, 0x00),
+	T("jmp m16:16", 10, NONE, 0xff, 0x2f),
+	T("call rel16", 5, NONE, 0xe8, 0x0f, 0x00),
 	T("call r16", 5, NONE, 0xff, 0xd0),
 	T("call m16", 6, NONE, 0xff, 0x17),
-	O("call ptr16:16", 10, 9, 7, NONE, 0x9a, 0x00, 0x20, 0x00, 0x00),
+	T("call ptr16:16", 10, NONE, 0x9a, 0x00, 0x20, 0x00, 0x00),
 	T("call m16:16", 12, NONE, 0xff, 0x1f),
 	T("ret", 6, NONE, 0xc3),
 	T("ret imm16", 6, NONE, 0xc2, 0x02, 0x00),
 	T("retf", 8, NONE, 0xcb),
 	T("retf imm16", 9, NONE, 0xca, 0x02, 0x00),
 	T("iret", 10, NONE, 0xcf),
-	O("loop not taken", 2, 1, 8, NONE, 0xe2, 0x10),
+	T("loop not taken", 2, NONE, 0xe2, 0x10),
 	T("loop taken", 5, CW2, 0xe2, 0x10),
-	O("loope not taken", 3, 2, 8, NONE, 0xe1, 0x10),
+	T("loope not taken", 3, NONE, 0xe1, 0x10),
 	T("loope taken", 6, ZCW2, 0xe1, 0x10),
-	O("loopne not taken", 3, 2, 8, NONE, 0xe0, 0x10),
+	T("loopne not taken", 3, NONE, 0xe0, 0x10),
 	T("loopne taken", 6, CW2, 0xe0, 0x10),
-	// Interrupts
+	// Interrupts: NEC's count, then its Table 5-1's 25 clocks to the branch into the routine; whether those
+	// take in the vector's reads and the pushes, as the core doesn't, is entry 9
 	O("int 3", 9, 40, 9, NONE, 0xcc),
 	O("int imm8", 10, 41, 9, NONE, 0xcd, 0x10),
 	T("into not taken", 6, NONE, 0xce),
 	O("into taken", 13, 44, 9, V, 0xce),
-	O("bound, in range", 13, 14, 10, BOUNDS, 0x62, 0x17),
+	T("bound, in range", 13, BOUNDS, 0x62, 0x17),
+	O("bound, out of range", 20, 51, 9, OUTSIDE, 0x62, 0x17),
 	// Multiplies and divides
 	T("mul r8", 3, NONE, 0xf6, 0xe0),
 	T("mul m8", 4, NONE, 0xf6, 0x27),
@@ -222,10 +230,10 @@ static const struct Timing timings[] = {
 	T("idiv r16", 24, DIV16, 0xf7, 0xfb),
 	T("idiv m16", 25, DIVM16, 0xf7, 0x3f),
 	// Decimal and ASCII adjusts
-	T("aam", 16, NONE, 0xd4, 0x0a),
+	O("aam", 17, 16, 13, NONE, 0xd4, 0x0a),
 	T("aad", 6, NONE, 0xd5, 0x0a),
 	T("daa", 10, NONE, 0x27),
-	T("das", 11, NONE, 0x2f),
+	O("das", 10, 11, 14, NONE, 0x2f),
 	T("aaa", 9, NONE, 0x37),
 	T("aas", 9, NONE, 0x3f),
 	// Shifts (CL 1)
@@ -236,11 +244,11 @@ static const struct Timing timings[] = {
 	T("shl r8,imm8", 3, NONE, 0xc0, 0xe0, 0x03),
 	T("shl m8,imm8", 5, NONE, 0xc0, 0x27, 0x03),
 	// Ports (DW 0)
-	O("in al,dw", 5, 6, 11, NONE, 0xec),
-	O("in aw,dw", 5, 6, 11, NONE, 0xed),
-	T("in al,imm8", 7, NONE, 0xe4, 0x10),
-	O("out dw,al", 5, 6, 11, NONE, 0xee),
-	T("out imm8,al", 7, NONE, 0xe6, 0x10),
+	T("in al,dw", 6, NONE, 0xec),
+	T("in aw,dw", 6, NONE, 0xed),
+	O("in al,imm8", 6, 7, 11, NONE, 0xe4, 0x10),
+	T("out dw,al", 6, NONE, 0xee),
+	O("out imm8,al", 6, 7, 11, NONE, 0xe6, 0x10),
 	// Strings, once each
 	T("movsb", 5, NONE, 0xa4),
 	T("movsw", 5, NONE, 0xa5),
@@ -248,8 +256,8 @@ static const struct Timing timings[] = {
 	T("scasb", 4, NONE, 0xae),
 	T("lodsb", 3, NONE, 0xac),
 	T("stosb", 3, NONE, 0xaa),
-	T("insb", 5, NONE, 0x6c),
-	T("outsb", 5, NONE, 0x6e),
+	O("insb", 6, 5, 15, NONE, 0x6c),
+	O("outsb", 7, 5, 15, NONE, 0x6e),
 	// The flags and the rest
 	T("clc", 4, NONE, 0xf8),
 	T("stc", 4, NONE, 0xf9),
@@ -259,7 +267,7 @@ static const struct Timing timings[] = {
 	T("cld", 4, NONE, 0xfc),
 	T("std", 4, NONE, 0xfd),
 	T("nop", 1, NONE, 0x90),
-	T("wait", 10, NONE, 0x9b),
+	O("wait", 9, 10, 16, NONE, 0x9b), // NEC: 9 + 9 x the POLL pin's samplings
 	T("hlt", 9, NONE, 0xf4),
 	T("ds0: nop", 1, NONE, 0x3e, 0x90),
 };
@@ -278,8 +286,9 @@ static void setUp(enum Setup setup) {
 	case DIV16: cpu.r[0] = 0x0100; cpu.r[2] = 0; cpu.r[3] = 0x0003; break;
 	case DIVM8: cpu.r[0] = 0x0100; ram[0x2000] = 3; break;
 	case DIVM16: cpu.r[0] = 0x0100; cpu.r[2] = 0; ram[0x2000] = 3; ram[0x2001] = 0; break;
-	// DW (0) between 0 and 0x10
+	// DW (0) between 0 and 0x10, or below 1 to 0x10
 	case BOUNDS: ram[0x2000] = 0; ram[0x2001] = 0; ram[0x2002] = 0x10; ram[0x2003] = 0; break;
+	case OUTSIDE: ram[0x2000] = 1; ram[0x2001] = 0; ram[0x2002] = 0x10; ram[0x2003] = 0; break;
 	}
 }
 
@@ -305,10 +314,10 @@ static void timingTests(bool print) {
 			failures++;
 		}
 		if (print) {
-			printf("%-22s wiki %2d  here %2ld%s\n", t->name, t->clocks, clocks, clocks == t->clocks ? "" : "  (differs)");
+			printf("%-22s nec %3d  here %3ld%s\n", t->name, t->clocks, clocks, clocks == t->clocks ? "" : "  (differs)");
 		}
-		check(t->name, clocks, t->ares ? t->ares : t->clocks);
-		open += t->ares != 0;
+		check(t->name, clocks, t->core ? t->core : t->clocks);
+		open += t->core != 0;
 	}
 }
 
@@ -490,11 +499,137 @@ static void interruptTests(void) {
 	}
 }
 
+// The flags the manuals leave undefined, as FluBBa's WSCpuTest 0.7.1 finds them on the chip (its README
+// and source), each case worked by hand; and 0x82 as 0x80. Arithmetic flags only (0x08d5: V, S, Z, AC, P
+// and CY); a divide error's are the ones it pushed.
+#define ARITHMETIC 0x08d5
+#define F_CY 0x0001
+#define F_P 0x0004
+#define F_AC 0x0010
+#define F_Z 0x0040
+#define F_S 0x0080
+#define F_V 0x0800
+
+struct Divide {
+	const char* name;
+	uint8_t code[2];
+	uint16_t aw, dw, bw, psw;
+	uint8_t mulCarry;
+	int vector;                 // 0 for a divide error, -1 for none
+	uint16_t wantAw, wantDw, wantFlags;
+};
+
+static void flagTests(void) {
+	static const struct Divide divides[] = {
+		// DIV BL (16/8): CY and V are the last multiply's; Z with remainder 0 and an odd quotient
+		{ "divu 16/8, 9 / 3", { 0xf6, 0xf3 }, 0x0009, 0, 0x0003, 0x08d5, 1, -1, 0x0003, 0, F_CY | F_V | F_Z },
+		{ "divu 16/8, 8 / 4", { 0xf6, 0xf3 }, 0x0008, 0, 0x0004, 0x08d5, 0, -1, 0x0002, 0, 0 },
+		{ "divu 16/8, 7 / 2", { 0xf6, 0xf3 }, 0x0007, 0, 0x0002, 0x08d5, 0, -1, 0x0103, 0, 0 },
+		// ...a divide error keeps Z (the test doesn't check it) and AW
+		{ "divu 16/8, 0x300 / 3", { 0xf6, 0xf3 }, 0x0300, 0, 0x0003, F_Z | F_S | F_AC | F_P, 1, 0, 0x0300, 0,
+			F_Z | F_CY | F_V },
+		// IDIV BL (16/8): P, Z and S from the quotient; CY, V and AC cleared
+		{ "divi 16/8, -7 / 2", { 0xf6, 0xfb }, 0xfff9, 0, 0x0002, 0x08d5, 1, -1, 0xfffd, 0, F_S },
+		{ "divi 16/8, 0 / 5", { 0xf6, 0xfb }, 0x0000, 0, 0x0005, 0x0000, 1, -1, 0x0000, 0, F_Z | F_P },
+		{ "divi 16/8, -127 / 1", { 0xf6, 0xfb }, 0xff81, 0, 0x0001, 0x0000, 0, -1, 0x0081, 0, F_S | F_P },
+		// ...-128 is a divide error, whose CY and V are the last multiply's; 0x8000 / 0 isn't
+		{ "divi 16/8, -128 / 1", { 0xf6, 0xfb }, 0xff80, 0, 0x0001, 0x0000, 1, 0, 0xff80, 0, F_CY | F_V },
+		{ "divi 16/8, 0x8000 / 0", { 0xf6, 0xfb }, 0x8000, 0, 0x0000, 0x08d5, 1, -1, 0x0081, 0, F_S | F_P },
+		{ "divi 16/8, 0x7fff / 0", { 0xf6, 0xfb }, 0x7fff, 0, 0x0000, 0x0000, 0, 0, 0x7fff, 0, 0 },
+		// DIV BW (32/16): CY and V cleared, whatever the last multiply left
+		{ "divu 32/16, 9 / 3", { 0xf7, 0xf3 }, 0x0009, 0, 0x0003, 0x08d5, 1, -1, 0x0003, 0, F_Z },
+		{ "divu 32/16, 0x10000 / 1", { 0xf7, 0xf3 }, 0x0000, 1, 0x0001, 0x08d5, 1, 0, 0x0000, 1, F_Z },
+		// IDIV BW (32/16): Z as DIVU's; -32768 a divide error; 0x80000000 / 0 isn't
+		{ "divi 32/16, -9 / 3", { 0xf7, 0xfb }, 0xfff7, 0xffff, 0x0003, 0x08d5, 1, -1, 0xfffd, 0, F_Z },
+		{ "divi 32/16, -8 / 3", { 0xf7, 0xfb }, 0xfff8, 0xffff, 0x0003, 0x0000, 1, -1, 0xfffe, 0xfffe, 0 },
+		{ "divi 32/16, -32768 / 1", { 0xf7, 0xfb }, 0x8000, 0xffff, 0x0001, 0x0000, 1, 0, 0x8000, 0xffff, 0 },
+		{ "divi 32/16, 0x80000000 / 0", { 0xf7, 0xfb }, 0x0000, 0x8000, 0x0000, 0x08d5, 1, -1, 0x8001, 0, F_Z },
+		// AAM: P, Z and S from AL; divided by 0, Z when AL is below 0x40, CY and V the last multiply's
+		{ "aam 10, 37", { 0xd4, 0x0a }, 0x0025, 0, 0, 0x08d5, 1, -1, 0x0307, 0, 0 },
+		{ "aam 0xff, 0x80", { 0xd4, 0xff }, 0x0080, 0, 0, 0x0000, 0, -1, 0x0080, 0, F_S },
+		{ "aam 1, 0x8f", { 0xd4, 0x01 }, 0x008f, 0, 0, 0x08d5, 0, -1, 0x8f00, 0, F_Z | F_P },
+		{ "aam 0, 0x3f", { 0xd4, 0x00 }, 0x123f, 0, 0, 0x08d5, 1, 0, 0x123f, 0, F_Z | F_CY | F_V },
+		{ "aam 0, 0x40", { 0xd4, 0x00 }, 0x1240, 0, 0, 0x08d5, 0, 0, 0x1240, 0, 0 },
+	};
+	for (size_t n = 0; n < sizeof divides / sizeof divides[0]; ++n) {
+		const struct Divide* d = &divides[n];
+		start(d->code, sizeof d->code);
+		cpu.r[0] = d->aw;
+		cpu.r[2] = d->dw;
+		cpu.r[3] = d->bw;
+		cpu.psw = (uint16_t) (d->psw | 1 << V30_IE);
+		cpu.mulCarry = d->mulCarry;
+		v30Instruction();
+		char what[80];
+		snprintf(what, sizeof what, "%s: interrupt", d->name);
+		check(what, vectorTaken() == 0 ? 0 : -1, d->vector);
+		snprintf(what, sizeof what, "%s: aw", d->name);
+		check(what, cpu.r[0], d->wantAw);
+		snprintf(what, sizeof what, "%s: dw", d->name);
+		check(what, cpu.r[2], d->wantDw);
+		uint16_t const psw = d->vector == 0 ? (uint16_t) (ram[cpu.r[4] + 4] | ram[cpu.r[4] + 5] << 8) : v30Psw();
+		snprintf(what, sizeof what, "%s: flags", d->name);
+		check(what, psw & ARITHMETIC, d->wantFlags);
+	}
+
+	// An unsigned multiply clears Z on the mono WonderSwan and sets it on the Color; a signed one sets it on
+	// both. A multiply's CY and V come back from the 16/8 divide after it.
+	static const uint8_t mul[] = { 0xf6, 0xe3, 0xf6, 0xf3 }; // MUL BL, DIV BL
+	static const uint8_t imul[] = { 0xf6, 0xeb };            // IMUL BL
+	for (aswan = 0; aswan < 2; ++aswan) {
+		char what[80];
+		start(mul, sizeof mul);
+		cpu.r[0] = 0x0010;
+		cpu.r[3] = 0x0010;
+		v30Instruction();
+		snprintf(what, sizeof what, "mulu on the %s: flags", aswan ? "mono" : "color");
+		check(what, v30Psw() & ARITHMETIC, F_CY | F_V | (aswan ? 0 : F_Z));
+		cpu.psw &= (uint16_t) ~(F_CY | F_V);
+		v30Instruction();
+		snprintf(what, sizeof what, "divu 16/8 after mulu on the %s: flags", aswan ? "mono" : "color");
+		check(what, v30Psw() & ARITHMETIC, F_CY | F_V);
+		start(imul, sizeof imul);
+		cpu.r[0] = 0x0002;
+		cpu.r[3] = 0x0003;
+		v30Instruction();
+		snprintf(what, sizeof what, "muli on the %s: flags", aswan ? "mono" : "color");
+		check(what, v30Psw() & ARITHMETIC, F_Z);
+	}
+	aswan = 0;
+
+	// 0x82 as 0x80: each operation on AL with every immediate, from AL and CY of a few kinds
+	static const uint8_t als[] = { 0x00, 0x01, 0x7f, 0x80, 0xff, 0x5a };
+	int differ = 0;
+	for (unsigned op = 0; op < 8; ++op) {
+		for (unsigned imm = 0; imm < 256; ++imm) {
+			for (size_t a = 0; a < sizeof als; ++a) {
+				for (unsigned carry = 0; carry < 2; ++carry) {
+					uint16_t got[2][2];
+					for (unsigned form = 0; form < 2; ++form) {
+						const uint8_t code[] = { (uint8_t) (0x80 + form * 2), (uint8_t) (0xc0 | op << 3), (uint8_t) imm };
+						memcpy(ram + 0x1000, code, sizeof code);
+						cpu.r[0] = (uint16_t) (0x3300 | als[a]);
+						cpu.psw = (uint16_t) carry;
+						cpu.pc = 0x1000;
+						v30Flush_();
+						v30Instruction();
+						got[form][0] = cpu.r[0];
+						got[form][1] = v30Psw();
+					}
+					differ += got[0][0] != got[1][0] || got[0][1] != got[1][1];
+				}
+			}
+		}
+	}
+	check("0x82 and 0x80: results and flags that differ", differ, 0);
+}
+
 int main(void) {
 	timingTests(getenv("V30TEST_PRINT") != NULL);
 	pswTests();
 	interruptTests();
-	printf("%d checks, %d failed; %d forms the wiki times otherwise, as ares has them (arqPCKT docs/OPEN.md)\n",
+	flagTests();
+	printf("%d checks, %d failed; %d forms NEC times otherwise, as the core has them (arqPCKT docs/OPEN.md)\n",
 		checks, failures, open);
 	return failures ? 1 : 0;
 }
