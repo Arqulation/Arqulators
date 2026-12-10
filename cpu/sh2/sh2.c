@@ -919,7 +919,7 @@ static INLINE void DIVU_S32_S32(struct Sh2* c)
 static INLINE void DIVU_S64_S32(struct Sh2* c)
 {
 	const int32_t divisor = c->DVSR;
-	const int64_t dividend = ((int64_t) c->DVDNTH << 32) | c->DVDNTL;
+	const int64_t dividend = (int64_t) ((uint64_t) c->DVDNTH << 32 | c->DVDNTL);
 	int64_t quotient;
 
 	if (!divisor) {
@@ -2410,7 +2410,7 @@ typedef int64_t int64;
 		/* Redecoded from the 16-bit instruction so exceptions aren't taken in the delay slot, and */ \
 		/* the second half of the table gives illegal slot instruction exceptions. */ \
 		Pipe_ID = (uint16_t) Pipe_ID; \
-		Pipe_ID |= (InstrDecodeTab[Pipe_ID] | 0x80) << 24; \
+		Pipe_ID |= (uint32_t) (InstrDecodeTab[Pipe_ID] | 0x80) << 24; \
 		if (UNLIKELY(PC & 1)) { \
 			SetPEX(PEX_CPUADDR); \
 		} else { \
@@ -2442,7 +2442,7 @@ typedef int64_t int64;
 #define UCDelayBranch(target) \
 	{ \
 		PC = (target); \
-		Pipe_ID = Pipe_IF | ((InstrDecodeTab[Pipe_IF] | 0x80) << 24); \
+		Pipe_ID = Pipe_IF | ((uint32_t) (InstrDecodeTab[Pipe_IF] | 0x80) << 24); \
 		timestamp++; \
 		if (UNLIKELY(PC & 1)) { \
 			SetPEX(PEX_CPUADDR); \

@@ -134,11 +134,10 @@ add_test(NAME gb-states-jit COMMAND gbstatefuzz 1 1000 jit)
 # Save states for the CPUs from elsewhere (a file, a netplay host): the Z80, 68000, 6502, ARM and SH-2
 # given spoilt states, each brought into range by its Loaded (the SH-2's in sh2StateAction), which
 # must change nothing in a state the CPU saved itself (tests/cpustatefuzz.c). Built with
-# -fsanitize=address,undefined -fno-sanitize=shift-base,alignment in CMAKE_C_FLAGS it also stops at a
-# read past a table, a bool that is neither 0 nor 1 or a time that overflows. (The random code itself
-# reaches the 68000's MOVEP and the 6502's SBC shifting into the sign bit, and the SH-2 fetching from an
-# odd address, hence the two left out.) The SH-2's machine is in the test: the sh2config.h made here
-# gives it to the SH-2's sources.
+# -fsanitize=address,undefined in CMAKE_C_FLAGS it also stops at a read past a table, a bool that is
+# neither 0 nor 1, a time that overflows, or a shift or read the random code makes that C leaves
+# undefined. The SH-2's machine is in the test: the sh2config.h made here gives it to the SH-2's
+# sources.
 file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/cpustatefuzz-sh2/sh2config.h
 	"#define CPUSTATEFUZZ_SH2CONFIG 1\n#include \"${CMAKE_CURRENT_SOURCE_DIR}/cpustatefuzz.c\"\n")
 add_executable(cpustatefuzz cpustatefuzz.c)

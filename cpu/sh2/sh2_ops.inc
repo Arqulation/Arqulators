@@ -1909,7 +1909,7 @@ switch(SH2_OPSEL)
 	if(MDFN_UNLIKELY(TPP(PEX_PSEUDO_EXTHALT)))
 	{
 	 //SS_DBG(SS_DBG_WARNING | SS_DBG_SH2, "[%s] Ext halt begin: Pipe_ID=0x%08x PC=0x%08x\n", cpu_name, Pipe_ID, PC);
-	 Pipe_ID = (Pipe_ID & 0x00FFFFFF) | (0xFE << 24);
+	 Pipe_ID = (Pipe_ID & 0x00FFFFFF) | (0xFEu << 24);
 	 goto SkipPCInc;
 	}
 	else if(MDFN_UNLIKELY(TPP(PEX_POWERON) || TPP(PEX_RESET)))
@@ -1929,7 +1929,7 @@ switch(SH2_OPSEL)
 	else if(MDFN_UNLIKELY(TPP(PEX_PSEUDO_DMABURST)))
 	{
 	 //SS_DBG(SS_DBG_WARNING | SS_DBG_SH2, "[%s] Burst begin: Pipe_ID=0x%08x PC=0x%08x\n", cpu_name, Pipe_ID, PC);
-	 Pipe_ID = (Pipe_ID & 0x00FFFFFF) | (0xFE << 24);
+	 Pipe_ID = (Pipe_ID & 0x00FFFFFF) | (0xFEu << 24);
 	 goto SkipPCInc;
 	}
 	else if(MDFN_UNLIKELY(TPP(PEX_CPUADDR)))
@@ -1995,7 +1995,7 @@ switch(SH2_OPSEL)
 	  SS_DBG(SS_DBG_WARNING | SS_DBG_SH2 | SS_DBG_SH2_EXCEPT, "[%s] Spurious EPENDING. IPR=0x%02x SR=0x%04x EPending=0x%08x Pipe_ID=0x%08x PC=0x%08x\n", cpu_name, opexec_ipr, SR, EPending, Pipe_ID, PC);
 
 	  Pipe_ID = (uint16)Pipe_ID;
-	  Pipe_ID |= InstrDecodeTab[Pipe_ID] << 24;
+	  Pipe_ID |= (uint32) InstrDecodeTab[Pipe_ID] << 24;
 	  goto SPEPRecover;
 	 }
 	}
@@ -2045,7 +2045,7 @@ switch(SH2_OPSEL)
 	 Pipe_ID &= 0x00FFFFFF;
 	 Pipe_ID &= ~(1U << (PEX_PSEUDO_DMABURST + EPENDING_PEXBITS_SHIFT));
 	 Pipe_ID &= ~(1U << (PEX_PSEUDO_EXTHALT + EPENDING_PEXBITS_SHIFT));
-	 Pipe_ID |= InstrDecodeTab[(uint16)Pipe_ID] << 24;
+	 Pipe_ID |= (uint32) InstrDecodeTab[(uint16)Pipe_ID] << 24;
 	 if(Pipe_ID & (0xFF << EPENDING_PEXBITS_SHIFT))
 	  Pipe_ID |= EPENDING_OP_OR;
 
