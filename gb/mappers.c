@@ -107,6 +107,10 @@ void gbMegaDuckWrite(struct GB* gb, uint16_t address, uint8_t value) {
 
 void gbSwapMegaDuckRom(struct GB* gb, const uint8_t* rom, size_t size, enum GBDuckKind kind) {
 	struct GBCart* cart = &gb->cart;
+	// As gbLoad's: anything else would be mapped past its end, and the slot is left as it is.
+	if (size < 0x8000 || (size & (size - 1))) {
+		return;
+	}
 	gb->rom = rom;
 	gb->romSize = size;
 	if (gb->jit) {

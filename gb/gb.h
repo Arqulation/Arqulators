@@ -657,6 +657,9 @@ struct GB {
 };
 
 // gb.c
+// rom is a power of two in size, 32 KiB or more (a frontend pads a smaller or odd-sized one with
+// zeros, as the cartridge's address lines would mirror it); any other size is refused. It is the
+// frontend's, and stays where it is while the console runs.
 bool gbLoad(struct GB*, const uint8_t* rom, size_t size, enum GBModel);
 // Whether the console has the Color's hardware (a Color or an Advance).
 static inline bool gbColor(const struct GB* gb) {
@@ -694,7 +697,8 @@ static inline bool gbNearNow(const struct GB* gb, uint32_t t) {
 	return (uint32_t) (gb->now - t + (1u << 24)) <= 1u << 25;
 }
 // The Mega Duck laptop's slot: the cartridge there takes the running ROM's place (a power of two in
-// size), its mapper as at power on; the memory card's RAM stays.
+// size, 32 KiB or more, or the slot is left as it is), its mapper as at power on; the memory card's
+// RAM stays.
 // cheats.c
 void gbClearCheats(struct GB*);
 bool gbAddCheat(struct GB*, const char* code);

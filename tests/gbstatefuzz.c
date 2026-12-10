@@ -522,6 +522,17 @@ int main(int argc, char** argv) {
 	if (!gb || !other || !snapshot || !saved || !again || !damaged) {
 		return 2;
 	}
+	// A ROM shorter than two banks, or not a power of two in size, is refused: it would be mapped past
+	// its end. (A short copy of the first cartridge's, its header and all.)
+	if (!takesAny) {
+		static const size_t sizes[] = { 0x150, 0x4000, 0x6000, 0xC000 };
+		for (size_t i = 0; i < sizeof(sizes) / sizeof(sizes[0]); ++i) {
+			if (gbLoad(gb, carts[0].rom, sizes[i], GB_MODEL_DMG)) {
+				printf("FAIL a ROM of %zu bytes taken\n", sizes[i]);
+				++failures;
+			}
+		}
+	}
 	for (int combo = 0; combo < COMBOS; ++combo) {
 		for (int g = 0; g < GOOD; ++g) {
 			good[combo][g] = malloc(stateSize);

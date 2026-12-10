@@ -547,7 +547,9 @@ bool gbLoadState(struct GB* gb, const void* data, size_t size) {
 }
 
 bool gbLoad(struct GB* gb, const uint8_t* rom, size_t size, enum GBModel model) {
-	if (size < 0x150) {
+	// The ROM is mapped two 16 KiB banks at a time, a bank's number masked by size - 1: from less, or
+	// a size not a power of two, the map would reach past its end.
+	if (size < 0x8000 || (size & (size - 1))) {
 		return false;
 	}
 	const uint8_t* boot = gb->boot;
