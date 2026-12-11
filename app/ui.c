@@ -541,6 +541,7 @@ const struct Accent accents[ACCENTS] = {
 	{ "Hot Pink", { 255, 105, 180, 255 }, { 214, 36, 128, 255 }, { 120, 32, 80, 255 } },
 	{ "Lime", { 186, 232, 92, 255 }, { 112, 160, 24, 255 }, { 68, 96, 30, 255 } },
 	{ "Tan", { 222, 196, 150, 255 }, { 156, 124, 76, 255 }, { 92, 78, 56, 255 } },
+	{ "White", { 255, 255, 255, 255 }, { 245, 247, 250, 255 }, { 88, 96, 112, 255 } },
 };
 int accentDefault(void) {
 	for (int i = 0; i < ACCENTS; ++i) {
@@ -1222,10 +1223,11 @@ bool uiEvent(const SDL_Event* event) {
 // Help is lighter than muted, to read easily, and quieter than the rows; it and the footer sit on a
 // darker band.
 static const SDL_Color white = { 255, 255, 255, 255 }, text = { 214, 220, 234, 255 }, muted = { 143, 155, 181, 255 },
-                       helpText = { 186, 195, 214, 255 }, helpBand = { 10, 13, 20, 200 },
+                       black = { 0, 0, 0, 255 }, helpText = { 186, 195, 214, 255 }, helpBand = { 10, 13, 20, 200 },
                        panelFill = { 20, 26, 38, 240 }, edge = { 42, 53, 80, 255 }, keyFill = { 34, 43, 63, 255 };
-// The accent color chosen, set as each frame is drawn.
-static SDL_Color accent, pillFill, keyHeld;
+// The accent color chosen, set as each frame is drawn, and the selection's text: white, or black on a
+// light fill (White's).
+static SDL_Color accent, pillFill, keyHeld, onPill;
 
 static SDL_Color faded(SDL_Color c, int alpha) {
 	c.a = (Uint8) (c.a * alpha / 255);
@@ -1550,7 +1552,7 @@ static void drawEntry(int width, int height, int u) {
 			}
 			enum FaceId const face = on ? FACE_STRONG : FACE_BODY;
 			int const lw = textWidth(face, keySize, label);
-			textDraw(face, keySize, rect->x + (rect->w - lw) / 2, rect->y + (rect->h - keySize) / 2, on ? white : text, label);
+			textDraw(face, keySize, rect->x + (rect->w - lw) / 2, rect->y + (rect->h - keySize) / 2, on ? onPill : text, label);
 		}
 	}
 	int x = panel.x + u + u / 2;
@@ -1813,15 +1815,15 @@ static void drawMenu(int width, int height, int u) {
 			int const arrows = on && item->adjustable ? textWidth(face, size, "\xE2\x80\xB9") + u / 2 : 0;
 			textFit(face, size, shownValue, (textR - textL) / 2 - 2 * arrows, false, value, sizeof(value));
 			int const vw = textWidth(face, size, value);
-			SDL_Color const color = on ? white : item->function ? text : muted;
+			SDL_Color const color = on ? onPill : item->function ? text : muted;
 			if (arrows) {
 				int const aw = textWidth(face, size, "\xE2\x80\xBA");
-				textDraw(face, size, textR - aw, ty, white, "\xE2\x80\xBA");
+				textDraw(face, size, textR - aw, ty, onPill, "\xE2\x80\xBA");
 				arrowRight[shownCount] = textR - aw - u / 4;
 				valueL = textR - arrows - vw;
 				textDraw(face, size, valueL, ty, color, value);
 				valueL -= arrows;
-				textDraw(face, size, valueL, ty, white, "\xE2\x80\xB9");
+				textDraw(face, size, valueL, ty, onPill, "\xE2\x80\xB9");
 				arrowLeft[shownCount] = valueL + aw + u / 4;
 			} else {
 				valueL = textR - vw;
@@ -1832,9 +1834,9 @@ static void drawMenu(int width, int height, int u) {
 		// The label, cut to fit before the value.
 		int const labelL = textL + (item->game ? u : 0);
 		// The selected row's label pans across when it's too long, from its start each time it's selected.
-		if (!on || !drawPanning(face, size, labelL, ty, valueL - labelL - u, white, item->label, selectedSince, u)) {
+		if (!on || !drawPanning(face, size, labelL, ty, valueL - labelL - u, onPill, item->label, selectedSince, u)) {
 			textFit(face, size, item->label, valueL - labelL - u, item->path || item->label[0] == '/', label, sizeof(label));
-			textDraw(face, size, labelL, ty, on ? white : item->function ? text : muted, label);
+			textDraw(face, size, labelL, ty, on ? onPill : item->function ? text : muted, label);
 		}
 	}
 	// With State Slot, Save State or Load State selected, the slot's picture under State Slot, beside
@@ -1891,6 +1893,7 @@ void uiDraw(void) {
 	accent = accents[settings.accent].accent;
 	pillFill = accents[settings.accent].fill;
 	keyHeld = accents[settings.accent].held;
+	onPill = pillFill.r * 299 + pillFill.g * 587 + pillFill.b * 114 > 192 * 1000 ? black : white;
 	// A held controller direction repeats.
 	// A held direction repeats, but doesn't run on through the tabs.
 	bool const tabbing = held.dx && !held.dy && !entry.open && depth && tabsMove();

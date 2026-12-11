@@ -123,7 +123,7 @@ layout every core's options follow, in RetroArch and in the app alike.
   `APP_PAD_ALT`, if they differ) and adds what only it needs through hooks (`app-hooks.h`).
   Each emulator has its own accent color (`APP_ACCENT`), which its icons' "ARQ" is drawn in too:
   arqGBA Blue, arqSNES Purple, arqNES Red, arqN64 Green, arqPSX Gray, arqSAT Brown, arqGEN Cyan,
-  arqATR Yellow, arqJAG Orange, arqMOS Hot Pink, arqMDL Lime and arqCLSC Tan.
+  arqATR Yellow, arqJAG Orange, arqMOS Hot Pink, arqMDL Lime, arqCLSC Tan and arqNDS White.
 - `package/`: the build recipes for the AppImages (x86-64 and 64-bit ARM) and the Android APK. They
   read the emulator's `app.cmake`, so every emulator's builds are made the same way. `package/cores`
   builds the libretro cores for both, on Debian 11.

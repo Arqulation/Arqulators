@@ -80,7 +80,7 @@ enum Filter {
 enum VideoDriver { VIDEO_VULKAN, VIDEO_SDL, VIDEO_GL, VIDEO_DRIVERS };
 
 // The menus' accent colors.
-enum { ACCENTS = 14 };
+enum { ACCENTS = 15 };
 // The descriptor's accent color (APP_ACCENT), the default, as its number.
 int accentDefault(void);
 
