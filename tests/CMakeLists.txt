@@ -85,6 +85,26 @@ if(ARQULATORS_ZEXALL)
 	set_tests_properties(z80-zexall PROPERTIES TIMEOUT 7200)
 endif()
 
+# The V30MZ (cpu/v30) the same way, for a million instructions on 1 MiB of random memory with buses of
+# both widths and speeds (tests/v30bus.h), interrupts and NMIs among them. ares's V30MZ, which this one
+# is ported from, built out of tree in the same machine, gave the same line for this and seven other
+# seeds, until the core took the chip's flags and NEC's clocks where they differ from ares's (v30.inc).
+add_executable(v30fuzz v30fuzz.c)
+set_target_properties(v30fuzz PROPERTIES C_STANDARD 11)
+target_compile_options(v30fuzz PRIVATE -Wall -Wextra -Wno-unused-function -O1)
+target_link_libraries(v30fuzz arqulators-v30)
+add_test(NAME v30 COMMAND v30fuzz 1 1000000)
+set_tests_properties(v30 PROPERTIES PASS_REGULAR_EXPRESSION
+	"1000000 aw=5245 cw=31d9 dw=0000 bw=01ad sp=0500 bp=b11e ix=c9ec iy=b601 ds1=1a26 ps=d2c1 ss=2088 ds0=0bfb pc=a451 pfp=a453 psw=f007 halt=0 clock=6548213 hash=aaeb26471e9cfa5d")
+
+# The V30MZ's clocks against NEC's manual, its interrupts' rules against the WSdev wiki's V30MZ pages, and
+# the flags the manual leaves undefined as FluBBa's WSCpuTest finds them on the chip (tests/v30test.c).
+add_executable(v30test v30test.c)
+set_target_properties(v30test PROPERTIES C_STANDARD 11)
+target_compile_options(v30test PRIVATE -Wall -Wextra -Wno-unused-function -O1)
+target_link_libraries(v30test arqulators-v30)
+add_test(NAME v30-manual COMMAND v30test)
+
 # The OPN (snd/opn) given random register writes between samples for a million samples: as a YM2612, what
 # arqGEN's copy gave, which it compares with ares's YM2612; as a YM3438 and as the YM2610's four FM
 # channels, what this one gave when each was made.
@@ -152,13 +172,13 @@ target_link_libraries(gbstatefuzz arqulators-gb)
 add_test(NAME gb-states COMMAND gbstatefuzz 1 1000)
 add_test(NAME gb-states-jit COMMAND gbstatefuzz 1 1000 jit)
 
-# Save states for the CPUs from elsewhere (a file, a netplay host): the Z80, 68000, 6502, ARM, SH-2 and
-# MCS-48 given spoilt states, each brought into range by its Loaded (the SH-2's in sh2StateAction), which
-# must change nothing in a state the CPU saved itself (tests/cpustatefuzz.c). Built with
-# -fsanitize=address,undefined in CMAKE_C_FLAGS it also stops at a read past a table, a bool that is
-# neither 0 nor 1, a time that overflows, or a shift or read the random code makes that C leaves
-# undefined. The SH-2's machine is in the test: the sh2config.h made here gives it to the SH-2's
-# sources.
+# Save states for the CPUs from elsewhere (a file, a netplay host): the Z80, 68000, 6502, ARM, SH-2,
+# MCS-48 and V30MZ given spoilt states, each brought into range by its Loaded (the SH-2's in
+# sh2StateAction), which must change nothing in a state the CPU saved itself (tests/cpustatefuzz.c).
+# Built with -fsanitize=address,undefined in CMAKE_C_FLAGS it also stops at a read past a table, a
+# bool that is neither 0 nor 1, a time that overflows, or a shift or read the random code makes that
+# C leaves undefined. The SH-2's machine is in the test: the sh2config.h made here gives it to the
+# SH-2's sources.
 file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/cpustatefuzz-sh2/sh2config.h
 	"#define CPUSTATEFUZZ_SH2CONFIG 1\n#include \"${CMAKE_CURRENT_SOURCE_DIR}/cpustatefuzz.c\"\n")
 add_executable(cpustatefuzz cpustatefuzz.c)
@@ -166,7 +186,7 @@ set_target_properties(cpustatefuzz PROPERTIES C_STANDARD 11)
 target_compile_options(cpustatefuzz PRIVATE -Wall -Wextra -Wno-unused-function -O1)
 target_include_directories(cpustatefuzz PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/cpustatefuzz-sh2)
 target_link_libraries(cpustatefuzz arqulators-z80 arqulators-m68k arqulators-m6502 arqulators-arm arqulators-sh2
-	arqulators-mcs48)
+	arqulators-mcs48 arqulators-v30)
 add_test(NAME cpu-states COMMAND cpustatefuzz 1 300)
 
 # Disc images made to break disc/'s readers (tests/discfuzz.c): too many files in a cue sheet, a track

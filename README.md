@@ -62,6 +62,12 @@ layout every core's options follow, in RetroArch and in the app alike.
   Master System and SG-1000 and arqMDL's Model 1 I/O board: `z80.h` has its registers and `z80.inc` its
   instructions, which the emulator includes with its bus and clock defined as macros (`z80.inc` lists
   them). `z80-ops.inc` is made from ares's source by `tools/z80gen.py`.
+- `cpu/v30`: the NEC V30MZ, a port of ares's (`arqulators-v30`), for arqPCKT's WonderSwans: `v30.h` has
+  its registers and `v30.inc` its instructions, which the emulator includes with its bus, its widths and
+  speeds, and its clock defined as macros (`v30.inc` lists them). It does as ares's does but where NEC's
+  manual or a test that passes on the chip shows otherwise (`v30.inc` lists where): the clocks are
+  checked against NEC's manual, the interrupt rules against the WSdev wiki, and the flags the manual
+  leaves undefined against FluBBa's WSCpuTest (`tests/v30test.c`).
 - `snd/sn76489`: the SN76489 sound chip, from arqGEN, a port of ares's (`arqulators-sn76489`), for
   arqMOS's CreatiVision (arqGEN's SG-1000 has its own copy until it moves here): as the PSG in Sega's
   VDPs, or as Texas Instruments' own SN76489A (`SN76489_TI`), whose noise register and longest
@@ -210,7 +216,7 @@ when `ARQULATORS_SPIRV_TOOL` names one.
 
 Licensed under the GNU General Public License, version 2 or (at your option) any later version (`LICENSE`),
 with the parts of `gb/` that follow SameBoy under its Expat license too (`LICENSES/SameBoy.txt`) and
-`cpu/m68k`, `snd/opn`, `snd/sn76489` and `vdp/tms9918`, ported from ares, under ares's ISC license too (`LICENSES/ISC-ares.txt`), except
+`cpu/m68k`, `cpu/v30`, `snd/opn`, `snd/sn76489` and `vdp/tms9918`, ported from ares, under ares's ISC license too (`LICENSES/ISC-ares.txt`), except
 `libretro/vulkan/libretro_vulkan.h` (MIT, its own header), `app/stb_truetype.h`
 (public domain or MIT), `app/gfx/sgsr.frag` (BSD-3-Clause, from Qualcomm's Snapdragon Game Super Resolution:
 `LICENSES/BSD-3-Clause-SGSR.txt`), the fonts in `app/fonts/` (SIL Open Font License 1.1,

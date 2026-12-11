@@ -31,6 +31,10 @@ target_include_directories(arqulators-m6502 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR
 add_library(arqulators-mcs48 INTERFACE)
 target_include_directories(arqulators-mcs48 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/cpu/mcs48)
 
+# The NEC V30MZ (cpu/v30), the same way: v30.h has its registers, v30.inc its instructions.
+add_library(arqulators-v30 INTERFACE)
+target_include_directories(arqulators-v30 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/cpu/v30)
+
 # The SN76489 sound chip (snd/sn76489) and the TMS9918 video chip (vdp/tms9918), the same way: each
 # one's .h has its state, its .inc its steps.
 add_library(arqulators-sn76489 INTERFACE)
