@@ -487,6 +487,10 @@ static bool environment(unsigned command, void* data) {
 	case RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY:
 		*(const char**) data = saveDirectory;
 		return true;
+	// The netplay nickname, which a core may give its console's owner.
+	case RETRO_ENVIRONMENT_GET_USERNAME:
+		*(const char**) data = settings.nickname;
+		return true;
 	// RGB565 for the Advance, XRGB8888 for the Game Boy; the texture is made again for it.
 	case RETRO_ENVIRONMENT_SET_PIXEL_FORMAT: {
 		enum retro_pixel_format format = *(const enum retro_pixel_format*) data;
