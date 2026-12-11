@@ -3333,7 +3333,8 @@ static NO_INLINE void parkAfterMaster(bool jit)
 					}
 					return;
 				}
-			} else if (!--I->budget) {
+			} else if (!--I->budget || c->PC - (I->head - IDLE_WINDOW / 2) >= IDLE_WINDOW) {
+				// (Out of the window round its head: this turn can't be one.)
 				idleFail(1);
 			}
 		}
