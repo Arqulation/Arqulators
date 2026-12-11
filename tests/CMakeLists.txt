@@ -97,6 +97,28 @@ add_test(NAME v30 COMMAND v30fuzz 1 1000000)
 set_tests_properties(v30 PROPERTIES PASS_REGULAR_EXPRESSION
 	"1000000 aw=5245 cw=31d9 dw=0000 bw=01ad sp=0500 bp=b11e ix=c9ec iy=b601 ds1=1a26 ps=d2c1 ss=2088 ds0=0bfb pc=a451 pfp=a453 psw=f007 halt=0 clock=6548213 hash=aaeb26471e9cfa5d")
 
+# The TLCS-900/H (cpu/tlcs900) the same way, for a million instructions on 1 MiB of random memory seen all
+# over the 24-bit address space, with buses of both widths and four speeds (tests/tlcs900bus.h),
+# interrupts, micro DMA with random registers, and forms random memory seldom holds among them; they reach
+# all of tlcs900.inc but its save-state sanitizer and one unreachable default. ares's TLCS-900/H, which
+# this one is ported from, built out of tree in the same machine, gave the same line for this and seven
+# other seeds, on x86-64 and on AArch64.
+add_executable(tlcs900fuzz tlcs900fuzz.c)
+set_target_properties(tlcs900fuzz PROPERTIES C_STANDARD 11)
+target_compile_options(tlcs900fuzz PRIVATE -Wall -Wextra -Wno-unused-function -O1)
+target_link_libraries(tlcs900fuzz arqulators-tlcs900)
+add_test(NAME tlcs900 COMMAND tlcs900fuzz 1 1000000)
+set_tests_properties(tlcs900 PROPERTIES PASS_REGULAR_EXPRESSION
+	"1000000 pc=47478147 sr=8883 fp=11 xwa=d93cdcb5 xbc=c2c807bf xde=57f9a855 xhl=747e2437 xix=487a0001 xiy=00f5c881 xiz=77c2f884 xsp=ffffffa0 intnest=2c1f halt=0 pic=0 regs=32b786473fe113af clock=1437397332 hash=78ee324da13094b9")
+
+# The TLCS-900/H's clocks and flags against Toshiba's manual (tests/tlcs900test.c), where they differ known
+# and listed in arqPCKT's docs/OPEN.md.
+add_executable(tlcs900test tlcs900test.c)
+set_target_properties(tlcs900test PROPERTIES C_STANDARD 11)
+target_compile_options(tlcs900test PRIVATE -Wall -Wextra -Wno-unused-function -O1)
+target_link_libraries(tlcs900test arqulators-tlcs900)
+add_test(NAME tlcs900-manual COMMAND tlcs900test)
+
 # The V30MZ's clocks against NEC's manual, its interrupts' rules against the WSdev wiki's V30MZ pages, and
 # the flags the manual leaves undefined as FluBBa's WSCpuTest finds them on the chip (tests/v30test.c).
 add_executable(v30test v30test.c)
@@ -173,7 +195,7 @@ add_test(NAME gb-states COMMAND gbstatefuzz 1 1000)
 add_test(NAME gb-states-jit COMMAND gbstatefuzz 1 1000 jit)
 
 # Save states for the CPUs from elsewhere (a file, a netplay host): the Z80, 68000, 6502, ARM, SH-2,
-# MCS-48 and V30MZ given spoilt states, each brought into range by its Loaded (the SH-2's in
+# MCS-48, V30MZ and TLCS-900/H given spoilt states, each brought into range by its Loaded (the SH-2's in
 # sh2StateAction), which must change nothing in a state the CPU saved itself (tests/cpustatefuzz.c).
 # Built with -fsanitize=address,undefined in CMAKE_C_FLAGS it also stops at a read past a table, a
 # bool that is neither 0 nor 1, a time that overflows, or a shift or read the random code makes that
@@ -186,7 +208,7 @@ set_target_properties(cpustatefuzz PROPERTIES C_STANDARD 11)
 target_compile_options(cpustatefuzz PRIVATE -Wall -Wextra -Wno-unused-function -O1)
 target_include_directories(cpustatefuzz PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/cpustatefuzz-sh2)
 target_link_libraries(cpustatefuzz arqulators-z80 arqulators-m68k arqulators-m6502 arqulators-arm arqulators-sh2
-	arqulators-mcs48 arqulators-v30)
+	arqulators-mcs48 arqulators-v30 arqulators-tlcs900)
 add_test(NAME cpu-states COMMAND cpustatefuzz 1 300)
 
 # Disc images made to break disc/'s readers (tests/discfuzz.c): too many files in a cue sheet, a track

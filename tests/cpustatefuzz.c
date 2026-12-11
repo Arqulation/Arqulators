@@ -2,8 +2,8 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
-// cpustatefuzz seed rounds: save states for the shared CPUs (the Z80, 68000, 6502, ARM, SH-2, MCS-48
-// and V30MZ), as a frontend or a netplay host could hand them over. Each round runs a CPU on random
+// cpustatefuzz seed rounds: save states for the shared CPUs (the Z80, 68000, 6502, ARM, SH-2, MCS-48,
+// V30MZ and TLCS-900/H), as a frontend or a netplay host could hand them over. Each round runs a CPU on random
 // memory of its own from power-on, with interrupts along the way, and checks that its Loaded
 // changes nothing in the state it saved (the SH-2's is in sh2StateAction: a state saved, loaded and
 // saved again is the same). Then it spoils the state: all of it random, or a few fields set to 0,
@@ -11,7 +11,7 @@
 // range, and runs the CPU on. Built with the address and undefined behaviour sanitizers, a read
 // past a table, a bool that is neither 0 nor 1 or a time that overflows stops it; a CPU that never
 // gets to the end of its run is a hang.
-// CPUSTATE_ONLY=z80, m68k, 6502, arm, sh2, mcs48 or v30: just that CPU.
+// CPUSTATE_ONLY=z80, m68k, 6502, arm, sh2, mcs48, v30 or tlcs900: just that CPU.
 //
 // The SH-2 is compiled with a machine's sh2config.h: tests/CMakeLists.txt makes one that includes
 // this file with CPUSTATEFUZZ_SH2CONFIG defined, which gives the part just below.
@@ -72,6 +72,7 @@ static inline void shFuzzStateBytes(struct ShFuzzState* sm, bool load, void* p, 
 #include "mcs48.h"
 #include "m68k.h"
 #include "sh2.h"
+#include "tlcs900.h"
 #include "v30.h"
 #include "z80.h"
 
@@ -228,6 +229,65 @@ static void v30Round(unsigned round) {
 	spoil(&cpuV30, sizeof cpuV30);
 	CHECKED(v30Loaded());
 	v30Run(4000);
+}
+
+// ---- The TLCS-900/H: 1 MiB of RAM seen all over the 24-bit address space, buses of both widths and
+// speeds, interrupts and micro DMA along the way
+
+static struct Tlcs900 cpuTlcs;
+static uint8_t tlcsRam[1 << 20];
+
+static uint32_t tlcsFuzzRead(uint32_t size, uint32_t address) {
+	uint32_t data = 0;
+	for (uint32_t n = 0; n < size; n++) {
+		data |= (uint32_t) tlcsRam[(address + n) & 0xfffff] << 8 * n;
+	}
+	return data;
+}
+
+static void tlcsFuzzWrite(uint32_t size, uint32_t address, uint32_t data) {
+	for (uint32_t n = 0; n < size; n++) {
+		tlcsRam[(address + n) & 0xfffff] = (uint8_t) (data >> 8 * n);
+	}
+}
+
+#define tlcs cpuTlcs
+#define TLCS_STEP(clocks) ((void) (clocks))
+#define TLCS_WIDTH(address) ((address) >> 16 & 1 ? 1u : 2u)
+#define TLCS_SPEED(size, address) ((size) * (1u + ((address) >> 17 & 1)))
+#define TLCS_READ(size, address) tlcsFuzzRead((size), (address))
+#define TLCS_WRITE(size, address, data) tlcsFuzzWrite((size), (address), (data))
+#include "tlcs900.inc"
+#undef tlcs
+
+static void tlcsRun(unsigned instructions) {
+	for (unsigned n = 0; n < instructions; n++) {
+		uint32_t const r = fuzzNext();
+		if (r % 23 == 0) {
+			tlcsInterrupt((u8) (r >> 8));
+			cpuTlcs.iff = (u8) (r >> 16 & 7);
+			cpuTlcs.halt = 0;
+		} else if (r % 29 == 0) {
+			tlcsDma(r >> 8 & 3);
+		}
+		if (cpuTlcs.halt) {
+			cpuTlcs.halt = 0;
+		} else {
+			tlcsInstruction();
+		}
+	}
+}
+
+static void tlcsRound(unsigned round) {
+	fuzzFill(tlcsRam, sizeof tlcsRam);
+	tlcsPower();
+	tlcsRun(4000);
+	struct Tlcs900 const saved = cpuTlcs;
+	CHECKED(tlcsLoaded());
+	check(!memcmp(&saved, &cpuTlcs, sizeof saved), "TLCS-900/H", "Loaded changed a state the CPU saved", round);
+	spoil(&cpuTlcs, sizeof cpuTlcs);
+	CHECKED(tlcsLoaded());
+	tlcsRun(4000);
 }
 
 // ---- The 68000: 64 KiB of RAM mirrored through the address space, with address errors
@@ -719,6 +779,9 @@ int main(int argc, char** argv) {
 		}
 		if (!only || !strcmp(only, "v30")) {
 			v30Round(round);
+		}
+		if (!only || !strcmp(only, "tlcs900")) {
+			tlcsRound(round);
 		}
 	}
 	printf("%u rounds, %u failures\n", rounds, failures);

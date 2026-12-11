@@ -409,7 +409,7 @@ static void z80Power(int chip) {
 	IM = 0;
 }
 
-static void z80Reset(void) {
+static __attribute__((unused)) void z80Reset(void) {
 	z80.prefix = PREFIX_HL;
 	z80.ir.word = 0x0000;
 	WZ = PC = 0x0000;
