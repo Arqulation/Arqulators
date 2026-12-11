@@ -51,7 +51,10 @@ enum {
 	CHECK_FRAMES = 180,
 	CHECKS = 8,
 	MESSAGE_MOST = 32 << 20,
-	VERSION = 3,
+	VERSION = 4,
+	// A frame's controls in MSG_INPUT: buttons, four stick axes, the touch's x and y, and whether it
+	// touches.
+	PAD_BYTES = 15,
 };
 
 enum Message {
@@ -141,8 +144,8 @@ static struct {
 	int running;
 	// The first frame run with buttons that turned out wrong.
 	int redoFrom;
-	uint16_t buttons[PEERS][RING];
-	uint16_t used[PEERS][RING];
+	struct NetPad pads[PEERS][RING];
+	struct NetPad used[PEERS][RING];
 	// Each player's buttons are known up to a frame, from the frame they joined to the one they left.
 	int known[PEERS];
 	int joined[PEERS];
@@ -469,14 +472,45 @@ static bool present(int player, int frame) {
 
 // A player's buttons for a frame: as known, or the last known ones as a guess, or none while the
 // player isn't in the game.
-static uint16_t inputFor(int player, int frame) {
+static struct NetPad inputFor(int player, int frame) {
+	static const struct NetPad none;
 	if (!present(player, frame)) {
-		return 0;
+		return none;
 	}
 	if (frame <= roll.known[player]) {
-		return roll.buttons[player][frame % RING];
+		return roll.pads[player][frame % RING];
 	}
-	return roll.known[player] >= roll.joined[player] ? roll.buttons[player][roll.known[player] % RING] : 0;
+	return roll.known[player] >= roll.joined[player] ? roll.pads[player][roll.known[player] % RING] : none;
+}
+
+static bool samePad(const struct NetPad* a, const struct NetPad* b) {
+	return a->buttons == b->buttons && !memcmp(a->sticks, b->sticks, sizeof(a->sticks)) && a->touching == b->touching &&
+	       (!a->touching || !memcmp(a->pointer, b->pointer, sizeof(a->pointer)));
+}
+
+static void putPad(uint8_t* p, const struct NetPad* pad) {
+	put16(p, pad->buttons);
+	for (int i = 0; i < 4; ++i) {
+		put16(p + 2 + i * 2, (uint16_t) pad->sticks[i]);
+	}
+	put16(p + 10, (uint16_t) pad->pointer[0]);
+	put16(p + 12, (uint16_t) pad->pointer[1]);
+	p[14] = pad->touching;
+}
+
+static struct NetPad getPad(const uint8_t* p) {
+	struct NetPad pad;
+	memset(&pad, 0, sizeof(pad));
+	pad.buttons = (uint16_t) get16(p);
+	for (int i = 0; i < 4; ++i) {
+		pad.sticks[i] = (int16_t) get16(p + 2 + i * 2);
+	}
+	pad.touching = p[14] & 1;
+	if (pad.touching) {
+		pad.pointer[0] = (int16_t) get16(p + 10);
+		pad.pointer[1] = (int16_t) get16(p + 12);
+	}
+	return pad;
 }
 
 // The last frame every player's buttons are known for.
@@ -492,13 +526,13 @@ static int confirmedFrame(void) {
 
 // A player's buttons for the frame after the last known. If a frame already run guessed otherwise,
 // the frames from it are run again.
-static void takeInput(int player, int frame, uint16_t buttons) {
+static void takeInput(int player, int frame, const struct NetPad* pad) {
 	if (player < 0 || player >= PEERS || frame < 0 || frame - 1 != roll.known[player]) {
 		return;
 	}
-	roll.buttons[player][frame % RING] = buttons;
+	roll.pads[player][frame % RING] = *pad;
 	roll.known[player] = frame;
-	if (frame < roll.frame && present(player, frame) && roll.used[player][frame % RING] != buttons) {
+	if (frame < roll.frame && present(player, frame) && !samePad(&roll.used[player][frame % RING], pad)) {
 		roll.redoFrom = SDL_min(roll.redoFrom, frame);
 	}
 }
@@ -534,18 +568,18 @@ static void freeStates(void) {
 static void sendInputs(int player, int from, int to, struct Connection* c) {
 	for (int f = from; f <= to; f += 64) {
 		int const count = SDL_min(64, to - f + 1);
-		uint8_t message[10 + 64 * 2];
+		uint8_t message[10 + 64 * PAD_BYTES];
 		message[0] = (uint8_t) player;
 		put32(message + 1, (uint32_t) f);
 		message[5] = (uint8_t) count;
 		put32(message + 6, (uint32_t) roll.frame);
 		for (int i = 0; i < count; ++i) {
-			put16(message + 10 + i * 2, roll.buttons[player][(f + i) % RING]);
+			putPad(message + 10 + i * PAD_BYTES, &roll.pads[player][(f + i) % RING]);
 		}
 		if (c) {
-			sendTo(c, MSG_INPUT, message, 10 + count * 2);
+			sendTo(c, MSG_INPUT, message, 10 + count * PAD_BYTES);
 		} else {
-			sendOthers(-1, MSG_INPUT, message, 10 + count * 2);
+			sendOthers(-1, MSG_INPUT, message, 10 + count * PAD_BYTES);
 		}
 	}
 }
@@ -659,7 +693,10 @@ static void advance(int avEnable) {
 		int const player = self + k, from = roll.known[player] + 1;
 		while (roll.known[player] < roll.frame + roll.delay) {
 			int const f = ++roll.known[player];
-			roll.buttons[player][f % RING] = f == roll.frame + roll.delay ? localButtons((unsigned) k) : 0;
+			memset(&roll.pads[player][f % RING], 0, sizeof(struct NetPad));
+			if (f == roll.frame + roll.delay) {
+				localPad((unsigned) k, &roll.pads[player][f % RING]);
+			}
 		}
 		if (from <= roll.known[player]) {
 			sendInputs(player, from, roll.known[player], netMode == NET_JOINED ? &connections[0] : NULL);
@@ -775,7 +812,26 @@ uint16_t netInput(unsigned port, unsigned id) {
 	if (!netTogether) {
 		return localButtons(port);
 	}
-	return port < PEERS ? roll.used[port][roll.running % RING] : 0;
+	return port < PEERS ? roll.used[port][roll.running % RING].buttons : 0;
+}
+
+int16_t netStick(unsigned port, unsigned index, unsigned id) {
+	if (!netTogether) {
+		return localStick(port, index, id);
+	}
+	return port < PEERS && index < 2 && id < 2 ? roll.used[port][roll.running % RING].sticks[index * 2 + id] : 0;
+}
+
+bool netPointer(unsigned port, int* x, int* y) {
+	if (!netTogether) {
+		return touchPointer(x, y);
+	}
+	if (port >= PEERS || !roll.used[port][roll.running % RING].touching) {
+		return false;
+	}
+	*x = roll.used[port][roll.running % RING].pointer[0];
+	*y = roll.used[port][roll.running % RING].pointer[1];
+	return true;
 }
 
 // The session.
@@ -1603,12 +1659,13 @@ static void handle(struct Connection* c, int type, const uint8_t* p, size_t size
 		if (size < 10 || !isFrame(p + 1) || get32(p + 1) > INT_MAX - 255u) {
 			break;
 		}
-		int const player = p[0], first = (int) get32(p + 1), count = SDL_min(p[5], (int) (size - 10) / 2);
+		int const player = p[0], first = (int) get32(p + 1), count = SDL_min(p[5], (int) (size - 10) / PAD_BYTES);
 		if (host ? !owns(c, player) : isLocal(player)) {
 			break;
 		}
 		for (int i = 0; i < count; ++i) {
-			takeInput(player, first + i, (uint16_t) get16(p + 10 + i * 2));
+			struct NetPad const pad = getPad(p + 10 + i * PAD_BYTES);
+			takeInput(player, first + i, &pad);
 		}
 		if (host) {
 			sendOthers(c->id, MSG_INPUT, p, size);

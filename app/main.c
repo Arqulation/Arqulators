@@ -1048,7 +1048,7 @@ static bool mouseCaptured, mouseSeen;
 static int mouseMoved[2], mouseFrame[2];
 static float mouseAt[2];
 static uint8_t mouseButtons;
-static Uint32 mouseAsked, gunAsked;
+static Uint32 mouseAsked, gunAsked, sticksAsked, pointerAsked;
 
 static bool askedLately(Uint32 at) {
 	return at && SDL_GetTicks() - at < 1000;
@@ -1095,44 +1095,15 @@ static int16_t gunState(unsigned id) {
 	}
 }
 
-// The buttons the core reads: netplay's for each player when connected; the sticks only when not.
-static int16_t inputState(unsigned port, unsigned device, unsigned index, unsigned id) {
-	device &= RETRO_DEVICE_MASK;
-	if (port >= PORTS) {
+// A stick of this device's controller for a player (index left or right, id x or y).
+int16_t localStick(unsigned port, unsigned index, unsigned id) {
+	if (port >= PORTS || app.menuOpen) {
 		return 0;
-	}
-	if (device == RETRO_DEVICE_JOYPAD && id < BUTTONS) {
-		uint16_t const bits = netRunning() ? netInput(port, id) : localButtons(port);
-		return (bits >> id) & 1;
-	}
-	if (device == RETRO_DEVICE_KEYBOARD) {
-		return id < RETROK_LAST && keysHeld[id] && !app.menuOpen && !netRunning();
-	}
-	if (device == RETRO_DEVICE_MOUSE) {
-		return mouseState(id);
-	}
-	if (device == RETRO_DEVICE_LIGHTGUN) {
-		return gunState(id);
-	}
-	// A touch or click on the picture, as RetroArch gives it; not in netplay, which doesn't carry it.
-	if (device == RETRO_DEVICE_POINTER && index == 0 && !netRunning()) {
-		int x = 0, y = 0;
-		bool const down = touchPointer(&x, &y);
-		switch (id) {
-		case RETRO_DEVICE_ID_POINTER_X: return (int16_t) (down ? x : 0);
-		case RETRO_DEVICE_ID_POINTER_Y: return (int16_t) (down ? y : 0);
-		case RETRO_DEVICE_ID_POINTER_PRESSED:
-		case RETRO_DEVICE_ID_POINTER_COUNT: return down;
-		default: return 0;
-		}
 	}
 	// With stick rows, a stick is what its rows are bound to: each way, the furthest of its key (player
 	// 1's), its buttons all the way, and the stick directions it's on as far as they're pushed.
 	SDL_GameController* pad = app.pads[port];
-	if (APP_STICK_KEYS && device == RETRO_DEVICE_ANALOG && index <= RETRO_DEVICE_INDEX_ANALOG_RIGHT && id <= RETRO_DEVICE_ID_ANALOG_Y) {
-		if (app.menuOpen || netRunning()) {
-			return 0;
-		}
+	if (APP_STICK_KEYS) {
 		const Uint8* const keys = SDL_GetKeyboardState(NULL);
 		int const at = BUTTONS + (int) index * 4 + (id == RETRO_DEVICE_ID_ANALOG_Y ? 0 : 2);
 		int push[2] = { 0, 0 };
@@ -1154,12 +1125,69 @@ static int16_t inputState(unsigned port, unsigned device, unsigned index, unsign
 		int const value = push[1] - push[0];
 		return (int16_t) (value < -32767 ? -32767 : value > 32767 ? 32767 : value);
 	}
-	if (device == RETRO_DEVICE_ANALOG && pad && !app.menuOpen && !netRunning() && index <= RETRO_DEVICE_INDEX_ANALOG_RIGHT &&
-	    id <= RETRO_DEVICE_ID_ANALOG_Y) {
+	if (pad) {
 		SDL_GameControllerAxis axis = index == RETRO_DEVICE_INDEX_ANALOG_LEFT ? (id ? SDL_CONTROLLER_AXIS_LEFTY : SDL_CONTROLLER_AXIS_LEFTX)
 		                                                                      : (id ? SDL_CONTROLLER_AXIS_RIGHTY : SDL_CONTROLLER_AXIS_RIGHTX);
 		int value = SDL_GameControllerGetAxis(pad, axis);
 		return (int16_t) (value < -32767 ? -32767 : value);
+	}
+	return 0;
+}
+
+// What netplay carries of a player's controls for a frame: the sticks and the touch only while the
+// core reads them, so a core that doesn't has no frames run again for a stick that wavers.
+void localPad(unsigned port, struct NetPad* out) {
+	memset(out, 0, sizeof(*out));
+	out->buttons = localButtons(port);
+	if (askedLately(sticksAsked)) {
+		for (unsigned i = 0; i < 4; ++i) {
+			// In steps of 512, more than a stick at rest wavers.
+			out->sticks[i] = (int16_t) (localStick(port, i / 2, i % 2) / 512 * 512);
+		}
+	}
+	int x = 0, y = 0;
+	if (port == 0 && askedLately(pointerAsked) && touchPointer(&x, &y)) {
+		out->touching = true;
+		out->pointer[0] = (int16_t) x;
+		out->pointer[1] = (int16_t) y;
+	}
+}
+
+// The controls the core reads: netplay's for each player when connected.
+static int16_t inputState(unsigned port, unsigned device, unsigned index, unsigned id) {
+	device &= RETRO_DEVICE_MASK;
+	if (port >= PORTS) {
+		return 0;
+	}
+	if (device == RETRO_DEVICE_JOYPAD && id < BUTTONS) {
+		uint16_t const bits = netRunning() ? netInput(port, id) : localButtons(port);
+		return (bits >> id) & 1;
+	}
+	if (device == RETRO_DEVICE_KEYBOARD) {
+		return id < RETROK_LAST && keysHeld[id] && !app.menuOpen && !netRunning();
+	}
+	if (device == RETRO_DEVICE_MOUSE) {
+		return mouseState(id);
+	}
+	if (device == RETRO_DEVICE_LIGHTGUN) {
+		return gunState(id);
+	}
+	// The sticks and a touch on the picture: netplay's for each player when connected.
+	if (device == RETRO_DEVICE_ANALOG && index <= RETRO_DEVICE_INDEX_ANALOG_RIGHT && id <= RETRO_DEVICE_ID_ANALOG_Y) {
+		sticksAsked = SDL_GetTicks();
+		return netRunning() ? netStick(port, index, id) : localStick(port, index, id);
+	}
+	if (device == RETRO_DEVICE_POINTER && index == 0) {
+		pointerAsked = SDL_GetTicks();
+		int x = 0, y = 0;
+		bool const down = netRunning() ? netPointer(port, &x, &y) : touchPointer(&x, &y);
+		switch (id) {
+		case RETRO_DEVICE_ID_POINTER_X: return (int16_t) (down ? x : 0);
+		case RETRO_DEVICE_ID_POINTER_Y: return (int16_t) (down ? y : 0);
+		case RETRO_DEVICE_ID_POINTER_PRESSED:
+		case RETRO_DEVICE_ID_POINTER_COUNT: return down;
+		default: return 0;
+		}
 	}
 	return 0;
 }
