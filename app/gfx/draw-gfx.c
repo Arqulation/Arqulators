@@ -158,7 +158,7 @@ static bool vulkanStart(void) {
 	char error[256];
 	V.device = gfxVkCreate(&options, error, sizeof error);
 	if (!V.device) {
-		fprintf(stderr, APP_ID ": Vulkan: %s; SDL's renderer draws instead\n", error);
+		fprintf(stderr, APP_ID ": Vulkan: %s; OpenGL is tried instead\n", error);
 		return false;
 	}
 	return true;

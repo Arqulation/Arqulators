@@ -2438,10 +2438,10 @@ int main(int argc, char** argv) {
 	}
 	Uint32 const flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI | (settings.fullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0);
 	app.window = SDL_CreateWindow(APP_NAME, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, width, height, flags | drawWindowFlags());
-	// If SDL can't make a Vulkan window because its video driver has no Vulkan, make one for SDL's
-	// renderer instead.
+	// If SDL can't make a Vulkan window because its video driver has no Vulkan, make a plain one: drawStart
+	// makes it again for OpenGL, or SDL's renderer draws.
 	if (!app.window && drawWindowFlags()) {
-		fprintf(stderr, APP_ID ": Vulkan: %s; SDL's renderer draws instead\n", SDL_GetError());
+		fprintf(stderr, APP_ID ": Vulkan: %s; OpenGL is tried instead\n", SDL_GetError());
 		app.window = SDL_CreateWindow(APP_NAME, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, width, height, flags);
 	}
 	if (!app.window) {

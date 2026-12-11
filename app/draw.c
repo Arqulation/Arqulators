@@ -39,6 +39,30 @@ bool drawStart(void) {
 		gfx = true;
 		return true;
 	}
+	// Without Vulkan (no driver for the GPU, or none that starts), OpenGL before SDL's renderer: under
+	// SDL's renderer the cores' GPU renderers can't have a context of their own. A Vulkan window can't
+	// draw with OpenGL, so it is made again for OpenGL first.
+	if (settings.videoDriver == VIDEO_VULKAN) {
+		if (!(flags & SDL_WINDOW_OPENGL)) {
+			int x, y, w, h;
+			SDL_GetWindowPosition(app.window, &x, &y);
+			SDL_GetWindowSize(app.window, &w, &h);
+			Uint32 const keep = flags & (SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI | SDL_WINDOW_FULLSCREEN_DESKTOP);
+			SDL_Window* const window = SDL_CreateWindow(APP_NAME, x, y, w, h, keep | SDL_WINDOW_OPENGL);
+			if (window) {
+				SDL_DestroyWindow(app.window);
+				app.window = window;
+			}
+		}
+		if ((SDL_GetWindowFlags(app.window) & SDL_WINDOW_OPENGL) && drawGfxStart(true)) {
+			osd("No Vulkan here, so the video driver is OpenGL");
+			gfx = true;
+			return true;
+		}
+	}
+	if (settings.videoDriver != VIDEO_SDL) {
+		osd("No %s here, so the video driver is SDL's renderer", settings.videoDriver == VIDEO_GL ? "OpenGL" : "Vulkan or OpenGL");
+	}
 #endif
 	recreateRenderer();
 	return app.renderer != NULL;

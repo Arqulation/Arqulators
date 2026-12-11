@@ -12,6 +12,7 @@
 #define VK_NO_PROTOTYPES
 #endif
 #include "libretro_vulkan.h"
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "pixels.h"
@@ -91,8 +92,37 @@ static void setImage(void* handle, const struct retro_vulkan_image* image, uint3
 	v.imageIndex = v.index;
 }
 
+// Whether the device has a Vulkan driver with a GPU, found once: if not, a core's ask for Vulkan is
+// refused while it loads, so it can choose another renderer instead of failing to start.
+static bool usable(void) {
+	static int found = -1;
+	if (found >= 0) return found;
+	found = 0;
+	void* library = SDL_LoadObject("libvulkan.so.1");
+	if (!library) library = SDL_LoadObject("libvulkan.so");
+	if (!library) return false;
+	PFN_vkGetInstanceProcAddr const get = (PFN_vkGetInstanceProcAddr) SDL_LoadFunction(library, "vkGetInstanceProcAddr");
+	PFN_vkCreateInstance const create = get ? (PFN_vkCreateInstance) get(VK_NULL_HANDLE, "vkCreateInstance") : NULL;
+	VkApplicationInfo const app = { .sType = VK_STRUCTURE_TYPE_APPLICATION_INFO, .pApplicationName = APP_NAME, .apiVersion = VK_API_VERSION_1_1 };
+	VkInstanceCreateInfo const info = { .sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, .pApplicationInfo = &app };
+	VkInstance instance = VK_NULL_HANDLE;
+	if (create && create(&info, NULL, &instance) == VK_SUCCESS) {
+		PFN_vkEnumeratePhysicalDevices const gpus = (PFN_vkEnumeratePhysicalDevices) get(instance, "vkEnumeratePhysicalDevices");
+		PFN_vkDestroyInstance const destroy = (PFN_vkDestroyInstance) get(instance, "vkDestroyInstance");
+		uint32_t count = 0;
+		found = gpus && gpus(instance, &count, NULL) == VK_SUCCESS && count > 0;
+		if (destroy) destroy(instance, NULL);
+	}
+	SDL_UnloadObject(library);
+	return found;
+}
+
 bool hwVulkanAsk(struct retro_hw_render_callback* callback) {
 	if (!callback || callback->context_type != RETRO_HW_CONTEXT_VULKAN) return false;
+	if (!usable()) {
+		fprintf(stderr, APP_ID ": the core asked for Vulkan, which this device doesn't have\n");
+		return false;
+	}
 	v.callback = *callback;
 	v.asked = true;
 	return true;
