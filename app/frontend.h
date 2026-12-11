@@ -352,6 +352,17 @@ void setPadForPort(void);
 void swapPlayers(int a, int b);
 const char* playerPadName(int port);
 uint16_t localButtons(unsigned port);
+// A player's controls for a frame as netplay carries them: the buttons, and while the core reads them,
+// both sticks (left x and y, right x and y) and a touch on the picture (player 1's on each device).
+struct NetPad {
+	uint16_t buttons;
+	int16_t sticks[4];
+	int16_t pointer[2];
+	bool touching;
+};
+void localPad(unsigned port, struct NetPad* out);
+// A stick of this device's controller for a player, as the core reads it outside netplay.
+int16_t localStick(unsigned port, unsigned index, unsigned id);
 
 // settings.c
 void settingsDefaults(void);
@@ -524,6 +535,9 @@ bool netOwnAddress(char out[64]);
 const char* netPlayerName(int player);
 bool netPlayerHere(int player);
 uint16_t netInput(unsigned port, unsigned id);
+// A player's stick and touch for the frame running, as for netInput.
+int16_t netStick(unsigned port, unsigned index, unsigned id);
+bool netPointer(unsigned port, int* x, int* y);
 bool netRollingBack(void);
 void netInit(void);
 
