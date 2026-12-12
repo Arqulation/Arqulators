@@ -142,6 +142,29 @@ static size_t definesOf(struct GglProg* p, const uint32_t* specs, char* defines,
 	return at;
 }
 
+// Drops a driver's warning lines from its log, which Mesa puts before the errors, so the error that
+// failed the shader is what shows.
+static void errorsOnly(char* log) {
+	char* out = log;
+	for (char* line = log; *line;) {
+		char* end = strchr(line, '\n');
+		if (end) {
+			*end = 0;
+		}
+		bool const warning = strstr(line, "warning") != NULL;
+		size_t const n = end ? (size_t) (end - line) + 1 : strlen(line);
+		if (end) {
+			*end = '\n';
+		}
+		if (!warning) {
+			memmove(out, line, n);
+			out += n;
+		}
+		line += n;
+	}
+	*out = 0;
+}
+
 // Compiles one of the program's shaders for the context. The source is the #version line every stage
 // of the program shares (GLSL ES only links stages of one version, so each gets the newest), then the
 // defines, then the shader's body. It's checked right away, or when check is false (compiling in the
@@ -160,8 +183,9 @@ static GLuint compile(struct GglDev* d, struct GglProg* p, GLenum kind, const st
 		d->gl.GetShaderiv(shader, GL_COMPILE_STATUS, &ok);
 	}
 	if (!ok) {
-		char log[1024] = "";
+		char log[4096] = "";
 		d->gl.GetShaderInfoLog(shader, sizeof log, NULL, log);
+		errorsOnly(log);
 		gfxFail(&d->base, "%s's %s shader didn't compile: %s", p->name, kind == GL_VERTEX_SHADER ? "vertex" : kind == GL_FRAGMENT_SHADER ? "fragment" : "compute", log);
 		d->gl.DeleteShader(shader);
 		return 0;
@@ -341,8 +365,9 @@ static void finish(struct GglDev* d, struct GglProg* p, struct GglLinked* l) {
 	GLint ok = 0;
 	d->gl.GetProgramiv(l->name, GL_LINK_STATUS, &ok);
 	if (!ok) {
-		char log[1024] = "";
+		char log[4096] = "";
 		d->gl.GetProgramInfoLog(l->name, sizeof log, NULL, log);
+		errorsOnly(log);
 		gfxFail(&d->base, "%s didn't link: %s", p->name, log);
 		d->gl.DeleteProgram(l->name);
 		l->name = 0;
