@@ -684,7 +684,10 @@ VkRenderPass gvkRenderPass(struct VkDev* d, const struct PassKey* key) {
 		                                   hasDepth ? &depth : NULL,
 		                                   0,
 		                                   NULL };
-	VkRenderPassCreateInfo const info = { VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO, NULL, 0, count, all, 1, &subpass, 0, NULL };
+	// A fetching subpass depends on itself, for the barrier between draws that orderBarrier puts in it.
+	VkSubpassDependency const self = { 0, 0, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+		                               VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_INPUT_ATTACHMENT_READ_BIT, VK_DEPENDENCY_BY_REGION_BIT };
+	VkRenderPassCreateInfo const info = { VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO, NULL, 0, count, all, 1, &subpass, inputCount ? 1u : 0u, &self };
 	VkRenderPass pass = VK_NULL_HANDLE;
 	if (d->passCount == d->passCapacity) {
 		int const n = d->passCapacity ? d->passCapacity * 2 : 16;

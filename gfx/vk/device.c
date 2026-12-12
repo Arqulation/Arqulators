@@ -818,6 +818,8 @@ bool gvkCommon(struct VkDev* d, char* error, size_t errorSize) {
 	d->options.cacheDirectory = NULL, d->options.instanceExtensions = NULL, d->options.instanceExtensionCount = 0;
 	d->vk.GetPhysicalDeviceProperties(d->gpu, &d->properties);
 	d->vk.GetPhysicalDeviceMemoryProperties(d->gpu, &d->memory);
+	// Qualcomm's PCI vendor ID, which Adreno GPUs report.
+	d->orderBarrier = d->properties.vendorID == 0x5143;
 	d->apiVersion = d->properties.apiVersion < d->apiVersion ? VK_MAKE_API_VERSION(0, VK_API_VERSION_MAJOR(d->properties.apiVersion),
 	                                                                              VK_API_VERSION_MINOR(d->properties.apiVersion), 0)
 	                                                         : d->apiVersion;

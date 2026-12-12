@@ -476,6 +476,7 @@ static bool activate(struct VkDev* d, const struct VkUse* uses, int n) {
 		d->vk.CmdBeginRenderPass(cb, &info, VK_SUBPASS_CONTENTS_INLINE);
 	}
 	d->pass.active = true;
+	d->pass.unordered = false;
 	d->bound.dynamic = false;
 	return true;
 }
@@ -961,6 +962,7 @@ void gvkClearRect(GfxDevice* device, int target, int x, int y, int width, int he
 		                                   clearOf(t, value) };
 	VkClearRect const rect = { { { x, y }, { (uint32_t) (x1 - x), (uint32_t) (y1 - y) } }, 0, 1 };
 	d->vk.CmdClearAttachments(d->cb, 1, &attachment, 1, &rect);
+	d->pass.unordered |= target >= 0;
 }
 
 // ---- State for draws and dispatches
@@ -1490,6 +1492,20 @@ static bool drawReady(struct VkDev* d) {
 		return false;
 	}
 	VkCommandBuffer const cb = d->cb;
+	// A draw that reads its target in rasterization order waits behind a barrier for what was written
+	// without it (orderBarrier).
+	if (d->orderBarrier && d->pass.local) {
+		if (d->program->fetches && !d->state.noFetch) {
+			if (d->pass.unordered) {
+				VkMemoryBarrier const m = { VK_STRUCTURE_TYPE_MEMORY_BARRIER, NULL, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_INPUT_ATTACHMENT_READ_BIT };
+				d->vk.CmdPipelineBarrier(cb, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_DEPENDENCY_BY_REGION_BIT, 1, &m,
+				                         0, NULL, 0, NULL);
+				d->pass.unordered = false;
+			}
+		} else {
+			d->pass.unordered = true;
+		}
+	}
 	if (!d->bound.viewport) {
 		d->vk.CmdSetViewport(cb, 0, 1, &d->viewport);
 		d->bound.viewport = true;

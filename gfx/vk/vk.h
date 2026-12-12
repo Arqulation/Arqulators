@@ -348,6 +348,10 @@ struct VkDev {
 	// VK_KHR_dynamic_rendering_local_read. With it and rasterization order, a draw can read the target it
 	// draws into (framebufferFetch in gfxCaps).
 	bool localRead;
+	// On Adreno, drawing straight to memory, a draw that reads its target in rasterization order can miss
+	// what draws without it wrote just before, though Vulkan says it waits for them. There a barrier goes
+	// in the pass before such a draw.
+	bool orderBarrier;
 	// Extended dynamic state 1 (cull, front face, topology within its class, depth and stencil tests,
 	// vertex stride), 2 (depth bias enable) and 3's blend state (enable, equation, write mask).
 	// dynamicCore says whether they're core (1.3) or EXT, which decides the function names.
@@ -395,7 +399,9 @@ struct VkDev {
 	// ended it for a moment. general has the targets the pass also samples, and local has the ones its
 	// draws read where they draw (GFX_BIND_TARGET), which are in the local read layout.
 	struct {
-		bool open, begun, active, discards, warned;
+		// unordered is set once a draw without rasterization order, or a clear, has written a color target
+		// since the Vulkan render pass began or since the last barrier in it (orderBarrier).
+		bool open, begun, active, discards, warned, unordered;
 		unsigned general, local;
 		struct GfxPass desc;
 		struct VkTex* textures[ATTACHMENTS];
