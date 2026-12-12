@@ -260,10 +260,6 @@ static bool formatCan(struct VkDev* d, VkFormat format, VkFormatFeatureFlags wan
 	return (p.optimalTilingFeatures & want) == want;
 }
 
-static bool isInteger(enum GfxFormat format) {
-	return format == GFX_FORMAT_R16UI || format == GFX_FORMAT_R32UI || format == GFX_FORMAT_RG32UI;
-}
-
 struct VkTex* gvkTextureMake(struct VkDev* d, const struct GfxTextureInfo* info) {
 	GfxDevice* device = &d->base;
 	int const samples = info->samples > 1 ? info->samples : 1;
@@ -561,7 +557,7 @@ void gvkClearTexture(GfxDevice* device, GfxTexture* texture, const float value[4
 	} else {
 		VkClearColorValue v;
 		for (int i = 0; i < 4; ++i) {
-			if (isInteger(t->format)) {
+			if (gvkInteger(t->format)) {
 				v.uint32[i] = (uint32_t) value[i];
 			} else {
 				v.float32[i] = value[i];

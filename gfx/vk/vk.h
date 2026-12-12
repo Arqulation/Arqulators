@@ -158,6 +158,11 @@ enum { PENDING_MAX = 16 };
 
 enum { OWNS_IMAGE = 1, OWNS_VIEW = 2, SWAP_IMAGES = 8 };
 
+// Integer formats, which can't be blended, filtered or resolved.
+static inline bool gvkInteger(int format) {
+	return format == GFX_FORMAT_R16UI || format == GFX_FORMAT_R32UI || format == GFX_FORMAT_RG32UI;
+}
+
 struct VkProg {
 	uint32_t id;
 	bool compute;
@@ -167,10 +172,12 @@ struct VkProg {
 	VkDescriptorSetLayout setLayout;
 	VkPipelineLayout layout;
 	int constantBytes, specs;
-	// Set if it reads its pass's color target 0 (GFX_BIND_TARGET). Its pipelines then access that target
-	// in rasterization order. stores is set if it can store to buffers or textures, and vertexReads if its
-	// vertex stage reads more than its vertices.
-	bool fetches, stores, vertexReads;
+	// The color targets it reads where it draws (GFX_BIND_TARGET), bit k for target k. Its pipelines then
+	// access the targets in rasterization order.
+	uint8_t fetches;
+	// stores is set if it can store to buffers or textures, and vertexReads if its vertex stage reads more
+	// than its vertices.
+	bool stores, vertexReads;
 	char name[64];
 	struct VkProg *prev, *next;
 };
@@ -222,9 +229,9 @@ struct VkTimer {
 struct PipeKey {
 	uint32_t program;
 	uint8_t colors[GFX_TARGETS_MAX], depth, samples;
-	// Set for a render pass whose draws read its color target 0 (framebuffer fetch). That pass also has
-	// the target as an input attachment, so without dynamic rendering it's a different render pass and
-	// pipelines for one aren't compatible with the other.
+	// The color targets the render pass's draws read (framebuffer fetch), a bit for each. The pass also
+	// has them as input attachments, so without dynamic rendering it's a different render pass for each
+	// set of them, and pipelines for one aren't compatible with another.
 	uint8_t fetchPass;
 	// GfxState's fixed-function fields, with any that other fields turn off set to zero.
 	uint8_t state[22];
@@ -255,8 +262,8 @@ struct PassKey {
 	// Attachments used in the general layout instead of the attachment layout (a storage texture, or one
 	// the pass also samples).
 	uint8_t general;
-	// Attachment 0 is also read where it's drawn (framebuffer fetch). It is then an input attachment as
-	// well, in the general layout, and accessed in rasterization order.
+	// Color attachments also read where they're drawn (framebuffer fetch), a bit for each. Color target k
+	// is then input attachment k as well, in the general layout, and accessed in rasterization order.
 	uint8_t fetch;
 	// Formats of the color targets' resolves (undefined where there is none), which come after the other
 	// attachments. A pass with one subpass stays compatible with pipelines made for a pass without them.
@@ -548,8 +555,8 @@ const void* gvkReadbackWait(GfxDevice* device, GfxReadback* readback);
 // pipeline.c
 bool gvkPipelinesStart(struct VkDev* d);
 void gvkPipelinesFree(struct VkDev* d);
-// fetchPass is set for a pass whose draws read its color target 0.
-VkPipeline gvkPipeline(struct VkDev* d, struct VkProg* p, const struct GfxState* state, const struct GfxLayout* layout, bool fetchPass);
+// fetchPass has the color targets the pass's draws read, a bit for each.
+VkPipeline gvkPipeline(struct VkDev* d, struct VkProg* p, const struct GfxState* state, const struct GfxLayout* layout, unsigned fetchPass);
 VkPrimitiveTopology gvkTopology(uint8_t topology);
 VkRenderPass gvkRenderPass(struct VkDev* d, const struct PassKey* key);
 VkFramebuffer gvkFramebuffer(struct VkDev* d, VkRenderPass pass, const VkImageView views[FRAMEBUFFER_VIEWS], int width, int height);

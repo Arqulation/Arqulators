@@ -465,7 +465,7 @@ static bool activate(struct VkDev* d, const struct VkUse* uses, int n) {
 			}
 		}
 		key.samples = (uint8_t) d->pass.layout.samples;
-		key.fetch = d->pass.local & 1u;
+		key.fetch = (uint8_t) (d->pass.local & ((1u << GFX_TARGETS_MAX) - 1));
 		VkRenderPass const pass = gvkRenderPass(d, &key);
 		VkFramebuffer const framebuffer = pass ? gvkFramebuffer(d, pass, views, d->pass.width, d->pass.height) : VK_NULL_HANDLE;
 		if (!framebuffer) {
@@ -824,7 +824,7 @@ void gvkBeginPass(GfxDevice* device, const struct GfxPass* pass) {
 		if (!r) {
 			continue;
 		}
-		bool const integer = t && (t->format == GFX_FORMAT_R16UI || t->format == GFX_FORMAT_R32UI || t->format == GFX_FORMAT_RG32UI);
+		bool const integer = t && gvkInteger(t->format);
 		if (!t || t->samples < 2 || integer || r->samples != 1 || r->vkFormat != t->vkFormat || !(r->usage & GFX_TEXTURE_TARGET) ||
 		    (r->usage & GFX_TEXTURE_TRANSIENT) || r->width < width || r->height < height) {
 			gfxFail(device, "a resolve is a target of one sample, of its multisampled color target's format (not an integer one) and size");
@@ -846,10 +846,12 @@ void gvkBeginPass(GfxDevice* device, const struct GfxPass* pass) {
 		}
 	}
 	d->pass.area = (VkRect2D) { { x0, y0 }, { (uint32_t) (x1 - x0), (uint32_t) (y1 - y0) } };
-	// If the pass's draws will read its target, the pass begins with it in the layout they read it in.
-	struct VkTex const* fetched = d->pass.textures[0];
-	if (pass->fetch && d->dynamicRendering && fetched && (fetched->usage & GFX_TEXTURE_FETCHED) && samples == 1 && d->base.caps.framebufferFetch) {
-		d->pass.local |= 1u;
+	// If the pass's draws will read its targets, the pass begins with them in the layout they read them in.
+	for (int c = 0; c < GFX_TARGETS_MAX && pass->fetch && d->dynamicRendering && samples == 1 && d->base.caps.framebufferFetch; ++c) {
+		struct VkTex const* fetched = d->pass.textures[c];
+		if (fetched && (fetched->usage & GFX_TEXTURE_FETCHED)) {
+			d->pass.local |= 1u << c;
+		}
 	}
 	d->pass.open = true;
 	d->viewport = (VkViewport) { 0.0f, 0.0f, (float) width, (float) height, 0.0f, 1.0f };
@@ -1170,6 +1172,8 @@ static bool bindSet(struct VkDev* d, int point) {
 	VkDescriptorBufferInfo buffers[GFX_BINDINGS_MAX];
 	VkDescriptorImageInfo images[GFX_BINDINGS_MAX];
 	uint32_t n = 0;
+	// The GFX_BIND_TARGET bindings read color targets 0, 1 and on, in binding order.
+	int target = 0;
 	// Without push descriptors, the key of the kept set (keptSet): the program and bind point, then for
 	// each binding its kind, what's bound there and how.
 	uint64_t key[KEPT_WORDS];
@@ -1199,8 +1203,9 @@ static bool bindSet(struct VkDev* d, int point) {
 			keep &= !b->stream;
 			key[words++] = b->id, key[words++] = offset, key[words++] = size;
 		} else if (type == GFX_BIND_TARGET) {
-			// The pass's color target 0, in the layout it's being drawn in.
-			struct VkTex* t = d->pass.textures[0];
+			// The pass's color target, in the layout it's being drawn in.
+			struct VkTex* t = target < GFX_TARGETS_MAX ? d->pass.textures[target] : NULL;
+			++target;
 			if (!t || !(t->usage & GFX_TEXTURE_FETCHED) || t->samples > 1) {
 				gfxFail(&d->base, "%s reads a target that isn't fetched or has samples", p->name);
 				return false;
@@ -1283,7 +1288,7 @@ static bool ready(struct VkDev* d, int point) {
 	VkCommandBuffer const cb = d->cb;
 	bool const changed = d->bound.program[point] != p;
 	if (changed || d->bound.stateVersion[point] != d->stateVersion || !d->bound.pipeline[point]) {
-		VkPipeline const pipeline = gvkPipeline(d, p, &d->state, point ? NULL : &d->pass.layout, !point && (d->pass.local & 1u));
+		VkPipeline const pipeline = gvkPipeline(d, p, &d->state, point ? NULL : &d->pass.layout, point ? 0 : d->pass.local);
 		if (!pipeline) {
 			return false;
 		}
@@ -1380,8 +1385,8 @@ static void setDynamic(struct VkDev* d) {
 		while (n < GFX_TARGETS_MAX && d->pass.layout.colors[n] != GFX_FORMAT_NONE) {
 			++n;
 		}
-		// Blend state is the same for every target, and what's recorded holds for as many targets as the
-		// pass has.
+		// Blend state is the same for every target, except that integer targets don't blend and the targets
+		// the draw leaves alone get no channels. What's recorded holds for as many targets as the pass has.
 		if (n && d->bound.set.colors != n) {
 			d->bound.set.known &= ~(uint32_t) DYNAMIC_COLORS;
 			d->bound.set.colors = n;
@@ -1390,18 +1395,20 @@ static void setDynamic(struct VkDev* d) {
 		VkBool32 enables[GFX_TARGETS_MAX];
 		VkColorBlendEquationEXT equations[GFX_TARGETS_MAX];
 		VkColorComponentFlags masks[GFX_TARGETS_MAX];
+		uint32_t blends = 0, writes = 0;
 		for (uint32_t i = 0; i < n; ++i) {
-			enables[i] = s->blend;
+			enables[i] = s->blend && !gvkInteger(d->pass.layout.colors[i]);
 			equations[i] = (VkColorBlendEquationEXT) { s->colorSrc, s->colorDst, s->colorOp, s->alphaSrc, s->alphaDst, s->alphaOp };
-			masks[i] = 15u & ~(unsigned) s->noWrite;
+			masks[i] = (s->noTargets >> i) & 1 ? 0 : 15u & ~(unsigned) s->noWrite;
+			blends |= enables[i] << i, writes |= masks[i] << 4 * i;
 		}
-		if (n && !same(d, DYNAMIC_BLEND, &d->bound.set.blend, s->blend)) {
+		if (n && !same(d, DYNAMIC_BLEND, &d->bound.set.blend, blends)) {
 			d->vk.CmdSetColorBlendEnableEXT(cb, 0, n, enables);
 		}
 		if (n && !sameWords(d, DYNAMIC_EQUATION, d->bound.set.equation, equation, 6)) {
 			d->vk.CmdSetColorBlendEquationEXT(cb, 0, n, equations);
 		}
-		if (n && !same(d, DYNAMIC_MASK, &d->bound.set.mask, masks[0])) {
+		if (n && !same(d, DYNAMIC_MASK, &d->bound.set.mask, writes)) {
 			d->vk.CmdSetColorWriteMaskEXT(cb, 0, n, masks);
 		}
 	}
@@ -1416,16 +1423,20 @@ static void setDynamic(struct VkDev* d) {
 
 // Lists the textures the program reads or writes (a stand-in where nothing is bound) with the layouts it
 // uses them in. For a draw, a texture that's also a target of the pass goes in the general layout, and
-// so does that target. A draw that reads the target where it draws marks it in pass.local, which puts
-// it in the local read layout.
+// so does that target. A draw that reads targets where it draws marks them in pass.local, which puts
+// them in the local read layout.
 static int bindingUses(struct VkDev* d, struct VkUse* uses, bool draw) {
 	struct VkProg* p = d->program;
 	int n = 0;
+	// Only targets made to be read can be put in that layout. bindSet fails a program reading another.
+	for (int c = 0; draw && c < GFX_TARGETS_MAX; ++c) {
+		struct VkTex const* t = d->pass.textures[c];
+		if (((p->fetches >> c) & 1) && t && (t->usage & GFX_TEXTURE_FETCHED) && t->samples == 1) {
+			d->pass.local |= 1u << c;
+		}
+	}
 	for (int i = 0; i < GFX_BINDINGS_MAX; ++i) {
 		enum GfxBindingType const type = p->bindings[i];
-		if (type == GFX_BIND_TARGET && draw) {
-			d->pass.local |= 1u;
-		}
 		if (type != GFX_BIND_TEXTURE && type != GFX_BIND_STORAGE_TEXTURE) {
 			continue;
 		}

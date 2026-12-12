@@ -21,6 +21,7 @@
 
 #include "color.frag.h"
 #include "coord.frag.h"
+#include "counts.frag.h"
 #include "color.vert.h"
 #include "fetch.frag.h"
 #include "fill.comp.h"
@@ -272,6 +273,83 @@ static void testFetch(GfxDevice* d, struct Programs* p, GfxReadback* r) {
 	CHECK(gfxCaps(d)->gl || gfxVkPipelines(d) == before, "a fetching draw made %d pipelines besides the prepared one", gfxVkPipelines(d) - before);
 	gfxDestroyProgram(d, fetch);
 	gfxDestroyTexture(d, t);
+}
+
+// Framebuffer fetch from two targets, RGBA8 and R32UI. Each of twenty quads in a draw adds (1, 2, 3) to
+// target 0 and makes the count in target 1 three times itself plus one (counts.frag). Before and between
+// such draws come draws with noTargets that must leave the counts exactly as they were: one of a program
+// that only writes target 0, and one of a specialization that writes both. That's in a pass that switches
+// over to reading the targets at its first such draw, and in one that begins ready for it.
+static void testFetchTargets(GfxDevice* d, struct Programs* p, GfxReadback* r) {
+	if (!gfxCaps(d)->framebufferFetch) {
+		return;
+	}
+	GfxProgram* counts = gfxCreateProgram(d, &(struct GfxProgramInfo) { .vertex = GFX_CODE(color_vert), .fragment = GFX_CODE(counts_frag),
+	                                                                    .bindings = { [0] = GFX_BIND_TARGET, [1] = GFX_BIND_TARGET },
+	                                                                    .constantBytes = 4, .specs = 1, .name = "counts" });
+	unsigned const usage = GFX_TEXTURE_TARGET | GFX_TEXTURE_SAMPLED | GFX_TEXTURE_FETCHED;
+	GfxTexture* t = gfxCreateTexture(d, &(struct GfxTextureInfo) { W, H, GFX_FORMAT_RGBA8, usage, 1 });
+	GfxTexture* c = gfxCreateTexture(d, &(struct GfxTextureInfo) { W, H, GFX_FORMAT_R32UI, usage, 1 });
+	CHECK(counts && t && c, "no program or targets: %s", gfxError(d));
+	enum { QUADS = 20 };
+	// The count after both draws, from the clear's 5.
+	uint32_t twice = 5;
+	for (int i = 0; i < QUADS * 2; ++i) {
+		twice = twice * 3u + 1u;
+	}
+	struct GfxState const s = colorState();
+	struct GfxState alone = s, over = s;
+	alone.noTargets = over.noTargets = 2;
+	over.specs[0] = 1, over.noFetch = true;
+	for (int begun = 0; begun < 2; ++begun) {
+		struct GfxPass pass = cleared(t, 0, 0, 0, 1);
+		pass.colors[1] = (struct GfxTarget) { c, GFX_CLEAR, false, { 5, 0, 0, 0 } };
+		pass.fetch = begun;
+		gfxBeginPass(d, &pass);
+		depthOf(d, 0.0f);
+		gfxUse(d, p->color, &alone);
+		quad(d, -1, -1, 0, 1, 0x40100080u, false);
+		gfxUse(d, counts, &s);
+		fetchQuads(d, QUADS);
+		gfxUse(d, counts, &over);
+		quad(d, 0, 0, 1, 1, 0x0000ffffu, false);
+		gfxUse(d, counts, &s);
+		fetchQuads(d, QUADS);
+		gfxEndPass(d);
+		const uint8_t* px = readAll(d, r, t, W, H);
+		CHECK(px && pixel(px, W, 16, 8) == 0x68607880u && pixel(px, W, 48, 8) == 0x285078ffu && pixel(px, W, 48, 56) == 0x1428ffffu,
+		      "begun %s, target 0: %08x %08x %08x", begun ? "fetching" : "not fetching", px ? pixel(px, W, 16, 8) : 0, px ? pixel(px, W, 48, 8) : 0,
+		      px ? pixel(px, W, 48, 56) : 0);
+		const uint32_t* words = (const uint32_t*) readAll(d, r, c, W, H);
+		CHECK(words, "no readback");
+		static const int at[4][2] = { { 16, 8 }, { 48, 8 }, { 48, 56 }, { 16, 56 } };
+		for (int i = 0; i < 4; ++i) {
+			uint32_t const got = words[at[i][1] * W + at[i][0]];
+			CHECK(got == twice, "begun %s, the count at %d,%d is %u, not %u", begun ? "fetching" : "not fetching", at[i][0], at[i][1], got, twice);
+		}
+	}
+	// As in testFetch, the pipeline made ahead must be the one the draw uses.
+	struct GfxLayout const layout = { { GFX_FORMAT_RGBA8, GFX_FORMAT_R32UI }, GFX_FORMAT_NONE, 1 };
+	gfxPrepare(d, counts, &s, &layout);
+	bool ready = false;
+	for (int wait = 0; wait < 1000 && !(ready = gfxPrepared(d, counts, &s, &layout)); ++wait) {
+		nanosleep(&(struct timespec) { 0, 10 * 1000 * 1000 }, NULL);
+	}
+	CHECK(ready, "the prepared pipeline isn't ready after ten seconds");
+	int const before = gfxCaps(d)->gl ? 0 : gfxVkPipelines(d);
+	struct GfxPass pass = cleared(t, 0, 0, 0, 1);
+	pass.colors[1] = (struct GfxTarget) { c, GFX_CLEAR, false, { 5, 0, 0, 0 } };
+	gfxBeginPass(d, &pass);
+	depthOf(d, 0.0f);
+	gfxUse(d, counts, &s);
+	fetchQuads(d, 1);
+	gfxEndPass(d);
+	const uint32_t* words = (const uint32_t*) readAll(d, r, c, W, H);
+	CHECK(words && words[32 * W + 32] == 16, "prepared draw's count: %u", words ? words[32 * W + 32] : 0);
+	CHECK(gfxCaps(d)->gl || gfxVkPipelines(d) == before, "the draw made %d pipelines besides the prepared one", gfxVkPipelines(d) - before);
+	gfxDestroyProgram(d, counts);
+	gfxDestroyTexture(d, t);
+	gfxDestroyTexture(d, c);
 }
 
 // Draws into a multisampled target and resolves it. A quad makes half of it red and the rest keeps the
@@ -1298,7 +1376,8 @@ static void run(const char* name, bool noDynamicRendering, bool noPushDescriptor
 	if (programs(d, &p) && r) {
 		void (*const tests[])(GfxDevice*, struct Programs*, GfxReadback*) = {
 			testNoVertices, testClear, testTriangles, testDepth, testBlend, testTextures, testPairs, testUploadInPass, testSpecs, testCompute, testComputedPoints, testSmallStorage, testSmallMath, testAtomics64, testGather, testClearRect, testCopies,
-			testFrames, testPrepare, testDynamic, testMemory, testTimers, testResolve, testFetch, testArea, testPassResolve, testVertexReads,
+			testFrames, testPrepare, testDynamic, testMemory, testTimers, testResolve, testFetch, testFetchTargets, testArea, testPassResolve,
+			testVertexReads,
 		};
 		for (size_t i = 0; i < sizeof tests / sizeof *tests; ++i) {
 			tests[i](d, &p, r);
@@ -1449,7 +1528,7 @@ static void runGl(const char* name, bool es) {
 		if (programs(d, &p) && r) {
 			void (*const tests[])(GfxDevice*, struct Programs*, GfxReadback*) = {
 				testNoVertices, testClear, testTriangles, testDepth, testBlend, testTextures, testPairs, testUploadInPass, testSpecs, testClearRect,
-				testCopies, testFrames, testMemory, testTimers, testResolve, testFetch, testArea, testPassResolve,
+				testCopies, testFrames, testMemory, testTimers, testResolve, testFetch, testFetchTargets, testArea, testPassResolve,
 			};
 			for (size_t i = 0; i < sizeof tests / sizeof *tests; ++i) {
 				tests[i](d, &p, r);

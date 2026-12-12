@@ -650,6 +650,23 @@ static GLenum colorAttachment(const struct GfxPass* pass, int c) {
 	return t->given && !t->name ? GL_COLOR : GL_COLOR_ATTACHMENT0 + (GLenum) c;
 }
 
+// Takes the targets in off out of the pass framebuffer's draw buffers, or puts them back, so draws leave
+// them alone where GL has no color mask for each target. A clear goes to a draw buffer, so they're all put
+// back before one, and at the end of the pass.
+static void drawBuffersOff(struct GglDev* d, unsigned off) {
+	if (off == d->passOff || !d->passFramebuffer) {
+		return;
+	}
+	GLenum buffers[GFX_TARGETS_MAX];
+	int count = 0;
+	for (int c = 0; c < GFX_TARGETS_MAX; ++c) {
+		buffers[c] = d->pass.colors[c].texture && !((off >> c) & 1) ? GL_COLOR_ATTACHMENT0 + (GLenum) c : GL_NONE;
+		count = d->pass.colors[c].texture ? c + 1 : count;
+	}
+	d->gl.DrawBuffers(count, buffers);
+	d->passOff = off;
+}
+
 void gglBeginPass(GfxDevice* device, const struct GfxPass* pass) {
 	struct GglDev* d = GGL(device);
 	if (d->passOpen) {
@@ -674,7 +691,7 @@ void gglBeginPass(GfxDevice* device, const struct GfxPass* pass) {
 			return;
 		}
 	}
-	d->passOpen = true, d->passFramebuffer = name, d->pass = *pass;
+	d->passOpen = true, d->passFramebuffer = name, d->pass = *pass, d->passOff = 0;
 	d->passWidth = first->width, d->passHeight = first->height, d->passFlip = first->bottomUp;
 	// The part of the targets the pass works in: all of them, or the part inside its area.
 	d->passArea[0] = d->passArea[1] = 0, d->passArea[2] = d->passWidth, d->passArea[3] = d->passHeight;
@@ -762,6 +779,8 @@ void gglEndPass(GfxDevice* device) {
 	if (discards && d->gl.InvalidateFramebuffer) {
 		d->gl.InvalidateFramebuffer(GL_FRAMEBUFFER, discards, discard);
 	}
+	// The framebuffer is kept for later passes, which start with all their draw buffers.
+	drawBuffersOff(d, 0);
 	d->passOpen = false, d->passPart = false;
 	d->gl.BindFramebuffer(GL_FRAMEBUFFER, 0);
 }
@@ -833,6 +852,7 @@ void gglClearRect(GfxDevice* device, int target, int x, int y, int width, int he
 		}
 	} else if (target < GFX_TARGETS_MAX && d->pass.colors[target].texture) {
 		d->gl.ColorMask(1, 1, 1, 1);
+		drawBuffersOff(d, 0);
 		if (gglFormat(GGL_TEX(d->pass.colors[target].texture)->format).integer) {
 			GLuint const u[4] = { (GLuint) value[0], (GLuint) value[1], (GLuint) value[2], (GLuint) value[3] };
 			d->gl.ClearBufferuiv(GL_COLOR, target, u);
@@ -928,7 +948,18 @@ static void applyState(struct GglDev* d) {
 	} else {
 		d->gl.Disable(GL_BLEND);
 	}
-	d->gl.ColorMask(!(s->noWrite & GFX_NO_RED), !(s->noWrite & GFX_NO_GREEN), !(s->noWrite & GFX_NO_BLUE), !(s->noWrite & GFX_NO_ALPHA));
+	GLboolean const r = !(s->noWrite & GFX_NO_RED), g = !(s->noWrite & GFX_NO_GREEN), b = !(s->noWrite & GFX_NO_BLUE), a = !(s->noWrite & GFX_NO_ALPHA);
+	if (d->gl.ColorMaski) {
+		for (int c = 0; c < GFX_TARGETS_MAX; ++c) {
+			bool const on = d->pass.colors[c].texture && !((s->noTargets >> c) & 1);
+			if (d->pass.colors[c].texture) {
+				d->gl.ColorMaski((GLuint) c, on && r, on && g, on && b, on && a);
+			}
+		}
+	} else {
+		d->gl.ColorMask(r, g, b, a);
+		drawBuffersOff(d, s->noTargets & ((1u << GFX_TARGETS_MAX) - 1));
+	}
 	if (stencil) {
 		d->gl.Enable(GL_STENCIL_TEST);
 		d->gl.StencilFunc(GL_NEVER + s->stencilCompare, d->stencilReference, s->stencilRead);

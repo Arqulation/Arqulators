@@ -194,9 +194,11 @@ enum {
 // The functions a context may lack: storage and compute (GLES 3.1, GL 4.3), texture storage (GL 4.2) and
 // framebuffer invalidation (GL 4.3), both also in GLES 3.0, base vertex (GLES 3.2, GL 3.2), persistent
 // mapping (GL 4.4, EXT_buffer_storage), KHR_debug, program binaries (GL 4.1, also in GLES 3.0), timer
-// queries (GL 3.3, or EXT_disjoint_timer_query on GLES with names ending in EXT) and
-// KHR_parallel_shader_compile.
+// queries (GL 3.3, or EXT_disjoint_timer_query on GLES with names ending in EXT),
+// KHR_parallel_shader_compile and a color mask for each target (GL 3.0 and GLES 3.2, or
+// OES_draw_buffers_indexed or EXT_draw_buffers_indexed with their suffix).
 #define GGL_OPTIONAL(X)                                                                                                        \
+	X(void, ColorMaski, (GLuint buffer, GLboolean r, GLboolean g, GLboolean b, GLboolean a))                                   \
 	X(void, MaxShaderCompilerThreadsKHR, (GLuint count))                                                                       \
 	X(void, DispatchCompute, (GLuint x, GLuint y, GLuint z))                                                                   \
 	X(void, MemoryBarrier, (GLbitfield barriers))                                                                              \
@@ -448,6 +450,9 @@ struct GglDev {
 	// less than all of them.
 	int passArea[4];
 	bool passPart;
+	// Without ColorMaski, the targets taken out of the pass framebuffer's draw buffers for a draw that
+	// leaves them alone (GfxState.noTargets).
+	unsigned passOff;
 
 	// What the next draws use.
 	struct GglProg* program;

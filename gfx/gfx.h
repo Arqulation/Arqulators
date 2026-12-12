@@ -222,11 +222,13 @@ enum GfxBindingType {
 	GFX_BIND_TEXTURE,
 	// A storage image (image2D).
 	GFX_BIND_STORAGE_TEXTURE,
-	// The pass's color target 0 at the fragment's position, as the primitives drawn before it left it.
-	// The shader declares a subpassInput with input_attachment_index 0 and reads it with subpassLoad
-	// (framebuffer fetch, EXT_shader_framebuffer_fetch on GL). Nothing is bound to it. It's only for
-	// fragment programs, only where gfxCaps' framebufferFetch is set, and the target must be
-	// GFX_TEXTURE_FETCHED with one sample.
+	// A color target of the pass at the fragment's position, as the primitives drawn before it left it.
+	// The program's first binding of this type reads target 0, its second target 1, and so on in binding
+	// order. The shader declares a subpassInput (usubpassInput for an integer target) whose
+	// input_attachment_index is that target's number and reads it with subpassLoad (framebuffer fetch,
+	// EXT_shader_framebuffer_fetch on GL, where the target's output becomes inout). Nothing is bound to
+	// it. It's only for fragment programs, only where gfxCaps' framebufferFetch is set, and the target
+	// must be GFX_TEXTURE_FETCHED with one sample.
 	GFX_BIND_TARGET,
 };
 
@@ -292,7 +294,10 @@ struct GfxState {
 	uint8_t colorSrc, colorDst, colorOp, alphaSrc, alphaDst, alphaOp;
 	// Channels not to write, as GFX_NO_ flags.
 	uint8_t noWrite;
-	// For a program that reads its target (GFX_BIND_TARGET): this draw's specialization never reads it,
+	// Color targets the draw leaves alone, bit k for target k, as for a program that only writes target 0
+	// in a pass with more.
+	uint8_t noTargets;
+	// For a program that reads its targets (GFX_BIND_TARGET): this draw's specialization never reads them,
 	// so its primitives don't have to stay in rasterization order with earlier ones. Where they do, a
 	// tiler that draws straight to memory, as Turnip mostly does, waits on each primitive's overlaps. GL
 	// works this out from the linked shader itself.
@@ -346,9 +351,9 @@ struct GfxTarget {
 struct GfxPass {
 	struct GfxTarget colors[GFX_TARGETS_MAX];
 	struct GfxTarget depth;
-	// The pass's draws read color target 0, with programs that use GFX_BIND_TARGET and the target created
-	// with GFX_TEXTURE_FETCHED. The pass begins set up for them instead of switching over at the first
-	// one. On Vulkan that switch ends the pass and begins it again, which costs a tiler a load and a store
+	// The pass's draws read its color targets created with GFX_TEXTURE_FETCHED, with programs that use
+	// GFX_BIND_TARGET. The pass begins set up for them instead of switching over at the first one. On
+	// Vulkan that switch ends the pass and begins it again, which costs a tiler a load and a store
 	// of the targets and costs every GPU a wait. This only works with dynamic rendering. Some drivers
 	// (Turnip, with its feedback loops) make every pipeline in a render pass that reads its target wait on
 	// its overlaps, so with render passes the pass still switches at its first such draw.

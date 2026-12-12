@@ -158,6 +158,15 @@ GfxDevice* gfxGlCreate(const struct GfxGlOptions* options, char* error, size_t e
 	}
 	d->base.caps.timers = d->timerKind != GGL_TIMERS_NONE;
 	d->base.caps.timersOverlap = d->timerKind == GGL_TIMERS_STAMPS;
+	// Mesa gives GLES contexts before 3.2 the core name for a color mask per target too, so it's only
+	// trusted where GLES has it, and the extensions' names are used before then.
+	if (d->es && d->version < 32) {
+		d->gl.ColorMaski = gglHas(d, "GL_OES_draw_buffers_indexed")
+		                       ? (void (*)(GLuint, GLboolean, GLboolean, GLboolean, GLboolean)) options->getProcAddress("glColorMaskiOES")
+		                   : gglHas(d, "GL_EXT_draw_buffers_indexed")
+		                       ? (void (*)(GLuint, GLboolean, GLboolean, GLboolean, GLboolean)) options->getProcAddress("glColorMaskiEXT")
+		                       : NULL;
+	}
 	// Framebuffer fetch, the coherent kind that needs no barrier between draws.
 	d->base.caps.framebufferFetch = gglHas(d, "GL_EXT_shader_framebuffer_fetch");
 	d->base.caps.gl = true;
