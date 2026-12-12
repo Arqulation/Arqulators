@@ -139,13 +139,12 @@ void* gvkMapBuffer(GfxDevice* device, GfxBuffer* buffer) {
 void* gvkStream(GfxDevice* device, size_t size, size_t align, GfxRef* ref) {
 	struct VkDev* d = DEV(device);
 	struct Turn* t = &d->turns[d->turn];
-	VkDeviceSize a = align;
-	if (!align) {
-		VkPhysicalDeviceLimits const* limits = &d->properties.limits;
-		a = 16;
-		a = limits->minUniformBufferOffsetAlignment > a ? limits->minUniformBufferOffsetAlignment : a;
-		a = limits->minStorageBufferOffsetAlignment > a ? limits->minStorageBufferOffsetAlignment : a;
-	}
+	// Anything in a stream can be bound as a uniform or storage buffer, so it also starts on the device's
+	// alignment for those, which can be larger than the caller's.
+	VkPhysicalDeviceLimits const* limits = &d->properties.limits;
+	VkDeviceSize a = align ? align : 16;
+	a = limits->minUniformBufferOffsetAlignment > a ? limits->minUniformBufferOffsetAlignment : a;
+	a = limits->minStorageBufferOffsetAlignment > a ? limits->minStorageBufferOffsetAlignment : a;
 	a = a < 4 ? 4 : a;
 	struct VkBuf* s = t->streamCount ? t->streams[t->streamCount - 1] : NULL;
 	VkDeviceSize at = s ? (t->streamUsed + a - 1) / a * a : 0;
