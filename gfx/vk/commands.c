@@ -1358,14 +1358,16 @@ static void setDynamic(struct VkDev* d) {
 		if (!same(d, DYNAMIC_TOPOLOGY, &d->bound.set.topology, (uint32_t) topology)) {
 			d->vk.CmdSetPrimitiveTopology(cb, topology);
 		}
-		if (!same(d, DYNAMIC_DEPTH_TEST, &d->bound.set.depthTest, depth)) {
-			d->vk.CmdSetDepthTestEnable(cb, depth);
-		}
-		if (!same(d, DYNAMIC_DEPTH_WRITE, &d->bound.set.depthWrite, depth && s->depthWrite)) {
-			d->vk.CmdSetDepthWriteEnable(cb, depth && s->depthWrite);
-		}
-		if (!same(d, DYNAMIC_DEPTH_COMPARE, &d->bound.set.depthCompare, (uint32_t) s->depthCompare)) {
-			d->vk.CmdSetDepthCompareOp(cb, s->depthCompare);
+		if (!d->staticDepth) {
+			if (!same(d, DYNAMIC_DEPTH_TEST, &d->bound.set.depthTest, depth)) {
+				d->vk.CmdSetDepthTestEnable(cb, depth);
+			}
+			if (!same(d, DYNAMIC_DEPTH_WRITE, &d->bound.set.depthWrite, depth && s->depthWrite)) {
+				d->vk.CmdSetDepthWriteEnable(cb, depth && s->depthWrite);
+			}
+			if (!same(d, DYNAMIC_DEPTH_COMPARE, &d->bound.set.depthCompare, (uint32_t) s->depthCompare)) {
+				d->vk.CmdSetDepthCompareOp(cb, s->depthCompare);
+			}
 		}
 		if (!same(d, DYNAMIC_STENCIL_TEST, &d->bound.set.stencilTest, stencil)) {
 			d->vk.CmdSetStencilTestEnable(cb, stencil);

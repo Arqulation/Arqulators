@@ -55,9 +55,11 @@ static void keyOf(const struct VkDev* d, const struct VkProg* p, const struct Gf
 	b[0] = d->dynamicState ? topologyClass(s->topology) : s->topology;
 	// Rasterization order, for a program that reads its target, if this specialization really reads it.
 	b[20] = p->fetches && !s->noFetch;
+	if (!d->dynamicState || d->staticDepth) {
+		b[3] = depth, b[4] = depth && s->depthWrite, b[6] = depth ? s->depthCompare : 0;
+	}
 	if (!d->dynamicState) {
 		b[1] = s->cull, b[2] = s->clockwise;
-		b[3] = depth, b[4] = depth && s->depthWrite, b[6] = depth ? s->depthCompare : 0;
 		if (stencil) {
 			b[15] = 1, b[16] = s->stencilCompare, b[17] = s->stencilFail, b[18] = s->stencilPass, b[19] = s->stencilDepthFail;
 		}
@@ -189,10 +191,15 @@ static VkPipeline make(struct VkDev* d, const struct VkProg* p, const struct Gfx
 	uint32_t dynamicCount = 7;
 	if (d->dynamicState) {
 		static const VkDynamicState more[] = { VK_DYNAMIC_STATE_CULL_MODE, VK_DYNAMIC_STATE_FRONT_FACE, VK_DYNAMIC_STATE_PRIMITIVE_TOPOLOGY,
-			                                   VK_DYNAMIC_STATE_DEPTH_TEST_ENABLE, VK_DYNAMIC_STATE_DEPTH_WRITE_ENABLE, VK_DYNAMIC_STATE_DEPTH_COMPARE_OP,
 			                                   VK_DYNAMIC_STATE_STENCIL_TEST_ENABLE, VK_DYNAMIC_STATE_STENCIL_OP };
 		memcpy(dynamics + dynamicCount, more, sizeof more);
 		dynamicCount += (uint32_t) (sizeof more / sizeof *more);
+		if (!d->staticDepth) {
+			static const VkDynamicState depth[] = { VK_DYNAMIC_STATE_DEPTH_TEST_ENABLE, VK_DYNAMIC_STATE_DEPTH_WRITE_ENABLE,
+				                                    VK_DYNAMIC_STATE_DEPTH_COMPARE_OP };
+			memcpy(dynamics + dynamicCount, depth, sizeof depth);
+			dynamicCount += (uint32_t) (sizeof depth / sizeof *depth);
+		}
 		// Make the stride dynamic only when there's a vertex binding. A program that reads no vertex
 		// buffer has none bound, so no stride gets set, and Vulkan won't draw with a dynamic stride that
 		// wasn't set.

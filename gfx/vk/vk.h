@@ -356,6 +356,10 @@ struct VkDev {
 	// vertex stride), 2 (depth bias enable) and 3's blend state (enable, equation, write mask).
 	// dynamicCore says whether they're core (1.3) or EXT, which decides the function names.
 	bool dynamicState, dynamicState2, dynamicBlend, dynamicCore;
+	// On Broadcom's V3D the depth test, depth write and depth compare stay in the pipeline even with
+	// dynamic state: set dynamically there, a draw can fail its depth test against depth nothing wrote
+	// where it is (seen with Mesa 25.3, after a draw that writes depth elsewhere in the pass).
+	bool staticDepth;
 	int validationErrors;
 	bool lost;
 
