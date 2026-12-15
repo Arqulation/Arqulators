@@ -14,9 +14,13 @@
 #include <time.h>
 #include <unistd.h>
 #include <zlib.h>
+#ifdef APP_ZSTD
+#include <zstd.h>
+#endif
 
 // Save states: slot 0 is game.state, the others game.state1 to game.state99, as RetroArch names
-// them; slot -1 is game.state.auto, saved on exit and loaded on start when asked.
+// them; slot -1 is game.state.auto, saved on exit and loaded on start when asked. They're saved as
+// the core's data alone, which RetroArch loads too, and RetroArch's own files load here.
 
 static void statePath(char out[FILE_SIZE], int slot) {
 	if (slot < 0) {
@@ -59,6 +63,90 @@ bool coreUnserialize(const void* data, size_t size) {
 	bool const loaded = retro_unserialize(data, size);
 	hwEnd();
 	return loaded;
+}
+
+// RetroArch's state files, which it may compress as RZIP: "#RZIPv", a version byte and "#", the size of
+// a chunk and of the whole as 32 and 64 bits, then each chunk's size and its zlib or zstd data. Inside,
+// or alone, its container: "RASTATE" and a version byte, then blocks of four letters, a 32-bit size and
+// the data, each padded to 8 bytes, to "END "; "MEM " is the core's state. All little-endian.
+
+static uint32_t le32(const uint8_t* p) {
+	return p[0] | (uint32_t) p[1] << 8 | (uint32_t) p[2] << 16 | (uint32_t) p[3] << 24;
+}
+
+// RZIP's chunks into one buffer, or NULL if one is damaged or can't be unpacked here.
+static uint8_t* unpackRzip(const uint8_t* in, size_t inSize, size_t* outSize) {
+	if (inSize < 20) {
+		return NULL;
+	}
+	uint32_t const chunk = le32(in + 8);
+	uint64_t const total = le32(in + 12) | (uint64_t) le32(in + 16) << 32;
+	// (no state is near 1 GB; a larger size is a damaged file)
+	if (!chunk || total > (1u << 30)) {
+		return NULL;
+	}
+	uint8_t* out = malloc(total ? (size_t) total : 1);
+	size_t at = 20, done = 0;
+	while (out && at < inSize && done < total) {
+		uint32_t const packed = at + 4 <= inSize ? le32(in + at) : 0;
+		at += 4;
+		size_t const want = total - done < chunk ? (size_t) (total - done) : chunk;
+		bool ok = packed && packed <= inSize - at;
+		if (ok && packed >= 4 && le32(in + at) == 0xFD2FB528u) {
+#ifdef APP_ZSTD
+			size_t const got = ZSTD_decompress(out + done, want, in + at, packed);
+			ok = !ZSTD_isError(got) && got == want;
+#else
+			ok = false;
+#endif
+		} else if (ok) {
+			uLongf got = want;
+			ok = uncompress(out + done, &got, in + at, packed) == Z_OK && got == want;
+		}
+		if (!ok) {
+			free(out);
+			return NULL;
+		}
+		at += packed, done += want;
+	}
+	if (out && done != total) {
+		free(out);
+		return NULL;
+	}
+	*outSize = (size_t) total;
+	return out;
+}
+
+// The core's state in a file RetroArch saved, in place of the file's data; NULL if it has none. A
+// file of the core's own (the app's states) comes back as it is.
+static void* fromRetroArch(void* data, size_t* size) {
+	if (*size >= 8 && !memcmp(data, "#RZIPv", 6) && ((uint8_t*) data)[7] == '#') {
+		size_t unpackedSize = 0;
+		uint8_t* unpacked = unpackRzip(data, *size, &unpackedSize);
+		free(data);
+		data = unpacked, *size = unpackedSize;
+		if (!data) {
+			return NULL;
+		}
+	}
+	const uint8_t* const p = data;
+	if (*size < 8 || memcmp(p, "RASTATE", 7)) {
+		return data;
+	}
+	for (size_t at = 8; at + 8 <= *size;) {
+		uint32_t const length = le32(p + at + 4);
+		if (!memcmp(p + at, "END ", 4) || length > *size - at - 8) {
+			break;
+		}
+		if (!memcmp(p + at, "MEM ", 4)) {
+			memmove(data, p + at + 8, length);
+			*size = length;
+			return data;
+		}
+		at += 8 + (((size_t) length + 7) & ~(size_t) 7);
+	}
+	free(data);
+	return NULL;
 }
 
 // The game's state now, to slot's file, with the picture beside it.
@@ -156,6 +244,7 @@ bool loadState(int slot) {
 	statePath(path, slot);
 	size_t size;
 	void* data = readFile(path, &size);
+	data = data ? fromRetroArch(data, &size) : NULL;
 	size_t const keptSize = data ? retro_serialize_size() : 0;
 	void* kept = keptSize ? malloc(keptSize) : NULL;
 	if (kept && !keepState(kept, keptSize)) {
