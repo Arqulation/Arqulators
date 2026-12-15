@@ -294,6 +294,8 @@ bool gameSettingsOwn(void);
 void gameSettingsKeep(bool keep);
 bool loadNoCartridge(void);
 void unloadGame(void);
+// The fast cores of a CPU with fast and slow ones, for this thread and those it starts (fastcores.c).
+void fastCoresUse(void);
 // The core's discs (libretro's disk control), when it has them; the members the older interface
 // lacks are NULL. discAdd adds a file as a new disc and puts it in, as RetroArch's Load New Disc
 // does; discInsert takes the disc in out and puts disc index in.

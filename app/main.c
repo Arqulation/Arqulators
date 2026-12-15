@@ -2358,6 +2358,7 @@ static bool actionHeld(enum Action action) {
 // Reads the settings and arguments, opens the window, sound and controllers, then runs the game until
 // Quit, writing the saves every five seconds.
 int main(int argc, char** argv) {
+	fastCoresUse();
 	const char* game = NULL;
 	unsigned benchmarkFrames = 0;
 	const char* benchmarkPath = NULL;
