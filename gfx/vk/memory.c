@@ -339,6 +339,16 @@ struct VkTex* gvkTextureMake(struct VkDev* d, const struct GfxTextureInfo* info)
 		gfxFail(device, "no view of a texture");
 		return NULL;
 	}
+	if (info->format == GFX_FORMAT_DEPTH_STENCIL && (use & GFX_TEXTURE_SAMPLED)) {
+		view.subresourceRange.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
+		if (d->vk.CreateImageView(d->device, &view, NULL, &t->depthView) != VK_SUCCESS) {
+			d->vk.DestroyImageView(d->device, t->view, NULL);
+			vmaDestroyImage(d->allocator, t->image, t->allocation);
+			free(t);
+			gfxFail(device, "no view of a texture's depth");
+			return NULL;
+		}
+	}
 	t->vkFormat = format, t->format = info->format;
 	t->width = info->width, t->height = info->height, t->samples = samples, t->usage = use;
 	t->layout = VK_IMAGE_LAYOUT_UNDEFINED, t->owns = OWNS_IMAGE | OWNS_VIEW;
@@ -366,6 +376,9 @@ void gvkTextureFree(struct VkDev* d, struct VkTex* t) {
 	GVK_UNLINK(d->textures, t);
 	if (t->owns & OWNS_VIEW) {
 		d->vk.DestroyImageView(d->device, t->view, NULL);
+		if (t->depthView) {
+			d->vk.DestroyImageView(d->device, t->depthView, NULL);
+		}
 	}
 	if (t->owns & OWNS_IMAGE) {
 		vmaDestroyImage(d->allocator, t->image, t->allocation);

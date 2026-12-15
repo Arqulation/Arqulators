@@ -1218,7 +1218,8 @@ static bool bindSet(struct VkDev* d, int point) {
 			key[words++] = t->id, key[words++] = 0, key[words++] = (uint64_t) t->layout;
 		} else {
 			struct VkTex* t = s->type == type && s->texture ? s->texture : d->dummyTexture;
-			images[n] = (VkDescriptorImageInfo) { type == GFX_BIND_TEXTURE ? gvkSampler(d, s->sampler) : VK_NULL_HANDLE, t->view, t->layout };
+			images[n] = (VkDescriptorImageInfo) { type == GFX_BIND_TEXTURE ? gvkSampler(d, s->sampler) : VK_NULL_HANDLE, t->depthView ? t->depthView : t->view,
+			                                      t->layout };
 			writes[n].pImageInfo = &images[n];
 			t->used = d->chunk;
 			uint64_t sampler = 0;

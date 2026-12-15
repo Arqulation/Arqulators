@@ -127,6 +127,8 @@ struct VkBuf {
 struct VkTex {
 	VkImage image;
 	VkImageView view;
+	// A depth and stencil texture that's sampled: its depth alone, since a sampled view has one aspect.
+	VkImageView depthView;
 	VkFormat vkFormat;
 	enum GfxFormat format;
 	VkImageAspectFlags aspect;
