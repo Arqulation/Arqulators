@@ -129,6 +129,10 @@ function(arqulators_app TARGET)
 		set_target_properties(${TARGET} PROPERTIES OUTPUT_NAME ${APP_ID})
 	endif()
 	target_include_directories(${TARGET} PRIVATE ${app} ${ARG_INCLUDES} ${SDL2_INCLUDE_DIR} ${out})
+	# The commit the app is built from, for the menus' footer (commit.cmake), worked out at each build.
+	add_custom_target(${TARGET}-commit BYPRODUCTS ${out}/app-commit.h
+		COMMAND ${CMAKE_COMMAND} -DSRC=${CMAKE_SOURCE_DIR} -DOUT=${out}/app-commit.h -P ${app}/commit.cmake VERBATIM)
+	add_dependencies(${TARGET} ${TARGET}-commit)
 	target_link_libraries(${TARGET} ${ARG_LIBS} arqulators-libretro arqulators-rcheevos ${archive} ${SDL2_LIBRARY} ZLIB::ZLIB m ${CMAKE_DL_LIBS})
 	# zstd (libchdr's, or the system's when libchdr uses that), for RetroArch's compressed states.
 	if(TARGET zstd)

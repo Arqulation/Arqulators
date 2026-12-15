@@ -25,6 +25,7 @@
 #include <sys/stat.h>
 
 #include "text.h"
+#include "app-commit.h"
 
 enum {
 	// Rows a menu shows at once, at most.
@@ -1884,6 +1885,20 @@ static void drawMenu(int width, int height, int u) {
 		hints[count++] = (struct Hint) { "L R", false, "Q E", "Tabs", "Tabs", HINT_TABS, HINT_TABS };
 	}
 	drawHints(x, y, u, hints, count);
+	// The app's version and the commit it was built from, at the footer's right where the hints leave
+	// room.
+	static char version[96];
+	if (!version[0]) {
+		struct retro_system_info info = { 0 };
+		retro_get_system_info(&info);
+		snprintf(version, sizeof(version), APP_NAME " %s%s%s%s", info.library_version ? info.library_version : "", APP_COMMIT[0] ? " (" : "",
+			APP_COMMIT, APP_COMMIT[0] ? ")" : "");
+	}
+	int const versionSize = u * 3 / 4, versionX = panel.x + panel.w - u - u / 2 - textWidth(FACE_BODY, versionSize, version);
+	int const hintsEnd = hintCount ? hintRects[hintCount - 1].x + hintRects[hintCount - 1].w : panel.x;
+	if (versionX > hintsEnd + u) {
+		textDraw(FACE_BODY, versionSize, versionX, y + (hintHeight(u) - versionSize) / 2, muted, version);
+	}
 }
 
 // The menus, or the keyboard, over the dimmed game; then the frame rate and messages over everything.
