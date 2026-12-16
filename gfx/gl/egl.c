@@ -135,6 +135,11 @@ static bool makeContext(struct GfxEgl* g, EGLDisplay display, bool debug) {
 	return false;
 }
 
+// The context of our own (not shared) this thread last made current here. A renderer makes its context
+// current before every draw, and glvnd's eglGetCurrentContext costs a getpid system call, hundreds a
+// field; nothing else switches our own context away, so with it already current nothing is asked.
+static _Thread_local struct GfxEgl* current;
+
 static struct GfxEgl* failed(struct GfxEgl* g) {
 	gfxEglDestroy(g);
 	return NULL;
@@ -168,6 +173,8 @@ struct GfxEgl* gfxEglCreate(bool debug, char* error, size_t errorSize) {
 		snprintf(error, errorSize, "no GLES 3.0 context from EGL");
 		return failed(g);
 	}
+	// makeContext left it current.
+	current = g;
 	return g;
 }
 
@@ -221,15 +228,22 @@ struct GfxEgl* gfxEglCreateShared(void* (*getProc)(const char* name), char* erro
 }
 
 void gfxEglUse(struct GfxEgl* g) {
+	if (!g->shared && current == g) {
+		return;
+	}
 	if (g->shared) {
 		g->eglBindAPI(g->api);
 	}
 	if (g->eglGetCurrentContext() != g->context) {
 		g->eglMakeCurrent(g->display, g->surface, g->surface, g->context);
 	}
+	current = g->shared ? NULL : g;
 }
 
 void gfxEglRelease(struct GfxEgl* g) {
+	if (current == g) {
+		current = NULL;
+	}
 	if (g->shared) {
 		g->eglBindAPI(g->api);
 	}
