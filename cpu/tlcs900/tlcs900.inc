@@ -145,13 +145,23 @@ TLCS_INLINE_ void tlcsStoreR_(unsigned size, unsigned id, u32 data) {
 	}
 }
 
+// Not ares's, provisionally (arqPCKT's docs/OPEN.md, entries 41-43, 45-48, 50 and 51): where Toshiba's
+// manual is plain and ares differs, the core follows Toshiba, as the V30MZ follows NEC, until Jake
+// confirms it; each place is marked "Not ares's". TLCS_ARES gives ares's instead, for checks against it.
+#ifdef TLCS_ARES
+#define TLCS_NOT_ARES_(toshiba, ares) (ares)
+#else
+#define TLCS_NOT_ARES_(toshiba, ares) (toshiba)
+#endif
+
 // control-registers.cpp: 0x00-0x2f the micro DMA registers (DMAS0-3, DMAD0-3, DMAM0-3), 0x3c INTNEST.
-// As ares maps them: a byte at 0x2e is DMAM3's top byte (as 0x2f is), and a long's id is taken with only
-// its low bit ignored, so 0x02, 0x03 and the like are no register for a long.
+// A long's id is taken with only its low bit ignored, so 0x02, 0x03 and the like are no register for a
+// long. Not ares's: a byte at 0x2e is DMAM3's mode, as 0x22, 0x26 and 0x2a are the others' (Toshiba's
+// map); ares took it as DMAM3's top byte, as 0x2f.
 static inline u8* tlcsControl_(unsigned size, unsigned id) {
 	if (size == 1) {
 		if (id < 0x30) {
-			return (u8*) tlcs.dma + (id == 0x2e ? 0x2f : id);
+			return (u8*) tlcs.dma + (id == 0x2e ? TLCS_NOT_ARES_(0x2eu, 0x2fu) : id);
 		}
 		return id == 0x3c || id == 0x3d ? (u8*) &tlcs.intnest + (id & 1) : NULL;
 	}
@@ -801,8 +811,9 @@ static inline TlcsOperand_ tlcsExpand_(TlcsOperand_ target) {
 }
 
 // DIV and DIVS: the quotient in the target, the remainder above it. By 0, the quotient is the
-// complement of the dividend's upper half and the remainder its lower half. V is set by 0, and (as ares
-// has it, from the remainder in twice the width) by a negative remainder.
+// complement of the dividend's upper half and the remainder its lower half. Not ares's: V is set by 0
+// or by a quotient too wide for the half, as Toshiba has it; ares set it by 0 and, from the remainder
+// in twice the width, by a negative remainder (DIVS), and cut a quotient that didn't fit with V 0.
 TLCS_INLINE_ void tlcsDivide_(TlcsOperand_ target, TlcsOperand_ source) {
 	unsigned const bits = 8u * target.size;
 	u32 const mask = tlcsMask_(target.size);
@@ -818,7 +829,7 @@ TLCS_INLINE_ void tlcsDivide_(TlcsOperand_ target, TlcsOperand_ source) {
 		remainder = dividend & mask;
 	}
 	tlcsStore_(wide, (remainder & mask) << bits | (quotient & mask));
-	VF = !divisor || remainder >> bits;
+	VF = !divisor || TLCS_NOT_ARES_(quotient > mask, remainder >> bits);
 }
 
 TLCS_INLINE_ void tlcsDivideSigned_(TlcsOperand_ target, TlcsOperand_ source) {
@@ -836,7 +847,9 @@ TLCS_INLINE_ void tlcsDivideSigned_(TlcsOperand_ target, TlcsOperand_ source) {
 		remainder = (u32) dividend & mask;
 	}
 	tlcsStore_(wide, (remainder & mask) << bits | (quotient & mask));
-	VF = !divisor || remainder >> bits;
+	// a signed quotient fits when its bits from the half's sign up are all the sign
+	VF = !divisor || TLCS_NOT_ARES_(((quotient ^ (quotient & 1u << (bits - 1) ? wideMask : 0)) & wideMask & ~(mask >> 1)) != 0,
+		remainder >> bits);
 }
 
 TLCS_INLINE_ void tlcsExchange_(TlcsOperand_ target, TlcsOperand_ source) {
@@ -900,10 +913,12 @@ TLCS_INLINE_ void tlcsMirror_(TlcsOperand_ modify) {
 	tlcsStore_(modify, result);
 }
 
+// Not ares's: MDEC wraps from the buffer's start (r mod # is 0) to its last element, as Toshiba has it
+// (the immediate is # - k, the step k); ares wrapped from the last element instead.
 TLCS_INLINE_ void tlcsModuloDecrement_(u32 modulo, TlcsOperand_ target, TlcsOperand_ source) {
 	u32 result = tlcsLoad_(target);
 	u32 const number = tlcsLoad_(source);
-	if ((result & number) == number) {
+	if (TLCS_NOT_ARES_((result & (number + modulo - 1)) == 0, (result & number) == number)) {
 		result += number;
 	} else {
 		result -= modulo;
@@ -1094,7 +1109,8 @@ TLCS_INLINE_ void tlcsStoreCarry_(TlcsOperand_ target, TlcsOperand_ offset) {
 		return;
 	}
 	u32 result = tlcsLoad_(target);
-	unsigned const index = tlcsLoad_(offset) & 63;
+	// Not ares's: the bit's number is the low 4 bits, as Toshiba has it (and as LDCF's by A); ares took 6
+	unsigned const index = tlcsLoad_(offset) & TLCS_NOT_ARES_(15, 63);
 	if (index < bits) {
 		result = (result & ~(1u << index)) | (u32) CF << index;
 	}
@@ -1107,14 +1123,15 @@ TLCS_INLINE_ void tlcsSubtract_(TlcsOperand_ target, TlcsOperand_ source, bool b
 	tlcsStore_(target, tlcsAlgorithmSubtract_(target.size, t, s, borrow ? CF : 0));
 }
 
-// TSET: Z is the bit as it was (BIT's is its complement), V and S, undefined, made 0.
+// TSET: V and S, undefined, made 0. Not ares's: Z is the bit as it was inverted, as BIT's (Toshiba's
+// "Z <- not r<#4>"); ares took the bit itself.
 TLCS_INLINE_ void tlcsTestSet_(TlcsOperand_ target, TlcsOperand_ offset) {
 	u32 const result = tlcsLoad_(target);
 	unsigned const index = tlcsLoad_(offset) & (8u * target.size - 1);
 	NF = 0;
 	VF = 0;
 	HF = 1;
-	ZF = result >> index & 1;
+	ZF = TLCS_NOT_ARES_(~result, result) >> index & 1;
 	SF = 0;
 	tlcsStore_(target, result | 1u << index);
 }
@@ -1147,6 +1164,9 @@ static __attribute__((unused)) bool tlcsDma(unsigned channel) {
 		u32 const data = TLCS_READ(size, *source & 0xffffff);
 		TLCS_STEP(4);
 		TLCS_WRITE(size, *target & 0xffffff, data);
+		if (TLCS_NOT_ARES_(size == 4, 0)) {
+			TLCS_STEP(4); // Not ares's: a long's transfer 24 in all, Toshiba's, not 20
+		}
 	} else {
 		TLCS_STEP(4);
 	}
@@ -1204,8 +1224,8 @@ TLCS_INLINE_ void tlcsRegisterOps_(unsigned size, unsigned id) {
 		tlcsPrefetch_(TLCS_BWL_(6, 6, 8));
 		tlcsPush_(r);
 		return;
-	case 0x05: // POP r
-		tlcsPrefetch_(TLCS_BWL_(8, 8, 12));
+	case 0x05: // POP r (Not ares's: a long's 14, Toshiba's, not 16)
+		tlcsPrefetch_(TLCS_BWL_(8, 8, TLCS_NOT_ARES_(10, 12)));
 		tlcsPop_(r);
 		return;
 	case 0x06: // CPL r
@@ -1315,7 +1335,7 @@ TLCS_INLINE_ void tlcsRegisterOps_(unsigned size, unsigned id) {
 		if (size != 2) {
 			break;
 		}
-		tlcsPrefetch_(38);
+		tlcsPrefetch_(TLCS_NOT_ARES_(34, 38)); // Not ares's: 38 in all, Toshiba's, not 42
 		tlcsMultiplyAdd_(r);
 		return;
 	case 0x1c: { // DJNZ r,d
@@ -1969,8 +1989,8 @@ static __attribute__((noinline)) void tlcsTargetMemory_(u32 address) {
 		tlcsPrefetch_(10);
 		tlcsLoadCarry_(m, a);
 		return;
-	case 0x2c: // STCF A,(mem)
-		tlcsPrefetch_(12);
+	case 0x2c: // STCF A,(mem) (Not ares's: 14, Toshiba's, not 16)
+		tlcsPrefetch_(TLCS_NOT_ARES_(10, 12));
 		tlcsStoreCarry_(m, a);
 		return;
 	TLCS_CASE8_(0x30): // LDA.L R,mem
@@ -2043,7 +2063,7 @@ static __attribute__((noinline)) void tlcsTargetMemory_(u32 address) {
 			tlcsPrefetch_(8);
 			return;
 		}
-		tlcsPrefetch_(20);
+		tlcsPrefetch_(TLCS_NOT_ARES_(18, 20)); // Not ares's: taken, 24, Toshiba's, not 26
 		tlcsCall_(TLCS_I_(4, address));
 		tlcsPrefetch_(2);
 		return;
@@ -2052,7 +2072,7 @@ static __attribute__((noinline)) void tlcsTargetMemory_(u32 address) {
 			tlcsPrefetch_(8);
 			return;
 		}
-		tlcsPrefetch_(20);
+		tlcsPrefetch_(TLCS_NOT_ARES_(18, 20)); // Not ares's: taken, 24, Toshiba's, not 26
 		tlcsPop_(TLCS_PC_);
 		tlcsPrefetch_(2);
 		return;
@@ -2147,8 +2167,8 @@ static __attribute__((unused)) void tlcsInstruction(void) {
 		tlcs.iff = (u8) level;
 		return;
 	}
-	case 0x07: // RETI
-		tlcsPrefetch_(18);
+	case 0x07: // RETI (Not ares's: 24, Toshiba's, not 26)
+		tlcsPrefetch_(TLCS_NOT_ARES_(16, 18));
 		tlcsReturnInterrupt_();
 		tlcsPrefetch_(2);
 		return;
@@ -2186,14 +2206,14 @@ static __attribute__((unused)) void tlcsInstruction(void) {
 		tlcsPrefetch_(4);
 		tlcs.rfp = (tlcs.rfp - 1) & 3;
 		return;
-	case 0x0e: // RET
-		tlcsPrefetch_(14);
+	case 0x0e: // RET (Not ares's: 18, Toshiba's, not 20)
+		tlcsPrefetch_(TLCS_NOT_ARES_(12, 14));
 		tlcsPop_(TLCS_PC_);
 		tlcsPrefetch_(2);
 		return;
 	case 0x0f: { // RETD dd
 		u32 const displacement = tlcsSigned_(2, tlcsFetch16_());
-		tlcsPrefetch_(18);
+		tlcsPrefetch_(TLCS_NOT_ARES_(16, 18)); // Not ares's: 22, Toshiba's, not 24
 		tlcsReturnDeallocate_(displacement);
 		tlcsPrefetch_(2);
 		return;
@@ -2243,7 +2263,7 @@ static __attribute__((unused)) void tlcsInstruction(void) {
 	case 0x1a: // JP nn
 	case 0x1b: { // JP nnn
 		u32 const address = data == 0x1a ? tlcsFetch16_() : tlcsFetch24_();
-		tlcsPrefetch_(8);
+		tlcsPrefetch_(data == 0x1a ? 8 : TLCS_NOT_ARES_(10, 8)); // Not ares's: JP #24 12, Toshiba's, not 10
 		tlcsStore_(TLCS_PC_, address);
 		tlcsPrefetch_(2);
 		return;
@@ -2251,14 +2271,14 @@ static __attribute__((unused)) void tlcsInstruction(void) {
 	case 0x1c: // CALL nn
 	case 0x1d: { // CALL nnn
 		u32 const address = data == 0x1c ? tlcsFetch16_() : tlcsFetch24_();
-		tlcsPrefetch_(data == 0x1c ? 14 : 16);
+		tlcsPrefetch_(TLCS_NOT_ARES_(data == 0x1c ? 12 : 14, data == 0x1c ? 14 : 16)); // Not ares's: 18 and 20 (Toshiba's), not 20 and 22
 		tlcsCall_(TLCS_I_(4, address));
 		tlcsPrefetch_(2);
 		return;
 	}
 	case 0x1e: { // CALR PC+dd
 		u32 const displacement = tlcsSigned_(2, tlcsFetch16_());
-		tlcsPrefetch_(16);
+		tlcsPrefetch_(TLCS_NOT_ARES_(14, 16)); // Not ares's: 20, Toshiba's, not 22
 		tlcsCallRelative_(displacement);
 		tlcsPrefetch_(2);
 		return;

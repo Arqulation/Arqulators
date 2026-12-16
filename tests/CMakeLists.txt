@@ -102,13 +102,23 @@ set_tests_properties(v30 PROPERTIES PASS_REGULAR_EXPRESSION
 # interrupts, micro DMA with random registers, and forms random memory seldom holds among them; they reach
 # all of tlcs900.inc but its save-state sanitizer and one unreachable default. ares's TLCS-900/H, which
 # this one is ported from, built out of tree in the same machine, gave the same line for this and seven
-# other seeds, on x86-64 and on AArch64.
+# other seeds, on x86-64 and on AArch64. The core now follows Toshiba where ares differs from its plain
+# text (tlcs900.inc, "Not ares's"); tlcs900fuzz-ares, built with TLCS_ARES, is ares's way and keeps ares's
+# line.
 add_executable(tlcs900fuzz tlcs900fuzz.c)
 set_target_properties(tlcs900fuzz PROPERTIES C_STANDARD 11)
 target_compile_options(tlcs900fuzz PRIVATE -Wall -Wextra -Wno-unused-function -O1)
 target_link_libraries(tlcs900fuzz arqulators-tlcs900)
 add_test(NAME tlcs900 COMMAND tlcs900fuzz 1 1000000)
 set_tests_properties(tlcs900 PROPERTIES PASS_REGULAR_EXPRESSION
+	"1000000 pc=0000a8e9 sr=8900 fp=01 xwa=e75ce309 xbc=00000078 xde=60e91301 xhl=00001ad9 xix=03812867 xiy=5180724e xiz=2b046293 xsp=ffffffec intnest=afb2 halt=0 pic=2 regs=aaba04d935121fa3 clock=230565166 hash=23f5af63ec5a543a")
+add_executable(tlcs900fuzz-ares tlcs900fuzz.c)
+set_target_properties(tlcs900fuzz-ares PROPERTIES C_STANDARD 11)
+target_compile_options(tlcs900fuzz-ares PRIVATE -Wall -Wextra -Wno-unused-function -O1)
+target_compile_definitions(tlcs900fuzz-ares PRIVATE TLCS_ARES)
+target_link_libraries(tlcs900fuzz-ares arqulators-tlcs900)
+add_test(NAME tlcs900-ares COMMAND tlcs900fuzz-ares 1 1000000)
+set_tests_properties(tlcs900-ares PROPERTIES PASS_REGULAR_EXPRESSION
 	"1000000 pc=47478147 sr=8883 fp=11 xwa=d93cdcb5 xbc=c2c807bf xde=57f9a855 xhl=747e2437 xix=487a0001 xiy=00f5c881 xiz=77c2f884 xsp=ffffffa0 intnest=2c1f halt=0 pic=0 regs=32b786473fe113af clock=1437397332 hash=78ee324da13094b9")
 
 # The TLCS-900/H's clocks and flags against Toshiba's manual (tests/tlcs900test.c), where they differ known
@@ -118,6 +128,12 @@ set_target_properties(tlcs900test PROPERTIES C_STANDARD 11)
 target_compile_options(tlcs900test PRIVATE -Wall -Wextra -Wno-unused-function -O1)
 target_link_libraries(tlcs900test arqulators-tlcs900)
 add_test(NAME tlcs900-manual COMMAND tlcs900test)
+add_executable(tlcs900test-ares tlcs900test.c)
+set_target_properties(tlcs900test-ares PROPERTIES C_STANDARD 11)
+target_compile_options(tlcs900test-ares PRIVATE -Wall -Wextra -Wno-unused-function -O1)
+target_compile_definitions(tlcs900test-ares PRIVATE TLCS_ARES)
+target_link_libraries(tlcs900test-ares arqulators-tlcs900)
+add_test(NAME tlcs900-manual-ares COMMAND tlcs900test-ares)
 
 # The V30MZ's clocks against NEC's manual, its interrupts' rules against the WSdev wiki's V30MZ pages, and
 # the flags the manual leaves undefined as FluBBa's WSCpuTest finds them on the chip (tests/v30test.c).

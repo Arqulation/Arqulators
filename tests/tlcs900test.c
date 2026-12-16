@@ -138,6 +138,13 @@ struct Timing {
 #define T(name, states, setup, ...) { name, { __VA_ARGS__ }, sizeof((uint8_t[]) { __VA_ARGS__ }), setup, states, 0, 0 }
 #define O(name, states, core, entry, setup, ...) \
 	{ name, { __VA_ARGS__ }, sizeof((uint8_t[]) { __VA_ARGS__ }), setup, states, core, entry }
+// A difference the core settles Toshiba's way (Not ares's, provisionally): checked at Toshiba's count,
+// or with TLCS_ARES (ares's way, for checks against it) at the core's.
+#ifdef TLCS_ARES
+#define A O
+#else
+#define A(name, states, core, entry, setup, ...) T(name, states, setup, __VA_ARGS__)
+#endif
 static const struct Timing timings[] = {
 	// (1) Load: r is C, HL or XHL; R is A, WA or XWA
 	T("ld R,r.b", 2, NONE, 0xcb, 0x89),
@@ -186,7 +193,7 @@ static const struct Timing timings[] = {
 	T("pop R.l", 6, NONE, 0x59),
 	T("pop r.b", 5, NONE, 0xcb, 0x05),
 	T("pop r.w", 5, NONE, 0xdb, 0x05),
-	O("pop r.l", 7, 16, 43, NONE, 0xeb, 0x05),
+	A("pop r.l", 7, 16, 43, NONE, 0xeb, 0x05),
 	T("pop (mem).b", 7, NONE, 0xb4, 0x04),
 	T("pop (mem).w", 7, NONE, 0xb4, 0x06),
 	T("lda R,mem.w", 4, NONE, 0xb4, 0x21),
@@ -265,7 +272,7 @@ static const struct Timing timings[] = {
 	T("divs rr,#.w", 26, NONE, 0xdb, 0x0b, 0x03, 0x00),
 	T("divs RR,(mem).b", 19, NONE, 0x84, 0x59),
 	T("divs RR,(mem).w", 27, NONE, 0x94, 0x5a),
-	O("mula", 19, 42, 43, NONE, 0xd9, 0x19),
+	A("mula", 19, 42, 43, NONE, 0xd9, 0x19),
 	T("minc1", 5, NONE, 0xd9, 0x38, 0x07, 0x00),
 	T("minc2", 5, NONE, 0xd9, 0x39, 0x06, 0x00),
 	T("minc4", 5, NONE, 0xd9, 0x3a, 0x04, 0x00),
@@ -287,7 +294,7 @@ static const struct Timing timings[] = {
 	T("stcf A,r.b", 3, NONE, 0xcb, 0x2c),
 	T("stcf A,r.w", 3, NONE, 0xdb, 0x2c),
 	T("stcf #3,(mem)", 7, NONE, 0xb4, 0xa3),
-	O("stcf A,(mem)", 7, 16, 43, NONE, 0xb4, 0x2c),
+	A("stcf A,(mem)", 7, 16, 43, NONE, 0xb4, 0x2c),
 	T("andcf #4,r.b", 3, NONE, 0xcb, 0x20, 0x03),
 	T("andcf #4,r.w", 3, NONE, 0xdb, 0x20, 0x03),
 	T("andcf A,r.b", 3, NONE, 0xcb, 0x28),
@@ -354,27 +361,27 @@ static const struct Timing timings[] = {
 	T("rrd", 14, NONE, 0x84, 0x07),
 	// (9) Jumps, calls and returns: to 0x1100 or 0x1012, (XIY) for mem; cc T or F
 	T("jp #16", 5, NONE, 0x1a, 0x00, 0x11),
-	O("jp #24", 6, 10, 42, NONE, 0x1b, 0x00, 0x11, 0x00),
+	A("jp #24", 6, 10, 42, NONE, 0x1b, 0x00, 0x11, 0x00),
 	T("jr taken", 5, NONE, 0x68, 0x10),
 	T("jr not taken", 2, NONE, 0x60, 0x10),
 	T("jrl taken", 5, NONE, 0x78, 0x0f, 0x00),
 	T("jrl not taken", 2, NONE, 0x70, 0x0f, 0x00),
 	T("jp cc,mem taken", 7, NONE, 0xb5, 0xd8),
 	T("jp cc,mem not taken", 4, NONE, 0xb5, 0xd0),
-	O("call #16", 9, 20, 41, NONE, 0x1c, 0x00, 0x11),
-	O("call #24", 10, 22, 41, NONE, 0x1d, 0x00, 0x11, 0x00),
-	O("calr", 10, 22, 41, NONE, 0x1e, 0x0f, 0x00),
-	O("call cc,mem taken", 12, 26, 41, NONE, 0xb5, 0xe8),
+	A("call #16", 9, 20, 41, NONE, 0x1c, 0x00, 0x11),
+	A("call #24", 10, 22, 41, NONE, 0x1d, 0x00, 0x11, 0x00),
+	A("calr", 10, 22, 41, NONE, 0x1e, 0x0f, 0x00),
+	A("call cc,mem taken", 12, 26, 41, NONE, 0xb5, 0xe8),
 	T("call cc,mem not taken", 4, NONE, 0xb5, 0xe0),
 	T("djnz taken.b", 6, NONE, 0xcb, 0x1c, 0x0f),
 	T("djnz not taken.b", 4, C1, 0xcb, 0x1c, 0x0f),
 	T("djnz taken.w", 6, NONE, 0xd9, 0x1c, 0x0f),
 	T("djnz not taken.w", 4, C1, 0xd9, 0x1c, 0x0f),
-	O("ret", 9, 20, 41, NONE, 0x0e),
-	O("ret cc taken", 12, 26, 41, NONE, 0xb0, 0xf8),
+	A("ret", 9, 20, 41, NONE, 0x0e),
+	A("ret cc taken", 12, 26, 41, NONE, 0xb0, 0xf8),
 	T("ret cc not taken", 4, NONE, 0xb0, 0xf0),
-	O("retd", 11, 24, 41, NONE, 0x0f, 0x04, 0x00),
-	O("reti", 12, 26, 41, NONE, 0x07),
+	A("retd", 11, 24, 41, NONE, 0x0f, 0x04, 0x00),
+	A("reti", 12, 26, 41, NONE, 0x07),
 	// (10) Addressing modes, on LD A,(mem).b (4): (R) + 0, (R+d8) + 1, (#8) + 1, (#16) + 2, (#24) + 3,
 	// (r) + 1, (r+d16) + 3, (r+r8) + 3, (r+r16) + 3, (-r) + 1, (r+) + 1
 	T("(R+d8)", 5, NONE, 0x8c, 0x10, 0x21),
@@ -535,12 +542,16 @@ static void timingTests(bool print) {
 		if (print) {
 			printf("%-24s Toshiba %3d core %3ld\n", dmaNames[kind], transfers[kind] * 2, got);
 		}
+#ifdef TLCS_ARES
 		if (kind == 2) { // a long's transfer (Toshiba 24, entry 45)
 			check("dma.l (Toshiba 24, OPEN.md entry 45)", got, 20);
 			open++;
 		} else {
 			check(dmaNames[kind], got, transfers[kind] * 2);
 		}
+#else
+		check(dmaNames[kind], got, transfers[kind] * 2);
+#endif
 	}
 }
 
@@ -572,6 +583,7 @@ static const struct Known {
 	unsigned long count;
 	int entry;
 } knowns[] = {
+#ifdef TLCS_ARES
 	{ "tset #4,r.b", FZ, 4096, 46 },
 	{ "tset #4,r.w", FZ, 2752, 46 },
 	{ "div.b", FV, 3124, 47 },
@@ -580,11 +592,14 @@ static const struct Known {
 	{ "divs.w", FV, 3522, 47 },
 	{ "stcf A,r.b", RESULT, 24576, 48 },
 	{ "stcf A,r.w", RESULT, 16512, 48 },
+#endif
 	{ "daa after a subtraction", FH, 380, 49 },
+#ifdef TLCS_ARES
 	{ "mdec1", RESULT, 1502, 50 },
 	{ "mdec2", RESULT, 814, 50 },
 	{ "mdec4", RESULT, 470, 50 },
 	{ "ldc DMAMn,r.b", RESULT, 51, 51 },
+#endif
 };
 
 static void begin(const char* name) {
