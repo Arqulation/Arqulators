@@ -75,6 +75,8 @@ void settingsDefaults(void) {
 	// Full screen unless on a desktop, which names itself; a handheld's session doesn't.
 	settings.fullscreen = !getenv("XDG_CURRENT_DESKTOP");
 	settings.vsync = true;
+	// Like Full Screen: on a desktop two displays are usually two monitors, not one device's screens.
+	settings.secondScreen = !getenv("XDG_CURRENT_DESKTOP");
 	settings.filter = FILTER_SHARP;
 	settings.videoDriver = VIDEO_VULKAN;
 	settings.showMessages = true;
@@ -216,6 +218,8 @@ static void takeSetting(const char* key, const char* value) {
 		settings.integerScale = yes;
 	} else if (!strcmp(key, "stretch")) {
 		settings.stretch = yes;
+	} else if (!strcmp(key, "second_screen")) {
+		settings.secondScreen = yes;
 	} else if (!strcmp(key, "vsync")) {
 		settings.vsync = yes;
 	} else if (!strcmp(key, "video_driver")) {
@@ -366,7 +370,7 @@ void settingsWrite(void) {
 	fprintf(f, "# " APP_ID "'s own settings; the menu changes them. Keys and buttons are SDL's numbers.\n");
 	fprintf(f, "scale = %d\nfullscreen = %s\ninteger_scale = %s\nstretch = %s\nvsync = %s\nfilter = %d\nshow_fps = %s\n", settings.scale,
 	        no[settings.fullscreen], no[settings.integerScale], no[settings.stretch], no[settings.vsync], settings.filter, no[settings.showFps]);
-	fprintf(f, "video_driver = %d\n", settings.videoDriver);
+	fprintf(f, "video_driver = %d\nsecond_screen = %s\n", settings.videoDriver, no[settings.secondScreen]);
 	if (appHooks.settingsWrite) {
 		appHooks.settingsWrite(f);
 	}

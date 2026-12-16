@@ -106,6 +106,8 @@ struct Settings {
 	int filter;
 	int videoDriver;
 	bool showFps;
+	// A core's second screen in a window of its own on a second display (second.c).
+	bool secondScreen;
 	int volume;
 	int latency;
 	int runahead;
@@ -428,6 +430,17 @@ bool touchEvent(const SDL_Event* event);
 // the mouse's left button there, -0x7FFF to 0x7FFF across the picture each way. False while nothing
 // points.
 bool touchPointer(int* x, int* y);
+
+// second.c: a core's second screen on a second display (app-hooks.h's secondScreen). Whether it's
+// wanted (the setting, the hook, two displays) and open; drawn after each frame; where the main
+// window puts the picture while it's open; its events; and the core's pointer on it.
+bool secondWanted(void);
+bool secondActive(void);
+void secondUpdate(void);
+void secondStop(void);
+bool secondMainRect(int width, int height, SDL_Rect* to);
+bool secondEvent(const SDL_Event* event);
+bool secondPointer(int* x, int* y);
 void touchDraw(void);
 void touchHideMenuButton(void);
 // Quits on the Quit hotkey's second press within three seconds; the first says so.

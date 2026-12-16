@@ -1131,6 +1131,7 @@ enum {
 	SET_SCALE,
 	SET_FULLSCREEN,
 	SET_INTEGER,
+	SET_SECOND_SCREEN,
 	SET_STRETCH,
 	SET_FILTER,
 	SET_VSYNC,
@@ -1170,6 +1171,9 @@ static void changeSetting(int which, int delta) {
 		break;
 	case SET_INTEGER:
 		settings.integerScale = !settings.integerScale;
+		break;
+	case SET_SECOND_SCREEN:
+		settings.secondScreen = !settings.secondScreen;
 		break;
 	case SET_STRETCH:
 		settings.stretch = !settings.stretch;
@@ -1294,6 +1298,10 @@ static void videoMenu(void) {
 	addValue("Video Driver", drivers[settings.videoDriver], changeSetting, SET_VIDEO_DRIVER);
 	helpFor("What draws the picture and the menus: Vulkan, OpenGL, or SDL's renderer, the simplest. As the app starts again.");
 #endif
+	if (appHooks.secondScreen) {
+		addValue("Second Screen", onOff(settings.secondScreen), changeSetting, SET_SECOND_SCREEN);
+		helpFor("With two displays, one of the game's screens goes on each, the second in a window of its own.");
+	}
 	addHeader("Picture");
 	addValue("Integer Scaling", onOff(settings.integerScale), changeSetting, SET_INTEGER);
 	helpFor("Scales by whole numbers only, so every pixel is the same size; leaves a border.");

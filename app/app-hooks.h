@@ -31,6 +31,10 @@ struct AppHooks {
 	bool (*pictureDrawGfx)(SDL_Rect to);
 	// The renderer is about to be made again: textures made with it go first.
 	void (*rendererGoing)(void);
+	// A picture that holds two screens, for a device with two displays: where the main window's screen
+	// and the second display's are in it, as fractions of its width and height (x, y, w, h). False
+	// when the picture now isn't two screens.
+	bool (*secondScreen)(float mainPart[4], float secondPart[4]);
 	// How many times larger the core makes its picture (its own effects); the window is sized for
 	// the console's screen.
 	float (*coreScale)(void);

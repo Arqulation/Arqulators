@@ -219,6 +219,9 @@ static bool overPicture(float x, float y) {
 }
 
 bool touchPointer(int* x, int* y) {
+	if (secondPointer(x, y)) {
+		return true;
+	}
 	SDL_Rect const r = app.pictureRect;
 	if ((!pointer.down && SDL_TICKS_PASSED(SDL_GetTicks(), pointer.heldUntil)) || !overGame() || r.w <= 0 || r.h <= 0) {
 		return false;

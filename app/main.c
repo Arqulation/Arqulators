@@ -1793,6 +1793,8 @@ static void present(void) {
 		}
 		to.x = (width - to.w) / 2;
 		to.y = (height - to.h) / 2;
+		// With the second screen open, the main screen's part fills the window and the rest is past it.
+		secondMainRect(width, height, &to);
 		app.pictureRect = to;
 #ifdef APP_GFX
 		if (gpu) {
@@ -1810,6 +1812,7 @@ static void present(void) {
 	touchDraw();
 	uiDraw();
 	drawFrameEnd();
+	secondUpdate();
 }
 
 // Makes the renderer again, as VSync changes; a software one if the GPU's can't be made.
@@ -2323,7 +2326,7 @@ static void handleEvent(const SDL_Event* given) {
 	if (coreInputEvent(event) || typingEvent(event)) {
 		return;
 	}
-	if (uiEvent(event) || touchEvent(event)) {
+	if (secondEvent(event) || uiEvent(event) || touchEvent(event)) {
 		return;
 	}
 	switch (event->type) {
