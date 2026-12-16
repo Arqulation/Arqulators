@@ -203,6 +203,28 @@ void* gglStream(GfxDevice* device, size_t size, size_t align, GfxRef* ref) {
 	return b->bytes + offset;
 }
 
+// Waits for a fence. freedreno with its threaded context makes a fence it sends only with a later submit,
+// and its ClientWaitSync with the flush bit didn't always send it: the wait never ended. A glFlush does
+// send it, so one comes before the wait when the fence isn't done yet (where ClientWaitSync would flush
+// anyway, so it costs no submit of its own), and again after each step the wait lasts. A fence still
+// unsignaled after GGL_FENCE_STEPS steps is taken as a lost GPU: false, after about 10 seconds where an
+// endless wait would freeze the game.
+static bool fenceWait(struct GglDev* d, GLsync fence) {
+	GLenum const now = d->gl.ClientWaitSync(fence, 0, 0);
+	if (now != GL_TIMEOUT_EXPIRED) {
+		return now != GL_WAIT_FAILED;
+	}
+	d->gl.Flush();
+	for (int i = 0; i < GGL_FENCE_STEPS; ++i) {
+		GLenum const waited = d->gl.ClientWaitSync(fence, GL_SYNC_FLUSH_COMMANDS_BIT, GGL_FENCE_STEP_MS * 1000000ull);
+		if (waited != GL_TIMEOUT_EXPIRED) {
+			return waited != GL_WAIT_FAILED;
+		}
+		d->gl.Flush();
+	}
+	return false;
+}
+
 static uint64_t nowNs(void) {
 	struct timespec t;
 	clock_gettime(CLOCK_MONOTONIC, &t);
@@ -227,14 +249,14 @@ static void turnNext(struct GglDev* d) {
 	t = &d->turns[d->turn];
 	uint64_t const start = d->ahead ? 0 : nowNs();
 	if (t->fence) {
-		d->gl.ClientWaitSync(t->fence, GL_SYNC_FLUSH_COMMANDS_BIT, GL_TIMEOUT_IGNORED);
+		fenceWait(d, t->fence);
 		d->gl.DeleteSync(t->fence);
 		t->fence = NULL;
 	}
 	if (!d->ahead) {
 		struct GglTurn* after = &d->turns[(d->turn + 1) % GGL_TURNS];
 		if (after->fence) {
-			d->gl.ClientWaitSync(after->fence, GL_SYNC_FLUSH_COMMANDS_BIT, GL_TIMEOUT_IGNORED);
+			fenceWait(d, after->fence);
 		}
 		d->waited += nowNs() - start;
 	}
@@ -992,10 +1014,10 @@ const void* gglReadbackWait(GfxDevice* device, GfxReadback* readback) {
 	if (!r->fence) {
 		return r->ready ? r->data : NULL;
 	}
-	GLenum const waited = d->gl.ClientWaitSync(r->fence, GL_SYNC_FLUSH_COMMANDS_BIT, GL_TIMEOUT_IGNORED);
+	bool const done = fenceWait(d, r->fence);
 	d->gl.DeleteSync(r->fence);
 	r->fence = NULL;
-	if (waited == GL_WAIT_FAILED) {
+	if (!done) {
 		gfxFail(device, "the GPU never finished a readback");
 		return NULL;
 	}
