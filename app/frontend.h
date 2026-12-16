@@ -87,6 +87,7 @@ int accentDefault(void);
 // A controller binding: a button, a trigger past half way, or a stick direction (PAD_STICK plus its
 // axis, SDL's left X and Y and right X and Y, times two, plus one for the positive way: right, down).
 enum {
+	// No binding; the Hotkey on None: each action's own button works alone (padCommands).
 	PAD_NONE = -1,
 	// The Hotkey on Auto: Home on a controller that has one, otherwise Select.
 	PAD_AUTO = -2,
@@ -120,6 +121,10 @@ struct Settings {
 	// A controller's hotkeys: the Hotkey held with each action's own button, as on ROCKNIX.
 	int padHotkey;
 	int padHotkeys[ACTIONS];
+	// With the Hotkey on None, each action's button pressed alone, as RetroArch has it with no hotkey
+	// enable button. Kept apart from padHotkeys, whose buttons are the game's too; only Menu has one at
+	// first, Home, which no console has.
+	int padCommands[ACTIONS];
 	char nickname[32];
 	char host[128];
 	int netPort;
@@ -393,6 +398,15 @@ bool writeFile(const char* path, const void* data, size_t size);
 // then kept from the game until let go.
 bool padHotkeyPressed(SDL_JoystickID which, int binding, int action);
 const char* padHotkeyName(void);
+// Whether the Hotkey is None, and an action's controller button as things stand: its own alone then,
+// otherwise the one held with the Hotkey.
+bool padHotkeyNone(void);
+int padActionBinding(int action);
+// Whether a controller connected now has this button, so a Menu on it can be reached: true with none
+// connected (the keyboard's Esc opens the menu) and on Android (its Back does).
+bool padReachable(int binding);
+// The game's button that a controller binding plays (as the Controller page names it), or NULL.
+const char* padGameButton(int binding);
 // The device's motion sensors (motion.c), Android's through SDL: the accelerometer in m/s^2 and the
 // gyroscope in rad/s, along the screen's right, up and out towards the player as the display is
 // turned. Each user wants one on or off, and it's open while any does; motionWant returns whether it

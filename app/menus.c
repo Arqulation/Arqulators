@@ -1343,12 +1343,28 @@ static void gameplayMenu(void) {
 }
 
 // which: the button's or hotkey's index, plus 1000 for a controller's, 2000 for a hotkey, 3000 for a
-// controller's hotkey and 4000 for a controller's alternate. Left or right clears a controller's.
+// controller's hotkey (the Hotkey itself after the actions) and 4000 for a controller's alternate. Left
+// or right clears a controller's button, and a controller's action with the Hotkey on None, and turns
+// the Hotkey to None or back to Auto.
 static void bind(int which, int delta) {
 	int const kind = which / 1000, index = which % 1000;
 	if (delta) {
 		if (kind == 1 || kind == 4) {
 			(kind == 4 ? settings.padAlt : settings.pad)[index] = PAD_NONE;
+			settingsWrite();
+		} else if (kind == 3 && index == ACTIONS) {
+			settings.padHotkey = padHotkeyNone() ? PAD_AUTO : PAD_NONE;
+			settingsWrite();
+			// The menu has to open again: with no button for it on the controllers here, one is asked for.
+			if (padHotkeyNone() && !padReachable(settings.padCommands[ACT_MENU])) {
+				uiCaptureBinding(ACT_MENU, true, true, false);
+			}
+		} else if (kind == 3 && padHotkeyNone()) {
+			if (index == ACT_MENU && !padReachable(PAD_NONE)) {
+				osd("With the Hotkey on None, Menu keeps a button");
+				return;
+			}
+			settings.padCommands[index] = PAD_NONE;
 			settingsWrite();
 		}
 		return;
@@ -1366,6 +1382,7 @@ static void resetControls(int argument, int delta) {
 		memcpy(kept.pad, settings.pad, sizeof(kept.pad));
 		memcpy(kept.hotkeys, settings.hotkeys, sizeof(kept.hotkeys));
 		memcpy(kept.padHotkeys, settings.padHotkeys, sizeof(kept.padHotkeys));
+		memcpy(kept.padCommands, settings.padCommands, sizeof(kept.padCommands));
 		kept.padHotkey = settings.padHotkey;
 		settings = kept;
 		settingsWrite();
@@ -1376,23 +1393,25 @@ static void resetControls(int argument, int delta) {
 // The buttons as listed (app.cmake).
 static const int buttonOrder[BUTTONS] = { APP_BUTTON_ORDER };
 
-// Fast-Forward and Rewind work while held.
-static const char* hotkeyHelp(int action, bool controller) {
+// Fast-Forward and Rewind work while held. alone: a controller's, with the Hotkey on None.
+#define ALONE_HELP " Select, then press a button to bind it; left or right clears it."
+#define HOTKEY_HELP(text) (alone ? text ALONE_HELP : text)
+static const char* hotkeyHelp(int action, bool controller, bool alone) {
 	switch (action) {
 	case ACT_MENU:
-		return "Opens and closes this menu.";
+		return HOTKEY_HELP("Opens and closes this menu.");
 	case ACT_FAST_FORWARD:
-		return controller ? "Turns fast-forward on, and off again." : "Runs the game faster while held.";
+		return controller ? HOTKEY_HELP("Turns fast-forward on, and off again.") : "Runs the game faster while held.";
 	case ACT_REWIND:
-		return "Goes back in time while held.";
+		return HOTKEY_HELP("Goes back in time while held.");
 	case ACT_QUIT:
-		return "Quits " APP_NAME ", writing the game's save first. Quit Twice and Quit Hold on the Controls page set how.";
+		return HOTKEY_HELP("Quits " APP_NAME ", writing the game's save first. Quit Twice and Quit Hold on the Controls page set how.");
 	case ACT_FPS:
-		return "Shows or hides the frame rate.";
+		return HOTKEY_HELP("Shows or hides the frame rate.");
 	case ACT_KEYBOARD:
-		return "For a game with a keyboard of its own (a computer's): the keyboard types on it, or plays the buttons. Typing turns on with such a game.";
+		return HOTKEY_HELP("For a game with a keyboard of its own (a computer's): the keyboard types on it, or plays the buttons. Typing turns on with such a game.");
 	default:
-		return NULL;
+		return alone ? "Select, then press a button to bind it; left or right clears it." : NULL;
 	}
 }
 
@@ -1450,12 +1469,19 @@ static void padControlsMenu(void) {
 	helpFor("A second button or stick direction for each, both working at once.");
 	addHeader("Hotkeys");
 	addChoice("Hotkey", padHotkeyName(), bind, 3000 + ACTIONS);
-	helpFor("Held with each hotkey's button below. Auto is Home, or Select without one.");
+	items[itemCount - 1].adjustable = true;
+	helpFor("Held with each hotkey's button below. Auto is Home, or Select without one. Left or right for None: each action "
+	        "below has a button of its own, pressed alone, as in RetroArch with no hotkey button. Auto's buttons are kept.");
+	bool const alone = padHotkeyNone();
 	for (int i = 0; i < ACTIONS; ++i) {
 		char value[64];
-		snprintf(value, sizeof(value), "Hotkey + %s", padName(settings.padHotkeys[i]));
-		addChoice(actionNames[i], settings.padHotkeys[i] == PAD_NONE ? "None" : value, bind, 3000 + i);
-		helpFor(hotkeyHelp(i, true));
+		// Alone, one of the game's buttons says so: the action takes it from the game. A hand-edited
+		// file can put one there without the warning binding it here gives.
+		int const binding = padActionBinding(i);
+		snprintf(value, sizeof(value), !alone ? "Hotkey + %s" : padGameButton(binding) ? "%s (taken from the game)" : "%s", padName(binding));
+		addChoice(actionNames[i], binding == PAD_NONE ? "None" : value, bind, 3000 + i);
+		items[itemCount - 1].adjustable = alone;
+		helpFor(hotkeyHelp(i, true, alone));
 	}
 }
 
@@ -1476,7 +1502,7 @@ static void keyControlsMenu(void) {
 	addHeader("Hotkeys");
 	for (int i = 0; i < ACTIONS; ++i) {
 		addChoice(actionNames[i], scancodeName(settings.hotkeys[i]), bind, 2000 + i);
-		helpFor(hotkeyHelp(i, false));
+		helpFor(hotkeyHelp(i, false, false));
 	}
 }
 

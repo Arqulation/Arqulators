@@ -981,13 +981,59 @@ static int portOf(SDL_JoystickID which) {
 	return -1;
 }
 
+bool padHotkeyNone(void) {
+	return settings.padHotkey == PAD_NONE;
+}
+
+int padActionBinding(int action) {
+	return padHotkeyNone() ? settings.padCommands[action] : settings.padHotkeys[action];
+}
+
+bool padReachable(int binding) {
+#ifdef __ANDROID__
+	(void) binding;
+	return true;
+#else
+	bool any = false;
+	for (int port = 0; port < PORTS; ++port) {
+		SDL_GameController* const pad = app.pads[port];
+		if (!pad) {
+			continue;
+		}
+		any = true;
+		if (binding == PAD_LEFT_TRIGGER || binding == PAD_RIGHT_TRIGGER) {
+			if (SDL_GameControllerHasAxis(pad, binding == PAD_LEFT_TRIGGER ? SDL_CONTROLLER_AXIS_TRIGGERLEFT : SDL_CONTROLLER_AXIS_TRIGGERRIGHT)) {
+				return true;
+			}
+		} else if (binding >= 0 && binding < SDL_CONTROLLER_BUTTON_MAX && SDL_GameControllerHasButton(pad, (SDL_GameControllerButton) binding)) {
+			return true;
+		}
+	}
+	return !any;
+#endif
+}
+
+const char* padGameButton(int binding) {
+	for (int i = 0; i < KEYS && binding != PAD_NONE; ++i) {
+		if (buttonNames[i] && (settings.pad[i] == binding || settings.padAlt[i] == binding)) {
+			return buttonNames[i];
+		}
+	}
+	return NULL;
+}
+
 // A hotkey's buttons on each controller, held back from the game after the hotkey until they're let go.
+// With the Hotkey on None, an action's own button is held back the same way, so one that's the game's
+// too does the action alone.
 static uint32_t heldBack[PORTS];
 
 static bool padHotkeyDown(SDL_JoystickID which, int binding, int action) {
 	int const port = portOf(which);
-	if (port < 0 || binding == PAD_NONE || binding != settings.padHotkeys[action]) {
+	if (port < 0 || binding == PAD_NONE || binding != padActionBinding(action)) {
 		return false;
+	}
+	if (padHotkeyNone()) {
+		return true;
 	}
 	int const hotkey = hotkeyOf(app.pads[port]);
 	return hotkey != binding && padHeld(app.pads[port], hotkey);
@@ -998,7 +1044,7 @@ bool padHotkeyPressed(SDL_JoystickID which, int binding, int action) {
 		return false;
 	}
 	int const port = portOf(which);
-	heldBack[port] |= padBit(hotkeyOf(app.pads[port])) | padBit(binding);
+	heldBack[port] |= (padHotkeyNone() ? 0 : padBit(hotkeyOf(app.pads[port]))) | padBit(binding);
 	return true;
 }
 
@@ -1943,7 +1989,7 @@ static bool quitPressed(bool controller, bool hold) {
 	}
 	asked = now;
 	if (controller) {
-		osd("%s Hotkey + %s again to quit", hold ? "Hold" : "Press", padName(settings.padHotkeys[ACT_QUIT]));
+		osd("%s %s%s again to quit", hold ? "Hold" : "Press", padHotkeyNone() ? "" : "Hotkey + ", padName(padActionBinding(ACT_QUIT)));
 	} else {
 		osd("Press %s again to quit", scancodeName(settings.hotkeys[ACT_QUIT]));
 	}
@@ -2037,17 +2083,24 @@ static void quitHeld(void) {
 	}
 	int const port = portOf(quitPad);
 	SDL_GameController* const pad = port >= 0 ? app.pads[port] : NULL;
-	if (app.menuOpen || !padHeld(pad, hotkeyOf(pad)) || !padHeld(pad, settings.padHotkeys[ACT_QUIT])) {
+	if (app.menuOpen || (!padHotkeyNone() && !padHeld(pad, hotkeyOf(pad))) || !padHeld(pad, padActionBinding(ACT_QUIT))) {
 		quitPad = -1;
 	} else if (SDL_GetTicks() - quitSince >= (Uint32) settings.quitHold * 1000) {
 		app.running = false;
 	}
 }
 
-// A controller button or trigger pressed: the hotkey it makes with the Hotkey held. Fast-Forward
-// turns on and off, as on ROCKNIX; Rewind works while held.
+// A controller button or trigger pressed: the hotkey it makes with the Hotkey held, or with the Hotkey
+// on None the action it's bound to alone. Fast-Forward turns on and off, as on ROCKNIX; Rewind works
+// while held.
 static void padPressed(SDL_JoystickID which, int binding) {
 	if (padHotkeyDown(which, binding, ACT_QUIT)) {
+		// Alone, Quit's button is kept from the game like the other actions', so one of the game's
+		// buttons bound to it doesn't play in the game as well. Held with the Hotkey, a quick Hotkey +
+		// Start still reaches the game, for games that use Select + Start.
+		if (padHotkeyNone()) {
+			heldBack[portOf(which)] |= padBit(binding);
+		}
 		if (!quitPressed(true, settings.quitHold > 0)) {
 			return;
 		}
@@ -2336,7 +2389,7 @@ static void handleEvent(const SDL_Event* given) {
 	}
 }
 
-// The held hotkeys: fast forward and rewind.
+// The held hotkeys: fast forward and rewind (alone, with the Hotkey on None).
 static bool actionHeld(enum Action action) {
 	if (app.menuOpen) {
 		return false;
@@ -2346,8 +2399,11 @@ static bool actionHeld(enum Action action) {
 	// A controller's Fast-Forward turns on and off instead.
 	for (int port = 0; port < PORTS && action != ACT_FAST_FORWARD; ++port) {
 		SDL_GameController* const pad = app.pads[port];
-		int const hotkey = hotkeyOf(pad), second = settings.padHotkeys[action];
-		if (second != PAD_NONE && second != hotkey && padHeld(pad, hotkey) && padHeld(pad, second)) {
+		int const hotkey = hotkeyOf(pad), second = padActionBinding(action);
+		if (second != PAD_NONE && padHotkeyNone() && padHeld(pad, second)) {
+			heldBack[port] |= padBit(second);
+			held = true;
+		} else if (second != PAD_NONE && second != hotkey && padHeld(pad, hotkey) && padHeld(pad, second)) {
 			heldBack[port] |= padBit(hotkey) | padBit(second);
 			held = true;
 		}

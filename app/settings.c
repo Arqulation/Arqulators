@@ -141,6 +141,12 @@ void settingsDefaults(void) {
 	settings.padHotkeys[ACT_REWIND] = PAD_LEFT_TRIGGER;
 	settings.padHotkeys[ACT_FPS] = SDL_CONTROLLER_BUTTON_X;
 	settings.padHotkeys[ACT_SCREENSHOT] = SDL_CONTROLLER_BUTTON_A;
+	// With the Hotkey on None, the actions' own buttons: Home for the menu, the rest bound by the user,
+	// so none of the game's buttons does something else until asked to.
+	for (int i = 0; i < ACTIONS; ++i) {
+		settings.padCommands[i] = PAD_NONE;
+	}
+	settings.padCommands[ACT_MENU] = SDL_CONTROLLER_BUTTON_GUIDE;
 	const char* home = getenv("HOME");
 	snprintf(settings.directory, sizeof(settings.directory), "%s", home ? home : "/");
 }
@@ -290,7 +296,7 @@ static void takeSetting(const char* key, const char* value) {
 	} else if (!strcmp(key, "pad_layout")) {
 		padLayout = n;
 	} else if (!strncmp(key, "key_", 4) || !strncmp(key, "pad_", 4) || !strncmp(key, "padalt_", 7) || !strncmp(key, "hotkey_", 7) ||
-	           !strncmp(key, "hotkeypad_", 10)) {
+	           !strncmp(key, "hotkeypad_", 10) || !strncmp(key, "commandpad_", 11)) {
 		int const index = atoi(strrchr(key, '_') + 1);
 		// A controller's bindings for the buttons the app lists; the others keep their defaults.
 		bool const listed = index >= 0 && index < (APP_STICK_KEYS ? KEYS : BUTTONS) && buttonNames[index];
@@ -307,6 +313,8 @@ static void takeSetting(const char* key, const char* value) {
 			settings.hotkeys[index] = (SDL_Scancode) n;
 		} else if (!strncmp(key, "hotkeypad_", 10) && index >= 0 && index < ACTIONS) {
 			settings.padHotkeys[index] = n;
+		} else if (!strncmp(key, "commandpad_", 11) && index >= 0 && index < ACTIONS) {
+			settings.padCommands[index] = n;
 		}
 	}
 }
@@ -405,7 +413,8 @@ void settingsWrite(void) {
 	}
 	fprintf(f, "hotkeypad = %d\n", settings.padHotkey);
 	for (int i = 0; i < ACTIONS; ++i) {
-		fprintf(f, "hotkey_%d = %d\nhotkeypad_%d = %d\n", i, settings.hotkeys[i], i, settings.padHotkeys[i]);
+		fprintf(f, "hotkey_%d = %d\nhotkeypad_%d = %d\ncommandpad_%d = %d\n", i, settings.hotkeys[i], i, settings.padHotkeys[i], i,
+		        settings.padCommands[i]);
 	}
 	fclose(f);
 	if (gameOwn) {
@@ -723,6 +732,9 @@ uint32_t padBit(int binding) {
 
 // The Hotkey as the menu lists it.
 const char* padHotkeyName(void) {
+	if (settings.padHotkey == PAD_NONE) {
+		return "None";
+	}
 #ifdef __ANDROID__
 	return settings.padHotkey == PAD_AUTO ? "Auto (Select)" : padName(settings.padHotkey);
 #else

@@ -573,8 +573,11 @@ void uiCloseMenu(void) {
 	SDL_StopTextInput();
 }
 
-// Waits for a key or a controller's button for button which, or hotkey which.
+// Waits for a key or a controller's button for button which, or hotkey which. A direction or shoulder
+// held as it opens stops repeating: its release goes to the capture.
 void uiCaptureBinding(int which, bool controller, bool hotkey, bool alt) {
+	held.dx = held.dy = 0;
+	shoulder.way = 0;
 	capture.open = true;
 	capture.which = which;
 	capture.controller = controller;
@@ -592,9 +595,17 @@ void uiCaptureBinding(int which, bool controller, bool hotkey, bool alt) {
 static void captured(int value) {
 	if (capture.hotkey) {
 		if (capture.controller) {
-			// The Hotkey itself is after the actions; cleared, it goes back to Auto.
+			// The Hotkey itself is after the actions; cleared, it goes back to Auto. With the Hotkey on
+			// None, an action's row binds its own button, alone; one that's the game's too is said to be,
+			// as the action then takes it from the game.
 			if (capture.which == ACTIONS) {
 				settings.padHotkey = value == PAD_NONE ? PAD_AUTO : value;
+			} else if (padHotkeyNone()) {
+				settings.padCommands[capture.which] = value;
+				const char* const game = padGameButton(value);
+				if (game) {
+					osd("%s plays the game's %s too; now it's %s alone", padName(value), game, actionNames[capture.which]);
+				}
 			} else {
 				settings.padHotkeys[capture.which] = value;
 			}
@@ -1032,12 +1043,18 @@ bool uiEvent(const SDL_Event* event) {
 		return true;
 	}
 	case SDL_CONTROLLERBUTTONDOWN: {
-		// The Quit hotkey quits, and the Menu hotkey closes the menus.
-		if (padHotkeyPressed(event->cbutton.which, event->cbutton.button, ACT_QUIT)) {
+		// The Quit hotkey quits, and the Menu hotkey closes the menus. With the Hotkey on None, a button
+		// the menus use themselves stays theirs, so an action bound to it alone can't take them over.
+		int const b = event->cbutton.button;
+		bool const menusOwn = padHotkeyNone() && (b == menuButton(BUTTON_A) || b == menuButton(BUTTON_B) ||
+		                                          (b >= SDL_CONTROLLER_BUTTON_DPAD_UP && b <= SDL_CONTROLLER_BUTTON_DPAD_RIGHT) ||
+		                                          b == SDL_CONTROLLER_BUTTON_LEFTSHOULDER || b == SDL_CONTROLLER_BUTTON_RIGHTSHOULDER ||
+		                                          (entry.open && (b == SDL_CONTROLLER_BUTTON_X || b == SDL_CONTROLLER_BUTTON_START)));
+		if (!menusOwn && padHotkeyPressed(event->cbutton.which, event->cbutton.button, ACT_QUIT)) {
 			requestQuit(true);
 			return true;
 		}
-		if (padHotkeyPressed(event->cbutton.which, event->cbutton.button, ACT_MENU)) {
+		if (!menusOwn && padHotkeyPressed(event->cbutton.which, event->cbutton.button, ACT_MENU)) {
 			uiCloseMenu();
 			return true;
 		}
@@ -1573,7 +1590,7 @@ static void drawCapture(int width, int height, int u) {
 	fillRect(0, 0, width, height, (SDL_Color) { 4, 6, 12, 140 });
 	const char* what = !capture.hotkey ? buttonNames[capture.which] : capture.which == ACTIONS ? "the Hotkey" : actionNames[capture.which];
 	char line[256];
-	snprintf(line, sizeof(line), !capture.controller ? "Press a key for %s" : capture.hotkey && capture.which < ACTIONS ? "Press the button for Hotkey + %s"
+	snprintf(line, sizeof(line), !capture.controller ? "Press a key for %s" : capture.hotkey && capture.which < ACTIONS ? (padHotkeyNone() ? "Press the button for %s" : "Press the button for Hotkey + %s")
 	         : capture.alt ? "Press a button or push a stick for %s's alternate" : "Press a button or push a stick for %s", what);
 	int const size = u, small = u * 17 / 20;
 	SDL_Rect panel;
