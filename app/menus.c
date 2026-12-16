@@ -1307,8 +1307,8 @@ static void videoMenu(void) {
 		helpFor("With two displays, one of the game's screens goes on each, the second in a window of its own.");
 		if (settings.secondScreen) {
 			addValue("Screen Sizes", settings.secondFill ? "Each Fills Its Display" : "The Same", changeSetting, SET_SECOND_FILL);
-			helpFor("The Same shows both screens the same size to the eye, as large as the smaller display allows; "
-			        "Each Fills Its Display makes each as large as its display allows.");
+			helpFor("Each Fills Its Display makes each screen as large as its display allows; The Same shows both "
+			        "the same size to the eye, as large as the smaller display allows.");
 		}
 	}
 	addHeader("Picture");

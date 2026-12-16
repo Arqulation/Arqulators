@@ -77,6 +77,7 @@ void settingsDefaults(void) {
 	settings.vsync = true;
 	// Like Full Screen: on a desktop two displays are usually two monitors, not one device's screens.
 	settings.secondScreen = !getenv("XDG_CURRENT_DESKTOP");
+	settings.secondFill = true;
 	settings.filter = FILTER_SHARP;
 	settings.videoDriver = VIDEO_VULKAN;
 	settings.showMessages = true;
