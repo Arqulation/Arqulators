@@ -138,8 +138,8 @@ struct Timing {
 #define T(name, states, setup, ...) { name, { __VA_ARGS__ }, sizeof((uint8_t[]) { __VA_ARGS__ }), setup, states, 0, 0 }
 #define O(name, states, core, entry, setup, ...) \
 	{ name, { __VA_ARGS__ }, sizeof((uint8_t[]) { __VA_ARGS__ }), setup, states, core, entry }
-// A difference the core settles Toshiba's way (Not ares's, provisionally): checked at Toshiba's count,
-// or with TLCS_ARES (ares's way, for checks against it) at the core's.
+// A difference the core settles Toshiba's way (Not ares's): checked at Toshiba's count, or with
+// TLCS_ARES (ares's way, for checks against it) at the core's.
 #ifdef TLCS_ARES
 #define A O
 #else
