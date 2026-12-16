@@ -108,6 +108,8 @@ struct Settings {
 	bool showFps;
 	// A core's second screen in a window of its own on a second display (second.c).
 	bool secondScreen;
+	// With it, whether both screens show the same size to the eye, or each fills its display.
+	bool secondFill;
 	int volume;
 	int latency;
 	int runahead;

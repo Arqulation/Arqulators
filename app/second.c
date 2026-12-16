@@ -26,6 +26,8 @@ static int textureW, textureH;
 static Uint32 textureFormat;
 // Where each screen is in the picture, in fractions of its width and height: x, y, w, h.
 static float mainPart[4], secondPart[4];
+// The main window's size, as it last drew, in its pixels.
+static int mainW, mainH;
 // The pointer on the second window, as a fraction across its screen.
 static struct {
 	bool down;
@@ -109,15 +111,71 @@ static Uint32 sdlFormat(void) {
 	}
 }
 
-// Where the second screen's part of the picture goes in the window: as large as fits, the
-// console's shape (the picture's, scaled to its part).
-static SDL_Rect placement(int width, int height) {
+// A display's pixels per millimetre, 0 when it doesn't say or says something unlikely.
+static float pixelsPerMm(SDL_Window* on) {
+	float dpi = 0;
+	int const display = on ? SDL_GetWindowDisplayIndex(on) : -1;
+	if (display < 0 || SDL_GetDisplayDPI(display, &dpi, NULL, NULL) != 0 || dpi < 50 || dpi > 2000) {
+		return 0;
+	}
+	return dpi / 25.4f;
+}
+
+// A screen's part of the picture, in the picture's pixels, its width as the console's shape has it.
+static void partSize(const float part[4], float* w, float* h) {
 	float const aspect = app.geometry.aspect_ratio > 0 ? app.geometry.aspect_ratio : (float) app.gameWidth / app.gameHeight;
-	float const partAspect = aspect * secondPart[2] / secondPart[3];
-	SDL_Rect to = { 0, 0, width, (int) (width / partAspect) };
-	if (to.h > height || settings.stretch) {
-		to.h = height;
-		to.w = settings.stretch ? width : (int) (height * partAspect);
+	*w = part[2] * app.gameHeight * aspect;
+	*h = part[3] * app.gameHeight;
+}
+
+// How many of each window's pixels a picture pixel is: with Screen Sizes' Each Fills Its Display, each
+// as large as its window allows; else both screens the same size to the eye, as large as the smaller
+// fit allows. With each display's size known, the same millimetres; otherwise
+// the same pixels, in whole numbers with Integer Scaling.
+static void scales(float* mainScale, float* secondScale) {
+	int sw = 0, sh = 0;
+	if (renderer) {
+		SDL_GetRendererOutputSize(renderer, &sw, &sh);
+	}
+	float mw, mh, pw, ph;
+	partSize(mainPart, &mw, &mh);
+	partSize(secondPart, &pw, &ph);
+	float const fitSecond = SDL_min(sw / pw, sh / ph);
+	// Before the main window has drawn with it open, the second window's own fit.
+	float const fitMain = mainW > 0 && mainH > 0 ? SDL_min(mainW / mw, mainH / mh) : fitSecond * 100;
+	float const mainMm = pixelsPerMm(app.window), secondMm = pixelsPerMm(window);
+	if (settings.secondFill) {
+		*mainScale = fitMain < fitSecond * 100 ? fitMain : fitSecond;
+		*secondScale = fitSecond;
+		if (settings.integerScale) {
+			*mainScale = *mainScale >= 1 ? SDL_floorf(*mainScale) : *mainScale;
+			*secondScale = *secondScale >= 1 ? SDL_floorf(*secondScale) : *secondScale;
+		}
+		return;
+	}
+	if (mainMm > 0 && secondMm > 0 && !settings.integerScale) {
+		float const mm = SDL_min(fitMain / mainMm, fitSecond / secondMm);
+		*mainScale = mm * mainMm;
+		*secondScale = mm * secondMm;
+		return;
+	}
+	float common = SDL_min(fitMain, fitSecond);
+	if (settings.integerScale && common >= 1) {
+		common = SDL_floorf(common);
+	}
+	*mainScale = *secondScale = common;
+}
+
+// Where the second screen's part of the picture goes in its window, width by height: the shared
+// scale, or the whole window with Fill the Window.
+static SDL_Rect placement(int width, int height) {
+	SDL_Rect to = { 0, 0, width, height };
+	if (!settings.stretch) {
+		float mainScale, secondScale, pw, ph;
+		scales(&mainScale, &secondScale);
+		partSize(secondPart, &pw, &ph);
+		to.w = (int) (pw * secondScale + 0.5f);
+		to.h = (int) (ph * secondScale + 0.5f);
 	}
 	to.x = (width - to.w) / 2;
 	to.y = (height - to.h) / 2;
@@ -185,18 +243,21 @@ done:
 	return;
 }
 
-// Where the main window shows the picture: scaled so the main screen's part fits the window as the
-// whole picture would, the rest of the picture past the window's edges.
+// Where the main window shows the picture, width by height: the main screen's part at the shared
+// scale (or filling the window with Fill the Window) in the middle, the rest past the window's edges.
 bool secondMainRect(int width, int height, SDL_Rect* to) {
 	if (!window) {
 		return false;
 	}
-	float const aspect = app.geometry.aspect_ratio > 0 ? app.geometry.aspect_ratio : (float) app.gameWidth / app.gameHeight;
-	float const partAspect = aspect * mainPart[2] / mainPart[3];
-	float pw = (float) width, ph = width / partAspect;
-	if (ph > height || settings.stretch) {
-		ph = (float) height;
-		pw = settings.stretch ? (float) width : height * partAspect;
+	mainW = width;
+	mainH = height;
+	float pw = (float) width, ph = (float) height;
+	if (!settings.stretch) {
+		float mainScale, secondScale;
+		scales(&mainScale, &secondScale);
+		partSize(mainPart, &pw, &ph);
+		pw *= mainScale;
+		ph *= mainScale;
 	}
 	to->w = (int) (pw / mainPart[2] + 0.5f);
 	to->h = (int) (ph / mainPart[3] + 0.5f);
@@ -211,8 +272,11 @@ bool secondEvent(const SDL_Event* event) {
 		return false;
 	}
 	Uint32 const id = SDL_GetWindowID(window);
-	int width, height;
-	SDL_GetWindowSize(window, &width, &height);
+	// The placement is in the renderer's pixels; the mouse comes in the window's.
+	int width, height, ww, wh;
+	SDL_GetRendererOutputSize(renderer, &width, &height);
+	SDL_GetWindowSize(window, &ww, &wh);
+	float const mx = ww > 0 ? (float) width / ww : 1, my = wh > 0 ? (float) height / wh : 1;
 	SDL_Rect const to = placement(width, height);
 	switch (event->type) {
 	case SDL_FINGERDOWN:
@@ -244,8 +308,8 @@ bool secondEvent(const SDL_Event* event) {
 		if (event->button.which != SDL_TOUCH_MOUSEID && event->button.button == SDL_BUTTON_LEFT) {
 			touch.down = event->type == SDL_MOUSEBUTTONDOWN;
 			touch.mouse = true;
-			touch.x = to.w > 0 ? (float) (event->button.x - to.x) / to.w : 0;
-			touch.y = to.h > 0 ? (float) (event->button.y - to.y) / to.h : 0;
+			touch.x = to.w > 0 ? (event->button.x * mx - to.x) / to.w : 0;
+			touch.y = to.h > 0 ? (event->button.y * my - to.y) / to.h : 0;
 		}
 		return true;
 	case SDL_MOUSEMOTION:
@@ -253,8 +317,8 @@ bool secondEvent(const SDL_Event* event) {
 			return false;
 		}
 		if (touch.down && touch.mouse) {
-			touch.x = to.w > 0 ? (float) (event->motion.x - to.x) / to.w : 0;
-			touch.y = to.h > 0 ? (float) (event->motion.y - to.y) / to.h : 0;
+			touch.x = to.w > 0 ? (event->motion.x * mx - to.x) / to.w : 0;
+			touch.y = to.h > 0 ? (event->motion.y * my - to.y) / to.h : 0;
 		}
 		return true;
 	case SDL_WINDOWEVENT:

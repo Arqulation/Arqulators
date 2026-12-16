@@ -1132,6 +1132,7 @@ enum {
 	SET_FULLSCREEN,
 	SET_INTEGER,
 	SET_SECOND_SCREEN,
+	SET_SECOND_FILL,
 	SET_STRETCH,
 	SET_FILTER,
 	SET_VSYNC,
@@ -1174,6 +1175,9 @@ static void changeSetting(int which, int delta) {
 		break;
 	case SET_SECOND_SCREEN:
 		settings.secondScreen = !settings.secondScreen;
+		break;
+	case SET_SECOND_FILL:
+		settings.secondFill = !settings.secondFill;
 		break;
 	case SET_STRETCH:
 		settings.stretch = !settings.stretch;
@@ -1301,6 +1305,11 @@ static void videoMenu(void) {
 	if (appHooks.secondScreen) {
 		addValue("Second Screen", onOff(settings.secondScreen), changeSetting, SET_SECOND_SCREEN);
 		helpFor("With two displays, one of the game's screens goes on each, the second in a window of its own.");
+		if (settings.secondScreen) {
+			addValue("Screen Sizes", settings.secondFill ? "Each Fills Its Display" : "The Same", changeSetting, SET_SECOND_FILL);
+			helpFor("The Same shows both screens the same size to the eye, as large as the smaller display allows; "
+			        "Each Fills Its Display makes each as large as its display allows.");
+		}
 	}
 	addHeader("Picture");
 	addValue("Integer Scaling", onOff(settings.integerScale), changeSetting, SET_INTEGER);
