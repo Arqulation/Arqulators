@@ -44,7 +44,10 @@ struct Tlcs900 {
 	u8 pic;          // clocks counted toward the prefetch's next bus access (8 bits, as ares has it)
 	u8 piq[4];       // the prefetch queue: piqSize bytes from piq[piqHead], wrapping
 	u8 piqHead, piqSize;
-	u8 spare[3];     // always 0, so every byte of the struct is defined
+	u8 repeat;       // LDIR, LDDR, CPIR or CPDR stopped between steps for the machine (TLCS_PAUSE): 1 to 4
+	                 // in bits 0-3, its size (1 or 2) in bits 4-7; 0 when none is
+	u8 repeatTarget; // its long registers' codes (0xe0 + 4 * n): LDIR and LDDR's target and source, CPIR
+	u8 repeatSource; // and CPDR's pointer in repeatSource (repeatTarget 0)
 };
 _Static_assert(sizeof(struct Tlcs900) == 168, "struct Tlcs900 has no padding");
 

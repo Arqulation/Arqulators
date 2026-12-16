@@ -12,6 +12,12 @@
 //   TLCS_SPEED(size, address)             the clocks an access of size bytes (1, 2 or 4) there takes
 //   TLCS_READ(size, address)              size bytes from a 24-bit address, little-endian (u32)
 //   TLCS_WRITE(size, address, data)       size bytes of data to one
+// and may define (0 if not):
+//   TLCS_PAUSE()                          true when the machine wants the CPU to stop where it can: a
+//                                         block instruction (LDIR, LDDR, CPIR, CPDR) stops after a step,
+//                                         and the next tlcsInstruction goes on with it, fetching nothing
+//                                         (the machine takes no interrupt before that, as in ares, whose
+//                                         loop takes none)
 // and gets tlcsPower, tlcsInstruction (one instruction; the machine runs none while tlcs.halt is set),
 // tlcsInterrupt (an interrupt or SWI's entry: the machine sets IFF after it), tlcsDma (one transfer of
 // micro DMA; true when its count has run out), tlcsSr (the status register as read), tlcsJump (PC set,
@@ -36,6 +42,9 @@ enum { TLCS_BYTE = 1, TLCS_WORD = 2, TLCS_LONG = 4 };
 #define HF tlcs.hf
 #define ZF tlcs.zf
 #define SF tlcs.sf
+#ifndef TLCS_PAUSE
+#define TLCS_PAUSE() 0
+#endif
 #define TLCS_INLINE_ static inline __attribute__((always_inline))
 
 // ---- Operands: ares's Register, ControlRegister, Memory, Immediate, FlagRegister, StatusRegister and
@@ -561,7 +570,15 @@ static __attribute__((cold, unused)) void tlcsLoaded(void) {
 	if (tlcs.piqSize > 4) {
 		tlcs.piqSize = 4;
 	}
-	tlcs.spare[0] = tlcs.spare[1] = tlcs.spare[2] = 0;
+	// A stopped block instruction only as the core leaves one: else none
+	unsigned const kind = tlcs.repeat & 15, size = tlcs.repeat >> 4;
+	bool const load = kind == 1 || kind == 2;
+	bool const valid = kind >= 1 && kind <= 4 && (size == 1 || size == 2) && tlcs.repeatSource >= 0xe0 &&
+		(tlcs.repeatSource & 3) == 0 && (load ? tlcs.repeatTarget >= 0xe0 && (tlcs.repeatTarget & 3) == 0 :
+		tlcs.repeatTarget == 0);
+	if (!valid) {
+		tlcs.repeat = tlcs.repeatTarget = tlcs.repeatSource = 0;
+	}
 }
 
 // SWI 2: what an undefined instruction does.
@@ -688,10 +705,22 @@ TLCS_INLINE_ void tlcsCompareString_(unsigned size, int adjust, unsigned source)
 	VF = tlcsLoadR_(2, TLCS_BC) != 0;
 }
 
+// A block instruction stopped between steps for the machine (TLCS_PAUSE), to go on at the next
+// tlcsInstruction
+TLCS_INLINE_ void tlcsPauseRepeat_(unsigned kind, unsigned size, unsigned target, unsigned source) {
+	tlcs.repeat = (u8) (kind | size << 4);
+	tlcs.repeatTarget = (u8) target;
+	tlcs.repeatSource = (u8) source;
+}
+
 TLCS_INLINE_ void tlcsCompareRepeat_(unsigned size, int adjust, unsigned source) {
 	do {
 		tlcsPrefetch_(14);
 		tlcsCompareString_(size, adjust, source);
+		if (tlcsLoadR_(2, TLCS_BC) && !ZF && TLCS_PAUSE()) {
+			tlcsPauseRepeat_(adjust < 0 ? 4 : 3, size, 0, source);
+			return;
+		}
 	} while (tlcsLoadR_(2, TLCS_BC) && !ZF);
 }
 
@@ -855,6 +884,10 @@ TLCS_INLINE_ void tlcsLoadRepeat_(unsigned size, int adjust, unsigned target, un
 	do {
 		tlcsPrefetch_(14);
 		tlcsLoadString_(size, adjust, target, source);
+		if (tlcsLoadR_(2, TLCS_BC) && TLCS_PAUSE()) {
+			tlcsPauseRepeat_(adjust < 0 ? 2 : 1, size, target, source);
+			return;
+		}
 	} while (tlcsLoadR_(2, TLCS_BC));
 }
 
@@ -2069,7 +2102,23 @@ static u32 tlcsStepped_(bool before) {
 	return before ? location - step : location;
 }
 
+// A block instruction the machine stopped (tlcs.repeat), going on from its next step
+static __attribute__((noinline)) void tlcsResumeRepeat_(void) {
+	unsigned const kind = tlcs.repeat & 15, size = tlcs.repeat >> 4;
+	tlcs.repeat = 0;
+	switch (kind) {
+	case 1: tlcsLoadRepeat_(size, (int) size, tlcs.repeatTarget, tlcs.repeatSource); break;
+	case 2: tlcsLoadRepeat_(size, -(int) size, tlcs.repeatTarget, tlcs.repeatSource); break;
+	case 3: tlcsCompareRepeat_(size, (int) size, tlcs.repeatSource); break;
+	default: tlcsCompareRepeat_(size, -(int) size, tlcs.repeatSource); break;
+	}
+}
+
 static __attribute__((unused)) void tlcsInstruction(void) {
+	if (tlcs.repeat) {
+		tlcsResumeRepeat_();
+		return;
+	}
 	u32 const data = tlcsFetch_();
 	tlcs.op = (u8) data;
 	switch (data) {
