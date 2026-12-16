@@ -257,20 +257,25 @@ static void tlcsFuzzWrite(uint32_t size, uint32_t address, uint32_t data) {
 #define TLCS_SPEED(size, address) ((size) * (1u + ((address) >> 17 & 1)))
 #define TLCS_READ(size, address) tlcsFuzzRead((size), (address))
 #define TLCS_WRITE(size, address, data) tlcsFuzzWrite((size), (address), (data))
+// Block instructions stopped between steps now and then, so states carry one part way (tlcs.repeat)
+static unsigned tlcsPauseTick;
+#define TLCS_PAUSE() (++tlcsPauseTick % 5 == 0)
 #include "tlcs900.inc"
 #undef tlcs
 
 static void tlcsRun(unsigned instructions) {
 	for (unsigned n = 0; n < instructions; n++) {
 		uint32_t const r = fuzzNext();
-		if (r % 23 == 0) {
+		if (cpuTlcs.repeat) {
+			// a stopped block instruction goes on first, as a machine has it
+		} else if (r % 23 == 0) {
 			tlcsInterrupt((u8) (r >> 8));
 			cpuTlcs.iff = (u8) (r >> 16 & 7);
 			cpuTlcs.halt = 0;
 		} else if (r % 29 == 0) {
 			tlcsDma(r >> 8 & 3);
 		}
-		if (cpuTlcs.halt) {
+		if (cpuTlcs.halt && !cpuTlcs.repeat) {
 			cpuTlcs.halt = 0;
 		} else {
 			tlcsInstruction();

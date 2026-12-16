@@ -2105,12 +2105,13 @@ static u32 tlcsStepped_(bool before) {
 // A block instruction the machine stopped (tlcs.repeat), going on from its next step
 static __attribute__((noinline)) void tlcsResumeRepeat_(void) {
 	unsigned const kind = tlcs.repeat & 15, size = tlcs.repeat >> 4;
-	tlcs.repeat = 0;
+	unsigned const target = tlcs.repeatTarget, source = tlcs.repeatSource;
+	tlcs.repeat = tlcs.repeatTarget = tlcs.repeatSource = 0; // all 0 while none is stopped, as tlcsLoaded has it
 	switch (kind) {
-	case 1: tlcsLoadRepeat_(size, (int) size, tlcs.repeatTarget, tlcs.repeatSource); break;
-	case 2: tlcsLoadRepeat_(size, -(int) size, tlcs.repeatTarget, tlcs.repeatSource); break;
-	case 3: tlcsCompareRepeat_(size, (int) size, tlcs.repeatSource); break;
-	default: tlcsCompareRepeat_(size, -(int) size, tlcs.repeatSource); break;
+	case 1: tlcsLoadRepeat_(size, (int) size, target, source); break;
+	case 2: tlcsLoadRepeat_(size, -(int) size, target, source); break;
+	case 3: tlcsCompareRepeat_(size, (int) size, source); break;
+	default: tlcsCompareRepeat_(size, -(int) size, source); break;
 	}
 }
 
