@@ -162,7 +162,7 @@ enum { OWNS_IMAGE = 1, OWNS_VIEW = 2, SWAP_IMAGES = 8 };
 
 // Integer formats, which can't be blended, filtered or resolved.
 static inline bool gvkInteger(int format) {
-	return format == GFX_FORMAT_R16UI || format == GFX_FORMAT_R32UI || format == GFX_FORMAT_RG32UI;
+	return format == GFX_FORMAT_R16UI || format == GFX_FORMAT_R32UI || format == GFX_FORMAT_RG32UI || format == GFX_FORMAT_RGBA32UI;
 }
 
 struct VkProg {

@@ -28,6 +28,8 @@ struct GglFormat gglFormat(enum GfxFormat format) {
 		return (struct GglFormat) { GL_R32UI, GL_RED_INTEGER, GL_UNSIGNED_INT, true };
 	case GFX_FORMAT_RG32UI:
 		return (struct GglFormat) { GL_RG32UI, GL_RG_INTEGER, GL_UNSIGNED_INT, true };
+	case GFX_FORMAT_RGBA32UI:
+		return (struct GglFormat) { GL_RGBA32UI, GL_RGBA_INTEGER, GL_UNSIGNED_INT, true };
 	case GFX_FORMAT_R32F:
 		return (struct GglFormat) { GL_R32F, GL_RED, GL_FLOAT, false };
 	case GFX_FORMAT_RGBA16F:
@@ -841,6 +843,7 @@ static GLenum readType(enum GfxFormat format, GLenum* glFormat, int* bytes) {
 	case GFX_FORMAT_R16UI:
 	case GFX_FORMAT_R32UI:
 	case GFX_FORMAT_RG32UI:
+	case GFX_FORMAT_RGBA32UI:
 		*glFormat = GL_RGBA_INTEGER, *bytes = 16;
 		return GL_UNSIGNED_INT;
 	case GFX_FORMAT_R32F:
@@ -866,6 +869,9 @@ static bool readsAsStored(struct GglDev* d, enum GfxFormat format, GLenum* glFor
 		break;
 	case GFX_FORMAT_RG32UI:
 		*glFormat = GL_RG_INTEGER, *type = GL_UNSIGNED_INT;
+		break;
+	case GFX_FORMAT_RGBA32UI:
+		*glFormat = GL_RGBA_INTEGER, *type = GL_UNSIGNED_INT;
 		break;
 	default:
 		return false;
@@ -957,7 +963,7 @@ static void unpack(struct GglReadback* r, const uint8_t* in) {
 		const uint8_t* p = in + (size_t) i * 4;
 		uint32_t u[4];
 		float f[4];
-		if (r->format == GFX_FORMAT_R16UI || r->format == GFX_FORMAT_R32UI || r->format == GFX_FORMAT_RG32UI) {
+		if (r->format == GFX_FORMAT_R16UI || r->format == GFX_FORMAT_R32UI || r->format == GFX_FORMAT_RG32UI || r->format == GFX_FORMAT_RGBA32UI) {
 			memcpy(u, in + (size_t) i * 16, 16);
 		} else if (r->format == GFX_FORMAT_R32F || r->format == GFX_FORMAT_RGBA16F) {
 			memcpy(f, in + (size_t) i * 16, 16);
@@ -992,6 +998,9 @@ static void unpack(struct GglReadback* r, const uint8_t* in) {
 			break;
 		case GFX_FORMAT_RG32UI:
 			memcpy(out + (size_t) i * 8, u, 8);
+			break;
+		case GFX_FORMAT_RGBA32UI:
+			memcpy(out + (size_t) i * 16, u, 16);
 			break;
 		case GFX_FORMAT_R32F:
 			memcpy(out + (size_t) i * 4, &f[0], 4);
