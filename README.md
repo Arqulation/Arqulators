@@ -123,10 +123,12 @@ layout every core's options follow, in RetroArch and in the app alike.
   `optcheck`, which checks a core's options against `docs/OPTIONS.md`. An emulator that sets
   `ARQULATORS_TOOLS` gets them in its build folder.
 - `app/`: the standalone app, a libretro core linked into an SDL2 program, with menus, save states,
-  rewind, netplay, cheats, achievements, on-screen controls, controller bindings to buttons or stick
-  directions (each with an alternate), and core options and controls kept for one game. An emulator
-  names it and its systems in an `app.cmake` (with its controller defaults, `APP_PAD` and
-  `APP_PAD_ALT`, if they differ) and adds what only it needs through hooks (`app-hooks.h`).
+  rewind, netplay (with other copies of the app, or with RetroArch running the same core: see
+  `docs/NETPLAY-RETROARCH.md`), cheats, achievements, on-screen controls, controller bindings to
+  buttons or stick directions (each with an alternate), and core options and controls kept for one
+  game. An emulator names it and its systems in an `app.cmake` (with its controller defaults,
+  `APP_PAD` and `APP_PAD_ALT`, if they differ) and adds what only it needs through hooks
+  (`app-hooks.h`).
   Each emulator has its own accent color (`APP_ACCENT`), which its icons' "ARQ" is drawn in too:
   arqGBA Blue, arqSNES Purple, arqNES Red, arqN64 Green, arqPSX Gray, arqSAT Brown, arqGEN Cyan,
   arqATR Yellow, arqJAG Orange, arqMOS Hot Pink, arqMDL Magenta, arqCLSC Tan, arqNDS White and

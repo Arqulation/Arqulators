@@ -1629,18 +1629,25 @@ const struct retro_controller_description* corePortDevices(unsigned port, unsign
 	return NULL;
 }
 
+unsigned portDeviceGiven(unsigned port) {
+	unsigned count;
+	const struct retro_controller_description* const types = corePortDevices(port, &count);
+	if (!count) {
+		return RETRO_DEVICE_JOYPAD;
+	}
+	unsigned device = types[0].id;
+	for (unsigned i = 0; i < count; ++i) {
+		device = types[i].id == settings.portDevices[port] ? types[i].id : device;
+	}
+	return device;
+}
+
 void portDevicesGive(void) {
 	for (unsigned port = 0; port < PORTS; ++port) {
 		unsigned count;
-		const struct retro_controller_description* const types = corePortDevices(port, &count);
-		if (!count) {
-			continue;
+		if (corePortDevices(port, &count) && count) {
+			retro_set_controller_port_device(port, portDeviceGiven(port));
 		}
-		unsigned device = types[0].id;
-		for (unsigned i = 0; i < count; ++i) {
-			device = types[i].id == settings.portDevices[port] ? types[i].id : device;
-		}
-		retro_set_controller_port_device(port, device);
 	}
 }
 
@@ -2424,6 +2431,7 @@ int main(int argc, char** argv) {
 	const char* benchmarkPath = NULL;
 	bool benchmarkPaced = false;
 	const char* connectTo = NULL;
+	bool retroArch = false;
 	// --no-cartridge: no game, the core's cartridge out, for Save Manager or a single-pak game.
 	bool noCartridge = false;
 	bool listControllers = false;
@@ -2477,6 +2485,9 @@ int main(int argc, char** argv) {
 			hostLink = argv[i] + 7;
 		} else if (!strcmp(argv[i], "--connect") && i + 1 < argc) {
 			connectTo = argv[++i];
+		} else if (!strcmp(argv[i], "--connect-retroarch") && i + 1 < argc) {
+			connectTo = argv[++i];
+			retroArch = true;
 		} else if (!strcmp(argv[i], "--no-cartridge")) {
 			noCartridge = true;
 		} else if (!strcmp(argv[i], "--port") && i + 1 < argc) {
@@ -2484,7 +2495,7 @@ int main(int argc, char** argv) {
 		} else if (!strcmp(argv[i], "--controllers")) {
 			listControllers = true;
 		} else if (!strcmp(argv[i], "--help") || !strcmp(argv[i], "-h")) {
-			printf("usage: " APP_ID " [--fullscreen] [--scale N] [--host | --host-off | --host-together | --host-separate | --connect ADDRESS] [--no-cartridge] [--port N] [--controllers] [--benchmark FRAMES CSV] [game]\n\n"
+			printf("usage: " APP_ID " [--fullscreen] [--scale N] [--host | --host-off | --host-together | --host-separate | --connect ADDRESS | --connect-retroarch ADDRESS] [--no-cartridge] [--port N] [--controllers] [--benchmark FRAMES CSV] [game]\n\n"
 			       "Esc, the controller's Guide button or a right-click opens the menu, where everything else is.\n"
 			       "Settings: ~/.config/" APP_ID "; saves, states, screenshots and cheats: ~/.local/share/" APP_ID ".\n");
 			return 0;
@@ -2560,7 +2571,13 @@ int main(int argc, char** argv) {
 	// A game given loads, and hosts or joins if asked; without one, the menu opens.
 	cheevosInit();
 	setPadForPort();
-	if (connectTo && (noCartridge || !game)) {
+	if (connectTo && retroArch) {
+		if (game && !loadGame(game)) {
+			uiOpenMenu();
+		} else {
+			netJoinRetroArch(connectTo, NULL);
+		}
+	} else if (connectTo && (noCartridge || !game)) {
 		netJoin(connectTo, noCartridge);
 	} else if (host && noCartridge) {
 		if (loadNoCartridge()) {

@@ -135,6 +135,9 @@ struct Settings {
 	char host[128];
 	int netPort;
 	int inputDelay;
+	// The password RetroArch players give to join this host, and this device gives a RetroArch host
+	// that asks for one; "" for none.
+	char netPassword[128];
 	char cheevosUser[64];
 	char cheevosToken[64];
 	bool hardcore;
@@ -297,6 +300,8 @@ bool loadedTogether(void);
 const struct retro_controller_description* corePortDevices(unsigned port, unsigned* count);
 // Gives the core each port's device from the settings, as RetroArch does once a game has loaded.
 void portDevicesGive(void);
+// The device portDevicesGive gives a port: RetroArch's joypad for a port the core names none for.
+unsigned portDeviceGiven(unsigned port);
 // This game's own core options and controls (games/<name>.cfg): taken up as it loads when it has them,
 // the shared ones back as it closes; Keep starts them from the settings as they are, or deletes them.
 void gameSettingsStart(const char* name);
@@ -546,15 +551,20 @@ enum { NET_HOSTS_MOST = 8 };
 struct NetHost {
 	char address[64];
 	char nickname[32];
-	char game[128];
+	char game[256];
 	// Shared Controls: 0 off, 1 Everyone, 2 Pass Around.
 	int how, players, most, shared;
 	Uint32 seen;
+	// A RetroArch host (docs/NETPLAY-RETROARCH.md), its game as RetroArch names it.
+	bool retroarch;
 };
 int netScan(const struct NetHost** hosts);
 void netScanIdle(void);
 void netScanStop(void);
 bool netJoin(const char* address, bool noCartridge);
+// Joins a RetroArch host running this core (docs/NETPLAY-RETROARCH.md), its port 55435 unless the
+// address gives one; game is the host's game as RetroArch names it, or NULL.
+bool netJoinRetroArch(const char* address, const char* game);
 void netStop(void);
 // Send My Save: whether it can be sent now, and sending it.
 bool netCanSendSave(void);

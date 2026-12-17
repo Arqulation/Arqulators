@@ -252,6 +252,8 @@ static void takeSetting(const char* key, const char* value) {
 		copyText(settings.host, sizeof(settings.host), value);
 	} else if (!strcmp(key, "netplay_port")) {
 		settings.netPort = n > 0 && n < 65536 ? n : 55437;
+	} else if (!strcmp(key, "netplay_password")) {
+		copyText(settings.netPassword, sizeof(settings.netPassword), value);
 	} else if (!strcmp(key, "input_delay")) {
 		settings.inputDelay = n < 0 ? 0 : n > 8 ? 8 : n;
 	} else if (!strcmp(key, "cheevos_user")) {
@@ -386,6 +388,9 @@ void settingsWrite(void) {
 	        settings.latency, settings.runahead, no[settings.rewind], settings.rewindMegabytes, no[settings.autoState]);
 	fprintf(f, "nickname = \"%s\"\nnetplay_host = \"%s\"\nnetplay_port = %d\ninput_delay = %d\n", settings.nickname, settings.host,
 	        settings.netPort, settings.inputDelay);
+	if (settings.netPassword[0]) {
+		fprintf(f, "netplay_password = \"%s\"\n", settings.netPassword);
+	}
 #ifdef __ANDROID__
 	fprintf(f, "hardcore = %s\n", no[settings.hardcore]);
 	char own[FILE_SIZE];

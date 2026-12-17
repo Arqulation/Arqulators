@@ -103,7 +103,20 @@ struct Connection {
 	size_t inSize, inCap;
 	uint8_t* out;
 	size_t outSize, outCap;
+	// A RetroArch peer (RetroArch's netplay, below): how far its handshake is, the protocol it
+	// speaks, whether its states are compressed, the password salt asked of it, and when it was last
+	// asked to wait.
+	bool ra;
+	int raStage;
+	uint32_t raProtocol;
+	bool raZlib;
+	uint32_t raSalt;
+	int raStallAt;
 };
+
+// A RetroArch connection's stages: its opening words, the names, the password, the cores, (joining) the
+// host's game found, the sync, then watching until it plays.
+enum { STAGE_HEADER, STAGE_NICK, STAGE_PASSWORD, STAGE_INFO, STAGE_GAME, STAGE_SYNC, STAGE_WATCHING, STAGE_PLAYING };
 
 // The host's listening socket, and its socket for probes from devices looking for hosts.
 static int listener = -1, answerer = -1;
@@ -161,6 +174,26 @@ static struct {
 	unsigned ticks;
 } roll;
 
+// RetroArch's netplay, below, where Together and the session reach it.
+static bool raSession(void);
+static uint32_t raDevice(int port);
+static void raCarry(struct NetPad* pad, uint32_t device);
+static void raHostSend(void);
+static void raHostCheck(int frame, uint32_t crc);
+static void raHostSync(struct Connection* c);
+static void raSendState(struct Connection* c, int frame, uint32_t base);
+static void raJoinSendOwn(int from, int to);
+static void raAskForState(void);
+static void raJoinChecks(void);
+static void raSendPacket(struct Connection* c, unsigned id, const void* data, size_t size);
+static void raHostMode(int first, int frame, bool playing);
+static void raStopped(void);
+static void raAnswer(void);
+static int raHostNext(void);
+static bool raWaiting(void);
+static void raListen(void);
+static void raHostStart(void);
+
 // Messages: a 32-bit length, the type, then what it carries.
 
 static void put16(uint8_t* p, unsigned v) {
@@ -216,9 +249,10 @@ static void flushOne(struct Connection* c) {
 	}
 }
 
-// Queues a message and sends what it can. Nothing is sent to no connection, or one closed.
+// Queues a message and sends what it can. Nothing is sent to no connection, one closed, or a
+// RetroArch player, which has its own messages.
 static void sendTo(struct Connection* c, int type, const void* payload, size_t size) {
-	if (!c || c->fd < 0 || !grow(&c->out, &c->outCap, c->outSize + 5 + size)) {
+	if (!c || c->fd < 0 || c->ra || !grow(&c->out, &c->outCap, c->outSize + 5 + size)) {
 		return;
 	}
 	uint8_t* p = c->out + c->outSize;
@@ -313,6 +347,10 @@ static void setStatus(void) {
 		snprintf(netStatus, sizeof(netStatus), players > 1 ? "Hosting, Link Mode %s: %d players" : "Hosting, Link Mode %s, waiting for players", how, players);
 	} else if (!connections[0].welcomed) {
 		snprintf(netStatus, sizeof(netStatus), "Joining...");
+	} else if (connections[0].ra && connections[0].raStage != STAGE_PLAYING) {
+		snprintf(netStatus, sizeof(netStatus), "Joining a RetroArch host, Link Mode %s, %u ms", how, (unsigned) roll.rtt);
+	} else if (connections[0].ra && !netTogether) {
+		snprintf(netStatus, sizeof(netStatus), "On a RetroArch host's link cable, %u ms", (unsigned) roll.rtt);
 	} else {
 		snprintf(netStatus, sizeof(netStatus), "%s, Link Mode %s, %u ms", playersText(self, selfCount), how, (unsigned) roll.rtt);
 		netStatus[0] = 'P';
@@ -424,11 +462,23 @@ static void packetSend(int flags, const void* buf, size_t len, uint16_t to) {
 	put16(message + 2, to);
 	memcpy(message + 4, buf, len);
 	if (netMode == NET_JOINED) {
-		sendTo(&connections[0], MSG_PACKET, message, 4 + len);
-	} else if (to == RETRO_NETPACKET_BROADCAST) {
-		sendOthers(-1, MSG_PACKET, message, 4 + len);
-	} else {
-		sendTo(connectionFor(to), MSG_PACKET, message, 4 + len);
+		if (connections[0].ra) {
+			raSendPacket(&connections[0], to, buf, len);
+		} else {
+			sendTo(&connections[0], MSG_PACKET, message, 4 + len);
+		}
+		return;
+	}
+	for (int i = 0; i < PEERS; ++i) {
+		struct Connection* const c = &connections[i];
+		if (c->fd < 0 || !c->welcomed || (to != RETRO_NETPACKET_BROADCAST && c->id != to)) {
+			continue;
+		}
+		if (c->ra) {
+			raSendPacket(c, 0, buf, len);
+		} else {
+			sendTo(c, MSG_PACKET, message, 4 + len);
+		}
 	}
 }
 
@@ -689,6 +739,8 @@ static void runFrame(int avEnable) {
 // This device's players' buttons for a frame the input delay ahead, each from its controller, then
 // the next frame.
 static void advance(int avEnable) {
+	bool const toRetroArch = netMode == NET_JOINED && connections[0].ra;
+	int const raFrom = selfCount ? roll.known[self] + 1 : 0;
 	for (int k = 0; k < selfCount; ++k) {
 		int const player = self + k, from = roll.known[player] + 1;
 		while (roll.known[player] < roll.frame + roll.delay) {
@@ -696,11 +748,18 @@ static void advance(int avEnable) {
 			memset(&roll.pads[player][f % RING], 0, sizeof(struct NetPad));
 			if (f == roll.frame + roll.delay) {
 				localPad((unsigned) k, &roll.pads[player][f % RING]);
+				if (raSession()) {
+					raCarry(&roll.pads[player][f % RING], raDevice(player));
+				}
 			}
 		}
-		if (from <= roll.known[player]) {
+		if (from <= roll.known[player] && !toRetroArch) {
 			sendInputs(player, from, roll.known[player], netMode == NET_JOINED ? &connections[0] : NULL);
 		}
+	}
+	// A RetroArch host takes every player of a device in one message a frame.
+	if (toRetroArch && selfCount && raFrom <= roll.known[self]) {
+		raJoinSendOwn(raFrom, roll.known[self]);
 	}
 	runFrame(avEnable);
 }
@@ -719,6 +778,10 @@ static void checkAgainst(int frame) {
 // Every few seconds, the state at a frame every player's buttons before are known for.
 static void checkStates(void) {
 	int const frame = roll.nextCheck;
+	if (netMode == NET_JOINED && connections[0].ra) {
+		raJoinChecks();
+		return;
+	}
 	if (frame >= roll.frame || confirmedFrame() < frame - 1) {
 		return;
 	}
@@ -732,6 +795,7 @@ static void checkStates(void) {
 		put32(message, (uint32_t) frame);
 		put32(message + 4, crc);
 		sendOthers(-1, MSG_CHECK, message, sizeof(message));
+		raHostCheck(frame, crc);
 		return;
 	}
 	roll.ownChecks[frame / CHECK_FRAMES % CHECKS] = (struct Check) { frame, crc };
@@ -742,7 +806,16 @@ static void checkStates(void) {
 static void hostSendStates(void) {
 	for (int i = 0; i < PEERS; ++i) {
 		struct Connection* c = &connections[i];
-		if (c->fd < 0 || !c->wantsState) {
+		// A RetroArch player: its sync once it has said who it is, and the state when it asks, at the
+		// frame the next buttons sent are for.
+		if (c->fd >= 0 && c->ra && c->raStage == STAGE_SYNC) {
+			c->wantsState = false;
+			raHostSync(c);
+		} else if (c->fd >= 0 && c->ra && c->wantsState && c->raStage >= STAGE_WATCHING) {
+			c->wantsState = false;
+			raSendState(c, raHostNext(), 0);
+		}
+		if (c->fd < 0 || c->ra || !c->wantsState) {
 			continue;
 		}
 		c->wantsState = false;
@@ -774,7 +847,9 @@ static void togetherFrame(void) {
 		int const to = roll.frame, from = roll.redoFrom;
 		roll.redoFrom = INT_MAX;
 		if (to - from >= STATES || roll.stateFrames[from % STATES] != from || !coreUnserialize(roll.states[from % STATES], roll.stateSize)) {
-			if (netMode == NET_JOINED) {
+			if (netMode == NET_JOINED && connections[0].ra) {
+				raAskForState();
+			} else if (netMode == NET_JOINED) {
 				sendTo(&connections[0], MSG_RESYNC, NULL, 0);
 			}
 			return;
@@ -786,8 +861,9 @@ static void togetherFrame(void) {
 	}
 	if (netMode == NET_HOSTING) {
 		hostSendStates();
+		raHostSend();
 	}
-	if (roll.frame - confirmedFrame() > AHEAD_MOST) {
+	if (roll.frame - confirmedFrame() > AHEAD_MOST || raWaiting()) {
 		SDL_Delay(2);
 		return;
 	}
@@ -804,6 +880,9 @@ static void togetherFrame(void) {
 		advance(RETRO_AV_ENABLE_AUDIO);
 	}
 	checkStates();
+	if (netMode == NET_HOSTING) {
+		raHostSend();
+	}
 }
 
 // What a frame's run reads.
@@ -869,16 +948,16 @@ static int playersMost(void) {
 	}
 }
 
-// A listening socket on the netplay port, for IPv4 and IPv6 both when family is AF_INET6.
-static int listenOn(int family) {
+// A listening socket on a port, for IPv4 and IPv6 both when family is AF_INET6.
+static int listenOn(int family, int port) {
 	int const fd = socket(family, SOCK_STREAM, 0);
 	if (fd < 0) {
 		return -1;
 	}
 	int const yes = 1, no = 0;
 	setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
-	struct sockaddr_in6 any6 = { .sin6_family = AF_INET6, .sin6_port = htons((uint16_t) settings.netPort), .sin6_addr = IN6ADDR_ANY_INIT };
-	struct sockaddr_in any4 = { .sin_family = AF_INET, .sin_port = htons((uint16_t) settings.netPort), .sin_addr.s_addr = htonl(INADDR_ANY) };
+	struct sockaddr_in6 any6 = { .sin6_family = AF_INET6, .sin6_port = htons((uint16_t) port), .sin6_addr = IN6ADDR_ANY_INIT };
+	struct sockaddr_in any4 = { .sin_family = AF_INET, .sin_port = htons((uint16_t) port), .sin_addr.s_addr = htonl(INADDR_ANY) };
 	if (family == AF_INET6) {
 		setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &no, sizeof(no));
 	}
@@ -936,9 +1015,9 @@ bool netHost(const char* link) {
 		osd("Netplay: Link Mode can be Off, Together or Separate");
 		return false;
 	}
-	listener = listenOn(AF_INET6);
+	listener = listenOn(AF_INET6, settings.netPort);
 	if (listener < 0) {
-		listener = listenOn(AF_INET);
+		listener = listenOn(AF_INET, settings.netPort);
 	}
 	if (listener < 0) {
 		osd("Netplay: can't use port %d", settings.netPort);
@@ -947,6 +1026,7 @@ bool netHost(const char* link) {
 	netScanStop();
 	answerer = answerOn();
 	hearBroadcasts(answerer >= 0);
+	raListen();
 	netTogether = together;
 	netMode = NET_HOSTING;
 	self = 0;
@@ -964,6 +1044,7 @@ bool netHost(const char* link) {
 		for (int p = 0; p < selfCount; ++p) {
 			roll.joined[p] = 0;
 		}
+		raHostStart();
 		if (!ensureStates()) {
 			netStop();
 			return false;
@@ -986,16 +1067,12 @@ bool netHost(const char* link) {
 // Connects to a host, waiting up to five seconds for each address the name has, then says hello. The
 // host's welcome does the rest. With no cartridge, the core starts with no game first, for a host on
 // Separate to send a single-pak game over the cable.
-bool netJoin(const char* address, bool noCartridge) {
-	netStop();
-	writeSaves();
-	if (noCartridge && !app.noCartridge && !loadNoCartridge()) {
-		return false;
-	}
-	// name, name:port, [IPv6 address]:port, or an IPv6 address alone.
+// A connection to a host: name, name:port, [IPv6 address]:port, or an IPv6 address alone, on port
+// when it gives none. -1 when there's no answer.
+static int connectTo(const char* address, int defaultPort) {
 	char name[256], port[16];
 	snprintf(name, sizeof(name), "%s", address);
-	snprintf(port, sizeof(port), "%d", settings.netPort);
+	snprintf(port, sizeof(port), "%d", defaultPort);
 	char* host = name;
 	char* colon = strrchr(name, ':');
 	if (name[0] == '[') {
@@ -1014,7 +1091,7 @@ bool netJoin(const char* address, bool noCartridge) {
 	struct addrinfo hints = { .ai_socktype = SOCK_STREAM }, *found = NULL;
 	if (getaddrinfo(host, port, &hints, &found)) {
 		osd("Netplay: can't find %s", host);
-		return false;
+		return -1;
 	}
 	int fd = -1;
 	for (struct addrinfo* a = found; a && fd < 0; a = a->ai_next) {
@@ -1035,6 +1112,18 @@ bool netJoin(const char* address, bool noCartridge) {
 	freeaddrinfo(found);
 	if (fd < 0) {
 		osd("Netplay: no answer from %s", address);
+	}
+	return fd;
+}
+
+bool netJoin(const char* address, bool noCartridge) {
+	netStop();
+	writeSaves();
+	if (noCartridge && !app.noCartridge && !loadNoCartridge()) {
+		return false;
+	}
+	int const fd = connectTo(address, settings.netPort);
+	if (fd < 0) {
 		return false;
 	}
 	netScanStop();
@@ -1094,6 +1183,7 @@ void netStop(void) {
 		hearBroadcasts(false);
 	}
 	freeStates();
+	raStopped();
 	restoreOptions();
 	if (heldWelcome) {
 		free(heldWelcome);
@@ -1328,6 +1418,7 @@ static void playerGone(struct Connection* c) {
 		}
 	} else if (packets && packets->disconnected) {
 		packets->disconnected((uint16_t) id);
+		raHostMode(id, 0, false);
 	}
 	setStatus();
 }
@@ -1535,7 +1626,7 @@ static void clientWelcome(const uint8_t* p, size_t size) {
 // Send My Save: a joining player's own save of the game, put in their console on the host, which
 // restarts it; every device then takes the host's state, the states from before gone.
 bool netCanSendSave(void) {
-	return netMode == NET_JOINED && sessionLink() == LINK_TOGETHER && roll.synced;
+	return netMode == NET_JOINED && !connections[0].ra && sessionLink() == LINK_TOGETHER && roll.synced;
 }
 
 void netSendSave(void) {
@@ -1586,6 +1677,1700 @@ static void hostTakeSave(struct Connection* c, const uint8_t* p, size_t size) {
 	osd("Netplay: player %d sent their save; their console restarted with it", player + 1);
 }
 
+// RetroArch's netplay.
+//
+// The same sessions in RetroArch's own protocol (docs/NETPLAY-RETROARCH.md), so a RetroArch running
+// this core can join this device's session, or this device a RetroArch's. Its messages are a 32-bit
+// command and a 32-bit size, both big-endian, then what the command carries; a connection opens with
+// six 32-bit words instead. A host tells a RetroArch player from one of this app's by those first four
+// bytes, "RANP". Hosting, RetroArch's frames are the session's own; joining a RetroArch host, frame 0
+// here is the frame the host sent its sync at.
+
+#define RA_SYNC_PAUSED (1u << 31)
+#define RA_MODE_YOU (1u << 31)
+#define RA_MODE_PLAYING (1u << 30)
+#define RA_BROADCAST 0xFFFFu
+
+enum {
+	RA_MAGIC = 0x52414E50,  // "RANP"
+	RA_FULL = 0x46554C4C,   // "FULL": a host with no room
+	RA_POKE = 0x504F4B45,   // "POKE": a client asking only who the host is
+	RA_DENY = 0x44454E59,   // "DENY": a client the host turns away
+	RA_QUERY = 0x52414E51,  // "RANQ": a probe for hosts on the local network
+	RA_ANSWER = 0x52414E53, // "RANS": a host's answer to one
+	RA_PORT = 55435,
+	// The protocols spoken, 5 to 8: 6 added chat, pings and the host's settings; 7 states in a
+	// container (taken, never sent: a state on its own is still loaded); 8 a joypad port carried as
+	// analog, sticks and all, and a lockstep host's state for a frame already under way.
+	RA_PROTOCOL = 8,
+	RA_PROTOCOL_LOW = 5,
+	RA_ANALOG_JOYPAD = 1 << 30,
+	RA_DEVICES = 16,
+	RA_CLIENTS = 32,
+	RA_NAME = 32,
+	RA_HEADER_SIZE = 24,
+	// INFO: the game's CRC, the core's name and its version.
+	RA_INFO_SIZE = 4 + 2 * RA_NAME,
+	// SYNC up to the save: the frame, the client, each port's device, share mode and clients, the name.
+	RA_SYNC_SIZE = 8 + RA_DEVICES * 4 + RA_DEVICES + RA_DEVICES * 4 + RA_NAME,
+	// MODE: the frame, the mode and client, the devices, each port's share mode, the name.
+	RA_MODE_SIZE = 12 + RA_DEVICES + RA_NAME,
+	// A discovery answer: the tag, the game's CRC, the port, whether there's a password, then the
+	// host's name, frontend, core, core version and RetroArch version, its game and subsystem.
+	RA_AD_SIZE = 16 + 5 * RA_NAME + 2 * 256,
+	// How often, in frames, a host may ask a player that runs ahead to wait.
+	RA_STALL_EVERY = 120,
+};
+
+enum RaCommand {
+	RA_NAK = 0x0001,
+	RA_DISCONNECT = 0x0002,
+	RA_INPUT = 0x0003,
+	RA_NOINPUT = 0x0004,
+	RA_NICK = 0x0020,
+	RA_PASSWORD = 0x0021,
+	RA_INFO = 0x0022,
+	RA_SYNC = 0x0023,
+	RA_SPECTATE = 0x0024,
+	RA_PLAY = 0x0025,
+	RA_MODE = 0x0026,
+	RA_MODE_REFUSED = 0x0027,
+	RA_CRC = 0x0040,
+	RA_REQUEST_SAVESTATE = 0x0041,
+	RA_LOAD_SAVESTATE = 0x0042,
+	RA_PAUSE = 0x0043,
+	RA_RESUME = 0x0044,
+	RA_STALL = 0x0045,
+	RA_RESET = 0x0046,
+	RA_NETPACKET = 0x0048,
+	RA_CHAT = 0x1000,
+	RA_PING_REQUEST = 0x1100,
+	RA_PING_RESPONSE = 0x1101,
+	RA_ALLOW_PAUSING = 0x2000,
+	RA_INPUT_LATENCY = 0x2001,
+};
+
+// Why a host turns down a request to play.
+enum { RA_REFUSED_OTHER, RA_REFUSED_UNPRIVILEGED, RA_REFUSED_NO_SLOTS, RA_REFUSED_TOO_FAST, RA_REFUSED_NOT_AVAILABLE };
+
+// How several players on one port are merged, a RetroArch host's choice.
+enum { RA_SHARE_DIGITAL = 0x1C, RA_SHARE_XOR = 0x08, RA_SHARE_VOTE = 0x0C, RA_SHARE_ANALOG = 0xE0, RA_SHARE_AVERAGE = 0x40 };
+
+// Hosting RetroArch players: each is a group of players, numbered as RetroArch numbers its clients
+// by its first player, with this host 0. The frames before next have been sent to every RetroArch
+// player in the session: the host's buttons and every other player's for each, which are sent only
+// once every player's buttons for the frame are known.
+static struct {
+	int next;
+	// By a group's first player: its players (0 for none), the frames its joining and leaving were
+	// told at, and its name.
+	int members[PEERS];
+	int told[PEERS], toldLeft[PEERS];
+	char nick[PEERS][32];
+} raHost;
+
+// Joining a RetroArch host: what the host said in its sync, its players' devices, and each client's
+// buttons by port, which go into the session's buttons once every client on a port has sent them.
+static struct {
+	uint32_t base;
+	int client;
+	uint32_t devices[RA_DEVICES];
+	uint8_t shares[RA_DEVICES];
+	uint32_t deviceClients[RA_DEVICES];
+	uint32_t clientDevices[RA_CLIENTS];
+	int clientNext[RA_CLIENTS];
+	struct NetPad raw[RA_CLIENTS][PEERS][RING];
+	// The host's next frame, as its buttons (or its NOINPUT) come.
+	int serverNext;
+	int latencyMin, latencyMax;
+	bool paused;
+	int stall;
+	// The host's checks still to compare, and the frame of the last state it sent.
+	struct Check checks[CHECKS];
+	int loadFrame;
+	int loads;
+	bool askedForState;
+	uint32_t hostCrc;
+	char hostNick[32];
+	// The ports whose device the host's sync changed, put back after.
+	unsigned portsChanged;
+	Uint32 pingAt;
+	// From the Join list: the host's game, as RetroArch names it (no extension), to find it by.
+	char game[256];
+	bool pickingGame;
+} raJoin;
+
+// RetroArch's listening socket (its usual port, as well as this app's), and its discovery socket.
+static int raListener = -1, raAnswerer = -1;
+
+static void putBe32(uint8_t* p, uint32_t v) {
+	p[0] = (uint8_t) (v >> 24);
+	p[1] = (uint8_t) (v >> 16);
+	p[2] = (uint8_t) (v >> 8);
+	p[3] = (uint8_t) v;
+}
+
+static uint32_t getBe32(const uint8_t* p) {
+	return (uint32_t) p[0] << 24 | (uint32_t) p[1] << 16 | (uint32_t) p[2] << 8 | p[3];
+}
+
+// Bytes queued for a RetroArch connection, sent as the socket takes them.
+static bool raQueue(struct Connection* c, const void* data, size_t size) {
+	if (c->fd < 0 || !grow(&c->out, &c->outCap, c->outSize + size)) {
+		return false;
+	}
+	memcpy(c->out + c->outSize, data, size);
+	c->outSize += size;
+	return true;
+}
+
+static void raSend(struct Connection* c, uint32_t command, const void* payload, size_t size) {
+	uint8_t head[8];
+	putBe32(head, command);
+	putBe32(head + 4, (uint32_t) size);
+	if (raQueue(c, head, sizeof(head)) && (!size || raQueue(c, payload, size))) {
+		flushOne(c);
+	}
+}
+
+static void raSend32(struct Connection* c, uint32_t command, uint32_t value) {
+	uint8_t payload[4];
+	putBe32(payload, value);
+	raSend(c, command, payload, sizeof(payload));
+}
+
+// The six words a connection opens with: the tag, this machine's byte order and type sizes, zlib for
+// states, the host's password salt (or a client's highest protocol), the protocol, and RetroArch's
+// version hash, which isn't this app's to give.
+static void raSendHeader(struct Connection* c, uint32_t magic, uint32_t salt, uint32_t protocol) {
+	uint8_t header[RA_HEADER_SIZE];
+	putBe32(header, magic);
+	putBe32(header + 4, (uint32_t) (SDL_BYTEORDER == SDL_BIG_ENDIAN) << 30 | (uint32_t) sizeof(size_t) << 15 | (uint32_t) sizeof(long));
+	putBe32(header + 8, 1);
+	putBe32(header + 12, salt);
+	putBe32(header + 16, protocol);
+	putBe32(header + 20, 0);
+	if (raQueue(c, header, sizeof(header))) {
+		flushOne(c);
+	}
+}
+
+static bool raSynced(const struct Connection* c) {
+	return c->fd >= 0 && c->ra && c->raStage >= STAGE_WATCHING;
+}
+
+// A RetroArch player is in this host's session, or this device joined a RetroArch host.
+static bool raSession(void) {
+	for (int i = 0; i < PEERS; ++i) {
+		if (connections[i].fd >= 0 && connections[i].ra) {
+			return true;
+		}
+	}
+	return false;
+}
+
+// A host's player of this app is in the session.
+static bool ownPlayersHere(void) {
+	for (int i = 0; i < PEERS; ++i) {
+		if (connections[i].fd >= 0 && !connections[i].ra && connections[i].welcomed) {
+			return true;
+		}
+	}
+	return false;
+}
+
+// The device in each port, as RetroArch's INPUT carries it: a port the host doesn't use has none.
+static uint32_t raDevice(int port) {
+	if (netMode == NET_JOINED) {
+		return port >= 0 && port < RA_DEVICES ? raJoin.devices[port] : RETRO_DEVICE_NONE;
+	}
+	return port >= 0 && port < PORTS ? portDeviceGiven((unsigned) port) : RETRO_DEVICE_NONE;
+}
+
+// The 32-bit words a device takes in INPUT, by its class.
+static int raWords(uint32_t device) {
+	switch (device & RETRO_DEVICE_MASK) {
+	case RETRO_DEVICE_JOYPAD:
+		return 1;
+	case RETRO_DEVICE_MOUSE:
+	case RETRO_DEVICE_LIGHTGUN:
+		return 2;
+	case RETRO_DEVICE_ANALOG:
+		return 3;
+	case RETRO_DEVICE_KEYBOARD:
+		return 5;
+	default:
+		return 0;
+	}
+}
+
+// What RetroArch carries of a player's controls in a port: the buttons, the sticks only for an analog
+// device, and no touch.
+static void raCarry(struct NetPad* pad, uint32_t device) {
+	unsigned const kind = device & RETRO_DEVICE_MASK;
+	if (kind != RETRO_DEVICE_JOYPAD && kind != RETRO_DEVICE_ANALOG) {
+		pad->buttons = 0;
+	}
+	if (kind != RETRO_DEVICE_ANALOG) {
+		memset(pad->sticks, 0, sizeof(pad->sticks));
+	}
+	pad->touching = false;
+	pad->pointer[0] = pad->pointer[1] = 0;
+}
+
+// A pad as a device's words: the buttons first, then for an analog device each stick's x and y.
+static size_t raPutPad(uint8_t* p, uint32_t device, const struct NetPad* pad) {
+	int const words = raWords(device);
+	unsigned const kind = device & RETRO_DEVICE_MASK;
+	memset(p, 0, (size_t) words * 4);
+	if (kind == RETRO_DEVICE_JOYPAD || kind == RETRO_DEVICE_ANALOG) {
+		putBe32(p, pad->buttons);
+	}
+	if (kind == RETRO_DEVICE_ANALOG) {
+		for (int s = 0; s < 2; ++s) {
+			putBe32(p + 4 + s * 4, (uint16_t) pad->sticks[s * 2] | (uint32_t) (uint16_t) pad->sticks[s * 2 + 1] << 16);
+		}
+	}
+	return (size_t) words * 4;
+}
+
+static struct NetPad raGetPad(const uint8_t* p, uint32_t device) {
+	struct NetPad pad;
+	memset(&pad, 0, sizeof(pad));
+	unsigned const kind = device & RETRO_DEVICE_MASK;
+	if (kind == RETRO_DEVICE_JOYPAD || kind == RETRO_DEVICE_ANALOG) {
+		pad.buttons = (uint16_t) getBe32(p);
+	}
+	if (kind == RETRO_DEVICE_ANALOG) {
+		for (int s = 0; s < 2; ++s) {
+			uint32_t const word = getBe32(p + 4 + s * 4);
+			pad.sticks[s * 2] = (int16_t) (word & 0xFFFF);
+			pad.sticks[s * 2 + 1] = (int16_t) (word >> 16);
+		}
+	}
+	return pad;
+}
+
+// SHA-256 (FIPS 180-4), for RetroArch's password: the host's salt as eight hex digits, then the
+// password, hashed and given as 64 lowercase hex digits.
+
+static uint32_t rotr(uint32_t x, int n) {
+	return x >> n | x << (32 - n);
+}
+
+static void sha256Block(uint32_t h[8], const uint8_t* block) {
+	static const uint32_t k[64] = {
+		0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be,
+		0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa,
+		0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85,
+		0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3,
+		0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f,
+		0x682e6ff3, 0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+	};
+	uint32_t w[64], v[8];
+	for (int i = 0; i < 16; ++i) {
+		w[i] = getBe32(block + i * 4);
+	}
+	for (int i = 16; i < 64; ++i) {
+		uint32_t const s0 = rotr(w[i - 15], 7) ^ rotr(w[i - 15], 18) ^ (w[i - 15] >> 3);
+		uint32_t const s1 = rotr(w[i - 2], 17) ^ rotr(w[i - 2], 19) ^ (w[i - 2] >> 10);
+		w[i] = w[i - 16] + s0 + w[i - 7] + s1;
+	}
+	memcpy(v, h, sizeof(v));
+	for (int i = 0; i < 64; ++i) {
+		uint32_t const s1 = rotr(v[4], 6) ^ rotr(v[4], 11) ^ rotr(v[4], 25);
+		uint32_t const choice = (v[4] & v[5]) ^ (~v[4] & v[6]);
+		uint32_t const t1 = v[7] + s1 + choice + k[i] + w[i];
+		uint32_t const s0 = rotr(v[0], 2) ^ rotr(v[0], 13) ^ rotr(v[0], 22);
+		uint32_t const majority = (v[0] & v[1]) ^ (v[0] & v[2]) ^ (v[1] & v[2]);
+		memmove(v + 1, v, 7 * sizeof(*v));
+		v[4] += t1;
+		v[0] = t1 + s0 + majority;
+	}
+	for (int i = 0; i < 8; ++i) {
+		h[i] += v[i];
+	}
+}
+
+static void raPasswordHash(uint32_t salt, const char* password, char out[65]) {
+	char text[8 + 128 + 1];
+	snprintf(text, sizeof(text), "%08lX%s", (unsigned long) salt, password);
+	size_t const length = strlen(text);
+	uint32_t h[8] = { 0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19 };
+	uint8_t block[64];
+	size_t at = 0;
+	for (; length - at >= 64; at += 64) {
+		sha256Block(h, (const uint8_t*) text + at);
+	}
+	memset(block, 0, sizeof(block));
+	memcpy(block, text + at, length - at);
+	block[length - at] = 0x80;
+	if (length - at >= 56) {
+		sha256Block(h, block);
+		memset(block, 0, sizeof(block));
+	}
+	putBe32(block + 56, (uint32_t) (length >> 29));
+	putBe32(block + 60, (uint32_t) (length << 3));
+	sha256Block(h, block);
+	for (int i = 0; i < 8; ++i) {
+		snprintf(out + i * 8, 9, "%08x", h[i]);
+	}
+}
+
+// A 32-byte name field, always ended.
+static void raName(uint8_t* out, const char* name) {
+	memset(out, 0, RA_NAME);
+	snprintf((char*) out, RA_NAME, "%s", name);
+}
+
+static void raTakeName(char out[32], const uint8_t* in) {
+	snprintf(out, 32, "%.*s", (int) strnlen((const char*) in, RA_NAME - 1), (const char*) in);
+}
+
+// The state at the start of a frame, from those kept for going back or made now at the frame running
+// next; NULL if it's gone. *made says it's to be freed.
+static void* stateAt(int frame, bool* made) {
+	*made = false;
+	if (frame != roll.frame) {
+		return frame >= 0 && roll.stateFrames[frame % STATES] == frame ? roll.states[frame % STATES] : NULL;
+	}
+	void* const state = malloc(roll.stateSize);
+	if (!state || !coreSerialize(state, roll.stateSize)) {
+		free(state);
+		return NULL;
+	}
+	*made = true;
+	return state;
+}
+
+// LOAD_SAVESTATE: the frame it's the start of, its size, then it, compressed when both sides take zlib.
+static void raSendState(struct Connection* c, int frame, uint32_t base) {
+	bool made;
+	void* const state = stateAt(frame, &made);
+	if (!state) {
+		return;
+	}
+	uLongf packed = compressBound(roll.stateSize);
+	uint8_t* const message = malloc(8 + (c->raZlib ? packed : roll.stateSize));
+	if (message) {
+		putBe32(message, (uint32_t) frame + base);
+		putBe32(message + 4, (uint32_t) roll.stateSize);
+		if (!c->raZlib) {
+			memcpy(message + 8, state, roll.stateSize);
+			packed = roll.stateSize;
+		}
+		if (c->raZlib ? compress2(message + 8, &packed, state, roll.stateSize, 1) == Z_OK : true) {
+			raSend(c, RA_LOAD_SAVESTATE, message, 8 + packed);
+		}
+	}
+	free(message);
+	if (made) {
+		free(state);
+	}
+}
+
+// The core's state from a RetroArch peer: its own as it serialized it, or from protocol 7 on in a
+// "NETPLAY1" container, blocks of four letters, a little-endian size and the data padded to 8 bytes,
+// whose "MEM " block is the core's. NULL for a container without one.
+static const uint8_t* raCoreState(const uint8_t* data, size_t size, size_t* coreSize) {
+	*coreSize = size;
+	if (size < 8 || memcmp(data, "NETPLAY", 7)) {
+		return data;
+	}
+	for (size_t at = 8; size - at >= 8;) {
+		size_t const length = get32(data + at + 4);
+		size_t const padded = (length + 7) & ~(size_t) 7;
+		if (!memcmp(data + at, "END ", 4) || padded < length || padded > size - at - 8) {
+			return NULL;
+		}
+		if (!memcmp(data + at, "MEM ", 4)) {
+			*coreSize = length;
+			return data + at + 8;
+		}
+		at += 8 + padded;
+	}
+	return NULL;
+}
+
+// Hosting.
+
+// Each group's players' words for a frame, to every RetroArch player but the group's own.
+static void raHostInput(int frame, int first) {
+	uint8_t message[8 + PEERS * 5 * 4];
+	putBe32(message, (uint32_t) frame);
+	putBe32(message + 4, (uint32_t) first);
+	size_t size = 8;
+	for (int p = first; p < first + raHost.members[first] && p < PEERS; ++p) {
+		size += raPutPad(message + size, raDevice(p), &roll.pads[p][frame % RING]);
+	}
+	for (int i = 0; i < PEERS; ++i) {
+		struct Connection* const c = &connections[i];
+		if (raSynced(c) && !(c->raStage == STAGE_PLAYING && c->id == first)) {
+			raSend(c, RA_INPUT, message, size);
+		}
+	}
+}
+
+// A group joining or leaving, at a frame, to every RetroArch player in the session.
+static void raHostMode(int first, int frame, bool playing) {
+	uint8_t message[RA_MODE_SIZE];
+	memset(message, 0, sizeof(message));
+	putBe32(message, (uint32_t) frame);
+	// Separate: linked, with no ports.
+	uint32_t devices = 0;
+	for (int p = first; playing && netTogether && p < first + raHost.members[first] && p < PEERS; ++p) {
+		devices |= 1u << p;
+	}
+	putBe32(message + 8, devices);
+	raName(message + 12 + RA_DEVICES, raHost.nick[first]);
+	for (int i = 0; i < PEERS; ++i) {
+		struct Connection* const c = &connections[i];
+		bool const own = c->ra && c->id == first && first != 0;
+		if (!raSynced(c) || (own && !playing)) {
+			continue;
+		}
+		putBe32(message + 4, (uint32_t) first | (playing ? RA_MODE_PLAYING : 0) | (own ? RA_MODE_YOU : 0));
+		raSend(c, RA_MODE, message, sizeof(message));
+	}
+}
+
+// The joining and leaving at a frame not yet told, told before the frame's buttons.
+static void raHostBoundary(int frame) {
+	for (int p = 0; p < PEERS; ++p) {
+		if (!raHost.members[p]) {
+			continue;
+		}
+		if (roll.joined[p] == frame && raHost.told[p] != frame) {
+			raHost.told[p] = frame;
+			raHostMode(p, frame, true);
+		}
+		if (roll.left[p] == frame && raHost.toldLeft[p] != frame) {
+			raHost.toldLeft[p] = frame;
+			raHostMode(p, frame, false);
+			raHost.members[p] = 0;
+		}
+	}
+}
+
+// A check of the state at a frame, to every RetroArch player.
+static void raHostCheck(int frame, uint32_t crc) {
+	uint8_t message[8];
+	putBe32(message, (uint32_t) frame);
+	putBe32(message + 4, crc);
+	for (int i = 0; i < PEERS; ++i) {
+		if (raSynced(&connections[i])) {
+			raSend(&connections[i], RA_CRC, message, sizeof(message));
+		}
+	}
+}
+
+// A new group of players, from a frame: the host's own, or a RetroArch player's.
+static void raHostGroup(int first, int count, const char* nick) {
+	raHost.members[first] = count;
+	raHost.told[first] = raHost.toldLeft[first] = INT_MIN;
+	snprintf(raHost.nick[first], sizeof(raHost.nick[first]), "%s", nick);
+}
+
+// Every frame whose buttons are all known, to the RetroArch players, and a player running too far
+// ahead of this host asked to wait, as a RetroArch host asks.
+static void raHostSend(void) {
+	if (netMode != NET_HOSTING || !netTogether) {
+		return;
+	}
+	int const target = SDL_min(confirmedFrame() + 1, roll.frame);
+	raHostBoundary(raHost.next);
+	while (raHost.next < target) {
+		int const frame = raHost.next;
+		for (int p = 1; p < PEERS; ++p) {
+			if (raHost.members[p] && present(p, frame)) {
+				raHostInput(frame, p);
+			}
+		}
+		raHostInput(frame, 0);
+		raHostBoundary(++raHost.next);
+	}
+	int const inputFrame = roll.frame + roll.delay;
+	for (int i = 0; i < PEERS; ++i) {
+		struct Connection* const c = &connections[i];
+		if (raSynced(c) && c->raStage == STAGE_PLAYING && inputFrame + 3 < roll.known[c->id] + 1 && roll.frame - c->raStallAt >= RA_STALL_EVERY) {
+			c->raStallAt = roll.frame;
+			raSend32(c, RA_STALL, (uint32_t) (roll.known[c->id] + 1 - inputFrame + 1));
+		}
+	}
+}
+
+// The sync for a RetroArch player that has said who it is: the frame, its client number, each port's
+// device and players, its name and the game's save; then this host's settings, and in Together the
+// state, from the frame the next buttons are for.
+static void raHostSync(struct Connection* c) {
+	int const frame = netTogether ? raHost.next : 0;
+	// This host's sticks and touch from the frame on, which RetroArch doesn't carry, are dropped, and
+	// the frames run with them run again.
+	for (int p = self; netTogether && p < self + selfCount; ++p) {
+		for (int f = frame; f <= roll.known[p]; ++f) {
+			struct NetPad pad = roll.pads[p][f % RING];
+			raCarry(&roll.pads[p][f % RING], raDevice(p));
+			if (f < roll.frame && !samePad(&pad, &roll.pads[p][f % RING])) {
+				roll.redoFrom = SDL_min(roll.redoFrom, f);
+			}
+		}
+	}
+	size_t const sram = netTogether && retro_get_memory_data(RETRO_MEMORY_SAVE_RAM) ? retro_get_memory_size(RETRO_MEMORY_SAVE_RAM) : 0;
+	uint8_t* const message = calloc(1, RA_SYNC_SIZE + sram);
+	if (!message) {
+		return;
+	}
+	putBe32(message, (uint32_t) frame);
+	putBe32(message + 4, (uint32_t) c->id);
+	for (int p = 0; p < RA_DEVICES; ++p) {
+		putBe32(message + 8 + p * 4, raDevice(p));
+	}
+	uint8_t* const clients = message + 8 + RA_DEVICES * 4 + RA_DEVICES;
+	for (int first = 0; first < PEERS && netTogether; ++first) {
+		for (int p = first; raHost.members[first] && present(first, frame) && p < first + raHost.members[first] && p < PEERS; ++p) {
+			putBe32(clients + p * 4, getBe32(clients + p * 4) | 1u << first);
+		}
+	}
+	raName(clients + RA_DEVICES * 4, c->nickname);
+	if (sram) {
+		memcpy(message + RA_SYNC_SIZE, retro_get_memory_data(RETRO_MEMORY_SAVE_RAM), sram);
+	}
+	raSend(c, RA_SYNC, message, RA_SYNC_SIZE + sram);
+	free(message);
+	if (c->raProtocol >= 6) {
+		uint8_t latency[8];
+		putBe32(latency, (uint32_t) roll.delay);
+		putBe32(latency + 4, (uint32_t) roll.delay);
+		raSend32(c, RA_ALLOW_PAUSING, 0);
+		raSend(c, RA_INPUT_LATENCY, latency, sizeof(latency));
+	}
+	c->raStage = STAGE_WATCHING;
+	if (netTogether) {
+		raSendState(c, frame, 0);
+	}
+}
+
+// The core's name and version as INFO gives them, and as this device's must match: in Separate, the
+// link cable's own version when the core gives one, as RetroArch has it.
+static const char* raCoreVersion(void) {
+	static struct retro_system_info info;
+	retro_get_system_info(&info);
+	if (!netTogether && packets && packets->protocol_version) {
+		return packets->protocol_version;
+	}
+	return info.library_version;
+}
+
+static void raSendInfo(struct Connection* c) {
+	struct retro_system_info info;
+	retro_get_system_info(&info);
+	uint8_t message[RA_INFO_SIZE];
+	putBe32(message, gameCrc());
+	raName(message + 4, info.library_name);
+	raName(message + 4 + RA_NAME, raCoreVersion());
+	raSend(c, RA_INFO, message, sizeof(message));
+}
+
+// Whether a RetroArch peer's INFO is this core's, and why not.
+static const char* raInfoDiffers(const uint8_t* p) {
+	struct retro_system_info info;
+	retro_get_system_info(&info);
+	char name[RA_NAME], version[RA_NAME];
+	raTakeName(name, p + 4);
+	raTakeName(version, p + 4 + RA_NAME);
+	if (SDL_strcasecmp(name, info.library_name)) {
+		return "another core";
+	}
+	if (SDL_strcasecmp(version, raCoreVersion())) {
+		return netTogether ? "another version of the core, or its Link Mode on Separate" : "another version of the core, or its Link Mode not on Separate";
+	}
+	return NULL;
+}
+
+// A RetroArch player's opening words: the protocol it can speak, and whether there's room.
+static void raHostHeader(struct Connection* c, const uint8_t* p) {
+	uint32_t const magic = getBe32(p), high = getBe32(p + 12), low = getBe32(p + 16);
+	if (magic == RA_POKE) {
+		raSendHeader(c, RA_MAGIC, 0, RA_PROTOCOL);
+		closeConnection(c);
+		return;
+	}
+	uint32_t const protocol = high ? SDL_min(high, (uint32_t) RA_PROTOCOL) : low;
+	if (magic != RA_MAGIC || protocol < RA_PROTOCOL_LOW) {
+		raSendHeader(c, RA_MAGIC, 0, 0);
+		closeConnection(c);
+		return;
+	}
+	int count = 0;
+	int const id = ownPlayersHere() ? -1 : freePlayers(1, &count);
+	if (id < 0) {
+		raSendHeader(c, RA_FULL, 0, RA_PROTOCOL);
+		closeConnection(c);
+		return;
+	}
+	c->id = id;
+	c->count = 1;
+	c->raProtocol = protocol;
+	c->raZlib = getBe32(p + 8) & 1;
+	c->raSalt = 0;
+	while (settings.netPassword[0] && !c->raSalt) {
+		c->raSalt = (uint32_t) rand() ^ (uint32_t) SDL_GetPerformanceCounter();
+	}
+	raSendHeader(c, RA_MAGIC, c->raSalt, protocol);
+	c->raStage = STAGE_NICK;
+}
+
+// A RetroArch player's name, made unlike every other player's as RetroArch makes it: "name (2)".
+static void raUniqueName(struct Connection* c, const uint8_t* p) {
+	char wanted[32];
+	raTakeName(wanted, p);
+	snprintf(c->nickname, sizeof(c->nickname), "%s", wanted[0] ? wanted : "Player");
+	for (int n = 2; n < 100; ++n) {
+		bool clash = !strcmp(c->nickname, settings.nickname);
+		for (int i = 0; i < PEERS; ++i) {
+			clash |= &connections[i] != c && connections[i].fd >= 0 && connections[i].welcomed && !strcmp(c->nickname, connections[i].nickname);
+		}
+		if (!clash) {
+			break;
+		}
+		char suffix[8];
+		snprintf(suffix, sizeof(suffix), " (%d)", n);
+		snprintf(c->nickname, sizeof(c->nickname), "%.*s%s", (int) (sizeof(c->nickname) - 1 - strlen(suffix)), wanted, suffix);
+	}
+}
+
+// A request to play: the player gets its port, the one it asked for when that's free, and is told it
+// plays from the frame the next buttons are for.
+static void raHostPlay(struct Connection* c, uint32_t request) {
+	uint32_t const wanted = request & 0xFFFF;
+	if (wanted && !(wanted & 1u << c->id)) {
+		int port = -1;
+		for (int p = 0; p < playersMost() && port < 0; ++p) {
+			port = wanted & 1u << p && !taken(p) ? p : -1;
+		}
+		if (port < 0) {
+			raSend32(c, RA_MODE_REFUSED, RA_REFUSED_NOT_AVAILABLE);
+			return;
+		}
+		c->id = port;
+	}
+	if (!netTogether && packets && packets->connected && !packets->connected((uint16_t) c->id)) {
+		raSend32(c, RA_MODE_REFUSED, RA_REFUSED_OTHER);
+		playerGone(c);
+		return;
+	}
+	c->raStage = STAGE_PLAYING;
+	c->welcomed = true;
+	raHostGroup(c->id, 1, c->nickname);
+	if (netTogether) {
+		int const frame = raHost.next;
+		roll.joined[c->id] = frame;
+		roll.left[c->id] = INT_MAX;
+		roll.known[c->id] = frame - 1;
+		raHostBoundary(frame);
+	} else {
+		// Separate: no frames, only who's linked.
+		raHost.told[c->id] = 0;
+		raHostMode(c->id, 0, true);
+	}
+	osd("%s joined from RetroArch as %s", c->nickname, playersText(c->id, 1));
+	sendNames();
+	setStatus();
+}
+
+// A RetroArch player's buttons for its next frame; one out of order ends its connection, as
+// RetroArch's host ends it.
+static bool raHostTakeInput(struct Connection* c, const uint8_t* p, size_t size) {
+	uint32_t const device = raDevice(c->id);
+	if (c->raStage != STAGE_PLAYING || size != 8 + (size_t) raWords(device) * 4) {
+		return false;
+	}
+	int const frame = (int) getBe32(p);
+	if (frame <= roll.known[c->id]) {
+		return true;
+	}
+	if (frame != roll.known[c->id] + 1) {
+		return false;
+	}
+	struct NetPad pad = raGetPad(p + 8, device);
+	raCarry(&pad, device);
+	takeInput(c->id, frame, &pad);
+	return true;
+}
+
+// A chat line, shown and passed to every RetroArch player with who said it.
+static void raChat(const char* nick, const uint8_t* text, size_t size) {
+	char line[256];
+	snprintf(line, sizeof(line), "%.*s", (int) SDL_min(size, sizeof(line) - 1), (const char*) text);
+	osd("%s: %s", nick, line);
+	if (netMode != NET_HOSTING) {
+		return;
+	}
+	uint8_t message[RA_NAME + sizeof(line)];
+	raName(message, nick);
+	size_t const length = strlen(line);
+	memcpy(message + RA_NAME, line, length);
+	for (int i = 0; i < PEERS; ++i) {
+		if (raSynced(&connections[i]) && connections[i].raProtocol >= 6) {
+			raSend(&connections[i], RA_CHAT, message, RA_NAME + length);
+		}
+	}
+}
+
+// The link cable's data (Separate) from a RetroArch peer, from or for a player: 0 is the host.
+static void raSendPacket(struct Connection* c, unsigned id, const void* data, size_t size) {
+	uint8_t head[12];
+	putBe32(head, RA_NETPACKET);
+	putBe32(head + 4, (uint32_t) size);
+	putBe32(head + 8, id);
+	if (c->ra && c->raStage == STAGE_PLAYING && raQueue(c, head, sizeof(head)) && raQueue(c, data, size)) {
+		flushOne(c);
+	}
+}
+
+static void raHostPacket(struct Connection* c, const uint8_t* p, size_t size) {
+	unsigned const to = getBe32(p) & 0xFFFF;
+	if (c->raStage != STAGE_PLAYING || !packetsStarted) {
+		return;
+	}
+	if (to == 0 || to == RA_BROADCAST) {
+		packets->receive(p + 4, size, (uint16_t) c->id);
+	}
+	for (int i = 0; i < PEERS && to != 0; ++i) {
+		struct Connection* const other = &connections[i];
+		if (other != c && other->ra && (to == RA_BROADCAST || (other->raStage == STAGE_PLAYING && other->id == (int) to))) {
+			raSendPacket(other, (unsigned) c->id, p + 4, size);
+		}
+	}
+}
+
+// A command from a RetroArch player. False ends its connection.
+static bool raHostHandle(struct Connection* c, uint32_t command, const uint8_t* p, size_t size) {
+	switch (c->raStage) {
+	case STAGE_NICK:
+		if (command != RA_NICK || size != RA_NAME) {
+			return false;
+		}
+		raUniqueName(c, p);
+		{
+			uint8_t nick[RA_NAME];
+			raName(nick, settings.nickname);
+			raSend(c, RA_NICK, nick, sizeof(nick));
+		}
+		if (c->raSalt) {
+			c->raStage = STAGE_PASSWORD;
+		} else {
+			raSendInfo(c);
+			c->raStage = STAGE_INFO;
+		}
+		return true;
+	case STAGE_PASSWORD: {
+		char hash[65];
+		raPasswordHash(c->raSalt, settings.netPassword, hash);
+		if (command != RA_PASSWORD || size != 64 || memcmp(p, hash, 64)) {
+			osd("Netplay: %s gave the wrong password", c->nickname);
+			return false;
+		}
+		raSendInfo(c);
+		c->raStage = STAGE_INFO;
+		return true;
+	}
+	case STAGE_INFO: {
+		if (command != RA_INFO || size != RA_INFO_SIZE) {
+			return false;
+		}
+		const char* const why = raInfoDiffers(p);
+		uint32_t const crc = getBe32(p);
+		if (why || (netTogether && crc && gameCrc() && crc != gameCrc())) {
+			osd("Netplay: %s can't join from RetroArch: they run %s", c->nickname, why ? why : "another game, or another copy of it");
+			return false;
+		}
+		c->raStage = STAGE_SYNC;
+		if (!netTogether) {
+			raHostSync(c);
+		}
+		return true;
+	}
+	default:
+		break;
+	}
+	switch (command) {
+	case RA_PLAY:
+		if (size != 4 || c->raStage == STAGE_PLAYING) {
+			return false;
+		}
+		raHostPlay(c, getBe32(p));
+		return true;
+	case RA_SPECTATE:
+		// Watching isn't something this app does: the player leaves the game, and the session.
+		return false;
+	case RA_INPUT:
+		return netTogether && raHostTakeInput(c, p, size);
+	case RA_REQUEST_SAVESTATE:
+		c->wantsState = netTogether;
+		return true;
+	case RA_NETPACKET:
+		raHostPacket(c, p, size);
+		return true;
+	case RA_PING_REQUEST:
+		raSend(c, RA_PING_RESPONSE, NULL, 0);
+		return true;
+	case RA_CHAT:
+		raChat(c->nickname, p, size);
+		return true;
+	case RA_NAK:
+	case RA_DISCONNECT:
+		return false;
+	default:
+		// CRC, PAUSE and RESUME, and anything newer: the host's own state and clock rule.
+		return true;
+	}
+}
+
+// Joining a RetroArch host.
+
+static void raStop(const char* why) {
+	osd("Netplay: %s", why);
+	netStop();
+}
+
+// A port's buttons for a frame once every client on it has sent theirs, merged as the host's share
+// mode says when there are several.
+static struct NetPad raMerge(int port, int frame) {
+	struct NetPad merged;
+	memset(&merged, 0, sizeof(merged));
+	uint32_t const clients = raJoin.deviceClients[port];
+	int count = 0, votes[16] = { 0 }, sums[4] = { 0 };
+	uint8_t const share = raJoin.shares[port];
+	for (int c = 0; c < RA_CLIENTS; ++c) {
+		if (!(clients & 1u << c)) {
+			continue;
+		}
+		struct NetPad const* const pad = &raJoin.raw[c][port][frame % RING];
+		if (!count) {
+			merged = *pad;
+		} else {
+			merged.buttons = (share & RA_SHARE_DIGITAL) == RA_SHARE_XOR ? merged.buttons ^ pad->buttons : merged.buttons | pad->buttons;
+		}
+		for (int b = 0; b < 16; ++b) {
+			votes[b] += pad->buttons >> b & 1;
+		}
+		for (int s = 0; s < 4; ++s) {
+			int const v = pad->sticks[s], was = merged.sticks[s];
+			sums[s] += v;
+			if (count && (abs(v) > abs(was) || (abs(v) == abs(was) && v > was))) {
+				merged.sticks[s] = (int16_t) v;
+			}
+		}
+		++count;
+	}
+	if (count > 1 && (share & RA_SHARE_DIGITAL) == RA_SHARE_VOTE) {
+		merged.buttons = 0;
+		for (int b = 0; b < 16; ++b) {
+			merged.buttons |= (uint16_t) ((votes[b] > count / 2) << b);
+		}
+	}
+	for (int s = 0; count > 1 && (share & RA_SHARE_ANALOG) == RA_SHARE_AVERAGE && s < 4; ++s) {
+		merged.sticks[s] = (int16_t) (sums[s] / count);
+	}
+	return merged;
+}
+
+// The session's buttons for a port, as far as every client on it has sent theirs.
+static void raJoinAdvance(uint32_t devices) {
+	for (int port = 0; port < PEERS; ++port) {
+		if (!(devices & 1u << port) || isLocal(port)) {
+			continue;
+		}
+		for (;;) {
+			int const frame = roll.known[port] + 1;
+			uint32_t const clients = raJoin.deviceClients[port];
+			bool ready = clients != 0;
+			for (int c = 0; c < RA_CLIENTS && ready; ++c) {
+				ready = !(clients & 1u << c) || raJoin.clientNext[c] > frame;
+			}
+			if (!ready) {
+				break;
+			}
+			struct NetPad pad = raMerge(port, frame);
+			raCarry(&pad, raJoin.devices[port]);
+			takeInput(port, frame, &pad);
+			if (roll.known[port] != frame) {
+				break;
+			}
+		}
+	}
+}
+
+// This device's players' buttons for frames from through to, a message a frame.
+static void raJoinSendOwn(int from, int to) {
+	struct Connection* const c = &connections[0];
+	if (c->raStage != STAGE_PLAYING) {
+		return;
+	}
+	for (int f = from; f <= to; ++f) {
+		uint8_t message[8 + RA_DEVICES * 5 * 4];
+		putBe32(message, (uint32_t) f + raJoin.base);
+		putBe32(message + 4, (uint32_t) raJoin.client);
+		size_t size = 8;
+		for (int d = 0; d < RA_DEVICES; ++d) {
+			if (raJoin.clientDevices[raJoin.client] & 1u << d) {
+				static const struct NetPad none;
+				size += raPutPad(message + size, raJoin.devices[d], d < PEERS ? &roll.pads[d][f % RING] : &none);
+			}
+		}
+		raSend(c, RA_INPUT, message, size);
+	}
+}
+
+// Asks the host for its state, once until it comes.
+static void raAskForState(void) {
+	if (!raJoin.askedForState) {
+		raJoin.askedForState = true;
+		raSend(&connections[0], RA_REQUEST_SAVESTATE, NULL, 0);
+	}
+}
+
+// The host's checks against this device's state at each frame, once every button before it is known:
+// one that differs asks for the host's state.
+static void raJoinChecks(void) {
+	for (int i = 0; i < CHECKS; ++i) {
+		struct Check* const check = &raJoin.checks[i];
+		int const frame = check->frame;
+		if (frame < 0) {
+			continue;
+		}
+		if (frame < raJoin.loadFrame || frame < roll.frame - STATES + 1) {
+			check->frame = -1;
+			continue;
+		}
+		if (frame >= roll.frame || confirmedFrame() < frame - 1 || roll.redoFrom < frame || roll.stateFrames[frame % STATES] != frame) {
+			continue;
+		}
+		check->frame = -1;
+		uint32_t const crc = (uint32_t) crc32(0, roll.states[frame % STATES], (uInt) roll.stateSize);
+		if (crc != check->crc) {
+			raAskForState();
+		}
+	}
+}
+
+// The host's game: the file of RetroArch's name for it (no extension) in the folders the host's game
+// is looked for in, with its CRC.
+static bool raFindGame(const char* folder, const char* stem, uint32_t crc, int depth) {
+	DIR* const entries = folder[0] ? opendir(folder) : NULL;
+	struct dirent* entry;
+	bool found = false;
+	while (entries && !found && (entry = readdir(entries))) {
+		char path[FILE_SIZE];
+		snprintf(path, sizeof(path), "%s/%s", folder, entry->d_name);
+		const char* const dot = strrchr(entry->d_name, '.');
+		size_t const length = dot ? (size_t) (dot - entry->d_name) : strlen(entry->d_name);
+		struct stat info;
+		bool const isFolder = entry->d_type == DT_DIR || (entry->d_type == DT_UNKNOWN && !stat(path, &info) && S_ISDIR(info.st_mode));
+		if (entry->d_name[0] == '.') {
+			continue;
+		}
+		if (isFolder) {
+			found = depth > 0 && raFindGame(path, stem, crc, depth - 1);
+		} else if (length == strlen(stem) && !strncmp(entry->d_name, stem, length)) {
+			found = tryHostGame(path, crc);
+		}
+	}
+	if (entries) {
+		closedir(entries);
+	}
+	return found;
+}
+
+static bool raLoadHostGame(const char* stem, uint32_t crc) {
+	if (!stem[0] || strchr(stem, '/')) {
+		return false;
+	}
+	char own[PATH_SIZE], beside[PATH_SIZE];
+	snprintf(own, sizeof(own), "%s", app.loaded ? app.gamePath : "");
+	snprintf(beside, sizeof(beside), "%s", app.gamePath);
+	char* const slash = strrchr(beside, '/');
+	*(slash ? slash : beside) = '\0';
+	bool found = raFindGame(beside, stem, crc, 0) || raFindGame(settings.directory, stem, crc, 0);
+	for (int c = 0; c < CONSOLES && !found; ++c) {
+		found = raFindGame(consoleDirectories[c], stem, crc, 1);
+	}
+	found = found || raFindGame(gamesDirectory, stem, crc, 2);
+	if (!found && app.loaded && strcmp(app.gamePath, own)) {
+		loadingForSession = true;
+		if (!*own || !loadGame(own)) {
+			unloadGame();
+		}
+		loadingForSession = false;
+	}
+	return found;
+}
+
+// This device's INFO, once its game is the host's: then the host's sync comes.
+static void raJoinInfoDone(void) {
+	struct Connection* const c = &connections[0];
+	raSendInfo(c);
+	c->raStage = STAGE_SYNC;
+}
+
+static bool raPickedGame(const char* path) {
+	if (!tryHostGame(path, raJoin.hostCrc)) {
+		osd("Netplay: that isn't the host's game");
+		return false;
+	}
+	raJoin.pickingGame = false;
+	raJoinInfoDone();
+	return true;
+}
+
+// Leaving the game list without the host's game: this device can't join.
+static void raPickLeft(void) {
+	if (raJoin.pickingGame && !uiPickingGame()) {
+		raJoin.pickingGame = false;
+		raStop("you need the RetroArch host's game to join");
+	}
+}
+
+// The host's INFO: its core must be this one, and its version this one's (Together and Off) or the
+// link cable's (Separate, which the core takes when the host's version is another).
+static void raJoinInfo(const uint8_t* p, size_t size) {
+	if (size != RA_INFO_SIZE) {
+		raStop(size ? "the RetroArch host's INFO wasn't understood" : "the RetroArch host has no game loaded");
+		return;
+	}
+	struct retro_system_info info;
+	retro_get_system_info(&info);
+	char name[RA_NAME], version[RA_NAME];
+	raTakeName(name, p + 4);
+	raTakeName(version, p + 4 + RA_NAME);
+	if (SDL_strcasecmp(name, info.library_name)) {
+		osd("Netplay: the RetroArch host runs the %s core, not %s", name, info.library_name);
+		netStop();
+		return;
+	}
+	bool const linkable = optionFind(APP_ID "_link_mode") != NULL;
+	if (!SDL_strcasecmp(version, info.library_version)) {
+		netTogether = true;
+		if (!strcmp(linkValue(), "separate")) {
+			linkMode("together");
+		}
+	} else {
+		netTogether = false;
+		if (linkable) {
+			linkMode("separate");
+		}
+		if (!packets || !packets->protocol_version || SDL_strcasecmp(version, packets->protocol_version)) {
+			osd("Netplay: the RetroArch host runs version %s of the core; this is %s", version, info.library_version);
+			netStop();
+			return;
+		}
+	}
+	raJoin.hostCrc = getBe32(p);
+	if (netTogether && raJoin.hostCrc && gameCrc() != raJoin.hostCrc && !raLoadHostGame(raJoin.game, raJoin.hostCrc)) {
+		raJoin.pickingGame = true;
+		connections[0].raStage = STAGE_GAME;
+		osd("Netplay: choose your copy of the RetroArch host's game");
+		uiPickGame("Choose Your Copy", raJoin.game[0] ? raJoin.game : "the host's game", raPickedGame);
+		return;
+	}
+	raJoinInfoDone();
+}
+
+// The host's sync: the frame the session starts at here, this device's client number, each port's
+// device and clients, and the host's save.
+static void raJoinSync(const uint8_t* p, size_t size) {
+	if (size < RA_SYNC_SIZE) {
+		raStop("the RetroArch host's sync wasn't understood");
+		return;
+	}
+	raJoin.base = getBe32(p);
+	raJoin.client = (int) (getBe32(p + 4) & ~RA_SYNC_PAUSED);
+	raJoin.paused = getBe32(p + 4) & RA_SYNC_PAUSED;
+	if (raJoin.client <= 0 || raJoin.client >= RA_CLIENTS) {
+		raStop("the RetroArch host's sync wasn't understood");
+		return;
+	}
+	memcpy(raJoin.shares, p + 8 + RA_DEVICES * 4, RA_DEVICES);
+	for (int d = 0; d < RA_DEVICES; ++d) {
+		raJoin.devices[d] = getBe32(p + 8 + d * 4);
+		raJoin.deviceClients[d] = getBe32(p + 8 + RA_DEVICES * 5 + d * 4);
+		for (int c = 0; c < RA_CLIENTS; ++c) {
+			raJoin.clientDevices[c] |= raJoin.deviceClients[d] & 1u << c ? 1u << d : 0;
+		}
+	}
+	// The host's devices in this device's core, as RetroArch gives them to its own: a joypad carried
+	// as analog is still a joypad to the core.
+	for (int port = 0; port < PORTS; ++port) {
+		uint32_t device = raJoin.devices[port];
+		if (device & RA_ANALOG_JOYPAD) {
+			device = (device & ~(uint32_t) (RA_ANALOG_JOYPAD | RETRO_DEVICE_MASK)) | RETRO_DEVICE_JOYPAD;
+		}
+		if (device != portDeviceGiven((unsigned) port)) {
+			retro_set_controller_port_device((unsigned) port, device);
+			raJoin.portsChanged |= 1u << port;
+		}
+	}
+	size_t const sram = size - RA_SYNC_SIZE;
+	if (netTogether && sram && retro_get_memory_data(RETRO_MEMORY_SAVE_RAM) && retro_get_memory_size(RETRO_MEMORY_SAVE_RAM) == sram) {
+		memcpy(retro_get_memory_data(RETRO_MEMORY_SAVE_RAM), p + RA_SYNC_SIZE, sram);
+	}
+	for (int port = 0; port < PEERS && netTogether; ++port) {
+		if (raJoin.deviceClients[port]) {
+			roll.joined[port] = 0;
+			roll.left[port] = INT_MAX;
+			roll.known[port] = -1;
+			snprintf(names[port], sizeof(names[port]), "%s", raJoin.deviceClients[port] & 1 ? raJoin.hostNick : "");
+		}
+	}
+	struct Connection* const c = &connections[0];
+	c->welcomed = true;
+	c->raStage = STAGE_WATCHING;
+	if (netTogether && !ensureStates()) {
+		raStop("out of memory");
+		return;
+	}
+	if (!netTogether) {
+		self = raJoin.client;
+		if (!startPackets()) {
+			raStop("this game can't use the link cable");
+			return;
+		}
+	}
+	raSend32(c, RA_PLAY, 0);
+	osd("Netplay: connected to %s's RetroArch", raJoin.hostNick);
+	setStatus();
+}
+
+// A client joining or leaving at a frame, this device among them.
+static void raJoinMode(const uint8_t* p) {
+	int const frame = (int) (getBe32(p) - raJoin.base);
+	uint32_t const mode = getBe32(p + 4), devices = getBe32(p + 8);
+	int const client = (int) (mode & 0xFFFF);
+	char nick[32];
+	raTakeName(nick, p + 12 + RA_DEVICES);
+	memcpy(raJoin.shares, p + 12, RA_DEVICES);
+	bool const playing = mode & RA_MODE_PLAYING;
+	if (client >= RA_CLIENTS || (netTogether && playing && frame != raJoin.serverNext)) {
+		raStop("the RetroArch host's players changed out of step");
+		return;
+	}
+	if (mode & RA_MODE_YOU) {
+		int first = -1, count = 0;
+		for (int d = 0; d < PEERS; ++d) {
+			if (devices & 1u << d) {
+				first = first < 0 ? d : first;
+				count += first >= 0 && d == first + count;
+			}
+		}
+		if (!playing || (netTogether && first < 0)) {
+			raStop(playing ? "the RetroArch host gave this device a port it doesn't have" : "the RetroArch host made this device a spectator");
+			return;
+		}
+		raJoin.clientDevices[client] = devices;
+		for (int d = 0; d < RA_DEVICES; ++d) {
+			raJoin.deviceClients[d] |= devices & 1u << d ? 1u << client : 0;
+		}
+		if (netTogether) {
+			self = first;
+			selfCount = count;
+			for (int q = first; q < first + count; ++q) {
+				roll.joined[q] = frame;
+				roll.left[q] = INT_MAX;
+				roll.known[q] = frame - 1;
+				snprintf(names[q], sizeof(names[q]), "%s", settings.nickname);
+			}
+			netplayPlayer(self);
+			osd("Joined as %s", playersText(self, selfCount));
+		} else {
+			osd("Joined the link cable");
+		}
+		connections[0].raStage = STAGE_PLAYING;
+	} else if (playing) {
+		raJoin.clientDevices[client] = devices;
+		raJoin.clientNext[client] = frame;
+		for (int d = 0; d < RA_DEVICES; ++d) {
+			if (!(devices & 1u << d)) {
+				continue;
+			}
+			bool const first = !raJoin.deviceClients[d];
+			raJoin.deviceClients[d] |= 1u << client;
+			if (d < PEERS && first && netTogether) {
+				roll.joined[d] = frame;
+				roll.left[d] = INT_MAX;
+				roll.known[d] = frame - 1;
+				snprintf(names[d], sizeof(names[d]), "%s", nick);
+			}
+		}
+		osd("%s joined", nick);
+	} else {
+		for (int d = 0; d < RA_DEVICES; ++d) {
+			if (!(raJoin.clientDevices[client] & 1u << d)) {
+				continue;
+			}
+			raJoin.deviceClients[d] &= ~(1u << client);
+			if (d < PEERS && !raJoin.deviceClients[d] && netTogether && roll.left[d] == INT_MAX && roll.joined[d] != INT_MAX) {
+				roll.left[d] = roll.known[d] + 1;
+				roll.redoFrom = SDL_min(roll.redoFrom, roll.left[d] < roll.frame ? roll.left[d] : INT_MAX);
+				names[d][0] = '\0';
+			}
+		}
+		raJoin.clientDevices[client] = 0;
+		osd("%s left", nick);
+	}
+	setStatus();
+}
+
+// A client's buttons for its next frame: each of its ports' words.
+static bool raJoinTakeInput(const uint8_t* p, size_t size) {
+	if (size < 8 || !netTogether) {
+		return false;
+	}
+	int const frame = (int) (getBe32(p) - raJoin.base);
+	int const client = (int) (getBe32(p + 4) & 0xFFFF);
+	if (client >= RA_CLIENTS) {
+		return false;
+	}
+	uint32_t const devices = raJoin.clientDevices[client];
+	size_t expected = 8;
+	for (int d = 0; d < RA_DEVICES; ++d) {
+		expected += devices & 1u << d ? (size_t) raWords(raJoin.devices[d]) * 4 : 0;
+	}
+	if (size != expected || frame < 0) {
+		return false;
+	}
+	if (frame < raJoin.clientNext[client]) {
+		return true;
+	}
+	if (frame != raJoin.clientNext[client]) {
+		return false;
+	}
+	size_t at = 8;
+	for (int d = 0; d < RA_DEVICES; ++d) {
+		if (devices & 1u << d) {
+			if (d < PEERS) {
+				raJoin.raw[client][d][frame % RING] = raGetPad(p + at, raJoin.devices[d]);
+			}
+			at += (size_t) raWords(raJoin.devices[d]) * 4;
+		}
+	}
+	raJoin.clientNext[client] = frame + 1;
+	if (client == 0) {
+		raJoin.serverNext = SDL_max(raJoin.serverNext, frame + 1);
+		roll.hostFrame = frame - raJoin.latencyMin;
+		roll.hostFrameAt = SDL_GetTicks();
+	}
+	raJoinAdvance(devices);
+	return true;
+}
+
+// The host's state for a frame, the one its next buttons are for (or, from a lockstep host, one whose
+// buttons have come): this device runs on from it.
+static void raJoinState(const uint8_t* p, size_t size) {
+	if (size < 8 || !netTogether) {
+		return;
+	}
+	int const frame = (int) (getBe32(p) - raJoin.base);
+	uLongf length = getBe32(p + 4);
+	bool const inStep = frame == raJoin.serverNext || (connections[0].raProtocol >= 8 && frame < raJoin.serverNext && frame >= 0 &&
+	                                                    raJoin.serverNext - frame < RING / 2);
+	if (!inStep || length > MESSAGE_MOST) {
+		raStop("the RetroArch host's state came out of step");
+		return;
+	}
+	uint8_t* const data = malloc(length ? length : 1);
+	bool const unpacked = data && (connections[0].raZlib ? uncompress(data, &length, p + 8, size - 8) == Z_OK
+	                                                    : (length == size - 8 && memcpy(data, p + 8, length)));
+	size_t coreSize = 0;
+	const uint8_t* const state = unpacked ? raCoreState(data, length, &coreSize) : NULL;
+	if (!state || !ensureStates() || coreSize != roll.stateSize) {
+		free(data);
+		raStop("the RetroArch host's state differs from this game's: check the core's version and options are the host's");
+		return;
+	}
+	if (!coreUnserialize(state, roll.stateSize)) {
+		free(data);
+		raStop("the RetroArch host's state didn't load");
+		return;
+	}
+	for (int i = 0; i < STATES; ++i) {
+		roll.stateFrames[i] = -1;
+	}
+	memcpy(roll.states[frame % STATES], state, roll.stateSize);
+	roll.stateFrames[frame % STATES] = frame;
+	free(data);
+	roll.frame = frame;
+	roll.redoFrom = INT_MAX;
+	// Nobody's buttons from before the state are wanted now.
+	for (int c = 0; c < RA_CLIENTS; ++c) {
+		raJoin.clientNext[c] = raJoin.clientDevices[c] ? SDL_max(raJoin.clientNext[c], frame) : raJoin.clientNext[c];
+	}
+	for (int q = 0; q < PEERS; ++q) {
+		if (roll.joined[q] != INT_MAX && roll.left[q] == INT_MAX) {
+			roll.known[q] = SDL_max(roll.known[q], frame - 1);
+		}
+	}
+	raJoin.loadFrame = frame;
+	raJoin.askedForState = false;
+	for (int i = 0; i < CHECKS; ++i) {
+		raJoin.checks[i].frame = raJoin.checks[i].frame < frame ? -1 : raJoin.checks[i].frame;
+	}
+	if (raJoin.loads++) {
+		osdResync();
+	}
+	roll.synced = true;
+	setStatus();
+}
+
+static void raJoinCheck(const uint8_t* p) {
+	int const frame = (int) (getBe32(p) - raJoin.base);
+	if (frame < raJoin.loadFrame) {
+		return;
+	}
+	int slot = 0;
+	for (int i = 1; i < CHECKS; ++i) {
+		slot = raJoin.checks[i].frame < raJoin.checks[slot].frame ? i : slot;
+	}
+	raJoin.checks[slot] = (struct Check) { frame, getBe32(p + 4) };
+}
+
+// The host's opening words: whether it's a RetroArch with room, its protocol and its password salt.
+static void raJoinHeader(const uint8_t* p) {
+	struct Connection* const c = &connections[0];
+	uint32_t const magic = getBe32(p), protocol = getBe32(p + 16);
+	if (magic != RA_MAGIC) {
+		raStop(magic == RA_FULL ? "the RetroArch host is full" : magic == RA_DENY ? "the RetroArch host turned this device away" : "that host isn't RetroArch netplay");
+		return;
+	}
+	if (protocol < RA_PROTOCOL_LOW || protocol > RA_PROTOCOL) {
+		raStop(protocol ? "the RetroArch host's netplay is newer than this app's" : "the RetroArch host's netplay is too old or too new for this app");
+		return;
+	}
+	c->raProtocol = protocol;
+	c->raZlib = getBe32(p + 8) & 1;
+	c->raSalt = getBe32(p + 12);
+	uint8_t nick[RA_NAME];
+	raName(nick, settings.nickname);
+	raSend(c, RA_NICK, nick, sizeof(nick));
+	if (c->raSalt) {
+		if (!settings.netPassword[0]) {
+			raStop("the RetroArch host wants a password: set RetroArch Password in Netplay");
+			return;
+		}
+		char hash[65];
+		raPasswordHash(c->raSalt, settings.netPassword, hash);
+		raSend(c, RA_PASSWORD, hash, 64);
+	}
+	c->raStage = STAGE_NICK;
+}
+
+// A command from the RetroArch host. False ends the session.
+static bool raJoinHandle(uint32_t command, const uint8_t* p, size_t size) {
+	struct Connection* const c = &connections[0];
+	switch (c->raStage) {
+	case STAGE_NICK:
+		if (command != RA_NICK || size != RA_NAME) {
+			raStop(command == RA_INFO || !c->raSalt ? "the RetroArch host's answer wasn't understood" : "the RetroArch host's password is another");
+			return true;
+		}
+		raTakeName(raJoin.hostNick, p);
+		c->raStage = STAGE_INFO;
+		return true;
+	case STAGE_INFO:
+		if (command != RA_INFO) {
+			raStop(c->raSalt ? "the RetroArch host's password is another" : "the RetroArch host's answer wasn't understood");
+			return true;
+		}
+		raJoinInfo(p, size);
+		return true;
+	case STAGE_GAME:
+		return true;
+	case STAGE_SYNC:
+		if (command == RA_SYNC) {
+			raJoinSync(p, size);
+		} else if (command != RA_ALLOW_PAUSING && command != RA_INPUT_LATENCY) {
+			raStop("the RetroArch host's answer wasn't understood");
+		}
+		return true;
+	default:
+		break;
+	}
+	switch (command) {
+	case RA_INPUT:
+		return raJoinTakeInput(p, size);
+	case RA_NOINPUT:
+		if (size == 4 && (int) (getBe32(p) - raJoin.base) == raJoin.serverNext) {
+			++raJoin.serverNext;
+			roll.hostFrame = raJoin.serverNext - 1 - raJoin.latencyMin;
+			roll.hostFrameAt = SDL_GetTicks();
+		}
+		return true;
+	case RA_MODE:
+		if (size == RA_MODE_SIZE) {
+			raJoinMode(p);
+		}
+		return true;
+	case RA_MODE_REFUSED: {
+		uint32_t const why = size == 4 ? getBe32(p) : RA_REFUSED_OTHER;
+		raStop(why == RA_REFUSED_NO_SLOTS        ? "the RetroArch host has no free port"
+		       : why == RA_REFUSED_NOT_AVAILABLE ? "the RetroArch host's port isn't free"
+		       : why == RA_REFUSED_UNPRIVILEGED  ? "the RetroArch host lets this device only watch, which this app doesn't do"
+		                                         : "the RetroArch host won't let this device play");
+		return true;
+	}
+	case RA_CRC:
+		if (size == 8 && netTogether) {
+			raJoinCheck(p);
+		}
+		return true;
+	case RA_LOAD_SAVESTATE:
+		raJoinState(p, size);
+		return true;
+	case RA_RESET:
+		if (netTogether) {
+			raAskForState();
+		}
+		return true;
+	case RA_PAUSE: {
+		char nick[32];
+		raTakeName(nick, p);
+		raJoin.paused = true;
+		osd("%s paused", size >= RA_NAME ? nick : raJoin.hostNick);
+		return true;
+	}
+	case RA_RESUME:
+		raJoin.paused = false;
+		return true;
+	case RA_STALL:
+		raJoin.stall = size == 4 ? (int) SDL_min(getBe32(p), 60) : 0;
+		return true;
+	case RA_NETPACKET:
+		if (packetsStarted && c->raStage == STAGE_PLAYING) {
+			packets->receive(p + 4, size, (uint16_t) getBe32(p));
+		}
+		return true;
+	case RA_CHAT:
+		if (size > RA_NAME) {
+			char nick[32];
+			raTakeName(nick, p);
+			raChat(nick, p + RA_NAME, size - RA_NAME);
+		}
+		return true;
+	case RA_PING_REQUEST:
+		raSend(c, RA_PING_RESPONSE, NULL, 0);
+		return true;
+	case RA_PING_RESPONSE:
+		if (raJoin.pingAt) {
+			roll.rtt = SDL_GetTicks() - raJoin.pingAt;
+			raJoin.pingAt = 0;
+			setStatus();
+		}
+		return true;
+	case RA_ALLOW_PAUSING:
+		return true;
+	case RA_INPUT_LATENCY:
+		if (size == 8) {
+			raJoin.latencyMin = SDL_max(0, (int) getBe32(p));
+			raJoin.latencyMax = SDL_max(raJoin.latencyMin, (int) getBe32(p + 4));
+			roll.delay = SDL_max(raJoin.latencyMin, SDL_min(raJoin.latencyMax, settings.inputDelay));
+		}
+		return true;
+	case RA_NAK:
+		raStop("the RetroArch host ended the connection");
+		return true;
+	case RA_DISCONNECT:
+		raStop("the RetroArch host left");
+		return true;
+	default:
+		return true;
+	}
+}
+
+// What's come on a RetroArch connection: its opening words, then whole commands. NETPACKET's size
+// counts its data, not the client number before it. False when the connection is to close.
+static bool raRead(struct Connection* c) {
+	size_t at = 0;
+	bool keep = true;
+	while (keep && c->fd >= 0 && netMode != NET_OFF) {
+		if (c->raStage == STAGE_HEADER) {
+			if (c->inSize - at < RA_HEADER_SIZE) {
+				break;
+			}
+			if (netMode == NET_HOSTING) {
+				raHostHeader(c, c->in + at);
+			} else {
+				raJoinHeader(c->in + at);
+			}
+			at += RA_HEADER_SIZE;
+			continue;
+		}
+		if (c->inSize - at < 8) {
+			break;
+		}
+		uint32_t const command = getBe32(c->in + at), size = getBe32(c->in + at + 4);
+		size_t const whole = 8 + (size_t) size + (command == RA_NETPACKET ? 4 : 0);
+		if (size > MESSAGE_MOST) {
+			return false;
+		}
+		if (c->inSize - at < whole) {
+			break;
+		}
+		keep = netMode == NET_HOSTING ? raHostHandle(c, command, c->in + at + 8, size) : raJoinHandle(command, c->in + at + 8, size);
+		at += whole;
+	}
+	if (!keep) {
+		if (netMode == NET_HOSTING) {
+			raSend(c, RA_NAK, NULL, 0);
+		} else if (netMode == NET_JOINED) {
+			raStop("the RetroArch host sent what this app doesn't understand");
+		}
+		return false;
+	}
+	if (c->fd >= 0 && netMode != NET_OFF) {
+		memmove(c->in, c->in + at, c->inSize - at);
+		c->inSize -= at;
+	}
+	return true;
+}
+
+// The frame the next buttons sent to RetroArch players are for.
+static int raHostNext(void) {
+	return raHost.next;
+}
+
+// A RetroArch host's session is paused, or the host asked this device to wait a few frames.
+static bool raWaiting(void) {
+	if (netMode != NET_JOINED || !connections[0].ra) {
+		return false;
+	}
+	if (raJoin.stall > 0) {
+		--raJoin.stall;
+		return true;
+	}
+	return raJoin.paused;
+}
+
+// Pings a RetroArch host every three seconds for the round trip, as RetroArch has none before 6.
+static void raJoinPing(void) {
+	struct Connection* const c = &connections[0];
+	if (c->raStage < STAGE_WATCHING || c->raProtocol < 6 || ++pings % 180) {
+		return;
+	}
+	raJoin.pingAt = SDL_GetTicks();
+	raSend(c, RA_PING_REQUEST, NULL, 0);
+}
+
+// Hosting: RetroArch's usual port as well as this app's, when it's another and free, and RetroArch's
+// probes for hosts on the local network answered.
+static void raListen(void) {
+	if (settings.netPort != RA_PORT) {
+		raListener = listenOn(AF_INET6, RA_PORT);
+		if (raListener < 0) {
+			raListener = listenOn(AF_INET, RA_PORT);
+		}
+	}
+	int const yes = 1;
+	struct sockaddr_in any = { .sin_family = AF_INET, .sin_port = htons(RA_PORT), .sin_addr.s_addr = htonl(INADDR_ANY) };
+	raAnswerer = socket(AF_INET, SOCK_DGRAM, 0);
+	if (raAnswerer >= 0 && (fcntl(raAnswerer, F_SETFL, O_NONBLOCK) || setsockopt(raAnswerer, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes)) ||
+	                        bind(raAnswerer, (struct sockaddr*) &any, sizeof(any)))) {
+		close(raAnswerer);
+		raAnswerer = -1;
+	}
+}
+
+// Together: this host's players are RetroArch's client 0, from frame 0.
+static void raHostStart(void) {
+	memset(&raHost, 0, sizeof(raHost));
+	raHostGroup(0, selfCount, settings.nickname);
+}
+
+// An answer to RetroArch's probe: who hosts what, as RetroArch's lobby on the local network lists it.
+static void raAnswer(void) {
+	uint8_t probe[16];
+	struct sockaddr_storage from;
+	socklen_t length = sizeof(from);
+	ssize_t n;
+	while (raAnswerer >= 0 && (n = recvfrom(raAnswerer, probe, sizeof(probe), 0, (struct sockaddr*) &from, &length)) >= 0) {
+		if (n == 4 && getBe32(probe) == RA_QUERY && netMode == NET_HOSTING && !ownPlayersHere()) {
+			struct retro_system_info info;
+			retro_get_system_info(&info);
+			uint8_t answer[RA_AD_SIZE];
+			memset(answer, 0, sizeof(answer));
+			putBe32(answer, RA_ANSWER);
+			putBe32(answer + 4, gameCrc());
+			putBe32(answer + 8, (uint32_t) (raListener >= 0 ? RA_PORT : settings.netPort));
+			putBe32(answer + 12, settings.netPassword[0] != 0);
+			raName(answer + 16, settings.nickname);
+			raName(answer + 16 + RA_NAME, APP_NAME);
+			raName(answer + 16 + 2 * RA_NAME, info.library_name);
+			raName(answer + 16 + 3 * RA_NAME, raCoreVersion());
+			raName(answer + 16 + 4 * RA_NAME, APP_NAME);
+			char game[256];
+			snprintf(game, sizeof(game), "%.255s", baseName(app.gamePath));
+			char* const dot = strrchr(game, '.');
+			if (dot) {
+				*dot = '\0';
+			}
+			memcpy(answer + 16 + 5 * RA_NAME, game, strlen(game));
+			memcpy(answer + 16 + 5 * RA_NAME + 256, "N/A", 3);
+			sendto(raAnswerer, answer, sizeof(answer), 0, (struct sockaddr*) &from, length);
+		}
+		length = sizeof(from);
+	}
+}
+
+// The session's end: the ports' own devices back, and RetroArch's sockets closed.
+static void raStopped(void) {
+	if (raJoin.portsChanged) {
+		portDevicesGive();
+	}
+	if (raJoin.pickingGame) {
+		uiPickGame(NULL, NULL, NULL);
+	}
+	memset(&raJoin, 0, sizeof(raJoin));
+	memset(&raHost, 0, sizeof(raHost));
+	if (raListener >= 0) {
+		close(raListener);
+		raListener = -1;
+	}
+	if (raAnswerer >= 0) {
+		close(raAnswerer);
+		raAnswerer = -1;
+	}
+}
+
+// Joins a RetroArch host running this core, by address (its port 55435 when none's given): game, if
+// known, is the host's game as RetroArch names it, to look for when this device's isn't the host's.
+bool netJoinRetroArch(const char* address, const char* game) {
+	netStop();
+	writeSaves();
+	int const fd = connectTo(address, RA_PORT);
+	if (fd < 0) {
+		return false;
+	}
+	netScanStop();
+	useSocket(&connections[0], fd);
+	connections[0].ra = true;
+	connections[0].id = 0;
+	connections[0].count = 1;
+	netMode = NET_JOINED;
+	resetSync();
+	memset(&raJoin, 0, sizeof(raJoin));
+	snprintf(raJoin.game, sizeof(raJoin.game), "%s", game ? game : "");
+	raJoin.loadFrame = INT_MIN;
+	for (int i = 0; i < CHECKS; ++i) {
+		raJoin.checks[i].frame = -1;
+	}
+	// No players here until the host says which port this device plays.
+	self = PEERS;
+	selfCount = 0;
+	// The highest protocol where a host looks for it, the lowest where an old one looks.
+	raSendHeader(&connections[0], RA_MAGIC, RA_PROTOCOL, RA_PROTOCOL_LOW);
+	setStatus();
+	return true;
+}
+
 // Messages as they come.
 
 // One message. Everything from the network is checked before it is used. The host takes nothing but
@@ -1597,7 +3382,9 @@ static void handle(struct Connection* c, int type, const uint8_t* p, size_t size
 	}
 	switch (type) {
 	case MSG_HELLO:
-		if (host && !c->welcomed) {
+		if (host && !c->welcomed && raSession()) {
+			refuse(c, "The host is playing with RetroArch players, which can't share a session with " APP_NAME "'s");
+		} else if (host && !c->welcomed) {
 			hostHello(c, p, size);
 		}
 		break;
@@ -1759,6 +3546,14 @@ static bool readFrom(struct Connection* c) {
 		}
 		c->inSize += n;
 	}
+	// A host's new player is a RetroArch one when it opens with RetroArch's words.
+	if (netMode == NET_HOSTING && !c->ra && !c->welcomed && c->id < 0 && c->inSize >= 4 &&
+	    (getBe32(c->in) == RA_MAGIC || getBe32(c->in) == RA_POKE)) {
+		c->ra = true;
+	}
+	if (c->ra) {
+		return raRead(c) && open;
+	}
 	size_t at = 0;
 	while (c->inSize - at >= 5) {
 		uint32_t const length = get32(c->in + at);
@@ -1784,12 +3579,13 @@ static void answerProbes(void);
 
 static void pump(void) {
 	heldWelcomeLeft();
+	raPickLeft();
 	if (netMode == NET_OFF) {
 		return;
 	}
 	answerProbes();
 	int fd;
-	while (listener >= 0 && (fd = accept(listener, NULL, NULL)) >= 0) {
+	while ((listener >= 0 && (fd = accept(listener, NULL, NULL)) >= 0) || (raListener >= 0 && (fd = accept(raListener, NULL, NULL)) >= 0)) {
 		struct Connection* c = NULL;
 		for (int i = 0; i < PEERS && !c; ++i) {
 			c = connections[i].fd < 0 ? &connections[i] : NULL;
@@ -1825,7 +3621,9 @@ void netFrame(void) {
 		retro_run();
 		return;
 	}
-	if (netMode == NET_JOINED && ++pings % 60 == 0) {
+	if (netMode == NET_JOINED && connections[0].ra) {
+		raJoinPing();
+	} else if (netMode == NET_JOINED && ++pings % 60 == 0) {
 		uint8_t message[4];
 		put32(message, SDL_GetTicks());
 		sendTo(&connections[0], MSG_PING, message, sizeof(message));
@@ -1900,6 +3698,7 @@ static int answerOn(void) {
 }
 
 static void answerProbes(void) {
+	raAnswer();
 	uint8_t probe[16];
 	struct sockaddr_storage from;
 	socklen_t length = sizeof(from);
@@ -1929,27 +3728,74 @@ static void probe(void) {
 	memcpy(message, probeTag, 8);
 	message[8] = VERSION;
 	struct sockaddr_in to = { .sin_family = AF_INET, .sin_port = htons((uint16_t) settings.netPort), .sin_addr.s_addr = htonl(INADDR_BROADCAST) };
+	// RetroArch's probe too, to its port.
+	uint8_t query[4];
+	putBe32(query, RA_QUERY);
+	struct sockaddr_in raTo = to;
+	raTo.sin_port = htons(RA_PORT);
 	sendto(scanner, message, sizeof(message), 0, (struct sockaddr*) &to, sizeof(to));
+	sendto(scanner, query, sizeof(query), 0, (struct sockaddr*) &raTo, sizeof(raTo));
 	struct ifaddrs* interfaces;
 	if (getifaddrs(&interfaces)) {
 		return;
 	}
 	for (struct ifaddrs* i = interfaces; i; i = i->ifa_next) {
 		if (i->ifa_addr && i->ifa_addr->sa_family == AF_INET && i->ifa_broadaddr && (i->ifa_flags & IFF_BROADCAST) && (i->ifa_flags & IFF_UP)) {
-			to.sin_addr = ((struct sockaddr_in*) i->ifa_broadaddr)->sin_addr;
+			to.sin_addr = raTo.sin_addr = ((struct sockaddr_in*) i->ifa_broadaddr)->sin_addr;
 			sendto(scanner, message, sizeof(message), 0, (struct sockaddr*) &to, sizeof(to));
+			sendto(scanner, query, sizeof(query), 0, (struct sockaddr*) &raTo, sizeof(raTo));
 		}
 	}
 	freeifaddrs(interfaces);
 }
 
+// A RetroArch host's answer: listed when it runs this core, and isn't this app answering both ways.
+static bool raTakeAnswer(const uint8_t* answer, size_t size, const struct sockaddr_in* from, Uint32 now) {
+	if (size != RA_AD_SIZE || getBe32(answer) != RA_ANSWER) {
+		return false;
+	}
+	struct retro_system_info info;
+	retro_get_system_info(&info);
+	char frontend[RA_NAME], core[RA_NAME], nick[RA_NAME], game[256];
+	raTakeName(nick, answer + 16);
+	raTakeName(frontend, answer + 16 + RA_NAME);
+	raTakeName(core, answer + 16 + 2 * RA_NAME);
+	snprintf(game, sizeof(game), "%.*s", (int) strnlen((const char*) answer + 16 + 5 * RA_NAME, 255), (const char*) answer + 16 + 5 * RA_NAME);
+	if (!strcmp(frontend, APP_NAME) || SDL_strcasecmp(core, info.library_name)) {
+		return true;
+	}
+	char ip[INET_ADDRSTRLEN], address[sizeof(found[0].address)];
+	inet_ntop(AF_INET, &from->sin_addr, ip, sizeof(ip));
+	snprintf(address, sizeof(address), "%s:%u", ip, (unsigned) (getBe32(answer + 8) & 0xFFFF));
+	int i = 0;
+	while (i < foundCount && strcmp(found[i].address, address)) {
+		++i;
+	}
+	if (i == NET_HOSTS_MOST) {
+		return true;
+	}
+	foundCount += i == foundCount;
+	struct NetHost* const h = &found[i];
+	memset(h, 0, sizeof(*h));
+	snprintf(h->address, sizeof(h->address), "%s", address);
+	snprintf(h->nickname, sizeof(h->nickname), "%s", nick);
+	snprintf(h->game, sizeof(h->game), "%s", game);
+	h->retroarch = true;
+	h->how = LINK_TOGETHER;
+	h->seen = now;
+	return true;
+}
+
 static void takeAnswers(Uint32 now) {
-	uint8_t answer[ANSWER_SIZE + 1];
+	uint8_t answer[RA_AD_SIZE + 1];
 	struct sockaddr_in from;
 	socklen_t length = sizeof(from);
 	ssize_t n;
 	while ((n = recvfrom(scanner, answer, sizeof(answer), 0, (struct sockaddr*) &from, &length)) >= 0) {
 		length = sizeof(from);
+		if (from.sin_family == AF_INET && raTakeAnswer(answer, (size_t) n, &from, now)) {
+			continue;
+		}
 		if (n != ANSWER_SIZE || memcmp(answer, answerTag, 8) || answer[8] != VERSION || answer[9] > LINK_OFF || from.sin_family != AF_INET) {
 			continue;
 		}
@@ -1966,6 +3812,7 @@ static void takeAnswers(Uint32 now) {
 		foundCount += i == foundCount;
 		struct NetHost* h = &found[i];
 		snprintf(h->address, sizeof(h->address), "%s", address);
+		h->retroarch = false;
 		h->how = answer[9];
 		h->players = answer[10];
 		h->most = answer[11];

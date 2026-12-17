@@ -2000,6 +2000,20 @@ static void joinDone(const char* text) {
 	}
 }
 
+// A RetroArch host's address, kept with the other.
+static void joinRetroArchDone(const char* text) {
+	snprintf(settings.host, sizeof(settings.host), "%s", text);
+	settingsWrite();
+	if (netJoinRetroArch(text, NULL)) {
+		uiCloseMenu();
+	}
+}
+
+static void netPasswordDone(const char* text) {
+	snprintf(settings.netPassword, sizeof(settings.netPassword), "%s", text);
+	settingsWrite();
+}
+
 static void portDone(const char* text) {
 	int const port = atoi(text);
 	if (port < 1 || port > 65535) {
@@ -2012,7 +2026,7 @@ static void portDone(const char* text) {
 
 // Netplay's rows: Your Name (0), Create a Host Session (1), Join (3), Disconnect (4), Port (5),
 // Your Cartridge (7), Scan for Local Hosts (8), which scans afresh when chosen again, Send My Save
-// (9) and Start Save Manager (10).
+// (9), Start Save Manager (10), Join a RetroArch Host (11) and RetroArch Password (12).
 static void netAction(int which, int delta) {
 	if (which == 7) {
 		joinNoCartridge = !joinNoCartridge;
@@ -2044,6 +2058,14 @@ static void netAction(int which, int delta) {
 		break;
 	case 4:
 		netStop();
+		break;
+	case 11:
+		openEntry("RetroArch Host Address", "The RetroArch host's name or IP address, and :port if it isn't 55435.", settings.host, false,
+		          joinRetroArchDone);
+		break;
+	case 12:
+		openEntry("RetroArch Password", "The password RetroArch players give to join, and a RetroArch host asks of you.",
+		          settings.netPassword, true, netPasswordDone);
 		break;
 	case 9:
 		netSendSave();
@@ -2116,6 +2138,12 @@ static void joinFound(int which, int delta) {
 	if (delta || which >= netScan(&hosts)) {
 		return;
 	}
+	if (hosts[which].retroarch) {
+		if (netJoinRetroArch(hosts[which].address, hosts[which].game)) {
+			uiCloseMenu();
+		}
+		return;
+	}
 	if ((joinNoCartridge || app.noCartridge) && hosts[which].how != LINK_SEPARATE) {
 		osd("Netplay: joining with your cartridge removed needs a host on Link Mode Separate");
 		return;
@@ -2139,14 +2167,18 @@ static void addFoundHosts(void) {
 	addInfo("Scanning this network...", found);
 	asGame();
 	for (int i = 0; i < count; ++i) {
-		char label[192], value[64];
+		char label[320], value[64];
 		snprintf(label, sizeof(label), "%s: %s", hosts[i].nickname, hosts[i].game);
 		static const char* const shared[] = { "", ", Everyone", ", Pass Around" };
 		snprintf(value, sizeof(value), "Link Mode %s%s, %d/%d", netLinkNames[hosts[i].how], hosts[i].how == LINK_OFF ? shared[hosts[i].shared] : "",
 		         hosts[i].players, hosts[i].most);
+		if (hosts[i].retroarch) {
+			snprintf(value, sizeof(value), "RetroArch");
+		}
 		addChoice(label, value, joinFound, i);
 		asGame();
-		helpFor(hosts[i].how == LINK_SEPARATE ? "Joins with your own game, or with Your Cartridge: Removed for a single-pak game."
+		helpFor(hosts[i].retroarch                ? "Joins the RetroArch host; your copy of its game loads by itself."
+		        : hosts[i].how == LINK_SEPARATE ? "Joins with your own game, or with Your Cartridge: Removed for a single-pak game."
 		                                      : "Joins; your copy of the host's game loads by itself.");
 	}
 }
@@ -2201,6 +2233,8 @@ static void netplayMenu(void) {
 	addFoundHosts();
 	addChoice("Join a Host...", settings.host, netAction, 3);
 	helpFor("The host's name or address, with :port if it isn't the usual one.");
+	addItem("Join a RetroArch Host...", netAction, 11);
+	helpFor("Joins RetroArch's netplay running this core, at its address (port 55435 unless given).");
 	if (app.noGame) {
 		addSaveManager();
 	}
@@ -2211,7 +2245,9 @@ static void netplayMenu(void) {
 	char text[32];
 	snprintf(text, sizeof(text), "%d", settings.netPort);
 	addChoice("Port", text, netAction, 5);
-	helpFor("The network port the host listens on; everyone uses the same one.");
+	helpFor("The network port the host listens on; everyone uses the same one. A host also takes RetroArch players on 55435.");
+	addChoice("RetroArch Password", settings.netPassword[0] ? "Set" : "None", netAction, 12);
+	helpFor("Asked of RetroArch players joining this host, and given to a RetroArch host that asks.");
 	snprintf(text, sizeof(text), "%d %s", settings.inputDelay, frames(settings.inputDelay));
 	addValue("Input Delay", text, changeSetting, SET_INPUT_DELAY);
 	helpFor("How long buttons wait in Off and Together; more suits a slow network.");
