@@ -296,7 +296,9 @@ static void tlcsPrefetch_(u32 clocks) {
 }
 
 static inline u8 tlcsFetch_(void) {
-	tlcsPrefetch_(0);
+	if (tlcs.pic) {
+		tlcsPrefetch_(0); // (with no clocks to spend it fetches nothing)
+	}
 	if (!tlcs.piqSize) {
 		u32 const address = PC & 0xffffff;
 		tlcsQueueAt_(address, TLCS_WIDTH(address));
