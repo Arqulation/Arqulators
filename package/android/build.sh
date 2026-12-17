@@ -54,6 +54,7 @@ rm -rf "$out/java" "$out/classes" "$out/dex" "$out/apk"
 mkdir -p "$out/java/$APP_JAVA_PATH" "$out/classes" "$out/dex" "$out/apk/lib/$abi"
 describe -DIN="$here/java/Start.java.in" -DOUT="$out/java/$APP_JAVA_PATH/Start.java"
 describe -DIN="$here/java/Http.java.in" -DOUT="$out/java/$APP_JAVA_PATH/Http.java"
+describe -DIN="$here/java/Second.java.in" -DOUT="$out/java/$APP_JAVA_PATH/Second.java"
 describe -DIN="$here/java/App.java.in" -DOUT="$out/java/$APP_JAVA_PATH/$APP_JAVA_CLASS.java"
 describe -DIN="$here/AndroidManifest.xml.in" -DOUT="$out/AndroidManifest.xml"
 javac -nowarn --release 8 -classpath "$platform" -d "$out/classes" \

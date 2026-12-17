@@ -1,0 +1,242 @@
+// Copyright (c) 2026 Magnominus
+//
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Licensed under the GNU General Public License, version 2 or (at your option) any later version: see LICENSE.
+
+package @APP_JAVA_PACKAGE@;
+
+import android.app.Activity;
+import android.app.Presentation;
+import android.content.Context;
+import android.graphics.Color;
+import android.hardware.display.DisplayManager;
+import android.os.Bundle;
+import android.util.DisplayMetrics;
+import android.view.Display;
+import android.view.Gravity;
+import android.view.MotionEvent;
+import android.view.Surface;
+import android.view.SurfaceHolder;
+import android.view.SurfaceView;
+import android.view.View;
+import android.view.WindowManager;
+import android.widget.FrameLayout;
+
+// A second screen (the app's second.c) on Android: a Presentation on the display the app isn't on,
+// holding a surface the app draws the second screen's part of the picture into, sized and placed as
+// the app says, its buffer the picture's own size and scaled by the display's compositor. The
+// presentation never takes the focus, so the controllers and keys stay with the app; touches on it
+// go to the app as fractions across the surface.
+public class Second {
+	private static boolean begun, wanted, paused;
+	private static Display display;
+	private static Screen screen;
+	private static int placeX, placeY, placeW = -1, placeH = -1;
+
+	private static native void nativeDisplays(int count, int width, int height, float mainDpi, float secondDpi);
+	private static native void nativeSurface(Surface surface);
+	private static native void nativeTouch(boolean down, float x, float y);
+
+	private static Activity activity() {
+		return @APP_JAVA_CLASS@.activity();
+	}
+
+	// From the app's thread, once its natives are registered: watches the displays and says what they are.
+	public static void begin() {
+		final Activity activity = activity();
+		if (activity == null) {
+			return;
+		}
+		activity.runOnUiThread(() -> {
+			if (begun) {
+				return;
+			}
+			begun = true;
+			DisplayManager displays = (DisplayManager) activity.getSystemService(Context.DISPLAY_SERVICE);
+			displays.registerDisplayListener(new DisplayManager.DisplayListener() {
+				@Override
+				public void onDisplayAdded(int id) {
+					update();
+				}
+
+				@Override
+				public void onDisplayRemoved(int id) {
+					update();
+				}
+
+				@Override
+				public void onDisplayChanged(int id) {
+					update();
+				}
+			}, null);
+			update();
+		});
+	}
+
+	// From the app's thread: shows the second screen or takes it away.
+	public static void show(final boolean on) {
+		final Activity activity = activity();
+		if (activity != null) {
+			activity.runOnUiThread(() -> {
+				wanted = on;
+				update();
+			});
+		}
+	}
+
+	// From the app's thread: where the surface goes on the second display, in its pixels.
+	public static void place(final int x, final int y, final int w, final int h) {
+		final Activity activity = activity();
+		if (activity != null) {
+			activity.runOnUiThread(() -> {
+				placeX = x;
+				placeY = y;
+				placeW = w;
+				placeH = h;
+				if (screen != null) {
+					screen.place();
+				}
+			});
+		}
+	}
+
+	// From the activity, as it pauses and resumes: the presentation goes with it.
+	public static void pause(boolean pausing) {
+		paused = pausing;
+		if (begun) {
+			update();
+		}
+	}
+
+	// The display the app isn't on: a presentation display if there is one, else any other that's on.
+	private static Display other(Activity activity) {
+		DisplayManager displays = (DisplayManager) activity.getSystemService(Context.DISPLAY_SERVICE);
+		int own = activity.getWindowManager().getDefaultDisplay().getDisplayId();
+		for (Display d : displays.getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION)) {
+			if (d.getDisplayId() != own && d.getState() != Display.STATE_OFF) {
+				return d;
+			}
+		}
+		for (Display d : displays.getDisplays()) {
+			if (d.getDisplayId() != own && d.getState() != Display.STATE_OFF) {
+				return d;
+			}
+		}
+		return null;
+	}
+
+	private static float dpi(Display d) {
+		DisplayMetrics metrics = new DisplayMetrics();
+		d.getRealMetrics(metrics);
+		return (metrics.xdpi + metrics.ydpi) / 2;
+	}
+
+	// On the UI thread: the displays told to the app, and the presentation shown or dismissed to match.
+	private static void update() {
+		Activity activity = activity();
+		if (activity == null) {
+			return;
+		}
+		Display found = other(activity);
+		if (found == null) {
+			nativeDisplays(0, 0, 0, 0, 0);
+		} else {
+			DisplayMetrics metrics = new DisplayMetrics();
+			found.getRealMetrics(metrics);
+			nativeDisplays(1, metrics.widthPixels, metrics.heightPixels, dpi(activity.getWindowManager().getDefaultDisplay()), dpi(found));
+		}
+		boolean showing = wanted && !paused && found != null;
+		if (screen != null && (!showing || display == null || found.getDisplayId() != display.getDisplayId())) {
+			screen.dismiss();
+			screen = null;
+			nativeSurface(null);
+		}
+		if (showing && screen == null) {
+			display = found;
+			screen = new Screen(activity, found);
+			try {
+				screen.show();
+			} catch (WindowManager.InvalidDisplayException | WindowManager.BadTokenException e) {
+				screen = null;
+			}
+		}
+	}
+
+	private static class Screen extends Presentation implements SurfaceHolder.Callback {
+		private SurfaceView view;
+		private boolean down;
+
+		Screen(Context context, Display display) {
+			super(context, display);
+		}
+
+		@Override
+		protected void onCreate(Bundle saved) {
+			super.onCreate(saved);
+			getWindow().addFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+			                     | WindowManager.LayoutParams.FLAG_FULLSCREEN | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS);
+			FrameLayout root = new FrameLayout(getContext());
+			root.setBackgroundColor(Color.BLACK);
+			view = new SurfaceView(getContext());
+			view.getHolder().addCallback(this);
+			root.addView(view, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+			root.setOnTouchListener(this::touched);
+			setContentView(root);
+			root.setSystemUiVisibility(View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+			                           | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
+			place();
+		}
+
+		void place() {
+			if (view == null || placeW <= 0 || placeH <= 0) {
+				return;
+			}
+			FrameLayout.LayoutParams at = new FrameLayout.LayoutParams(placeW, placeH, Gravity.TOP | Gravity.LEFT);
+			at.leftMargin = placeX;
+			at.topMargin = placeY;
+			view.setLayoutParams(at);
+		}
+
+		// The first finger down, as a fraction across the surface, until it lifts.
+		private boolean touched(View root, MotionEvent event) {
+			int w = view.getWidth(), h = view.getHeight();
+			if (w <= 0 || h <= 0) {
+				return true;
+			}
+			float x = (event.getX(0) - view.getLeft()) / w, y = (event.getY(0) - view.getTop()) / h;
+			switch (event.getActionMasked()) {
+			case MotionEvent.ACTION_DOWN:
+				down = true;
+				nativeTouch(true, x, y);
+				break;
+			case MotionEvent.ACTION_MOVE:
+				if (down) {
+					nativeTouch(true, x, y);
+				}
+				break;
+			case MotionEvent.ACTION_UP:
+			case MotionEvent.ACTION_CANCEL:
+				down = false;
+				nativeTouch(false, x, y);
+				break;
+			default:
+				break;
+			}
+			return true;
+		}
+
+		@Override
+		public void surfaceCreated(SurfaceHolder holder) {
+		}
+
+		@Override
+		public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
+			nativeSurface(holder.getSurface());
+		}
+
+		@Override
+		public void surfaceDestroyed(SurfaceHolder holder) {
+			nativeSurface(null);
+		}
+	}
+}

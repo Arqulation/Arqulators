@@ -1808,6 +1808,7 @@ static void present(void) {
 		} else {
 			drawPicture(to);
 		}
+		secondMainCover(width, height, to);
 	}
 	touchDraw();
 	uiDraw();

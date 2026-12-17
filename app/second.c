@@ -13,28 +13,193 @@
 // back from the GPU when the core drew it there). Its OpenGL context, where SDL's renderer has one,
 // is current only while it draws: whatever was current before is made current again. Touches and
 // the mouse on it point into the second screen's part of the picture.
+//
+// On Android, where the app has one window, the second screen is a Presentation on the other display
+// (Second.java) holding a surface: the second screen's part of the picture is copied into it at its own
+// size, the surface sized and placed on the display as the window's picture would be, and the display's
+// compositor scales it. Touches on it come from Java.
 
 #include "frontend.h"
 
 #include "app-hooks.h"
 #include "draw.h"
 
+#ifdef __ANDROID__
+#include <android/native_window_jni.h>
+#include <jni.h>
+#endif
+
+#ifdef __ANDROID__
+// From Java's UI thread: the other display (count 0 or 1), its size in pixels, each display's dots per
+// inch, the surface (under surfaceLock, which drawing holds), and the touch.
+static volatile int otherDisplays, otherW, otherH;
+static volatile float mainDpi, otherDpi;
+static SDL_mutex* surfaceLock;
+static ANativeWindow* surface;
+static volatile bool surfaceReady;
+// The surface's buffer as last set, reset with each new surface.
+static int bufferW, bufferH, bufferFormat;
+// Whether Java was asked to show it, and where it was last placed.
+static bool shown, begun;
+static SDL_Rect placed;
+#else
 static SDL_Window* window;
 static SDL_Renderer* renderer;
 static SDL_Texture* texture;
 static int textureW, textureH;
 static Uint32 textureFormat;
+#endif
 // Where each screen is in the picture, in fractions of its width and height: x, y, w, h.
 static float mainPart[4], secondPart[4];
 // The main window's size, as it last drew, in its pixels.
 static int mainW, mainH;
-// The pointer on the second window, as a fraction across its screen.
+// The pointer on the second window, as a fraction across its screen. A touch counts as held until
+// heldUntil, so the core sees it however quickly it lifts (as touch.c does with the main window's).
+enum { TAP_MS = 50 };
 static struct {
-	bool down;
+	volatile bool down;
 	bool mouse;
 	SDL_FingerID id;
-	float x, y;
+	volatile float x, y;
+	volatile Uint32 heldUntil;
 } touch;
+
+#ifdef __ANDROID__
+static jclass secondClass(JNIEnv* env) {
+	static jclass found;
+	if (!found && env) {
+		jclass const local = (*env)->FindClass(env, APP_JAVA_PATH "/Second");
+		if (!local) {
+			if ((*env)->ExceptionCheck(env)) {
+				(*env)->ExceptionClear(env);
+			}
+			return NULL;
+		}
+		found = (*env)->NewGlobalRef(env, local);
+		(*env)->DeleteLocalRef(env, local);
+	}
+	return found;
+}
+
+// Calls Second's static method name, of signature sig, from the app's thread.
+static void callSecond(const char* name, const char* sig, ...) {
+	JNIEnv* const env = SDL_AndroidGetJNIEnv();
+	jclass const second = secondClass(env);
+	jmethodID const method = second ? (*env)->GetStaticMethodID(env, second, name, sig) : NULL;
+	if (!method) {
+		if (env && (*env)->ExceptionCheck(env)) {
+			(*env)->ExceptionClear(env);
+		}
+		return;
+	}
+	va_list args;
+	va_start(args, sig);
+	(*env)->CallStaticVoidMethodV(env, second, method, args);
+	va_end(args);
+	if ((*env)->ExceptionCheck(env)) {
+		(*env)->ExceptionClear(env);
+	}
+}
+
+static void JNICALL nativeDisplays(JNIEnv* env, jclass cls, jint count, jint width, jint height, jfloat main, jfloat other) {
+	(void) env;
+	(void) cls;
+	otherW = width;
+	otherH = height;
+	mainDpi = main;
+	otherDpi = other;
+	otherDisplays = count;
+}
+
+static void JNICALL nativeSurface(JNIEnv* env, jclass cls, jobject to) {
+	(void) cls;
+	ANativeWindow* const next = to ? ANativeWindow_fromSurface(env, to) : NULL;
+	SDL_LockMutex(surfaceLock);
+	if (surface) {
+		ANativeWindow_release(surface);
+	}
+	surface = next;
+	bufferW = bufferH = bufferFormat = 0;
+	surfaceReady = next != NULL;
+	if (!next) {
+		touch.down = false;
+	}
+	SDL_UnlockMutex(surfaceLock);
+}
+
+static void JNICALL nativeTouch(JNIEnv* env, jclass cls, jboolean down, jfloat x, jfloat y) {
+	(void) env;
+	(void) cls;
+	touch.x = x;
+	touch.y = y;
+	if (down && !touch.down) {
+		touch.heldUntil = SDL_GetTicks() + TAP_MS;
+	}
+	touch.down = down;
+}
+
+// Once: Second's natives, then it starts watching the displays.
+static void beginJava(void) {
+	if (begun) {
+		return;
+	}
+	begun = true;
+	surfaceLock = SDL_CreateMutex();
+	JNIEnv* const env = SDL_AndroidGetJNIEnv();
+	jclass const second = secondClass(env);
+	if (!second || !surfaceLock) {
+		return;
+	}
+	JNINativeMethod const natives[] = {
+		{ "nativeDisplays", "(IIIFF)V", (void*) nativeDisplays },
+		{ "nativeSurface", "(Landroid/view/Surface;)V", (void*) nativeSurface },
+		{ "nativeTouch", "(ZFF)V", (void*) nativeTouch },
+	};
+	if ((*env)->RegisterNatives(env, second, natives, SDL_arraysize(natives)) != 0) {
+		(*env)->ExceptionClear(env);
+		return;
+	}
+	callSecond("begin", "()V");
+}
+
+bool secondWanted(void) {
+	if (!settings.secondScreen || !appHooks.secondScreen) {
+		return false;
+	}
+	beginJava();
+	return otherDisplays > 0;
+}
+
+bool secondActive(void) {
+	return shown && surfaceReady;
+}
+
+void secondStop(void) {
+	if (shown) {
+		callSecond("show", "(Z)V", (jboolean) false);
+		shown = false;
+	}
+	placed = (SDL_Rect) { 0 };
+	touch.down = false;
+}
+
+static void outputSize(int* w, int* h) {
+	*w = otherW;
+	*h = otherH;
+}
+
+static float dpiMm(float dpi) {
+	return dpi < 50 || dpi > 2000 ? 0 : dpi / 25.4f;
+}
+
+static float mainPixelsPerMm(void) {
+	return dpiMm(mainDpi);
+}
+
+static float secondPixelsPerMm(void) {
+	return dpiMm(otherDpi);
+}
+#else
 
 bool secondWanted(void) {
 	return settings.secondScreen && appHooks.secondScreen && SDL_GetNumVideoDisplays() >= 2;
@@ -100,6 +265,13 @@ static bool openWindow(void) {
 	return true;
 }
 
+static void outputSize(int* w, int* h) {
+	*w = *h = 0;
+	if (renderer) {
+		SDL_GetRendererOutputSize(renderer, w, h);
+	}
+}
+
 static Uint32 sdlFormat(void) {
 	switch (app.format) {
 	case RETRO_PIXEL_FORMAT_RGB565:
@@ -121,6 +293,15 @@ static float pixelsPerMm(SDL_Window* on) {
 	return dpi / 25.4f;
 }
 
+static float mainPixelsPerMm(void) {
+	return pixelsPerMm(app.window);
+}
+
+static float secondPixelsPerMm(void) {
+	return pixelsPerMm(window);
+}
+#endif
+
 // A screen's part of the picture, in the picture's pixels, its width as the console's shape has it.
 static void partSize(const float part[4], float* w, float* h) {
 	float const aspect = app.geometry.aspect_ratio > 0 ? app.geometry.aspect_ratio : (float) app.gameWidth / app.gameHeight;
@@ -133,17 +314,15 @@ static void partSize(const float part[4], float* w, float* h) {
 // fit allows. With each display's size known, the same millimetres; otherwise
 // the same pixels, in whole numbers with Integer Scaling.
 static void scales(float* mainScale, float* secondScale) {
-	int sw = 0, sh = 0;
-	if (renderer) {
-		SDL_GetRendererOutputSize(renderer, &sw, &sh);
-	}
+	int sw, sh;
+	outputSize(&sw, &sh);
 	float mw, mh, pw, ph;
 	partSize(mainPart, &mw, &mh);
 	partSize(secondPart, &pw, &ph);
 	float const fitSecond = SDL_min(sw / pw, sh / ph);
 	// Before the main window has drawn with it open, the second window's own fit.
 	float const fitMain = mainW > 0 && mainH > 0 ? SDL_min(mainW / mw, mainH / mh) : fitSecond * 100;
-	float const mainMm = pixelsPerMm(app.window), secondMm = pixelsPerMm(window);
+	float const mainMm = mainPixelsPerMm(), secondMm = secondPixelsPerMm();
 	if (settings.secondFill) {
 		*mainScale = fitMain < fitSecond * 100 ? fitMain : fitSecond;
 		*secondScale = fitSecond;
@@ -182,6 +361,94 @@ static SDL_Rect placement(int width, int height) {
 	return to;
 }
 
+#ifdef __ANDROID__
+// The second screen's part of the picture, copied into the surface's buffer: RGB565 as it is, 0RGB1555
+// widened to it, XRGB8888 with red and blue swapped for the buffer's RGBX.
+static void copyPart(const ANativeWindow_Buffer* to, const uint8_t* from, int w, int h) {
+	for (int y = 0; y < h; y++) {
+		const uint8_t* const row = from + (size_t) y * app.picturePitch;
+		if (app.format == RETRO_PIXEL_FORMAT_XRGB8888) {
+			uint32_t* const out = (uint32_t*) to->bits + (size_t) y * to->stride;
+			const uint32_t* const in = (const uint32_t*) row;
+			for (int x = 0; x < w; x++) {
+				uint32_t const p = in[x];
+				out[x] = 0xFF000000u | (p & 0x0000FF00u) | ((p >> 16) & 0xFFu) | ((p & 0xFFu) << 16);
+			}
+		} else {
+			uint16_t* const out = (uint16_t*) to->bits + (size_t) y * to->stride;
+			const uint16_t* const in = (const uint16_t*) row;
+			if (app.format == RETRO_PIXEL_FORMAT_RGB565) {
+				memcpy(out, in, (size_t) w * 2);
+			} else {
+				for (int x = 0; x < w; x++) {
+					uint16_t const p = in[x];
+					out[x] = (uint16_t) (((p & 0x7FE0u) << 1) | ((p >> 4) & 0x20u) | (p & 0x1Fu));
+				}
+			}
+		}
+	}
+}
+
+void secondUpdate(void) {
+	bool const want = secondWanted() && app.loaded && app.gameWidth > 0 && appHooks.secondScreen(mainPart, secondPart);
+	if (!want) {
+		secondStop();
+		return;
+	}
+	if (!shown) {
+		callSecond("show", "(Z)V", (jboolean) true);
+		shown = true;
+	}
+	// The surface's place on the display, as the window's picture would be.
+	int width, height;
+	outputSize(&width, &height);
+	if (width > 0 && height > 0) {
+		SDL_Rect const to = placement(width, height);
+		if (to.x != placed.x || to.y != placed.y || to.w != placed.w || to.h != placed.h) {
+			placed = to;
+			callSecond("place", "(IIII)V", to.x, to.y, to.w, to.h);
+		}
+	}
+	if (!surfaceReady) {
+		return;
+	}
+	if ((app.hardwareTexture || app.pictureStale) && !pictureRead()) {
+		return;
+	}
+	if (!app.picture) {
+		return;
+	}
+	int const sx = (int) (secondPart[0] * app.gameWidth), sy = (int) (secondPart[1] * app.gameHeight);
+	int const sw = (int) (secondPart[2] * app.gameWidth), sh = (int) (secondPart[3] * app.gameHeight);
+	if (sw <= 0 || sh <= 0) {
+		return;
+	}
+	bool const wide = app.format == RETRO_PIXEL_FORMAT_XRGB8888;
+	int const format = wide ? WINDOW_FORMAT_RGBX_8888 : WINDOW_FORMAT_RGB_565;
+	SDL_LockMutex(surfaceLock);
+	if (surface) {
+		if (bufferW != sw || bufferH != sh || bufferFormat != format) {
+			ANativeWindow_setBuffersGeometry(surface, sw, sh, format);
+			bufferW = sw;
+			bufferH = sh;
+			bufferFormat = format;
+		}
+		ANativeWindow_Buffer buffer;
+		if (ANativeWindow_lock(surface, &buffer, NULL) == 0) {
+			if (buffer.width >= sw && buffer.height >= sh) {
+				copyPart(&buffer, app.picture + (size_t) sy * app.picturePitch + (size_t) sx * (wide ? 4 : 2), sw, sh);
+			}
+			ANativeWindow_unlockAndPost(surface);
+		}
+	}
+	SDL_UnlockMutex(surfaceLock);
+}
+
+bool secondEvent(const SDL_Event* event) {
+	(void) event;
+	return false;
+}
+#else
 void secondUpdate(void) {
 	bool const want = secondWanted() && app.loaded && app.gameWidth > 0 && appHooks.secondScreen(mainPart, secondPart);
 	if (!want) {
@@ -242,11 +509,12 @@ done:
 #endif
 	return;
 }
+#endif
 
 // Where the main window shows the picture, width by height: the main screen's part at the shared
 // scale (or filling the window with Fill the Window) in the middle, the rest past the window's edges.
 bool secondMainRect(int width, int height, SDL_Rect* to) {
-	if (!window) {
+	if (!secondActive()) {
 		return false;
 	}
 	mainW = width;
@@ -266,6 +534,31 @@ bool secondMainRect(int width, int height, SDL_Rect* to) {
 	return true;
 }
 
+// With the second screen open, black over the main window wherever the picture drawn at to shows
+// more than the main screen's part: the second screen's part would show there when the main one
+// doesn't fill the window.
+void secondMainCover(int width, int height, SDL_Rect to) {
+	if (!secondActive()) {
+		return;
+	}
+	float const x0 = to.x + mainPart[0] * to.w, y0 = to.y + mainPart[1] * to.h;
+	float const x1 = x0 + mainPart[2] * to.w, y1 = y0 + mainPart[3] * to.h;
+	SDL_Color const black = { 0, 0, 0, 255 };
+	if (y0 > 0) {
+		drawFill((SDL_FRect) { 0, 0, (float) width, y0 }, black);
+	}
+	if (y1 < height) {
+		drawFill((SDL_FRect) { 0, y1, (float) width, height - y1 }, black);
+	}
+	if (x0 > 0) {
+		drawFill((SDL_FRect) { 0, y0, x0, y1 - y0 }, black);
+	}
+	if (x1 < width) {
+		drawFill((SDL_FRect) { x1, y0, width - x1, y1 - y0 }, black);
+	}
+}
+
+#ifndef __ANDROID__
 // A touch or the mouse's left button on the second window: true when it was the second window's.
 bool secondEvent(const SDL_Event* event) {
 	if (!window) {
@@ -290,6 +583,7 @@ bool secondEvent(const SDL_Event* event) {
 			touch.down = true;
 			touch.mouse = false;
 			touch.id = event->tfinger.fingerId;
+			touch.heldUntil = SDL_GetTicks() + TAP_MS;
 		}
 		if (touch.down && !touch.mouse && touch.id == event->tfinger.fingerId) {
 			touch.x = to.w > 0 ? (x - to.x) / to.w : 0;
@@ -333,9 +627,11 @@ bool secondEvent(const SDL_Event* event) {
 	}
 }
 
+#endif
+
 // The core's pointer from the second window: -0x7FFF to 0x7FFF across the whole picture.
 bool secondPointer(int* x, int* y) {
-	if (!window || !touch.down) {
+	if (!secondActive() || (!touch.down && SDL_TICKS_PASSED(SDL_GetTicks(), touch.heldUntil))) {
 		return false;
 	}
 	float const u = SDL_max(0.0f, SDL_min(1.0f, touch.x)), v = SDL_max(0.0f, SDL_min(1.0f, touch.y));

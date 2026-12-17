@@ -75,6 +75,24 @@ public class @APP_JAVA_CLASS@ extends SDLActivity {
 		});
 	}
 
+	// The activity, for Second.java (SDL keeps it where only its subclasses see it).
+	static android.app.Activity activity() {
+		return mSingleton;
+	}
+
+	// The second screen's presentation (Second.java) goes away while the app is paused.
+	@Override
+	protected void onPause() {
+		super.onPause();
+		Second.pause(true);
+	}
+
+	@Override
+	protected void onResume() {
+		super.onResume();
+		Second.pause(false);
+	}
+
 	public static String takeFolder() {
 		String folder = picked;
 		picked = null;

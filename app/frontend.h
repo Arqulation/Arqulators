@@ -441,6 +441,7 @@ bool secondActive(void);
 void secondUpdate(void);
 void secondStop(void);
 bool secondMainRect(int width, int height, SDL_Rect* to);
+void secondMainCover(int width, int height, SDL_Rect to);
 bool secondEvent(const SDL_Event* event);
 bool secondPointer(int* x, int* y);
 void touchDraw(void);
