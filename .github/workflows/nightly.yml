@@ -28,6 +28,10 @@ on:
         description: Whether the emulator has a standalone app to build.
         type: boolean
         default: false
+      wasm:
+        description: Also build the cores as WebAssembly static archives (emscripten.yml).
+        type: boolean
+        default: false
       force:
         description: Build even if nothing changed since the published nightly.
         type: boolean
@@ -102,11 +106,19 @@ jobs:
     secrets:
       keystore: ${{ secrets.keystore }}
 
+  wasm:
+    needs: prep
+    if: needs.prep.outputs.build == 'true' && inputs.wasm
+    uses: Arqulation/Arqulators/.github/workflows/emscripten.yml@main
+    with:
+      cores: ${{ inputs.cores }}
+
   publish:
-    needs: [prep, cores, app]
+    needs: [prep, cores, app, wasm]
     if: >-
       !cancelled() && needs.prep.outputs.build == 'true' && inputs.publish && needs.cores.result == 'success'
       && (needs.app.result == 'success' || needs.app.result == 'skipped')
+      && (needs.wasm.result == 'success' || needs.wasm.result == 'skipped')
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
