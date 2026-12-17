@@ -110,6 +110,8 @@ struct Settings {
 	bool secondScreen;
 	// With it, whether both screens show the same size to the eye, or each fills its display.
 	bool secondFill;
+	// With The Same, each display's dots per inch as set (DPI_MIN to DPI_MAX), or 0 for what it reports.
+	int mainDpi, secondDpi;
 	int volume;
 	int latency;
 	int runahead;
@@ -444,6 +446,9 @@ bool secondMainRect(int width, int height, SDL_Rect* to);
 void secondMainCover(int width, int height, SDL_Rect to);
 bool secondEvent(const SDL_Event* event);
 bool secondPointer(int* x, int* y);
+// A display's dots per inch as it reports them, 0 if it doesn't: the main window's, or the second's.
+int secondReportedDpi(bool main);
+enum { DPI_MIN = 100, DPI_MAX = 800, DPI_STEP = 5 };
 void touchDraw(void);
 void touchHideMenuButton(void);
 // Quits on the Quit hotkey's second press within three seconds; the first says so.

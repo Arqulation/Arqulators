@@ -223,6 +223,9 @@ static void takeSetting(const char* key, const char* value) {
 		settings.secondScreen = yes;
 	} else if (!strcmp(key, "second_screen_fill")) {
 		settings.secondFill = yes;
+	} else if (!strcmp(key, "main_display_dpi") || !strcmp(key, "second_display_dpi")) {
+		int const dpi = n >= DPI_MIN && n <= DPI_MAX ? n : 0;
+		*(key[0] == 'm' ? &settings.mainDpi : &settings.secondDpi) = dpi;
 	} else if (!strcmp(key, "vsync")) {
 		settings.vsync = yes;
 	} else if (!strcmp(key, "video_driver")) {
@@ -375,6 +378,7 @@ void settingsWrite(void) {
 	        no[settings.fullscreen], no[settings.integerScale], no[settings.stretch], no[settings.vsync], settings.filter, no[settings.showFps]);
 	fprintf(f, "video_driver = %d\nsecond_screen = %s\nsecond_screen_fill = %s\n", settings.videoDriver, no[settings.secondScreen],
 	        no[settings.secondFill]);
+	fprintf(f, "main_display_dpi = %d\nsecond_display_dpi = %d\n", settings.mainDpi, settings.secondDpi);
 	if (appHooks.settingsWrite) {
 		appHooks.settingsWrite(f);
 	}

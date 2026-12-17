@@ -188,16 +188,9 @@ static void outputSize(int* w, int* h) {
 	*h = otherH;
 }
 
-static float dpiMm(float dpi) {
-	return dpi < 50 || dpi > 2000 ? 0 : dpi / 25.4f;
-}
-
-static float mainPixelsPerMm(void) {
-	return dpiMm(mainDpi);
-}
-
-static float secondPixelsPerMm(void) {
-	return dpiMm(otherDpi);
+static float reportedDpi(bool main) {
+	float const dpi = main ? mainDpi : otherDpi;
+	return dpi < 50 || dpi > 2000 ? 0 : dpi;
 }
 #else
 
@@ -283,24 +276,35 @@ static Uint32 sdlFormat(void) {
 	}
 }
 
-// A display's pixels per millimetre, 0 when it doesn't say or says something unlikely.
-static float pixelsPerMm(SDL_Window* on) {
+// The dots per inch the main window's display reports, or the second window's (where it would open,
+// before it has), 0 when it doesn't say or says something unlikely.
+static float reportedDpi(bool main) {
 	float dpi = 0;
-	int const display = on ? SDL_GetWindowDisplayIndex(on) : -1;
-	if (display < 0 || SDL_GetDisplayDPI(display, &dpi, NULL, NULL) != 0 || dpi < 50 || dpi > 2000) {
+	int display = app.window ? SDL_GetWindowDisplayIndex(app.window) : -1;
+	if (!main) {
+		display = window ? SDL_GetWindowDisplayIndex(window) : display == 0 ? 1 : 0;
+	}
+	if (display < 0 || display >= SDL_GetNumVideoDisplays() || SDL_GetDisplayDPI(display, &dpi, NULL, NULL) != 0 || dpi < 50 ||
+	    dpi > 2000) {
 		return 0;
 	}
-	return dpi / 25.4f;
+	return dpi;
+}
+#endif
+
+int secondReportedDpi(bool main) {
+	return (int) (reportedDpi(main) + 0.5f);
 }
 
+// A display's pixels per millimetre: as Main Display DPI or Second Display DPI sets it, else as it
+// reports; 0 when neither says.
 static float mainPixelsPerMm(void) {
-	return pixelsPerMm(app.window);
+	return (settings.mainDpi ? settings.mainDpi : reportedDpi(true)) / 25.4f;
 }
 
 static float secondPixelsPerMm(void) {
-	return pixelsPerMm(window);
+	return (settings.secondDpi ? settings.secondDpi : reportedDpi(false)) / 25.4f;
 }
-#endif
 
 // A screen's part of the picture, in the picture's pixels, its width as the console's shape has it.
 static void partSize(const float part[4], float* w, float* h) {

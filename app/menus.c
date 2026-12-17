@@ -1133,6 +1133,8 @@ enum {
 	SET_INTEGER,
 	SET_SECOND_SCREEN,
 	SET_SECOND_FILL,
+	SET_MAIN_DPI,
+	SET_SECOND_DPI,
 	SET_STRETCH,
 	SET_FILTER,
 	SET_VSYNC,
@@ -1179,6 +1181,21 @@ static void changeSetting(int which, int delta) {
 	case SET_SECOND_FILL:
 		settings.secondFill = !settings.secondFill;
 		break;
+	case SET_MAIN_DPI:
+	case SET_SECOND_DPI: {
+		// From Auto, the display's own figure to start from; past either end, Auto again.
+		bool const main = which == SET_MAIN_DPI;
+		int* const dpi = main ? &settings.mainDpi : &settings.secondDpi;
+		if (!*dpi) {
+			int const reported = secondReportedDpi(main);
+			int const start = reported >= DPI_MIN && reported <= DPI_MAX ? reported : 300;
+			*dpi = (start + DPI_STEP / 2) / DPI_STEP * DPI_STEP;
+		} else {
+			*dpi += d * DPI_STEP;
+			*dpi = *dpi < DPI_MIN || *dpi > DPI_MAX ? 0 : *dpi;
+		}
+		break;
+	}
 	case SET_STRETCH:
 		settings.stretch = !settings.stretch;
 		break;
@@ -1309,6 +1326,25 @@ static void videoMenu(void) {
 			addValue("Screen Sizes", settings.secondFill ? "Each Fills Its Display" : "The Same", changeSetting, SET_SECOND_FILL);
 			helpFor("Each Fills Its Display makes each screen as large as its display allows; The Same shows both "
 			        "the same size to the eye, as large as the smaller display allows.");
+			if (!settings.secondFill) {
+				char dpiText[2][32];
+				for (int k = 0; k < 2; ++k) {
+					int const set = k ? settings.secondDpi : settings.mainDpi, reported = secondReportedDpi(!k);
+					if (set) {
+						snprintf(dpiText[k], sizeof(dpiText[k]), "%d", set);
+					} else if (reported) {
+						snprintf(dpiText[k], sizeof(dpiText[k]), "Auto (%d)", reported);
+					} else {
+						snprintf(dpiText[k], sizeof(dpiText[k]), "Auto");
+					}
+				}
+				addValue("Main Display DPI", dpiText[0], changeSetting, SET_MAIN_DPI);
+				helpFor("The main display's dots per inch, for The Same. Auto takes what the display says; some say "
+				        "wrong, and the screens then look different sizes.");
+				addValue("Second Display DPI", dpiText[1], changeSetting, SET_SECOND_DPI);
+				helpFor("The second display's dots per inch, for The Same. Auto takes what the display says; some say "
+				        "wrong, and the screens then look different sizes.");
+			}
 		}
 	}
 	addHeader("Picture");
