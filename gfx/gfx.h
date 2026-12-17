@@ -60,6 +60,8 @@ enum GfxFormat {
 	// Depth with 8 bits of stencil. The depth is 24-bit, or 32-bit float where the GPU can't draw into
 	// 24-bit depth.
 	GFX_FORMAT_DEPTH_STENCIL,
+	// Four 32-bit unsigned integers per pixel.
+	GFX_FORMAT_RGBA32UI,
 	GFX_FORMATS,
 };
 
