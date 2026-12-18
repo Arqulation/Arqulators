@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  * Licensed under the GNU General Public License, version 2 or (at your option) any later version: see LICENSE. */
 #include "linkmode.h"
+#include "linksession.h"
 
 #include <stdatomic.h>
 #include <stdio.h>
@@ -192,20 +193,20 @@ void arqCableSharedLoad(struct ArqCableShared* shared, const uint8_t* data) {
 // the leader, so the network's delay slows both: it wants a short ping. A follower kept waiting too long
 // in a frame (the other paused, or the network stalled) runs on, and lines up again with the leader when
 // it next hears it.
+//
+// The packets go through the netplay session (libretro/linksession.h), which joins the host and the first
+// player to join: an event is type 3, a grant 4.
 
-enum { PACKET_EVENT = 1, PACKET_GRANT, EVENT_BYTES = 24, GRANT_BYTES = 9, INBOX = 256 };
+enum { PACKET_EVENT = 3, PACKET_GRANT = 4, EVENT_BYTES = 24, GRANT_BYTES = 9, INBOX = 256 };
 // The longest a follower waits for the leader in a frame before running on alone
 static const int64_t FOLLOW_WAIT_NS = 60000000;
 
 static struct {
 	retro_environment_t environment;
-	retro_netpacket_send_t send;
-	retro_netpacket_poll_receive_t poll;
-	struct retro_netpacket_callback callbacks;
+	struct ArqLinkSession session;
 	char protocol[96];
 	char name[64];
-	bool on, connected, host, exact;
-	uint16_t peer;
+	bool on, connected, exact;
 	uint64_t lookahead, pollTicks, grantTicks;
 	struct ArqCableEvent inbox[INBOX];
 	unsigned inHead, inTail;
@@ -264,8 +265,8 @@ static uint64_t separateLookahead(void* context) {
 }
 
 static void netSendPacket(const uint8_t* packet, size_t size) {
-	if (net.send && net.connected) {
-		net.send(RETRO_NETPACKET_RELIABLE | RETRO_NETPACKET_FLUSH_HINT, packet, size, RETRO_NETPACKET_BROADCAST);
+	if (net.connected) {
+		arqLinkSessionSend(packet, size);
 	}
 }
 
@@ -303,15 +304,15 @@ static bool separateReceive(void* context, uint64_t tick, bool listening, struct
 		net.polledAt = tick; // a state loaded
 	}
 	net.now = tick;
-	if (net.poll && (listening || net.exact) && tick - net.polledAt >= net.pollTicks) {
+	if (arqLinkSessionOn() && (listening || net.exact) && tick - net.polledAt >= net.pollTicks) {
 		net.polledAt = tick;
-		net.poll();
+		arqLinkSessionPoll();
 	}
 	if (net.exact && !followerMayRun(tick)) {
 		// Wait for the leader to get further, a while at most in a frame
 		int64_t const began = monotonicNs();
-		while (net.poll && !followerMayRun(tick) && net.connected && net.waited + monotonicNs() - began < FOLLOW_WAIT_NS) {
-			net.poll();
+		while (arqLinkSessionOn() && !followerMayRun(tick) && net.connected && net.waited + monotonicNs() - began < FOLLOW_WAIT_NS) {
+			arqLinkSessionPoll();
 #if !defined(_WIN32)
 			sched_yield();
 #else
@@ -380,16 +381,6 @@ static void netReset(void) {
 	net.sentSeq = net.seenSeq = 0;
 }
 
-static void RETRO_CALLCONV netStart(uint16_t client, retro_netpacket_send_t send, retro_netpacket_poll_receive_t poll) {
-	net.send = send;
-	net.poll = poll;
-	net.host = client == 0;
-	net.connected = !net.host; // a player who joined has the host; the host waits for one
-	net.peer = 0;
-	netReset();
-	tell(net.host ? "waiting for a player to join" : "joined to the host's console", 240);
-}
-
 // What the leader says: it has got this far, and anything more it sends arrives after
 static void heardLeader(uint64_t at) {
 	uint64_t const now = linkTime(net.now);
@@ -403,9 +394,10 @@ static void heardLeader(uint64_t at) {
 	net.granted = at > net.granted ? at : net.granted;
 }
 
-static void RETRO_CALLCONV netReceive(const void* buffer, size_t size, uint16_t client) {
-	(void) client;
-	const uint8_t* const b = buffer;
+static void netPacket(const uint8_t* b, size_t size, uint16_t from) {
+	if (!net.connected || !arqLinkSessionPartner(from)) {
+		return;
+	}
 	if (size == GRANT_BYTES && b[0] == PACKET_GRANT) {
 		if (net.exact && !net.leading) {
 			heardLeader(get64(b + 1));
@@ -420,7 +412,7 @@ static void RETRO_CALLCONV netReceive(const void* buffer, size_t size, uint16_t 
 	uint64_t const arrive = get64(b + 8), sent = get64(b + 16);
 	if (net.exact) {
 		bool const crossed = saw != net.sentSeq; // sent before it heard this console's last
-		if (!(net.leading && crossed && net.host)) {
+		if (!(net.leading && crossed && arqLinkSessionHosting())) {
 			bool const wasLeading = net.leading;
 			net.leading = false;
 			if (!net.aligned || !wasLeading) {
@@ -434,28 +426,25 @@ static void RETRO_CALLCONV netReceive(const void* buffer, size_t size, uint16_t 
 	net.inbox[net.inHead++ % INBOX] = (struct ArqCableEvent) { arrive, b[1], b[2], b[3] };
 }
 
-static void RETRO_CALLCONV netStop(void) {
-	net.send = NULL;
-	net.poll = NULL;
+static void netStarted(void) {
 	net.connected = false;
-}
-
-// The cable joins two: the host and the first who joins
-static bool RETRO_CALLCONV netConnected(uint16_t client) {
-	if (net.connected) {
-		return false;
-	}
-	net.connected = true;
-	net.peer = client;
 	netReset();
-	tell("a player joined", 180);
-	return true;
+	if (arqLinkSessionHosting()) {
+		tell("waiting for a player to join", 240);
+	}
 }
 
-static void RETRO_CALLCONV netDisconnected(uint16_t client) {
-	if (net.connected && client == net.peer) {
-		net.connected = false;
-		netReset();
+// The cable joins the host and the first who joins with the same console
+static void netCableChanged(void) {
+	bool const on = arqLinkSessionOnCable();
+	if (on == net.connected) {
+		return;
+	}
+	net.connected = on;
+	netReset();
+	if (on) {
+		tell(arqLinkSessionHosting() ? "a player joined" : "joined to the host's console", arqLinkSessionHosting() ? 180 : 240);
+	} else if (arqLinkSessionOn()) {
 		tell("the other player left", 180);
 	}
 }
@@ -474,12 +463,12 @@ const struct ArqCable* arqCableSeparate(retro_environment_t environment, bool on
 		net.on = on;
 		if (on) {
 			snprintf(net.protocol, sizeof net.protocol, "%s %s", protocol, exact ? "exact" : "standard");
-			net.callbacks = (struct retro_netpacket_callback) {
-				netStart, netReceive, netStop, NULL, netConnected, netDisconnected, net.protocol,
-			};
+			net.session = (struct ArqLinkSession) { .protocol = net.protocol, .players = 1, .started = netStarted,
+				.cableChanged = netCableChanged, .packet = netPacket };
 			here.separate = (struct ArqCable) { NULL, separateLookahead, separateSend, separateReceive, separateProgress };
+			arqLinkSessionSetKind(1);
 		}
-		environment(RETRO_ENVIRONMENT_SET_NETPACKET_INTERFACE, on ? (void*) &net.callbacks : NULL);
+		arqLinkSessionOffer(environment, on ? &net.session : NULL);
 	}
 	return on ? &here.separate : NULL;
 }
