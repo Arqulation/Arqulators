@@ -630,11 +630,75 @@ static bool negotiationDevice(struct retro_vulkan_context* context, VkInstance i
 	return true;
 }
 
+// What a frontend that creates the device through create_device (negotiation version 1) needs on it,
+// added to gfx's choice when the device is created.
+struct Required {
+	PFN_vkCreateDevice create;
+	const char** extensions;
+	unsigned extensionCount;
+	const char** layers;
+	unsigned layerCount;
+	const VkPhysicalDeviceFeatures* features;
+};
+
+static void addFeatures(VkPhysicalDeviceFeatures* to, const VkPhysicalDeviceFeatures* from) {
+	VkBool32* const t = (VkBool32*) to;
+	const VkBool32* const f = (const VkBool32*) from;
+	for (size_t i = 0; i < sizeof *to / sizeof(VkBool32); ++i) {
+		t[i] |= f[i];
+	}
+}
+
+static VkDevice requiredCreate(VkPhysicalDevice gpu, void* opaque, const VkDeviceCreateInfo* info) {
+	const struct Required* const r = opaque;
+	const char* names[64];
+	uint32_t n = 0;
+	for (uint32_t i = 0; i < info->enabledExtensionCount && n < 64; ++i) {
+		names[n++] = info->ppEnabledExtensionNames[i];
+	}
+	for (unsigned i = 0; i < r->extensionCount && n < 64; ++i) {
+		bool have = false;
+		for (uint32_t j = 0; j < n; ++j) {
+			have |= !strcmp(names[j], r->extensions[i]);
+		}
+		if (!have) {
+			names[n++] = r->extensions[i];
+		}
+	}
+	VkDeviceCreateInfo merged = *info;
+	merged.enabledExtensionCount = n, merged.ppEnabledExtensionNames = names;
+	merged.enabledLayerCount = r->layerCount, merged.ppEnabledLayerNames = r->layers;
+	VkPhysicalDeviceFeatures features;
+	VkPhysicalDeviceFeatures2 features2;
+	const VkPhysicalDeviceFeatures2* const chained = info->pNext;
+	if (r->features && chained && chained->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2) {
+		features2 = *chained;
+		addFeatures(&features2.features, r->features);
+		merged.pNext = &features2;
+	} else if (r->features) {
+		features = info->pEnabledFeatures ? *info->pEnabledFeatures : (VkPhysicalDeviceFeatures) { 0 };
+		addFeatures(&features, r->features);
+		merged.pEnabledFeatures = &features;
+	}
+	VkDevice device = VK_NULL_HANDLE;
+	return r->create(gpu, &merged, NULL, &device) == VK_SUCCESS ? device : VK_NULL_HANDLE;
+}
+
+// Negotiation version 1. RetroArch also looks for it before it calls create_device2, so without it a
+// frontend makes the device on its own and gfx gets none of what it asked for (framebuffer fetch among it).
+static bool negotiationDevice1(struct retro_vulkan_context* context, VkInstance instance, VkPhysicalDevice gpu, VkSurfaceKHR surface,
+                               PFN_vkGetInstanceProcAddr get, const char** extensions, unsigned extensionCount, const char** layers,
+                               unsigned layerCount, const VkPhysicalDeviceFeatures* features) {
+	struct Required r = { (PFN_vkCreateDevice) get(instance, "vkCreateDevice"), extensions, extensionCount, layers, layerCount, features };
+	return r.create && negotiationDevice(context, instance, gpu, surface, get, requiredCreate, &r);
+}
+
 const struct retro_hw_render_context_negotiation_interface_vulkan* gfxVkNegotiation(const VkApplicationInfo* application) {
 	static const struct retro_hw_render_context_negotiation_interface_vulkan negotiation = {
 		.interface_type = RETRO_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_VULKAN,
 		.interface_version = 2,
 		.get_application_info = negotiationApplication,
+		.create_device = negotiationDevice1,
 		.create_instance = negotiationInstance,
 		.create_device2 = negotiationDevice,
 	};
