@@ -17,6 +17,7 @@ stays in its emulator.
 | --- | --- |
 | `common/cable.h` | The console's side: `struct ArqCable` (send, receive, progress, lookahead) and `struct ArqCableEvent`. A console that takes a `const struct ArqCable*` works in both modes. |
 | `libretro/linkmode.h`, `linkmode.c` | The two cables: `arqCableTogether` (two copies, lock-step) and `arqCableSeparate` (netplay packets, Standard and Exact). |
+| `libretro/linksession.h`, `linksession.c` | Separate's netplay session, arqGBA's: the host keeps the cable (itself and the first player with the same console), hello and roster repeated every half second, a player leaving told to the others, saves passed between the two, and packets of the core's own handed on. `arqCableSeparate` runs on it; arqGBA runs its own transfers on it. |
 | `libretro/pair.h`, `pair.c` | The second console: starting the second copy, its thread, its picture, sound and controls, its options and save folder, and its part of a state. |
 | `cmake/pair.cmake`, `arqulators_pair_object` | Building the second copy into the library: one object whose names are its own but its libretro functions, renamed `arqpair_retro_*`. The libretro core and the app both get it, on every system. |
 
@@ -55,6 +56,36 @@ lookahead of 256.)
 The protocol string given to `arqCableSeparate` has the timing added, so RetroArch joins only players
 who chose the same. The host and the first player to join share the cable.
 
+## The session
+
+`libretro/linksession.h` is the netplay session under Separate, for a core whose cable isn't the event
+cable above (arqGBA's transfers) as much as for `arqCableSeparate`. A core gives it a protocol string,
+how many players the host takes, and hooks: the session starting and stopping, the cable changing, its
+own packets, a player leaving, every frame and every half second, and a save arriving. The console a
+player runs (`arqLinkSessionSetKind`) decides who shares the cable. Its packet types are 1 (hello),
+2 (roster), 9 (gone) and 10 (save), where arqGBA has always had them, so arqGBA's packets are as they
+were; a core's own are any others (the event cable's are 3 and 4).
+
+## Later, perhaps: arqGBA's transfers on the event cable
+
+arqGBA shares the session, but its transfers stay its own (2026-12-17): a transfer is a request and a
+reply (start and end cycles, the other console's answer as of the start, or the end in multiplayer, the
+clocking console waiting for it), and Exact's follower stops with one event scheduled in the GBA's own
+timing. The event cable instead has the console look at it every so often, which would add work on the
+GBA's hot path while linked; and arqGBA's Together runs two to four consoles in one copy, faster than two
+copies on two threads.
+
+To put it on the cable one day: a transfer becomes events (the request with its start, end and 32-bit
+data, the answer), with room for wider values in `ArqCableEvent` (its padding fits a `uint32_t` without
+changing its size), and the cable answers a new question, how far the console may run before it must
+look (`horizon(tick)`: the other's progress plus the lookahead in Together, the grant plus the lookahead
+for an Exact follower, no limit otherwise), so the GBA keeps one scheduled stop instead of looking.
+
+It was left for later because it would change how arqGBA's transfers are timed, which its players rely
+on, for little gain: every packet would change, the wireless adapter's messages (up to 100 bytes) don't
+fit an event, and two devices in RetroArch netplay would need checking again by hand, since nothing here
+runs RetroArch on two devices yet.
+
 ## Taking it up in a core
 
 1. The console takes a `const struct ArqCable*` (NULL when nothing is plugged in) and calls it from its
@@ -70,7 +101,8 @@ who chose the same. The host and the first player to join share the cable.
    defines `arqPairCore`, then `arqCableTogether(arqPairCable(), 0)` for the first console. The setup
    names the second console's save folder, the cable's lookahead, how much sound to keep, and the options
    it sees differently (its Link Mode off, and anything it can't share with the first).
-5. Separate is `arqCableSeparate(environment, on, exact, lookahead, "arqXXX link 1", "Link cable")`.
+5. Separate is `arqCableSeparate(environment, on, exact, lookahead, "arqXXX link 1", "Link cable")`. A core
+   whose transfers aren't events (arqGBA's) uses the session in `linksession.h` directly instead.
 6. States: the second console's and the cable's follow the first's (`arqPairStateSize`, `arqPairSave`,
    `arqPairLoad`); `arqPairReset` resets both.
 7. CMake: an object library of the core's sources and its libretro frontend, then
