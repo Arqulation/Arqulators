@@ -1401,6 +1401,12 @@ static void emitRamAccess(struct Ctx* x, unsigned size, bool write, const void* 
 		}
 		code = a64_cbnz_w(e, 10);
 	}
+	a64ins* dma = NULL;
+	if (write) {
+		// (While this CPU's DMA runs, a write over the bus pays its penalty, DMA_PenaltyKludgeAmount: the long way.)
+		ld(x, 10, OFF(DMA_PenaltyKludgeAmount));
+		dma = a64_cbnz_w(e, 10);
+	}
 	if (size == 1) {
 		a64_eor_w_imm(e, 9, 9, 1);
 	}
@@ -1426,8 +1432,8 @@ static void emitRamAccess(struct Ctx* x, unsigned size, bool write, const void* 
 	} else {
 		a64_ldrb_w_reg(e, 0, RRAM, 9);
 	}
-	a64ins* const from[3] = { slow, code, vars };
-	callHelperCold(x, fn, from, 3);
+	a64ins* const from[4] = { slow, code, vars, dma };
+	callHelperCold(x, fn, from, 4);
 	// (A cycle for the access, which the others' bus timing would add.)
 	tsStep(x);
 }

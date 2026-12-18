@@ -1233,6 +1233,12 @@ static void emitRamAccess(struct Ctx* x, unsigned size, bool write, const void* 
 		xTest(e, 4, R(RCX), RCX);
 		code = xJcc(e, CC_NE, NULL);
 	}
+	uint8_t* dma = NULL;
+	if (write) {
+		// (While this CPU's DMA runs, a write over the bus pays its penalty, DMA_PenaltyKludgeAmount: the long way.)
+		xAluI(e, X_CMP, 4, CPU_AT(DMA_PenaltyKludgeAmount), 0);
+		dma = xJcc(e, CC_NE, NULL);
+	}
 	if (size == 1) {
 		xAluI(e, X_XOR, 4, R(RAX), 1);
 	}
@@ -1251,8 +1257,8 @@ static void emitRamAccess(struct Ctx* x, unsigned size, bool write, const void* 
 	} else {
 		xMovzx(e, RAX, size, MI(RRAM, RAX, 1, 0));
 	}
-	uint8_t* const from[3] = { slow, code, vars };
-	callHelperCold(x, fn, from, 3);
+	uint8_t* const from[4] = { slow, code, vars, dma };
+	callHelperCold(x, fn, from, 4);
 	// (A cycle for the access, which the others' bus timing would add.)
 	tsStep(x);
 }

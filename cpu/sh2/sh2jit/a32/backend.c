@@ -1392,6 +1392,13 @@ static void emitRamAccess(struct Ctx* x, unsigned size, bool write, const void* 
 		aDpI(e, C_AL, D_CMP, true, 0, 12, 0);
 		code = bc(e, C_NE);
 	}
+	uint8_t* dma = NULL;
+	if (write) {
+		// (While this CPU's DMA runs, a write over the bus pays its penalty, DMA_PenaltyKludgeAmount: the long way.)
+		ld(x, 12, OFF(DMA_PenaltyKludgeAmount));
+		aDpI(e, C_AL, D_CMP, true, 0, 12, 0);
+		dma = bc(e, C_NE);
+	}
 	if (size == 1) {
 		aDpI(e, C_AL, D_EOR, false, 3, 3, 1);
 	}
@@ -1415,8 +1422,8 @@ static void emitRamAccess(struct Ctx* x, unsigned size, bool write, const void* 
 	} else {
 		aMemR(e, true, true, 0, RRAM, 3, 0);
 	}
-	uint8_t* const from[3] = { slow, code, vars };
-	callHelperCold(x, fn, from, 3);
+	uint8_t* const from[4] = { slow, code, vars, dma };
+	callHelperCold(x, fn, from, 4);
 	// (A cycle for the access, which the others' bus timing would add.)
 	tsStep(x);
 }
