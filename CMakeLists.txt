@@ -101,11 +101,12 @@ if(NOT TARGET ZLIB::ZLIB)
 endif()
 
 # Pieces a libretro core shares: options, soft patches, worker threads, stick calibration, reading
-# files and reporting a game that didn't load (files), the NTSC and PAL composite filter, and copying
-# what the emulators' old arm names left to the new ones (migrate).
+# files and reporting a game that didn't load (files), the NTSC and PAL composite filter, copying
+# what the emulators' old arm names left to the new ones (migrate), and Link Mode's cable and second
+# console (linkmode, pair: docs/LINK.md).
 find_package(Threads REQUIRED)
 add_library(arqulators-libretro STATIC libretro/options.c libretro/patch.c libretro/workers.c libretro/stick.c
-	libretro/files.c libretro/composite.c libretro/migrate.c)
+	libretro/files.c libretro/composite.c libretro/migrate.c libretro/linkmode.c libretro/pair.c)
 target_include_directories(arqulators-libretro PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/libretro)
 target_link_libraries(arqulators-libretro PUBLIC arqulators-common ZLIB::ZLIB Threads::Threads m)
 set_target_properties(arqulators-libretro PROPERTIES C_STANDARD 11 POSITION_INDEPENDENT_CODE ON)
@@ -128,6 +129,31 @@ if(NOT TARGET arqulators-archive)
 	set_target_properties(arqulators-archive PROPERTIES POSITION_INDEPENDENT_CODE ON)
 	target_link_libraries(arqulators-archive PUBLIC ZLIB::ZLIB)
 endif()
+
+# Link Mode Together's second console (libretro/pair.h, docs/LINK.md): the objects of OBJECTS (an object
+# library of the core and its libretro frontend, built with ARQ_PAIR_COPY defined), with Arqulators'
+# libretro pieces and archive reading, linked into one object whose names are its own but its libretro
+# functions, renamed arqpair_retro_* (cmake/pair.cmake). OUTPUT is set to the object's path, to add to the
+# libretro core's and the app's sources; the target <OBJECTS>_object builds it.
+set(ARQULATORS_PAIR_SCRIPT ${CMAKE_CURRENT_SOURCE_DIR}/cmake/pair.cmake CACHE INTERNAL "")
+function(arqulators_pair_object objects output)
+	set(object ${CMAKE_CURRENT_BINARY_DIR}/${objects}.o)
+	set(target "")
+	if(CMAKE_C_COMPILER_TARGET)
+		set(target --target=${CMAKE_C_COMPILER_TARGET})
+	endif()
+	target_compile_definitions(${objects} PRIVATE ARQ_PAIR_COPY)
+	add_custom_command(OUTPUT ${object}
+		COMMAND ${CMAKE_C_COMPILER} ${target} -r -nostdlib -o ${object}.whole $<TARGET_OBJECTS:${objects}>
+			-Wl,--whole-archive $<TARGET_FILE:arqulators-libretro> $<TARGET_FILE:arqulators-archive> -Wl,--no-whole-archive
+		COMMAND ${CMAKE_COMMAND} -DNM=${CMAKE_NM} -DOBJCOPY=${CMAKE_OBJCOPY} -DIN=${object}.whole -DOUT=${object}
+			-P ${ARQULATORS_PAIR_SCRIPT}
+		DEPENDS ${objects} arqulators-libretro arqulators-archive $<TARGET_OBJECTS:${objects}> ${ARQULATORS_PAIR_SCRIPT}
+		COMMAND_EXPAND_LISTS VERBATIM)
+	add_custom_target(${objects}_object DEPENDS ${object})
+	set_source_files_properties(${object} PROPERTIES EXTERNAL_OBJECT TRUE GENERATED TRUE)
+	set(${output} ${object} PARENT_SCOPE)
+endfunction()
 
 # libchdr (deps/libchdr, with its zstd, LZMA and miniz), for CHD discs: chdr-static, and miniz. An
 # emulator sets libchdr's options (MINIZ_DEFLATE_APIS and so on) before it adds Arqulators.
