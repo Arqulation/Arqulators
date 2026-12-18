@@ -62,6 +62,8 @@ enum GfxFormat {
 	GFX_FORMAT_DEPTH_STENCIL,
 	// Four 32-bit unsigned integers per pixel.
 	GFX_FORMAT_RGBA32UI,
+	// 32-bit float depth with 8 bits of stencil, where caps.depth32fStencil says the GPU draws into it.
+	GFX_FORMAT_DEPTH32F_STENCIL,
 	GFX_FORMATS,
 };
 
@@ -95,6 +97,8 @@ struct GfxCaps {
 	// GL_EXT_shader_explicit_arithmetic_types). Adreno fits two such values in one register, which can let
 	// more waves run. Vulkan only.
 	bool smallMath;
+	// The GPU draws into GFX_FORMAT_DEPTH32F_STENCIL.
+	bool depth32fStencil;
 	// Programs can do atomic operations on 64-bit integers in storage buffers (uint64_t with
 	// GL_EXT_shader_atomic_int64: shaderInt64 and shaderBufferInt64Atomics). Vulkan only.
 	bool atomics64;

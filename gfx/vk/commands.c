@@ -443,7 +443,7 @@ static bool activate(struct VkDev* d, const struct VkUse* uses, int n) {
 		struct VkTex const* depth = d->pass.textures[GFX_TARGETS_MAX];
 		VkRenderingInfo const info = { VK_STRUCTURE_TYPE_RENDERING_INFO, NULL, 0, area, 1, 0, colors, attachments,
 			                           depth ? &attachments[GFX_TARGETS_MAX] : NULL,
-			                           depth && depth->format == GFX_FORMAT_DEPTH_STENCIL ? &attachments[GFX_TARGETS_MAX] : NULL };
+			                           depth && gfxFormatHasStencil(depth->format) ? &attachments[GFX_TARGETS_MAX] : NULL };
 		d->vk.CmdBeginRendering(cb, &info);
 	} else {
 		struct PassKey key;
@@ -1346,7 +1346,7 @@ static void setDynamic(struct VkDev* d) {
 	VkCommandBuffer const cb = d->cb;
 	struct GfxState const* s = &d->state;
 	bool const depth = d->pass.layout.depth != GFX_FORMAT_NONE && s->depthTest;
-	bool const stencil = d->pass.layout.depth == GFX_FORMAT_DEPTH_STENCIL && s->stencil;
+	bool const stencil = gfxFormatHasStencil(d->pass.layout.depth) && s->stencil;
 	if (d->dynamicState) {
 		if (!same(d, DYNAMIC_CULL, &d->bound.set.cull, (uint32_t) s->cull)) {
 			d->vk.CmdSetCullMode(cb, s->cull);

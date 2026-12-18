@@ -97,3 +97,5 @@ void gfxFail(GfxDevice* d, const char* format, ...) __attribute__((format(printf
 // Returns a format's bytes per pixel, or 0 for depth formats.
 int gfxFormatBytes(enum GfxFormat format);
 bool gfxFormatIsDepth(enum GfxFormat format);
+// A depth format with stencil.
+bool gfxFormatHasStencil(enum GfxFormat format);

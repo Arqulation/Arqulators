@@ -141,5 +141,9 @@ int gfxFormatBytes(enum GfxFormat format) {
 }
 
 bool gfxFormatIsDepth(enum GfxFormat format) {
-	return format == GFX_FORMAT_DEPTH || format == GFX_FORMAT_DEPTH_STENCIL;
+	return format == GFX_FORMAT_DEPTH || gfxFormatHasStencil(format);
+}
+
+bool gfxFormatHasStencil(enum GfxFormat format) {
+	return format == GFX_FORMAT_DEPTH_STENCIL || format == GFX_FORMAT_DEPTH32F_STENCIL;
 }

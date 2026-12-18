@@ -50,7 +50,7 @@ static void keyOf(const struct VkDev* d, const struct VkProg* p, const struct Gf
 	k->depth = (uint8_t) l->depth;
 	k->samples = (uint8_t) (l->samples > 1 ? l->samples : 1);
 	bool const depth = l->depth != GFX_FORMAT_NONE && s->depthTest;
-	bool const stencil = l->depth == GFX_FORMAT_DEPTH_STENCIL && s->stencil;
+	bool const stencil = gfxFormatHasStencil(l->depth) && s->stencil;
 	uint8_t* b = k->state;
 	b[0] = d->dynamicState ? topologyClass(s->topology) : s->topology;
 	// Rasterization order, for a program that reads its target, if this specialization really reads it.
@@ -224,7 +224,7 @@ static VkPipeline make(struct VkDev* d, const struct VkProg* p, const struct Gfx
 	}
 	VkFormat const depthFormat = l->depth ? d->formats[l->depth] : VK_FORMAT_UNDEFINED;
 	VkPipelineRenderingCreateInfo const rendering = { VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO, NULL, 0, (uint32_t) colors, formats, depthFormat,
-		                                              l->depth == GFX_FORMAT_DEPTH_STENCIL ? depthFormat : VK_FORMAT_UNDEFINED };
+		                                              gfxFormatHasStencil(l->depth) ? depthFormat : VK_FORMAT_UNDEFINED };
 	VkGraphicsPipelineCreateInfo const info = { VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, d->dynamicRendering ? &rendering : NULL, 0, 2, stages,
 		                                        &vertices, &assembly, NULL, &viewport, &raster, &multisample, l->depth ? &depth : NULL, &blend,
 		                                        &dynamic, p->layout, d->dynamicRendering ? VK_NULL_HANDLE : pass, 0, VK_NULL_HANDLE, -1 };

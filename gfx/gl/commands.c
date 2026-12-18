@@ -607,7 +607,7 @@ static bool framebuffer(struct GglDev* d, const struct GfxPass* pass, GLuint* na
 		}
 	}
 	if (key.depth) {
-		attach(d, key.depth->format == GFX_FORMAT_DEPTH_STENCIL ? GL_DEPTH_STENCIL_ATTACHMENT : GL_DEPTH_ATTACHMENT, key.depth);
+		attach(d, gfxFormatHasStencil(key.depth->format) ? GL_DEPTH_STENCIL_ATTACHMENT : GL_DEPTH_ATTACHMENT, key.depth);
 	}
 	d->gl.DrawBuffers(count, buffers);
 	if (d->gl.CheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
@@ -713,7 +713,7 @@ void gglBeginPass(GfxDevice* device, const struct GfxPass* pass) {
 		}
 	}
 	if (pass->depth.texture && pass->depth.load != GFX_LOAD) {
-		discard[discards++] = GGL_TEX(pass->depth.texture)->format == GFX_FORMAT_DEPTH_STENCIL ? GL_DEPTH_STENCIL_ATTACHMENT : GL_DEPTH_ATTACHMENT;
+		discard[discards++] = gfxFormatHasStencil(GGL_TEX(pass->depth.texture)->format) ? GL_DEPTH_STENCIL_ATTACHMENT : GL_DEPTH_ATTACHMENT;
 	}
 	if (discards && !d->passPart && d->gl.InvalidateFramebuffer) {
 		d->gl.InvalidateFramebuffer(GL_FRAMEBUFFER, discards, discard);
@@ -740,7 +740,7 @@ void gglBeginPass(GfxDevice* device, const struct GfxPass* pass) {
 	}
 	if (pass->depth.texture && pass->depth.load == GFX_CLEAR) {
 		d->gl.DepthMask(1);
-		if (GGL_TEX(pass->depth.texture)->format == GFX_FORMAT_DEPTH_STENCIL) {
+		if (gfxFormatHasStencil(GGL_TEX(pass->depth.texture)->format)) {
 			d->gl.StencilMask(0xFF);
 			d->gl.ClearBufferfi(GL_DEPTH_STENCIL, 0, pass->depth.clear[0], (GLint) pass->depth.clear[1]);
 		} else {
@@ -774,7 +774,7 @@ void gglEndPass(GfxDevice* device) {
 		}
 	}
 	if (d->pass.depth.texture && d->pass.depth.discard) {
-		discard[discards++] = GGL_TEX(d->pass.depth.texture)->format == GFX_FORMAT_DEPTH_STENCIL ? GL_DEPTH_STENCIL_ATTACHMENT : GL_DEPTH_ATTACHMENT;
+		discard[discards++] = gfxFormatHasStencil(GGL_TEX(d->pass.depth.texture)->format) ? GL_DEPTH_STENCIL_ATTACHMENT : GL_DEPTH_ATTACHMENT;
 	}
 	if (discards && d->gl.InvalidateFramebuffer) {
 		d->gl.InvalidateFramebuffer(GL_FRAMEBUFFER, discards, discard);
@@ -834,7 +834,7 @@ void gglClearRect(GfxDevice* device, int target, int x, int y, int width, int he
 	scissorIn(d, x, y, width, height);
 	if (target == GFX_CLEAR_STENCIL) {
 		struct GglTex* t = GGL_TEX(d->pass.depth.texture);
-		if (!t || t->format != GFX_FORMAT_DEPTH_STENCIL) {
+		if (!t || !gfxFormatHasStencil(t->format)) {
 			gfxFail(device, "a stencil clear of a pass with no stencil");
 		} else {
 			GLint const stencil = (GLint) value[1];
@@ -844,7 +844,7 @@ void gglClearRect(GfxDevice* device, int target, int x, int y, int width, int he
 	} else if (target < 0) {
 		struct GglTex* t = GGL_TEX(d->pass.depth.texture);
 		d->gl.DepthMask(1);
-		if (t && t->format == GFX_FORMAT_DEPTH_STENCIL) {
+		if (t && gfxFormatHasStencil(t->format)) {
 			d->gl.StencilMask(0xFF);
 			d->gl.ClearBufferfi(GL_DEPTH_STENCIL, 0, value[0], (GLint) value[1]);
 		} else if (t) {
@@ -920,7 +920,7 @@ static void applyState(struct GglDev* d) {
 	struct GfxState const* s = &d->state;
 	struct GglTex* depthTarget = GGL_TEX(d->pass.depth.texture);
 	bool const depth = depthTarget && s->depthTest;
-	bool const stencil = depthTarget && depthTarget->format == GFX_FORMAT_DEPTH_STENCIL && s->stencil;
+	bool const stencil = depthTarget && gfxFormatHasStencil(depthTarget->format) && s->stencil;
 	if (s->cull == GFX_CULL_NONE) {
 		d->gl.Disable(GL_CULL_FACE);
 	} else {

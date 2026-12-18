@@ -38,6 +38,8 @@ struct GglFormat gglFormat(enum GfxFormat format) {
 		return (struct GglFormat) { GL_DEPTH_COMPONENT32F, GL_DEPTH_COMPONENT, GL_FLOAT, false };
 	case GFX_FORMAT_DEPTH_STENCIL:
 		return (struct GglFormat) { GL_DEPTH24_STENCIL8, GL_DEPTH_STENCIL, GL_UNSIGNED_INT_24_8, false };
+	case GFX_FORMAT_DEPTH32F_STENCIL:
+		return (struct GglFormat) { GL_DEPTH32F_STENCIL8, GL_DEPTH_STENCIL, GL_FLOAT_32_UNSIGNED_INT_24_8_REV, false };
 	default:
 		return (struct GglFormat) { 0, 0, 0, false };
 	}
@@ -433,7 +435,7 @@ void gglCopyBuffer(GfxDevice* device, GfxRef to, GfxRef from, size_t size) {
 // ---- Textures
 
 static GLenum attachmentOf(enum GfxFormat format) {
-	return format == GFX_FORMAT_DEPTH_STENCIL ? GL_DEPTH_STENCIL_ATTACHMENT : format == GFX_FORMAT_DEPTH ? GL_DEPTH_ATTACHMENT : GL_COLOR_ATTACHMENT0;
+	return gfxFormatHasStencil(format) ? GL_DEPTH_STENCIL_ATTACHMENT : format == GFX_FORMAT_DEPTH ? GL_DEPTH_ATTACHMENT : GL_COLOR_ATTACHMENT0;
 }
 
 // Returns a framebuffer with only this texture attached, bound for reading. It's made the first time.
@@ -477,7 +479,7 @@ static void clearColor(struct GglDev* d, GLint drawBuffer, enum GfxFormat format
 static void clearDepth(struct GglDev* d, enum GfxFormat format, float depth, int stencil) {
 	d->gl.Disable(GL_SCISSOR_TEST);
 	d->gl.DepthMask(1);
-	if (format == GFX_FORMAT_DEPTH_STENCIL) {
+	if (gfxFormatHasStencil(format)) {
 		d->gl.StencilMask(0xFF);
 		d->gl.ClearBufferfi(GL_DEPTH_STENCIL, 0, depth, stencil);
 	} else {
@@ -734,7 +736,7 @@ void gglUploadTexture(GfxDevice* device, GfxTexture* texture, int x, int y, int 
 
 // Blits a rectangle from one framebuffer to another, with the scissor off because blits are clipped to it.
 static void blit(struct GglDev* d, struct GglTex* to, const int toRect[4], struct GglTex* from, const int fromRect[4], GLenum filter) {
-	GLbitfield const mask = to->format == GFX_FORMAT_DEPTH_STENCIL ? GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT
+	GLbitfield const mask = gfxFormatHasStencil(to->format) ? GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT
 	                        : to->format == GFX_FORMAT_DEPTH        ? GL_DEPTH_BUFFER_BIT
 	                                                                 : GL_COLOR_BUFFER_BIT;
 	gglSync(d);

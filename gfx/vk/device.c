@@ -905,6 +905,9 @@ bool gvkCommon(struct VkDev* d, char* error, size_t errorSize) {
 	if (!(fp.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT)) {
 		d->formats[GFX_FORMAT_DEPTH_STENCIL] = VK_FORMAT_D32_SFLOAT_S8_UINT;
 	}
+	d->formats[GFX_FORMAT_DEPTH32F_STENCIL] = VK_FORMAT_D32_SFLOAT_S8_UINT;
+	d->vk.GetPhysicalDeviceFormatProperties(d->gpu, VK_FORMAT_D32_SFLOAT_S8_UINT, &fp);
+	d->base.caps.depth32fStencil = (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT) != 0;
 
 	struct GfxCaps* caps = &d->base.caps;
 	snprintf(caps->renderer, sizeof caps->renderer, "%.200s (Vulkan %u.%u)", d->properties.deviceName, VK_VERSION_MAJOR(d->properties.apiVersion),
