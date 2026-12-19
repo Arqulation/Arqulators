@@ -911,10 +911,24 @@ static void scspDSPDecode(struct Scsp* y)
 	}
 }
 
-static INLINE void scspDSPStep(struct Scsp* y, const unsigned step)
+// The DSP's registers that every step reads or writes, kept in a copy of their own while a sample's
+// steps run (in the host's registers, mostly), with the same types so that each assignment
+// truncates as it does in y->DSP.
+struct ScspDspRegs {
+	uint32_t INPUTS, SFT_REG, Y_REG, RWAddr, ReadValue;
+	uint16_t FRC_REG, ADRS_REG, WriteValue;
+	bool WritePending;
+	uint8_t ReadPending;
+};
+
+static inline __attribute__((always_inline)) void scspDSPStep(struct Scsp* y, struct ScspDspRegs* r,
+	const unsigned step)
 {
 	{
 		const struct ScspDspOp* const o = &y->DspOps[step];
+		// The flags straight from the instruction (scspDSPDecode's fields come from it alone), each
+		// one bit test.
+		const uint64_t b = y->DSP.MPROG[step];
 		const unsigned IRA = o->IRA;
 		const unsigned TEMPWriteAddr = (o->TWA + y->DSP.MDEC_CT) & 0x7F;
 		const unsigned TEMPReadAddr = (o->TRA + y->DSP.MDEC_CT) & 0x7F;
@@ -922,37 +936,37 @@ static INLINE void scspDSPStep(struct Scsp* y, const unsigned step)
 		if (IRA & 0x20) {
 			if (IRA & 0x10) {
 				if (!(IRA & 0xE)) {
-					y->DSP.INPUTS = y->EXTS[IRA & 0x1] << 8;
+					r->INPUTS = y->EXTS[IRA & 0x1] << 8;
 				}
 			} else {
-				y->DSP.INPUTS = y->DSP.MIXS[IRA & 0xF] << 4;
+				r->INPUTS = y->DSP.MIXS[IRA & 0xF] << 4;
 			}
 		} else {
-			y->DSP.INPUTS = y->DSP.MEMS[IRA & 0x1F];
+			r->INPUTS = y->DSP.MEMS[IRA & 0x1F];
 		}
 
-		const int32_t INPUTS = scspSignXToS32(24, y->DSP.INPUTS);
+		const int32_t INPUTS = scspSignXToS32(24, r->INPUTS);
 		// Y_SEL's input, from before YRL latches INPUTS.
 		uint16_t Y_SEL_Input;
 		switch (o->YSEL) {
 		case 0:
-			Y_SEL_Input = y->DSP.FRC_REG;
+			Y_SEL_Input = r->FRC_REG;
 			break;
 		case 1:
 			Y_SEL_Input = y->DSP.COEF[o->CRA];
 			break;
 		case 2:
-			Y_SEL_Input = (y->DSP.Y_REG >> 11) & 0x1FFF;
+			Y_SEL_Input = (r->Y_REG >> 11) & 0x1FFF;
 			break;
 		default:
-			Y_SEL_Input = (y->DSP.Y_REG >> 4) & 0x0FFF;
+			Y_SEL_Input = (r->Y_REG >> 4) & 0x0FFF;
 			break;
 		}
-		if (o->YRL) {
-			y->DSP.Y_REG = INPUTS & 0xFFFFFF;
+		if ((b >> 19 & 1)) {
+			r->Y_REG = INPUTS & 0xFFFFFF;
 		}
-		int32_t ShifterOutput = (uint32_t) scspSignXToS32(26, y->DSP.SFT_REG) << o->SHIFT;
-		if (o->SAT) {
+		int32_t ShifterOutput = (uint32_t) scspSignXToS32(26, r->SFT_REG) << o->SHIFT;
+		if (!(b >> 21 & 1)) {
 			if (ShifterOutput > 0x7FFFFF) {
 				ShifterOutput = 0x7FFFFF;
 			} else if (ShifterOutput < -0x800000) {
@@ -960,61 +974,61 @@ static INLINE void scspDSPStep(struct Scsp* y, const unsigned step)
 			}
 		}
 		ShifterOutput &= 0xFFFFFF;
-		if (o->FRCL) {
+		if ((b >> 22 & 1)) {
 			const unsigned F_SEL_Inputs[2] = { (unsigned) (ShifterOutput >> 11), (unsigned) (ShifterOutput & 0xFFF) };
-			y->DSP.FRC_REG = F_SEL_Inputs[o->FSEL];
+			r->FRC_REG = F_SEL_Inputs[o->FSEL];
 		}
 		{
 			const int32_t TEMP = scspSignXToS32(24, y->DSP.TEMP[TEMPReadAddr]);
-			const uint32_t SGA_Inputs[2] = { (uint32_t) TEMP, y->DSP.SFT_REG };
+			const uint32_t SGA_Inputs[2] = { (uint32_t) TEMP, r->SFT_REG };
 			const int32_t X_SEL_Inputs[2] = { TEMP, INPUTS };
 			const uint32_t Product = ((int64_t) scspSignXToS32(13, Y_SEL_Input) * X_SEL_Inputs[o->XSEL]) >> 12;
 			const uint32_t SGAOutput = ((SGA_Inputs[o->BSEL] ^ o->NEG) - o->NEG) & o->ZMASK;
-			y->DSP.SFT_REG = (Product + SGAOutput) & 0x3FFFFFF;
+			r->SFT_REG = (Product + SGAOutput) & 0x3FFFFFF;
 		}
-		if (o->EWT) {
+		if ((b >> 28 & 1)) {
 			y->DSP.EFREG[o->EWA] = (ShifterOutput >> 8);
 		}
-		if (o->TWT) {
+		if ((b >> 55 & 1)) {
 			y->DSP.TEMP[TEMPWriteAddr] = ShifterOutput;
 		}
-		if (o->IWT) {
-			y->DSP.MEMS[o->IWA] = y->DSP.ReadValue;
+		if ((b >> 37 & 1)) {
+			y->DSP.MEMS[o->IWA] = r->ReadValue;
 		}
-		if (y->DSP.ReadPending) {
-			uint16_t tmp = y->RAM[y->DSP.RWAddr];
-			y->DSP.ReadValue = (y->DSP.ReadPending == 2) ? (uint32_t) (tmp << 8) : scspDspfloatToInt(tmp);
-			y->DSP.ReadPending = false;
-		} else if (y->DSP.WritePending) {
-			if (!(y->DSP.RWAddr & 0x40000)) {
-				y->RAM[y->DSP.RWAddr] = y->DSP.WriteValue;
+		if (r->ReadPending) {
+			uint16_t tmp = y->RAM[r->RWAddr];
+			r->ReadValue = (r->ReadPending == 2) ? (uint32_t) (tmp << 8) : scspDspfloatToInt(tmp);
+			r->ReadPending = false;
+		} else if (r->WritePending) {
+			if (!(r->RWAddr & 0x40000)) {
+				y->RAM[r->RWAddr] = r->WriteValue;
 			}
-			y->DSP.WritePending = false;
+			r->WritePending = false;
 		}
 		{
 			uint16_t addr;
 			addr = y->DSP.MADRS[o->MASA];
 			addr += o->NXADDR;
-			if (o->ADRGB) {
-				addr += scspSignXToS32(12, y->DSP.ADRS_REG);
+			if ((b >> 1 & 1)) {
+				addr += scspSignXToS32(12, r->ADRS_REG);
 			}
-			if (!o->TABLE) {
+			if (!(b >> 31 & 1)) {
 				addr += y->DSP.MDEC_CT;
 				addr &= (0x2000 << y->RBL) - 1;
 			}
-			y->DSP.RWAddr = (addr + (y->RBP << 12)) & 0x7FFFF;
-			if (o->MRT) {
-				y->DSP.ReadPending = 1 + o->NOFL;
+			r->RWAddr = (addr + (y->RBP << 12)) & 0x7FFFF;
+			if ((b >> 29 & 1)) {
+				r->ReadPending = 1 + o->NOFL;
 			}
-			if (o->MWT) {
-				y->DSP.WritePending = true;
-				y->DSP.WriteValue = o->NOFL ? (uint32_t) (ShifterOutput >> 8) : scspIntToDspfloat(ShifterOutput);
+			if ((b >> 30 & 1)) {
+				r->WritePending = true;
+				r->WriteValue = o->NOFL ? (uint32_t) (ShifterOutput >> 8) : scspIntToDspfloat(ShifterOutput);
 			}
 		}
-		if (o->ADRL) {
+		if ((b >> 23 & 1)) {
 			// INPUTS is sign-extended above.
 			const uint16_t A_SEL_Inputs[2] = { (uint16_t) ((INPUTS >> 16) & 0xFFF), (uint16_t) (ShifterOutput >> 12) };
-			y->DSP.ADRS_REG = A_SEL_Inputs[o->FSEL];
+			r->ADRS_REG = A_SEL_Inputs[o->FSEL];
 		}
 	}
 }
@@ -1033,16 +1047,30 @@ static INLINE void scspRunDSP(struct Scsp* y)
 		y->DSP.MPROG_Dirty = false;
 		scspDSPDecode(y);
 	}
+	struct ScspDspRegs r = {
+		y->DSP.INPUTS, y->DSP.SFT_REG, y->DSP.Y_REG, y->DSP.RWAddr, y->DSP.ReadValue,
+		y->DSP.FRC_REG, y->DSP.ADRS_REG, y->DSP.WriteValue, y->DSP.WritePending, y->DSP.ReadPending,
+	};
 	const unsigned len = y->DSP.Len;
 	for (unsigned step = 0; step < len; step++) {
-		scspDSPStep(y, step);
+		scspDSPStep(y, &r, step);
 	}
 	if (len < 128) {
-		scspDSPStep(y, len);
+		scspDSPStep(y, &r, len);
 		if (len < 127) {
-			scspDSPStep(y, 127);
+			scspDSPStep(y, &r, 127);
 		}
 	}
+	y->DSP.INPUTS = r.INPUTS;
+	y->DSP.SFT_REG = r.SFT_REG;
+	y->DSP.Y_REG = r.Y_REG;
+	y->DSP.RWAddr = r.RWAddr;
+	y->DSP.ReadValue = r.ReadValue;
+	y->DSP.FRC_REG = r.FRC_REG;
+	y->DSP.ADRS_REG = r.ADRS_REG;
+	y->DSP.WriteValue = r.WriteValue;
+	y->DSP.WritePending = r.WritePending;
+	y->DSP.ReadPending = r.ReadPending;
 	if (!y->DSP.MDEC_CT) {
 		y->DSP.MDEC_CT = (0x2000 << y->RBL);
 	}
