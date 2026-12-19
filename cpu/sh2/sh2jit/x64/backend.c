@@ -193,13 +193,15 @@ void backendStubs(void)
 	unsigned nExit = 0;
 
 	// EnterStub(c, code): the registers C keeps saved, the stack aligned and noted (Exit goes back to
-	// it from anywhere), then into the code.
+	// it from anywhere), then into the code. The slot that aligns the stack keeps the EnterRsp of an
+	// entry this one is nested in (a catch-up from inside native code), for Exit to put back.
 	EnterStub = (void (*)(struct Sh2*, void*)) (void*) e->p;
 	for (unsigned i = 0; i < 6; i++) {
 		xPush(e, Saved[i]);
 	}
-	xAluI(e, X_SUB, 8, R(RSP), 8);
 	xMovI64(e, RAX, (uintptr_t) &EnterRsp);
+	xLoad(e, 8, RCX, M(RAX, 0));
+	xPush(e, RCX);
 	xStore(e, 8, M(RAX, 0), RSP);
 	xMovRR(e, 8, RC, RDI);
 	xJmpR(e, RSI);
@@ -228,7 +230,9 @@ void backendStubs(void)
 	xCmov(e, CC_E, 8, RDI, R(RAX));
 	xStoreI(e, 8, CPU_AT(jit_resume), 0);
 	xStoreI(e, 8, M(RDI, (int32_t) OFF(jit_resume)), 0);
-	xAluI(e, X_ADD, 8, R(RSP), 8);
+	xPop(e, RCX);
+	xMovI64(e, RAX, (uintptr_t) &EnterRsp);
+	xStore(e, 8, M(RAX, 0), RCX);
 	for (unsigned i = 6; i-- > 0;) {
 		xPop(e, Saved[i]);
 	}
