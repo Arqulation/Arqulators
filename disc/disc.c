@@ -923,11 +923,22 @@ static bool m3uEntry(const char* path, int index, char* out, size_t size) {
 	char line[1024];
 	int n = 0;
 	bool found = false;
+	bool first = true;
 	while (fgets(line, sizeof line, f)) {
 		line[strcspn(line, "\r\n")] = 0;
-		if (!line[0] || line[0] == '#') continue;
+		// (a list saved with a UTF-8 byte order mark, spaces or tabs around a name, or Windows' backslashes)
+		char* name = line;
+		if (first && !strncmp(name, "\xEF\xBB\xBF", 3)) name += 3;
+		first = false;
+		while (*name == ' ' || *name == '\t') name++;
+		size_t length = strlen(name);
+		while (length && (name[length - 1] == ' ' || name[length - 1] == '\t')) name[--length] = 0;
+		for (char* c = name; *c; c++) {
+			if (*c == '\\') *c = '/';
+		}
+		if (!name[0] || name[0] == '#') continue;
 		if (n++ == index) {
-			pathNextTo(out, size, path, line);
+			pathNextTo(out, size, path, name);
 			found = true;
 			break;
 		}
@@ -943,17 +954,34 @@ static bool hasExtension(const char* path, const char* ext) {
 
 // A folder named like a list file holds that list file and its discs.
 static const char* folderList(const char* path, char* out, size_t size) {
-	struct stat st;
-	bool seen = !stat(path, &st);
-	if (seen && !S_ISDIR(st.st_mode)) return path;
-	const char* slash = strrchr(path, '/');
-	snprintf(out, size, "%s/%s", path, slash ? slash + 1 : path);
-	if (!seen) {
-		// (a path only the frontend's file system reaches: a folder if the list file opens inside it)
-		FILE* f = arqFopen(out, "rb");
-		if (!f) return path;
-		fclose(f);
+	// (a folder given with a slash at its end, as some frontends pass one)
+	char bare[1024];
+	bool trimmed = false;
+	size_t length = strlen(path);
+	if (length > 1 && path[length - 1] == '/' && length < sizeof bare) {
+		while (length > 1 && path[length - 1] == '/') length--;
+		memcpy(bare, path, length);
+		bare[length] = 0;
+		trimmed = true;
 	}
+	const char* folder = trimmed ? bare : path;
+	struct stat st;
+	bool seen = !stat(folder, &st);
+	bool list = !seen || S_ISDIR(st.st_mode);
+	if (list) {
+		const char* slash = strrchr(folder, '/');
+		char inside[1024];
+		snprintf(inside, sizeof inside, "%s/%s", folder, slash ? slash + 1 : folder);
+		FILE* f = seen ? NULL : arqFopen(inside, "rb");
+		// (a path only the frontend's file system reaches: a folder if the list file opens inside it)
+		if (seen || f) {
+			if (f) fclose(f);
+			snprintf(out, size, "%s", inside);
+			return out;
+		}
+	}
+	if (!trimmed) return path;
+	snprintf(out, size, "%s", bare);
 	return out;
 }
 
