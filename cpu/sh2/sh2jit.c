@@ -979,7 +979,8 @@ struct Entry* lookupOrCompile(struct Sh2* c, unsigned which, bool mayFlush)
 	return NULL;
 }
 
-bool sh2JitRun(struct Sh2* c, unsigned which)
+// (mayFlush: false while other native code is running, under a helper's call.)
+static bool jitRun(struct Sh2* c, unsigned which, bool mayFlush)
 {
 	if (UNLIKELY(c->timestamp >= c->FRT_WDT_NextTS)) {
 		noteInterp(c);
@@ -991,7 +992,7 @@ bool sh2JitRun(struct Sh2* c, unsigned which)
 		noteInterp(c);
 		return false;
 	}
-	struct Entry* en = lookupOrCompile(c, which, true);
+	struct Entry* en = lookupOrCompile(c, which, mayFlush);
 	if (!en) {
 		noteInterp(c);
 		return false;
@@ -1017,6 +1018,28 @@ bool sh2JitRun(struct Sh2* c, unsigned which)
 	return true;
 }
 
+bool sh2JitRun(struct Sh2* c, unsigned which)
+{
+	return jitRun(c, which, true);
+}
+
+bool sh2JitRunNested(struct Sh2* c, unsigned which)
+{
+	return jitRun(c, which, false);
+}
+
+// A CPU switched out in native code (its catch-up or turn to go on with, jit_resume): its state
+// written (jit_mat, as the Exit stub does) and that left behind, so C can step it on.
+void sh2JitSettle(struct Sh2* c)
+{
+	if (c->jit_resume) {
+		if (c->jit_mat) {
+			((void (*)(struct Sh2*, uint32_t)) c->jit_mat)(c, c->jit_snap);
+		}
+		c->jit_resume = NULL;
+	}
+}
+
 #else
 
 void sh2JitInit(const int32_t* next_event_ts)
@@ -1034,6 +1057,17 @@ bool sh2JitRun(struct Sh2* c, unsigned which)
 {
 	(void) c, (void) which;
 	return false;
+}
+
+bool sh2JitRunNested(struct Sh2* c, unsigned which)
+{
+	(void) c, (void) which;
+	return false;
+}
+
+void sh2JitSettle(struct Sh2* c)
+{
+	(void) c;
 }
 
 void sh2JitStats(uint64_t* blocks, uint64_t* runs, uint64_t* instrs)

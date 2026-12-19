@@ -54,6 +54,11 @@ uint16_t sh2IcArea[1024];
 // tells that code: IDLE_HOOK at the top of each such function.
 enum { IDLE_OFF, IDLE_DETECT, IDLE_ON };
 static unsigned IdleMode[2];
+#ifdef SH2_SYNC_WRITE
+// The slave has written where SH2_SYNC_WRITE says (since power-on): before, no master write there
+// waits for it (syncSlave).
+static bool SlaveSyncs;
+#endif
 // A loop's code may have changed (bit 0 the master's, 1 the slave's): set by bus accesses (the SH-2s'
 // and their DMA's) and at the start of each slice (after events).
 static uint8_t IdleDirty;
@@ -110,6 +115,9 @@ void sh2SetExtHaltDMAKludgeFromVDP2(struct Sh2* c, bool state)
 void sh2Init(struct Sh2* c, unsigned which, unsigned dmaEvent, uint8_t (*exIVecFetch)(void))
 {
 	memset(c, 0, sizeof(*c));
+#ifdef SH2_SYNC_WRITE
+	SlaveSyncs = false;
+#endif
 	unsigned areas = 0, unit = ~0u;
 	for (unsigned h = 0; h < 1024; h++) {
 		const uint32_t A = h << 19;
@@ -416,8 +424,21 @@ static NO_INLINE uint32_t ExtBusRead(struct Sh2* c, uint32_t A, unsigned size, b
 	return BSC_BusRead(c, A, size, BurstHax, NULL);
 }
 
+#ifdef SH2_SYNC_WRITE
+static NO_INLINE void syncSlave(void);
+#endif
+
 static NO_INLINE void ExtBusWrite(struct Sh2* c, uint32_t A, uint32_t V, unsigned size)
 {
+#ifdef SH2_SYNC_WRITE
+	if (UNLIKELY(SH2_SYNC_WRITE(A))) {
+		if (c != &CPU[0]) {
+			SlaveSyncs = true;
+		} else if (SlaveSyncs) {
+			syncSlave();
+		}
+	}
+#endif
 	c->park_ops++;
 	A &= (1u << 27) - 1;
 	if (c->timestamp > SH7095_mem_timestamp) {
@@ -3761,6 +3782,37 @@ NO_INLINE bool sh2SlaveStorm(int32_t bound)
 	c->storm_rte = false;
 	return false;
 }
+
+#ifdef SH2_SYNC_WRITE
+// In turns the slave runs up to a turn behind the master, so where both CPUs program the same
+// registers (SH2_SYNC_WRITE, the machine's), the slave's writes could land after master writes
+// that came later: the master's write waits for the slave to catch up to it first, as at a turn's
+// end (not a slave in its wait loop, which has nothing to write). A slave switched out in native
+// code is settled first, else its native place would take it back to where it was.
+static NO_INLINE void syncSlave(void)
+{
+	static bool busy;
+	struct Sh2* const m = &CPU[0];
+	struct Sh2* const s = &CPU[1];
+	if (busy || IdleMode[1] || s->timestamp >= m->timestamp || !SH2_TURN()) {
+		return;
+	}
+	busy = true;
+	sh2JitSettle(s);
+	const int32_t bus = SH7095_mem_timestamp;
+	SH7095_mem_timestamp = s->timestamp;
+	while (s->timestamp < m->timestamp) {
+		if (UNLIKELY(((s->Pipe_ID >> 24) | 0x80) == 0xFF) && SH2_MODE == SH2_MODE_TURBO && sh2SlaveStorm(m->timestamp)) {
+			break;
+		}
+		if (!sh2JitRunNested(s, 1) && !haltSkip(s, m->timestamp, false)) {
+			sh2StepCpu(s);
+		}
+	}
+	SH7095_mem_timestamp = MAX(bus, SH7095_mem_timestamp);
+	busy = false;
+}
+#endif
 
 static NO_INLINE int32_t jitTurns(const int32_t* next_event_ts, const int32_t turn)
 {

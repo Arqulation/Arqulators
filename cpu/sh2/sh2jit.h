@@ -13,6 +13,10 @@ void sh2JitInit(const int32_t* next_event_ts);
 void sh2JitEnable(bool on);
 // Runs a block for this CPU's state when there is one (true), else leaves the step to the interpreter.
 bool sh2JitRun(struct Sh2* c, unsigned which);
+// sh2JitRun under a helper's call, while other native code is running: never starts the buffer over.
+bool sh2JitRunNested(struct Sh2* c, unsigned which);
+// A CPU switched out in native code made steppable from C (its state written, the native place left).
+void sh2JitSettle(struct Sh2* c);
 void sh2JitPrintStats(void);
 void sh2JitCodeRange(uintptr_t* start, uintptr_t* blocks, uintptr_t* end);
 void sh2JitStats(uint64_t* blocks, uint64_t* runs, uint64_t* instrs);
