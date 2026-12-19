@@ -1033,6 +1033,8 @@ static inline __attribute__((always_inline)) void scspDSPStep(struct Scsp* y, st
 	}
 }
 
+#include "scspdspjit.inc"
+
 // An all-zero instruction only sets INPUTS, SFT_REG and RWAddr, which the next step sets again, and
 // finishes a pending memory read or write. So after the last nonzero instruction the first zero step
 // and step 127 leave the DSP as all the zero steps would.
@@ -1046,31 +1048,42 @@ static INLINE void scspRunDSP(struct Scsp* y)
 		y->DSP.Len = len;
 		y->DSP.MPROG_Dirty = false;
 		scspDSPDecode(y);
+#if SCSP_DSP_JIT
+		sdjProgramDecoded(y);
+#endif
 	}
-	struct ScspDspRegs r = {
-		y->DSP.INPUTS, y->DSP.SFT_REG, y->DSP.Y_REG, y->DSP.RWAddr, y->DSP.ReadValue,
-		y->DSP.FRC_REG, y->DSP.ADRS_REG, y->DSP.WriteValue, y->DSP.WritePending, y->DSP.ReadPending,
-	};
-	const unsigned len = y->DSP.Len;
-	for (unsigned step = 0; step < len; step++) {
-		scspDSPStep(y, &r, step);
-	}
-	if (len < 128) {
-		scspDSPStep(y, &r, len);
-		if (len < 127) {
-			scspDSPStep(y, &r, 127);
+#if SCSP_DSP_JIT
+	const ScspDspCode code = sdjCode(y);
+	if (LIKELY(code != NULL)) {
+		code(y);
+	} else
+#endif
+	{
+		struct ScspDspRegs r = {
+			y->DSP.INPUTS, y->DSP.SFT_REG, y->DSP.Y_REG, y->DSP.RWAddr, y->DSP.ReadValue,
+			y->DSP.FRC_REG, y->DSP.ADRS_REG, y->DSP.WriteValue, y->DSP.WritePending, y->DSP.ReadPending,
+		};
+		const unsigned len = y->DSP.Len;
+		for (unsigned step = 0; step < len; step++) {
+			scspDSPStep(y, &r, step);
 		}
+		if (len < 128) {
+			scspDSPStep(y, &r, len);
+			if (len < 127) {
+				scspDSPStep(y, &r, 127);
+			}
+		}
+		y->DSP.INPUTS = r.INPUTS;
+		y->DSP.SFT_REG = r.SFT_REG;
+		y->DSP.Y_REG = r.Y_REG;
+		y->DSP.RWAddr = r.RWAddr;
+		y->DSP.ReadValue = r.ReadValue;
+		y->DSP.FRC_REG = r.FRC_REG;
+		y->DSP.ADRS_REG = r.ADRS_REG;
+		y->DSP.WriteValue = r.WriteValue;
+		y->DSP.WritePending = r.WritePending;
+		y->DSP.ReadPending = r.ReadPending;
 	}
-	y->DSP.INPUTS = r.INPUTS;
-	y->DSP.SFT_REG = r.SFT_REG;
-	y->DSP.Y_REG = r.Y_REG;
-	y->DSP.RWAddr = r.RWAddr;
-	y->DSP.ReadValue = r.ReadValue;
-	y->DSP.FRC_REG = r.FRC_REG;
-	y->DSP.ADRS_REG = r.ADRS_REG;
-	y->DSP.WriteValue = r.WriteValue;
-	y->DSP.WritePending = r.WritePending;
-	y->DSP.ReadPending = r.ReadPending;
 	if (!y->DSP.MDEC_CT) {
 		y->DSP.MDEC_CT = (0x2000 << y->RBL);
 	}

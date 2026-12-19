@@ -240,6 +240,7 @@ static inline void a64_and_w(struct A64* e, int rd, int rn, int rm) { x64Alu(e, 
 static inline void a64_orr_w(struct A64* e, int rd, int rn, int rm) { x64Alu(e, X_OR, 4, rd, rn, rm, 0); }
 static inline void a64_eor_w(struct A64* e, int rd, int rn, int rm) { x64Alu(e, X_XOR, 4, rd, rn, rm, 0); }
 static inline void a64_and_w_imm(struct A64* e, int rd, int rn, uint32_t v) { x64Alu(e, X_AND, 4, rd, rn, -1, (int32_t) v); }
+static inline void a64_orr_w_imm(struct A64* e, int rd, int rn, uint32_t v) { x64Alu(e, X_OR, 4, rd, rn, -1, (int32_t) v); }
 static inline void a64_eor_w_imm(struct A64* e, int rd, int rn, uint32_t v) { x64Alu(e, X_XOR, 4, rd, rn, -1, (int32_t) v); }
 
 static inline void a64_cmp_w(struct A64* e, int rn, int rm)
@@ -335,6 +336,47 @@ static inline void a64_asr_w_imm(struct A64* e, int rd, int rn, int s) { x64Shif
 static inline void a64_ror_w_imm(struct A64* e, int rd, int rn, int s) { x64Shift(e, X_ROR, 4, rd, rn, s); }
 static inline void a64_lsr_x_imm(struct A64* e, int rd, int rn, int s) { x64Shift(e, X_SHR, 8, rd, rn, s); }
 static inline void a64_lsl_x_imm(struct A64* e, int rd, int rn, int s) { x64Shift(e, X_SHL, 8, rd, rn, s); }
+
+// rd = rn shifted by rm's low five bits: the count goes through CL, RCX swapped with S1 around the
+// shift and so kept.
+static inline void x64ShiftV(struct A64* e, int shift, int rd, int rn, int rm)
+{
+	const int n = x64In(e, rn, X64_S0);
+	if (n != X64_S0) {
+		emitOp1(X(e), 4, 0x89, n, R(X64_S0));
+	}
+	const int m = x64In(e, rm, X64_S1);
+	if (m != X64_S1) {
+		emitOp1(X(e), 4, 0x89, m, R(X64_S1));
+	}
+	emitOp1(X(e), 8, 0x87, X64_S1, R(RCX));
+	xShiftCl(X(e), shift, 4, R(X64_S0));
+	emitOp1(X(e), 8, 0x87, X64_S1, R(RCX));
+	const int h = x64Out(rd, X64_S0);
+	if (h != X64_S0) {
+		emitOp1(X(e), 4, 0x89, X64_S0, R(h));
+	}
+	x64Put(e, rd, h);
+}
+
+static inline void a64_lslv_w(struct A64* e, int rd, int rn, int rm) { x64ShiftV(e, X_SHL, rd, rn, rm); }
+static inline void a64_lsrv_w(struct A64* e, int rd, int rn, int rm) { x64ShiftV(e, X_SHR, rd, rn, rm); }
+static inline void a64_asrv_w(struct A64* e, int rd, int rn, int rm) { x64ShiftV(e, X_SAR, rd, rn, rm); }
+
+// The leading zeros by BSR (with no LZCNT on every x86-64): 31 - the top bit's place, 32 for 0.
+static inline void a64_clz_w(struct A64* e, int rd, int rn)
+{
+	const int n = x64In(e, rn, X64_S0);
+	xMovI(X(e), X64_S1, 63);
+	xBsr(X(e), 4, X64_S0, R(n));
+	xCmov(X(e), CC_E, 4, X64_S0, R(X64_S1));
+	xAluI(X(e), X_XOR, 4, R(X64_S0), 31);
+	const int h = x64Out(rd, X64_S0);
+	if (h != X64_S0) {
+		emitOp1(X(e), 4, 0x89, X64_S0, R(h));
+	}
+	x64Put(e, rd, h);
+}
 
 static inline void a64_orr_x_lsl(struct A64* e, int rd, int rn, int rm, int s)
 {

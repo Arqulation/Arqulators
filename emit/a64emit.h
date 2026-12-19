@@ -118,6 +118,11 @@ static inline void a64_lsr_w_imm(struct A64* e, int rd, int rn, int s) { a64_ubf
 static inline void a64_asr_w_imm(struct A64* e, int rd, int rn, int s) { a64_sbfm_w(e, rd, rn, s, 31); }
 static inline void a64_ror_w_imm(struct A64* e, int rd, int rn, int s) { a64(e, 0x13800000 | (rn << 16) | (s << 10) | (rn << 5) | rd); }
 static inline void a64_lsl_x_imm(struct A64* e, int rd, int rn, int s) { a64(e, 0xD3400000 | (((64 - s) & 63) << 16) | ((63 - s) << 10) | (rn << 5) | rd); }
+// Shifts by a register's low five bits, and the leading zeros (32 for 0).
+static inline void a64_lslv_w(struct A64* e, int rd, int rn, int rm) { a64(e, 0x1AC02000 | (rm << 16) | (rn << 5) | rd); }
+static inline void a64_lsrv_w(struct A64* e, int rd, int rn, int rm) { a64(e, 0x1AC02400 | (rm << 16) | (rn << 5) | rd); }
+static inline void a64_asrv_w(struct A64* e, int rd, int rn, int rm) { a64(e, 0x1AC02800 | (rm << 16) | (rn << 5) | rd); }
+static inline void a64_clz_w(struct A64* e, int rd, int rn) { a64(e, 0x5AC01000 | (rn << 5) | rd); }
 static inline void a64_sxtw(struct A64* e, int rd, int rn) { a64(e, 0x93407C00 | (rn << 5) | rd); }
 // rd's low 32 bits from rn's, its high ones kept.
 static inline void a64_bfxil32_x(struct A64* e, int rd, int rn) { a64(e, 0xB3407C00 | (rn << 5) | rd); }
@@ -159,6 +164,7 @@ static inline int32_t a64_logimm32(uint32_t v)
 	return -1;
 }
 
+static inline void a64_orr_w_imm(struct A64* e, int rd, int rn, uint32_t v) { a64(e, 0x32000000 | ((uint32_t) a64_logimm32(v) << 10) | (rn << 5) | rd); }
 static inline void a64_and_w_imm(struct A64* e, int rd, int rn, uint32_t v) { a64(e, 0x12000000 | ((uint32_t) a64_logimm32(v) << 10) | (rn << 5) | rd); }
 static inline void a64_eor_w_imm(struct A64* e, int rd, int rn, uint32_t v) { a64(e, 0x52000000 | ((uint32_t) a64_logimm32(v) << 10) | (rn << 5) | rd); }
 // Insert bit 0 of rn into bit 0 of rd (SR's T bit).
