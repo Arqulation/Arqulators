@@ -221,6 +221,10 @@ extern const char* const consoleNames[CONSOLES];
 // Their keys: each one's Games folder setting is <key>_folder.
 extern const char* const consoleKeys[CONSOLES];
 extern char ownSystemDirectory[PATH_SIZE];
+// The folder for files the core can make again (compiled GPU programs), the core's through
+// ARQ_ENVIRONMENT_GET_CACHE_DIRECTORY: $XDG_CACHE_HOME or ~/.cache (on ROCKNIX /storage/.cache), and
+// Android's own cache folder for the app, which the system may clear when space runs short.
+extern char cacheDirectory[PATH_SIZE];
 extern char saveDirectory[PATH_SIZE];
 extern char ownSaveDirectory[PATH_SIZE];
 extern char stateDirectory[PATH_SIZE];

@@ -7,6 +7,7 @@
 
 #include <stdarg.h>
 #include <stdio.h>
+#include <sys/stat.h>
 #include <sys/types.h>
 #include <stdlib.h>
 #include <string.h>
@@ -91,6 +92,34 @@ uint8_t* arqSystemFile(retro_environment_t environment, const char* name, size_t
 	char path[4096];
 	snprintf(path, sizeof(path), "%s/%s", folder, name);
 	return arqReadFile(path, size);
+}
+
+// Each folder in path, made where it isn't there.
+static void makeFolders(const char* path) {
+	char partial[4096];
+	snprintf(partial, sizeof(partial), "%s", path);
+	for (char* p = partial + 1; *p; ++p) {
+		if (*p == '/') {
+			*p = '\0';
+			mkdir(partial, 0755);
+			*p = '/';
+		}
+	}
+	mkdir(partial, 0755);
+}
+
+const char* arqCacheDirectory(retro_environment_t environment, const char* core) {
+	static char cache[4096];
+	const char* folder = NULL;
+	if (environment(ARQ_ENVIRONMENT_GET_CACHE_DIRECTORY, &folder) && folder && *folder) {
+		snprintf(cache, sizeof(cache), "%s", folder);
+	} else if (environment(RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY, &folder) && folder && *folder) {
+		snprintf(cache, sizeof(cache), "%s/%s/cache", folder, core);
+	} else {
+		return NULL;
+	}
+	makeFolders(cache);
+	return cache;
 }
 
 bool arqHasExtension(const char* path, const char* extension) {

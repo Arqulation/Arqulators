@@ -13,6 +13,7 @@
 #include "app-hooks.h"
 #include "migrate.h"
 #include "patch.h"
+#include "files.h"
 
 #include <dirent.h>
 #include <math.h>
@@ -49,6 +50,7 @@ char consoleDirectories[CONSOLES][PATH_SIZE];
 const char* const consoleNames[CONSOLES] = { APP_SYSTEM_NAMES };
 const char* const consoleKeys[CONSOLES] = { APP_SYSTEM_KEYS };
 char ownSystemDirectory[PATH_SIZE];
+char cacheDirectory[PATH_SIZE];
 char saveDirectory[PATH_SIZE];
 char ownSaveDirectory[PATH_SIZE];
 char stateDirectory[PATH_SIZE];
@@ -487,6 +489,9 @@ static bool environment(unsigned command, void* data) {
 	case RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY:
 		*(const char**) data = saveDirectory;
 		return true;
+	case ARQ_ENVIRONMENT_GET_CACHE_DIRECTORY:
+		*(const char**) data = cacheDirectory;
+		return cacheDirectory[0] != '\0';
 	// The netplay nickname, which a core may give its console's owner.
 	case RETRO_ENVIRONMENT_GET_USERNAME:
 		*(const char**) data = settings.nickname;
@@ -2456,6 +2461,18 @@ int main(int argc, char** argv) {
 	arqMigrateApp(APP_ID);
 	dataDirectory(configDirectory, "XDG_CONFIG_HOME", ".config", "");
 	dataDirectory(ownSystemDirectory, "XDG_CONFIG_HOME", ".config", "/system");
+#ifdef __ANDROID__
+	// Beside the app's private files folder: Android's cache folder for it.
+	const char* const internal = SDL_AndroidGetInternalStoragePath();
+	if (internal) {
+		snprintf(cacheDirectory, PATH_SIZE, "%s", internal);
+		char* const leaf = strrchr(cacheDirectory, '/');
+		snprintf(leaf ? leaf : cacheDirectory, PATH_SIZE - (size_t) (leaf ? leaf - cacheDirectory : 0), "/cache");
+		makeDirectories(cacheDirectory);
+	}
+#else
+	dataDirectory(cacheDirectory, "XDG_CACHE_HOME", ".cache", "");
+#endif
 	dataDirectory(ownSaveDirectory, "XDG_DATA_HOME", ".local/share", "/saves");
 	dataDirectory(ownStateDirectory, "XDG_DATA_HOME", ".local/share", "/states");
 	dataDirectory(ownShotDirectory, "XDG_DATA_HOME", ".local/share", "/screenshots");

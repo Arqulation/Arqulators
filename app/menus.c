@@ -1708,7 +1708,7 @@ static void addSettingsPages(void) {
 	addItem("Fast-Forward and Rewind...", openSettingsPage, 3);
 	helpFor("Fast-forward's speed, going back in time, and Run-Ahead, which answers the buttons sooner.");
 	addItem("Saves and Folders...", openSettingsPage, 4);
-	helpFor("Saving a state on exit, and where games, BIOS files, saves, states and screenshots are.");
+	helpFor("Saving a state on exit, where games, BIOS files, saves, states and screenshots are, and the shader cache.");
 	addItem("Appearance...", openSettingsPage, 5);
 	helpFor("The menus' color and size, and how dark the game is behind them.");
 }
@@ -1924,6 +1924,80 @@ static void addFolder(int which) {
 	helpFor(help[which]);
 }
 
+// The cache folder's files: their bytes, and with clear, each one removed (the folders in it too, but
+// not the cache folder itself).
+static unsigned long long cacheWalk(const char* path, bool clear) {
+	DIR* const dir = opendir(path);
+	if (!dir) {
+		return 0;
+	}
+	unsigned long long bytes = 0;
+	struct dirent* e;
+	while ((e = readdir(dir))) {
+		if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) {
+			continue;
+		}
+		char child[PATH_SIZE];
+		snprintf(child, sizeof(child), "%s/%s", path, e->d_name);
+		struct stat st;
+		if (lstat(child, &st)) {
+			continue;
+		}
+		if (S_ISDIR(st.st_mode)) {
+			bytes += cacheWalk(child, clear);
+			if (clear) {
+				rmdir(child);
+			}
+		} else {
+			bytes += (unsigned long long) st.st_size;
+			if (clear) {
+				unlink(child);
+			}
+		}
+	}
+	closedir(dir);
+	return bytes;
+}
+
+// Shader Cache's size, measured again every few seconds while the menu shows it (menus are built each
+// frame), and at once after clearing.
+static unsigned long long cacheBytes;
+static Uint32 cacheMeasured;
+
+static void clearCache(int argument, int delta) {
+	(void) argument;
+	if (!delta && cacheDirectory[0]) {
+		unsigned long long const freed = cacheWalk(cacheDirectory, true);
+		cacheMeasured = 0;
+		osd("Shader cache cleared (%.1f MB)", freed / 1048576.0);
+	}
+}
+
+static void addCacheItem(void) {
+	if (!cacheDirectory[0]) {
+		return;
+	}
+	Uint32 const now = SDL_GetTicks();
+	if (!cacheMeasured || now - cacheMeasured > 3000) {
+		cacheBytes = cacheWalk(cacheDirectory, false);
+		cacheMeasured = now ? now : 1;
+	}
+	char size[32];
+	if (cacheBytes < 1048576) {
+		snprintf(size, sizeof(size), "%llu KB", (cacheBytes + 1023) / 1024);
+	} else {
+		snprintf(size, sizeof(size), "%.1f MB", cacheBytes / 1048576.0);
+	}
+	addChoice("Clear Shader Cache", size, clearCache, 0);
+	static char help[PATH_SIZE + 192];
+	snprintf(help, sizeof(help),
+	         "Compiled GPU programs, kept so games start without stutter. Clearing is safe: they're made again as games "
+	         "draw, with some stutter the first time. In %s.",
+	         cacheDirectory);
+	helpFor(help);
+	items[itemCount - 1].confirm = true;
+}
+
 static void foldersMenu(void) {
 	foldersFill();
 	if (!noStates()) {
@@ -1939,6 +2013,7 @@ static void foldersMenu(void) {
 	for (int i = FOLDER_BIOS; i < FOLDERS; ++i) {
 		addFolder(i);
 	}
+	addCacheItem();
 }
 
 // Reset All Settings: the settings and the core's options as they first were, but for the RetroAchievements

@@ -28,6 +28,13 @@ bool arqVfsSetup(retro_environment_t environment);
 FILE* arqVfsOpen(const char* path);
 // A file in the frontend's system folder (BIOS and firmware), read as arqReadFile reads.
 uint8_t* arqSystemFile(retro_environment_t environment, const char* name, size_t* size);
+// The folder for files a core can always make again, as compiled GPU programs. The arq apps answer
+// ARQ_ENVIRONMENT_GET_CACHE_DIRECTORY with a cache folder of their own (kept apart from BIOS files,
+// which people back up, sync or keep read-only); other frontends don't know the call, and libretro has
+// no cache folder, so there it is <system folder>/<core>/cache. Made if it isn't there; NULL when the
+// frontend gives neither folder.
+#define ARQ_ENVIRONMENT_GET_CACHE_DIRECTORY (0x20000 | 0x4143)
+const char* arqCacheDirectory(retro_environment_t environment, const char* core);
 // Whether path ends in "." and extension, in any case.
 bool arqHasExtension(const char* path, const char* extension);
 // Why a game didn't load: in the log as "core: text", and on screen for six seconds.
