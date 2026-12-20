@@ -218,6 +218,8 @@ static void readBrowser(void) {
 
 static void browse(int index, int delta);
 static void browseTo(int which, int delta);
+// browseTo's shortcuts past the console folders (consoleFolderPaths' indices)
+enum { SHORTCUT_LAST = CONSOLE_FOLDERS_MAX, SHORTCUT_GAMES };
 
 // A folder's name without the folders it's in.
 static const char* folderName(const char* path) {
@@ -341,9 +343,9 @@ void browserMenu(void) {
 	bool const home = !strcmp(browserPath, gamesDirectory);
 	bool listed = !strcmp(settings.directory, browserPath);
 	int shortcuts = 0;
-	for (int i = 0; i < CONSOLES; ++i) {
-		listed |= !strcmp(settings.directory, consoleDirectories[i]);
-		shortcuts += home && consoleDirectories[i][0];
+	for (int k = 0; k < consoleFolderCount; ++k) {
+		listed |= !strcmp(settings.directory, consoleFolderPaths[k]);
+		shortcuts += home;
 	}
 	bool const last = home && settings.directory[0] && !listed && !access(settings.directory, R_OK);
 	// Inside the Games folder, ".." leads back to it.
@@ -353,18 +355,16 @@ void browserMenu(void) {
 	shortcuts += last + away;
 	if (browserFor == BROWSE_GAMES && shortcuts) {
 		addHeader("Shortcuts");
-		for (int i = 0; home && i < CONSOLES; ++i) {
-			if (consoleDirectories[i][0]) {
-				addChoice(consoleNames[i], folderName(consoleDirectories[i]), browseTo, i);
-				helpFor(consoleDirectories[i]);
-			}
+		for (int k = 0; home && k < consoleFolderCount; ++k) {
+			addChoice(consoleNames[consoleFolderConsoles[k]], folderName(consoleFolderPaths[k]), browseTo, k);
+			helpFor(consoleFolderPaths[k]);
 		}
 		if (last) {
-			addChoice("Last Game's Folder", folderName(settings.directory), browseTo, CONSOLES);
+			addChoice("Last Game's Folder", folderName(settings.directory), browseTo, SHORTCUT_LAST);
 			helpFor(settings.directory);
 		}
 		if (away) {
-			addChoice("Games Folder", folderName(gamesDirectory), browseTo, CONSOLES + 1);
+			addChoice("Games Folder", folderName(gamesDirectory), browseTo, SHORTCUT_GAMES);
 			helpFor(gamesDirectory);
 		}
 		addHeader("This Folder");
@@ -565,7 +565,8 @@ bool uiPickingGame(void) {
 // A game list shortcut: a console's folder, the last game's, or the Games folder.
 static void browseTo(int which, int delta) {
 	if (!delta) {
-		const char* const path = which < CONSOLES ? consoleDirectories[which] : which == CONSOLES ? settings.directory : gamesDirectory;
+		const char* const path = which == SHORTCUT_LAST ? settings.directory : which == SHORTCUT_GAMES ? gamesDirectory
+			: consoleFolderPaths[which];
 		snprintf(browserPath, sizeof(browserPath), "%s", path);
 		stack[depth - 1].selected = -1;
 	}

@@ -47,6 +47,9 @@ char configDirectory[PATH_SIZE];
 char systemDirectory[PATH_SIZE];
 char gamesDirectory[PATH_SIZE];
 char consoleDirectories[CONSOLES][PATH_SIZE];
+char consoleFolderPaths[CONSOLE_FOLDERS_MAX][PATH_SIZE];
+int consoleFolderConsoles[CONSOLE_FOLDERS_MAX];
+int consoleFolderCount;
 const char* const consoleNames[CONSOLES] = { APP_SYSTEM_NAMES };
 const char* const consoleKeys[CONSOLES] = { APP_SYSTEM_KEYS };
 char ownSystemDirectory[PATH_SIZE];
@@ -219,6 +222,27 @@ static bool gamesIn(char out[PATH_SIZE], const char* base) {
 	return false;
 }
 
+// Whether a folder has anything in it but hidden files.
+static bool holdsFiles(const char* folder) {
+	DIR* const dir = opendir(folder);
+	struct dirent* e;
+	bool any = false;
+	while (dir && !any && (e = readdir(dir))) {
+		any = e->d_name[0] != '.';
+	}
+	if (dir) {
+		closedir(dir);
+	}
+	return any;
+}
+
+static void addConsoleFolder(int console, const char* path) {
+	if (consoleFolderCount < CONSOLE_FOLDERS_MAX) {
+		snprintf(consoleFolderPaths[consoleFolderCount], PATH_SIZE, "%.*s", PATH_SIZE - 1, path);
+		consoleFolderConsoles[consoleFolderCount++] = console;
+	}
+}
+
 // The Games folder: Auto is ROCKNIX's roms, a roms folder with a console's folder in it in the home
 // folder (Android's shared storage), in its Emulation folder (as EmuDeck lays one out) or on a card,
 // the folder above the last game's if that's a console's, else the last game's folder. Each
@@ -264,10 +288,38 @@ void chooseGameFolders(void) {
 			*slash = '\0';
 		}
 	}
+	consoleFolderCount = 0;
 	for (int i = 0; i < CONSOLES; ++i) {
 		snprintf(consoleDirectories[i], PATH_SIZE, "%s", settings.consoleFolders[i]);
-		if (!consoleDirectories[i][0] && !findFolder(consoleDirectories[i], gamesDirectory, consoleFolderNames[i])) {
-			consoleDirectories[i][0] = '\0';
+		if (consoleDirectories[i][0]) {
+			addConsoleFolder(i, consoleDirectories[i]);
+			continue;
+		}
+		// Each folder named for the console; the first with games is the console's, else the first
+		// found, as when there was one
+		int const first = consoleFolderCount;
+		char found[PATH_SIZE];
+		for (const char* const* name = consoleFolderNames[i]; *name; ++name) {
+			const char* const one[] = { *name, NULL };
+			if (!findFolder(found, gamesDirectory, one)) {
+				continue;
+			}
+			bool seen = false;
+			for (int k = first; k < consoleFolderCount && !seen; ++k) {
+				seen = !strcmp(found, consoleFolderPaths[k]);
+			}
+			if (!consoleDirectories[i][0]) {
+				snprintf(consoleDirectories[i], PATH_SIZE, "%s", found);
+			}
+			if (!seen && holdsFiles(found)) {
+				if (consoleFolderCount == first) {
+					snprintf(consoleDirectories[i], PATH_SIZE, "%s", found);
+				}
+				addConsoleFolder(i, found);
+			}
+		}
+		if (consoleFolderCount == first && consoleDirectories[i][0]) {
+			addConsoleFolder(i, consoleDirectories[i]);
 		}
 	}
 	tellSaveFolders();
@@ -284,7 +336,7 @@ static void tellSaveFolders(void) {
 	const char* const chosen = settings.saveFolder;
 	bool const typed = chosen[0] && strcmp(chosen, APP_ID) && strcmp(chosen, "beside");
 	const char* saves[2];
-	const char* games[1 + CONSOLES];
+	const char* games[1 + CONSOLE_FOLDERS_MAX];
 	int saveCount = 0, gameCount = 0;
 	saves[saveCount++] = ownSaveDirectory;
 	if (typed) {
@@ -293,10 +345,8 @@ static void tellSaveFolders(void) {
 	if (gamesDirectory[0]) {
 		games[gameCount++] = gamesDirectory;
 	}
-	for (int c = 0; c < CONSOLES; ++c) {
-		if (consoleDirectories[c][0]) {
-			games[gameCount++] = consoleDirectories[c];
-		}
+	for (int k = 0; k < consoleFolderCount; ++k) {
+		games[gameCount++] = consoleFolderPaths[k];
 	}
 	if (appHooks.saveManagerFolders) {
 		appHooks.saveManagerFolders(saves, saveCount, games, gameCount, savesBesideGames());

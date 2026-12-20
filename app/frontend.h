@@ -217,6 +217,13 @@ extern char systemDirectory[PATH_SIZE];
 // The Games folder and its consoles' as chosen, "" for a console's not found.
 extern char gamesDirectory[PATH_SIZE];
 extern char consoleDirectories[CONSOLES][PATH_SIZE];
+// Every console folder with games in it, for Load Game's shortcuts and Save Manager: a console's own
+// setting if it has one, else each folder in the Games folder named for it (megadrive and genesis
+// both, say), in the order app.cmake names them.
+enum { CONSOLE_FOLDERS_MAX = 32 };
+extern char consoleFolderPaths[CONSOLE_FOLDERS_MAX][PATH_SIZE];
+extern int consoleFolderConsoles[CONSOLE_FOLDERS_MAX];
+extern int consoleFolderCount;
 extern const char* const consoleNames[CONSOLES];
 // Their keys: each one's Games folder setting is <key>_folder.
 extern const char* const consoleKeys[CONSOLES];
