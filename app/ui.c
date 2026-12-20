@@ -417,15 +417,21 @@ void asState(void) {
 	}
 }
 
-// The item chosen once of those that ask twice, and when; choosing it again does it, anything else
-// forgets it.
+// The item chosen once of those that ask twice, when, and the message asking again; choosing it again
+// does it, anything else forgets it, and the message goes with it.
 static struct {
 	ItemFunction function;
 	int argument;
 	Uint32 since;
+	char prompt[sizeof(messages[0].text)];
 } armed;
 
 static void disarm(void) {
+	for (int i = 0; armed.function && i < MESSAGES; ++i) {
+		if (!strcmp(messages[i].text, armed.prompt)) {
+			messages[i].until = 0;
+		}
+	}
 	armed.function = NULL;
 }
 
@@ -711,6 +717,7 @@ static void activate(int delta) {
 		armed.since = SDL_GetTicks();
 		osd("%s: %s again", item->label, lastInputTouch ? "tap it" : lastInputPad ? "press A" : "press Enter");
 		messages[0].until = armed.since + MESSAGE_MS;
+		snprintf(armed.prompt, sizeof(armed.prompt), "%s", messages[0].text);
 		return;
 	}
 	disarm();
