@@ -1959,6 +1959,23 @@ static unsigned long long cacheWalk(const char* path, bool clear) {
 	return bytes;
 }
 
+// Where cores kept compiled GPU programs before the app had a cache folder: <BIOS folder>/<core>/cache,
+// the core's folder named as it names itself (arqN64). Shader Cache counts and clears it too.
+static void oldCacheFolder(char out[PATH_SIZE]) {
+	struct retro_system_info info = { 0 };
+	retro_get_system_info(&info);
+	snprintf(out, PATH_SIZE, "%s/%s/cache", systemDirectory, info.library_name ? info.library_name : "");
+	if (!systemDirectory[0] || !info.library_name || !info.library_name[0]) {
+		out[0] = '\0';
+	}
+}
+
+static unsigned long long cacheFolders(bool clear) {
+	char old[PATH_SIZE];
+	oldCacheFolder(old);
+	return cacheWalk(cacheDirectory, clear) + (old[0] ? cacheWalk(old, clear) : 0);
+}
+
 // Shader Cache's size, measured again every few seconds while the menu shows it (menus are built each
 // frame), and at once after clearing.
 static unsigned long long cacheBytes;
@@ -1967,7 +1984,7 @@ static Uint32 cacheMeasured;
 static void clearCache(int argument, int delta) {
 	(void) argument;
 	if (!delta && cacheDirectory[0]) {
-		unsigned long long const freed = cacheWalk(cacheDirectory, true);
+		unsigned long long const freed = cacheFolders(true);
 		cacheMeasured = 0;
 		osd("Shader cache cleared (%.1f MB)", freed / 1048576.0);
 	}
@@ -1979,7 +1996,7 @@ static void addCacheItem(void) {
 	}
 	Uint32 const now = SDL_GetTicks();
 	if (!cacheMeasured || now - cacheMeasured > 3000) {
-		cacheBytes = cacheWalk(cacheDirectory, false);
+		cacheBytes = cacheFolders(false);
 		cacheMeasured = now ? now : 1;
 	}
 	char size[32];

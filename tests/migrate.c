@@ -122,6 +122,8 @@ int main(void) {
 	put("system/arqPSX/sticks.txt", "new");
 	put("system/armPSX/sticks.txt", "old");
 	put("system/armgba_libretro.so", "not ours");
+	put("system/armGBA/sticks.txt", "kept");
+	put("system/armGBA/cache/gl-program-1.bin", "compiled");
 	put("system/armGBAx", "not ours");
 	char systemPath[4200], saves[4200];
 	snprintf(systemPath, sizeof(systemPath), "%s/system", home);
@@ -138,6 +140,8 @@ int main(void) {
 	expect("ra/saves/arqGBA player 2 games.txt", "list");
 	expect(".config/retroarch/states/arqGBA/Game.state", "state");
 	expectMissing("system/arqN64");  // Another emulator's.
+	expect("system/arqGBA/sticks.txt", "kept");
+	expectMissing("system/arqGBA/cache");  // Compiled GPU programs, made again.
 	arqMigrateCore(environment, "arq_n64");  // Once a run: a core's library is one emulator.
 	expectMissing("system/arqN64");
 	arqMigrateFolder(systemPath, "arq_n64");

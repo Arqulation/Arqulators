@@ -146,7 +146,8 @@ static bool copyFile(const char* from, const char* to, const struct Names* names
 }
 
 // from copied to to, a folder's entries with old names given new ones. Nothing already at to is
-// written over.
+// written over, and no folder named cache is copied: a core's compiled GPU programs, which the new
+// core makes again (and may keep elsewhere: arqCacheDirectory).
 static bool copyTree(const char* from, const char* to, const struct Names* names) {
 	if (!isFolder(from)) {
 		return !exists(to) && copyFile(from, to, names);
@@ -164,6 +165,9 @@ static bool copyTree(const char* from, const char* to, const struct Names* names
 			continue;
 		}
 		char name[256], source[PATH_MOST], target[PATH_MOST];
+		if (!strcmp(entry->d_name, "cache") && (size_t) snprintf(source, sizeof(source), "%s/cache", from) < sizeof(source) && isFolder(source)) {
+			continue;
+		}
 		if (!names || !renamed(entry->d_name, names, name, sizeof(name))) {
 			snprintf(name, sizeof(name), "%s", entry->d_name);
 		}
