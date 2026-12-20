@@ -220,9 +220,9 @@ static bool gamesIn(char out[PATH_SIZE], const char* base) {
 }
 
 // The Games folder: Auto is ROCKNIX's roms, a roms folder with a console's folder in it in the home
-// folder (Android's shared storage) or on a card, the folder above the last game's if that's a
-// console's, else the last game's folder. Each console's: Auto is a folder in it named for the
-// console, if there is one.
+// folder (Android's shared storage), in its Emulation folder (as EmuDeck lays one out) or on a card,
+// the folder above the last game's if that's a console's, else the last game's folder. Each
+// console's: Auto is a folder in it named for the console, if there is one.
 static void tellSaveFolders(void);
 
 void chooseGameFolders(void) {
@@ -234,6 +234,11 @@ void chooseGameFolders(void) {
 		found = true;
 	}
 	found = found || gamesIn(gamesDirectory, home);
+	if (!found) {
+		char emulation[PATH_SIZE];
+		snprintf(emulation, sizeof(emulation), "%s/Emulation", home);
+		found = gamesIn(gamesDirectory, emulation);
+	}
 #ifdef __ANDROID__
 	DIR* const cards = found ? NULL : opendir("/storage");
 	struct dirent* e;
