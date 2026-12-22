@@ -6,7 +6,8 @@
 // pages (ws.nesdev.org, CC0: "NEC V30MZ instruction set", "flags" and "interrupts") and what FluBBa's
 // WSCpuTest 0.7.6, which passes on the chip, finds of the flags the manual leaves undefined.
 // - Clocks: every form the wiki times, both counts for those that branch, against NEC's Appendix A (which
-//   the wiki gives too, but where it marks a count measured otherwise).
+//   the wiki gives too, but where it marks a count measured otherwise), and the repeats' for a CW of 0 and
+//   3, against NEC's and FluBBa's WSTimingTest 0.4.0 (measured on the chip).
 // - The PSW's bits that are always 1 or 0.
 // - When interrupts are taken: after an instruction, not between a prefix and its instruction, not
 //   after a load of SS, not after an STI or POPF that sets IE (or BRK) until one more instruction has
@@ -89,7 +90,7 @@ static void start(const uint8_t* code, size_t length) {
 	elapsed = 0;
 }
 
-enum Setup { NONE, Z, CY, V, CW2, ZCW2, CW0, DIV8, DIV16, DIVM8, DIVM16, BOUNDS, OUTSIDE };
+enum Setup { NONE, Z, CY, V, CW2, ZCW2, CW0, CW3, DIFFER3, DIV8, DIV16, DIVM8, DIVM16, BOUNDS, OUTSIDE };
 
 struct Timing {
 	const char* name;
@@ -258,6 +259,31 @@ static const struct Timing timings[] = {
 	T("stosb", 3, NONE, 0xaa),
 	O("insb", 6, 5, 15, NONE, 0x6c),
 	O("outsb", 7, 5, 15, NONE, 0x6e),
+	// Repeated: 5, and each step's
+	T("rep insb, 0", 5, CW0, 0xf3, 0x6c),
+	T("rep insb, 3", 5 + 3 * 6, CW3, 0xf3, 0x6c),
+	T("rep insw, 3", 5 + 3 * 6, CW3, 0xf3, 0x6d),
+	T("rep outsb, 0", 5, CW0, 0xf3, 0x6e),
+	T("rep outsb, 3", 5 + 3 * 6, CW3, 0xf3, 0x6e),
+	T("rep movsb, 0", 5, CW0, 0xf3, 0xa4),
+	T("rep movsb, 3", 5 + 3 * 7, CW3, 0xf3, 0xa4),
+	T("rep movsw, 3", 5 + 3 * 7, CW3, 0xf3, 0xa5),
+	T("rep ds1: movsb, 3", 5 + 3 * 7, CW3, 0xf3, 0x26, 0xa4),
+	T("ds1: rep movsb, 3", 5 + 3 * 7, CW3, 0x26, 0xf3, 0xa4),
+	T("repz cmpsb, 0", 5, CW0, 0xf3, 0xa6),
+	T("repz cmpsb, 3", 5 + 3 * 10, CW3, 0xf3, 0xa6),
+	T("repz cmpsb, different at once", 5 + 10, DIFFER3, 0xf3, 0xa6),
+	T("repnz cmpsb, 3", 5 + 3 * 10, DIFFER3, 0xf2, 0xa6), // (NEC: 5 + 9n; FluBBa's test measures 10)
+	T("repnz cmpsb, equal at once", 5 + 10, CW3, 0xf2, 0xa6),
+	T("rep stosb, 0", 5, CW0, 0xf3, 0xaa),
+	T("rep stosb, 3", 5 + 3 * 6, CW3, 0xf3, 0xaa),
+	T("rep lodsb, 0", 5, CW0, 0xf3, 0xac),
+	T("rep lodsb, 3", 5 + 3 * 6, CW3, 0xf3, 0xac),
+	T("repnz scasb, 0", 5, CW0, 0xf2, 0xae),
+	T("repnz scasb, 3", 5 + 3 * 9, CW3, 0xf2, 0xae),
+	T("repz scasb, different at once", 5 + 9, CW3, 0xf3, 0xae),
+	T("rep nop", 1, NONE, 0xf3, 0x90),
+	T("repnz inc r16", 1, NONE, 0xf2, 0x40),
 	// The flags and the rest
 	T("clc", 4, NONE, 0xf8),
 	T("stc", 4, NONE, 0xf9),
@@ -281,6 +307,9 @@ static void setUp(enum Setup setup) {
 	case CW2: cpu.r[1] = 2; break;
 	case ZCW2: cpu.psw |= 1 << V30_Z; cpu.r[1] = 2; break;
 	case CW0: cpu.r[1] = 0; break;
+	case CW3: cpu.r[1] = 3; break;
+	// What's at IX and at IY differs
+	case DIFFER3: cpu.r[1] = 3; memset(ram + 0x4000, 0, 8); break;
 	// 256 / 3: the divisor BL, or [BW] (at an even address)
 	case DIV8: cpu.r[0] = 0x0100; cpu.r[3] = 0x0003; break;
 	case DIV16: cpu.r[0] = 0x0100; cpu.r[2] = 0; cpu.r[3] = 0x0003; break;
@@ -297,12 +326,10 @@ static void timingTests(bool print) {
 		const struct Timing* t = &timings[i];
 		start(t->code, t->length);
 		setUp(t->setup);
-		// A prefix and its instruction are two steps here
-		bool const prefixed = t->code[0] == 0x3e;
-		v30Instruction();
-		if (prefixed) {
+		// A prefix and its instruction are two steps here, and each of a repeat's is one
+		do {
 			v30Instruction();
-		}
+		} while (cpu.prefix);
 		bool const halted = cpu.halt;
 		uint64_t const alone = elapsed;
 		if (!halted) {

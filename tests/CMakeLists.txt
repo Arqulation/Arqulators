@@ -95,7 +95,7 @@ target_compile_options(v30fuzz PRIVATE -Wall -Wextra -Wno-unused-function -O1)
 target_link_libraries(v30fuzz arqulators-v30)
 add_test(NAME v30 COMMAND v30fuzz 1 1000000)
 set_tests_properties(v30 PROPERTIES PASS_REGULAR_EXPRESSION
-	"1000000 aw=2530 cw=813c dw=1caa bw=730b sp=7d46 bp=3bea ix=0660 iy=15f8 ds1=1dc4 ps=e757 ss=fff2 ds0=95f0 pc=3daa pfp=3daa psw=f002 halt=0 clock=5645177 hash=2b0b283c4f138d2e")
+	"1000000 aw=3600 cw=add5 dw=289a bw=e8a9 sp=c07f bp=d2cd ix=3c7a iy=d14d ds1=b33b ps=201b ss=3b28 ds0=87dc pc=4402 pfp=4402 psw=f446 halt=0 clock=5706942 hash=2034fab53bbfeb4f")
 
 # The TLCS-900/H (cpu/tlcs900) the same way, for a million instructions on 1 MiB of random memory seen all
 # over the 24-bit address space, with buses of both widths and four speeds (tests/tlcs900bus.h),
@@ -135,8 +135,9 @@ target_compile_definitions(tlcs900test-ares PRIVATE TLCS_ARES)
 target_link_libraries(tlcs900test-ares arqulators-tlcs900)
 add_test(NAME tlcs900-manual-ares COMMAND tlcs900test-ares)
 
-# The V30MZ's clocks against NEC's manual, its interrupts' rules against the WSdev wiki's V30MZ pages, and
-# the flags the manual leaves undefined as FluBBa's WSCpuTest finds them on the chip (tests/v30test.c).
+# The V30MZ's clocks against NEC's manual (the repeats' against FluBBa's WSTimingTest too), its interrupts'
+# rules against the WSdev wiki's V30MZ pages, and the flags the manual leaves undefined as FluBBa's
+# WSCpuTest finds them on the chip (tests/v30test.c).
 add_executable(v30test v30test.c)
 set_target_properties(v30test PROPERTIES C_STANDARD 11)
 target_compile_options(v30test PRIVATE -Wall -Wextra -Wno-unused-function -O1)

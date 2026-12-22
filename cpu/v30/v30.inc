@@ -40,7 +40,9 @@
 // - 0x82 as a byte operation on a byte immediate (NEC's encoding, 1000 00sW; and the 8086's);
 // - the clocks NEC's Appendix A gives (as the WSdev wiki does) for MOV mem16,sreg, POP reg16 (8F),
 //   POPA, ENTER with a level above 0, LEAVE, JMP through a register or memory, CALL near and far,
-//   LOOP, LOOPE and LOOPNE not taken, and CHKIND.
+//   LOOP, LOOPE and LOOPNE not taken, and CHKIND;
+// - a repeat's clocks: NEC's 5 before it and 6 to 10 a step, as FluBBa's WSTimingTest measures them on
+//   the chip too, and none for REP before an instruction that doesn't repeat (the same test).
 
 #ifndef V30_ASWAN
 #define V30_ASWAN 0
@@ -1373,26 +1375,34 @@ static void v30Group4MemImm_(unsigned size) {
 
 // instructions-misc.cpp
 
-static void v30PrefixSegment_(void) {
-	v30.prefixSegment = v30.opcode;
+// A prefix takes no clocks but where it is the last one before a string instruction that repeats: the
+// repeat's 5 before its first step go there, whatever CW is, and none before an instruction that doesn't
+// repeat. Not ares's, whose REP and REPNE took 4 always (NEC's Appendix A; FluBBa's WSTimingTest). The next
+// opcode is at the front of the queue (v30FetchB_ waits for two bytes).
+static void v30Prefix_(void) {
 	v30.prefixCount++;
 	v30.prefix = 1;
 	v30.poll = 0;
+	u8 const next = v30.pf[v30.pfHead];
+	bool const string = (next >= 0x6c && next <= 0x6f) || (next >= 0xa4 && next <= 0xa7) || (next >= 0xaa && next <= 0xaf);
+	if (v30.prefixRepeat && string) {
+		v30Wait_(5);
+	}
+}
+
+static void v30PrefixSegment_(void) {
+	v30.prefixSegment = v30.opcode;
+	v30Prefix_();
 }
 
 static void v30PrefixRepeat_(void) {
 	v30.prefixRepeat = v30.opcode;
-	v30.prefixCount++;
-	v30Wait_(4);
-	v30.prefix = 1;
-	v30.poll = 0;
+	v30Prefix_();
 }
 
 static void v30PrefixLock_(void) {
 	v30.prefixLock = v30.opcode;
-	v30.prefixCount++;
-	v30.prefix = 1;
-	v30.poll = 0;
+	v30Prefix_();
 }
 
 static void v30Halt_(void) {
@@ -1551,128 +1561,110 @@ static void v30LoadSegmentMem_(u16* segment) {
 
 // instructions-string.cpp: with a repeat prefix and CW not yet 0, each one does a step, then goes again
 // from its opcode (PC back on it, the opcode back in the queue) with its prefixes kept, so an interrupt
-// can come between steps.
+// can come between steps. Not ares's: a repeated step takes 1 to 5 clocks more than the instruction does
+// alone, and none is taken once CW is 0 (NEC's Appendix A: 5 + 6n for INM, OUTM, LDM and STM, 5 + 7n for
+// MOVBK, 5 + 9n for CMPM and 5 + 10n for CMPBK, the 5 being the prefix's; FluBBa's WSTimingTest measures
+// the same on the chip. NEC gives REPNE CMPBK 5 + 9n, where the chip takes 5 + 10n).
 
 static inline u16 v30StringStep_(unsigned size) {
 	return FLAG(V30_DIR) ? (u16) -(i32) size : (u16) size;
 }
 
-static void v30Again_(void) {
+static inline bool v30RepeatOver_(void) {
+	return v30.prefixRepeat && !CW;
+}
+
+// After a step: a repeated instruction's further clocks, and its next step, if there is one to come.
+static void v30RepeatStep_(unsigned clocks, bool compares) {
+	if (!v30.prefixRepeat) {
+		return;
+	}
+	v30Wait_(clocks);
+	if (!--CW || (compares && FLAG(V30_Z) != (v30.prefixRepeat == V30_REPZ))) {
+		return;
+	}
 	v30.prefix = 1;
 	PC--;
 	v30Loop_();
 }
 
 static void v30InString_(unsigned size) {
-	v30Wait_(3);
-	if (!v30.prefixRepeat || CW) {
-		u16 data = v30In_(size, DW);
-		v30Write_(size, DS1, IY, data);
-		IY = (u16) (IY + v30StringStep_(size));
-
-		if (!v30.prefixRepeat || !--CW) {
-			return;
-		}
-		v30Again_();
+	if (v30RepeatOver_()) {
+		return;
 	}
+	v30Wait_(3);
+	u16 data = v30In_(size, DW);
+	v30Write_(size, DS1, IY, data);
+	IY = (u16) (IY + v30StringStep_(size));
+	v30RepeatStep_(1, false);
 }
 
 static void v30OutString_(unsigned size) {
-	v30Wait_(3);
-	if (!v30.prefixRepeat || CW) {
-		u16 data = (u16) v30Read_(size, v30Segment_(DS0), IX);
-		v30Out_(size, DW, data);
-		IX = (u16) (IX + v30StringStep_(size));
-
-		if (!v30.prefixRepeat || !--CW) {
-			return;
-		}
-		v30Again_();
+	if (v30RepeatOver_()) {
+		return;
 	}
+	v30Wait_(3);
+	u16 data = (u16) v30Read_(size, v30Segment_(DS0), IX);
+	v30Out_(size, DW, data);
+	IX = (u16) (IX + v30StringStep_(size));
+	v30RepeatStep_(1, false);
 }
 
 static void v30MoveString_(unsigned size) {
-	v30Wait_(3);
-	if (!v30.prefixRepeat || CW) {
-		u16 data = (u16) v30Read_(size, v30Segment_(DS0), IX);
-		v30Write_(size, DS1, IY, data);
-		IX = (u16) (IX + v30StringStep_(size));
-		IY = (u16) (IY + v30StringStep_(size));
-
-		if (!v30.prefixRepeat || !--CW) {
-			return;
-		}
-		v30Again_();
+	if (v30RepeatOver_()) {
+		return;
 	}
+	v30Wait_(3);
+	u16 data = (u16) v30Read_(size, v30Segment_(DS0), IX);
+	v30Write_(size, DS1, IY, data);
+	IX = (u16) (IX + v30StringStep_(size));
+	IY = (u16) (IY + v30StringStep_(size));
+	v30RepeatStep_(2, false);
 }
 
 static void v30CompareString_(unsigned size) {
-	v30Wait_(4);
-	if (!v30.prefixRepeat || CW) {
-		u16 x = (u16) v30Read_(size, v30Segment_(DS0), IX);
-		u16 y = (u16) v30Read_(size, DS1, IY);
-		IX = (u16) (IX + v30StringStep_(size));
-		IY = (u16) (IY + v30StringStep_(size));
-		v30SUB_(size, x, y);
-
-		if (!v30.prefixRepeat || !--CW) {
-			return;
-		}
-		if (v30.prefixRepeat == V30_REPNZ && FLAG(V30_Z) == 1) {
-			return;
-		}
-		if (v30.prefixRepeat == V30_REPZ && FLAG(V30_Z) == 0) {
-			return;
-		}
-		v30Again_();
+	if (v30RepeatOver_()) {
+		return;
 	}
+	v30Wait_(4);
+	u16 x = (u16) v30Read_(size, v30Segment_(DS0), IX);
+	u16 y = (u16) v30Read_(size, DS1, IY);
+	IX = (u16) (IX + v30StringStep_(size));
+	IY = (u16) (IY + v30StringStep_(size));
+	v30SUB_(size, x, y);
+	v30RepeatStep_(4, true);
 }
 
 static void v30StoreString_(unsigned size) {
-	v30Wait_(2);
-	if (!v30.prefixRepeat || CW) {
-		v30Write_(size, DS1, IY, (u16) v30GetAcc_(size));
-		IY = (u16) (IY + v30StringStep_(size));
-
-		if (!v30.prefixRepeat || !--CW) {
-			return;
-		}
-		v30Again_();
+	if (v30RepeatOver_()) {
+		return;
 	}
+	v30Wait_(2);
+	v30Write_(size, DS1, IY, (u16) v30GetAcc_(size));
+	IY = (u16) (IY + v30StringStep_(size));
+	v30RepeatStep_(3, false);
 }
 
 static void v30LoadString_(unsigned size) {
-	v30Wait_(2);
-	if (!v30.prefixRepeat || CW) {
-		v30SetAcc_(size, v30Read_(size, v30Segment_(DS0), IX));
-		IX = (u16) (IX + v30StringStep_(size));
-
-		if (!v30.prefixRepeat || !--CW) {
-			return;
-		}
-		v30Again_();
+	if (v30RepeatOver_()) {
+		return;
 	}
+	v30Wait_(2);
+	v30SetAcc_(size, v30Read_(size, v30Segment_(DS0), IX));
+	IX = (u16) (IX + v30StringStep_(size));
+	v30RepeatStep_(3, false);
 }
 
 static void v30ScanString_(unsigned size) {
-	v30Wait_(3);
-	if (!v30.prefixRepeat || CW) {
-		u16 x = (u16) v30GetAcc_(size);
-		u16 y = (u16) v30Read_(size, DS1, IY);
-		IY = (u16) (IY + v30StringStep_(size));
-		v30SUB_(size, x, y);
-
-		if (!v30.prefixRepeat || !--CW) {
-			return;
-		}
-		if (v30.prefixRepeat == V30_REPNZ && FLAG(V30_Z) == 1) {
-			return;
-		}
-		if (v30.prefixRepeat == V30_REPZ && FLAG(V30_Z) == 0) {
-			return;
-		}
-		v30Again_();
+	if (v30RepeatOver_()) {
+		return;
 	}
+	v30Wait_(3);
+	u16 x = (u16) v30GetAcc_(size);
+	u16 y = (u16) v30Read_(size, DS1, IY);
+	IY = (u16) (IY + v30StringStep_(size));
+	v30SUB_(size, x, y);
+	v30RepeatStep_(5, true);
 }
 
 // v30mz.cpp: power on. The general registers are undefined at power-on; ares makes them 0.
