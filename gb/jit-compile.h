@@ -25,9 +25,11 @@ static bool hramAccess(const struct Inst* in) {
 }
 
 // Whether what follows the instruction can't be known when compiling: where it goes on, or what an
-// access of its to an I/O register changed. A check follows it.
+// access of its to an I/O register changed. A check follows it. A store to high RAM from code there
+// can rewrite the instructions after it.
 static bool isDynamic(const struct Inst* in) {
-	return isTerminator(in) || (accessesMemory(in) && !hramAccess(in));
+	bool const inlined = hramAccess(in) && !(in->op == 0xE0 && in->address >= 0xFF80);
+	return isTerminator(in) || (accessesMemory(in) && !inlined);
 }
 
 static uint8_t flagReads(const struct Inst* in) {
