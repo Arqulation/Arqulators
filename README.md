@@ -84,6 +84,14 @@ layout every core's options follow, in RetroArch and in the app alike.
   the 9-bit output from ares's YM2413, and both corrected where Yamaha's manual or measurements of the
   chip differ (`opll.inc` lists where, and what is still open). Checked against the manual's tables in
   `tests/oplltest.c`.
+- `snd/opm`: Yamaha's OPM, the YM2151, with the YM3012 DAC it plays through (`arqulators-opm`), a C port of
+  Aaron Giles' ymfm (BSD-3-Clause), for arcade boards: `opm.h` has its state and `opm.inc` its steps, which
+  the emulator includes with its prefix defined, and hooks for the IRQ line and the CT pins if it wants
+  them. It runs by the chip's clocks and makes its samples in blocks. A machine can leave it behind: the
+  status, the IRQ line and the time to the next interrupt are read ahead of it, and only a write needs it
+  brought up to date. `opm.inc` lists how the timers count, and what ymfm does that isn't known of the
+  chip. Checked in `tests/opmtest.c`, and bit for bit against ymfm in `tests/opmlockstep.c` when it's
+  given (`ARQULATORS_YMFM`).
 - `snd/ay8910`: General Instrument's AY-3-8910 family of PSGs (`arqulators-ay8910`), written from GI's
   data sheet for arqCLSC's Intellivision: as the AY-3-8910, 8912 or 8913, or as the AY-3-8914
   (`AY8910_8914`), with its own register map and its envelope at full, half or quarter strength. It
@@ -228,7 +236,8 @@ when `ARQULATORS_SPIRV_TOOL` names one.
 
 Licensed under the GNU General Public License, version 2 or (at your option) any later version (`LICENSE`),
 with the parts of `gb/` that follow SameBoy under its Expat license too (`LICENSES/SameBoy.txt`) and
-`cpu/m68k`, `cpu/v30`, `snd/opn`, `snd/sn76489` and `vdp/tms9918`, ported from ares, under ares's ISC license too (`LICENSES/ISC-ares.txt`), `snd/opll`, made from emu2413 (MIT, `LICENSES/MIT-emu2413.txt`) and ares (ISC), except
+`cpu/m68k`, `cpu/v30`, `snd/opn`, `snd/sn76489` and `vdp/tms9918`, ported from ares, under ares's ISC license too (`LICENSES/ISC-ares.txt`), `snd/opll`, made from emu2413 (MIT, `LICENSES/MIT-emu2413.txt`) and ares (ISC), and `snd/opm`, ported from
+ymfm (BSD-3-Clause, `LICENSES/BSD-3-Clause-ymfm.txt`), except
 `libretro/vulkan/libretro_vulkan.h` (MIT, its own header), `app/stb_truetype.h`
 (public domain or MIT), `app/gfx/sgsr.frag` (BSD-3-Clause, from Qualcomm's Snapdragon Game Super Resolution:
 `LICENSES/BSD-3-Clause-SGSR.txt`), the fonts in `app/fonts/` (SIL Open Font License 1.1,
