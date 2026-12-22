@@ -161,6 +161,24 @@ target_compile_definitions(opnfuzz-opnb PRIVATE OPN_OPNB=1 OPN_CHANNELS=0x36 OPN
 add_test(NAME opn-opnb COMMAND opnfuzz-opnb 1 1000000)
 set_tests_properties(opn-opnb PROPERTIES PASS_REGULAR_EXPRESSION "1000000 0 0 5bc0d547fe4617ab")
 
+# The OPLL (snd/opll) as a YM2413 and as the VRC7's: against the YM2413 Application Manual's tables and
+# what was measured on a YM2413 (tests/oplltest.c), then given random register writes between samples for a
+# million samples, what each gave when it was made (tests/opllfuzz.c).
+add_executable(oplltest oplltest.c)
+add_executable(opllfuzz opllfuzz.c)
+add_executable(opllfuzz-vrc7 opllfuzz.c)
+target_compile_definitions(opllfuzz-vrc7 PRIVATE OPLL_VRC7=1)
+foreach(form oplltest opllfuzz opllfuzz-vrc7)
+	set_target_properties(${form} PROPERTIES C_STANDARD 11)
+	target_compile_options(${form} PRIVATE -Wall -Wextra -Wno-unused-function -O1)
+	target_link_libraries(${form} arqulators-opll m)
+endforeach()
+add_test(NAME opll-manual COMMAND oplltest)
+add_test(NAME opll COMMAND opllfuzz 1 1000000)
+set_tests_properties(opll PROPERTIES PASS_REGULAR_EXPRESSION "1000000 140 afebf9d96d1b7a8d")
+add_test(NAME opll-vrc7 COMMAND opllfuzz-vrc7 1 1000000)
+set_tests_properties(opll-vrc7 PROPERTIES PASS_REGULAR_EXPRESSION "1000000 284 999eebcabee8ee89")
+
 # The AY-3-8910 (snd/ay8910) and AY-3-8914: Skip, which takes steps in runs, against Step taking them one at
 # a time, for a million runs between random register writes (tests/ayskip.c).
 foreach(form ayskip ayskip-8914)
@@ -194,7 +212,7 @@ add_test(NAME sp0256-wide COMMAND sp0256test-wide ${ARQULATORS_SP0256_012})
 add_executable(chipstatefuzz chipstatefuzz.c)
 set_target_properties(chipstatefuzz PROPERTIES C_STANDARD 11)
 target_compile_options(chipstatefuzz PRIVATE -Wall -Wextra -Wno-unused-function -O1)
-target_link_libraries(chipstatefuzz arqulators-ay8910 arqulators-sn76489 arqulators-tms9918 arqulators-opn arqulators-sp0256 m)
+target_link_libraries(chipstatefuzz arqulators-ay8910 arqulators-sn76489 arqulators-tms9918 arqulators-opn arqulators-opll arqulators-sp0256 m)
 add_test(NAME chip-states COMMAND chipstatefuzz 1 200)
 
 # Save states from elsewhere for arqGB (a file, a netplay host), on cartridges the test makes for each

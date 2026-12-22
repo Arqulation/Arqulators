@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
 // chipstatefuzz seed rounds: save states for the shared sound and video chips (the AY-3-8910, the
-// SN76489, the TMS9918, the OPN and the SP0256), as a frontend or a netplay host could hand them over.
+// SN76489, the TMS9918, the OPN, the OPLL and the SP0256), as a frontend or a netplay host could hand them over.
 // Each round runs a chip from power-on with random register writes (the SP0256 random addresses and
 // decles, speaking from random bytes) and checks that its Loaded changes nothing in the state it saved;
 // then fills the chip's state with random bytes, lets Loaded bring it into range, and runs the chip on,
@@ -11,6 +11,7 @@
 // its output's steps. Built with the address and undefined behaviour sanitizers, a read past a table or
 // a shift out of range stops it.
 #include "ay8910.h"
+#include "opll.h"
 #include "opn.h"
 #include "sn76489.h"
 #include "sp0256.h"
@@ -29,6 +30,13 @@
 
 #define OPN_NAME(x) fuzzOpn##x
 #include "opn.inc"
+
+#define OPLL_NAME(x) fuzzOpll##x
+#include "opll.inc"
+#define OPLL_NAME(x) fuzzVrc7##x
+#define OPLL_ROM opllRomVrc7
+#define OPLL_VOICES 6
+#include "opll.inc"
 
 // The TMS9918 drawing into 192 lines and a spare row for the lines not shown
 struct Vdp {
@@ -204,6 +212,29 @@ static void opnRound(unsigned round) {
 	}
 }
 
+// As a YM2413, and every other round as the VRC7's
+static void opllRound(unsigned round) {
+	static struct Opll y;
+	bool const vrc7 = round & 1;
+	(vrc7 ? fuzzVrc7Power : fuzzOpllPower)(&y);
+	for (int i = 0; i < 40000; i++) {
+		if (i == 20000) {
+			struct Opll saved = y;
+			(vrc7 ? fuzzVrc7Loaded : fuzzOpllLoaded)(&y);
+			check(!memcmp(&saved, &y, sizeof y), "OPLL", "Loaded changed a state the chip saved", round);
+			randomBytes(&y, sizeof y);
+			CHECKED((vrc7 ? fuzzVrc7Loaded : fuzzOpllLoaded)(&y));
+		}
+		if (next() % (i < 20000 ? 8 : 64) == 0) {
+			(vrc7 ? fuzzVrc7Address : fuzzOpllAddress)(&y, (uint8_t) (next() % 0x44));
+			(vrc7 ? fuzzVrc7Write : fuzzOpllWrite)(&y, (uint8_t) next());
+		}
+		int const out = (vrc7 ? fuzzVrc7Clock : fuzzOpllClock)(&y);
+		// (A gain is a byte: up to 255% of the voices' and the drums' levels)
+		check(abs(out) <= 14 * 2048 * 255 / 100, "OPLL", "a sample past the output's range", round);
+	}
+}
+
 // Now and then an address, a decle or a reset of the FIFO and the chip
 static void spWrite(struct Sp0256* s) {
 	uint32_t const r = next();
@@ -264,7 +295,7 @@ int main(int argc, char** argv) {
 	}
 	fuzzRandom = strtoull(argv[1], NULL, 10);
 	unsigned const rounds = (unsigned) strtoul(argv[2], NULL, 10);
-	// (CHIPSTATE_ONLY=ay, sn, vdp, opn or sp: just that chip)
+	// (CHIPSTATE_ONLY=ay, sn, vdp, opn, opll or sp: just that chip)
 	char const* const only = getenv("CHIPSTATE_ONLY");
 	for (unsigned round = 0; round < rounds; round++) {
 		if (!only || !strcmp(only, "ay")) {
@@ -278,6 +309,9 @@ int main(int argc, char** argv) {
 		}
 		if (!only || !strcmp(only, "opn")) {
 			opnRound(round);
+		}
+		if (!only || !strcmp(only, "opll")) {
+			opllRound(round);
 		}
 		if (!only || !strcmp(only, "sp")) {
 			spRound(round);

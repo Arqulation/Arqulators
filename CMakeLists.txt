@@ -51,6 +51,10 @@ target_include_directories(arqulators-tms9918 INTERFACE ${CMAKE_CURRENT_SOURCE_D
 add_library(arqulators-opn INTERFACE)
 target_include_directories(arqulators-opn INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/snd/opn)
 
+# The OPLL (snd/opll), the YM2413 and the VRC7's, the same way: opll.h has its state, opll.inc its steps.
+add_library(arqulators-opll INTERFACE)
+target_include_directories(arqulators-opll INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/snd/opll)
+
 # The AY-3-8910 family of PSGs (snd/ay8910), the same way: ay8910.h has its state, ay8910.inc its steps.
 add_library(arqulators-ay8910 INTERFACE)
 target_include_directories(arqulators-ay8910 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/snd/ay8910)
