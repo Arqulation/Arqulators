@@ -1017,6 +1017,13 @@ static struct Block* twinOf(struct GB* gb, struct Block* block) {
 	return block->twin;
 }
 
+// Where the block's careful copy has one of its instructions, or NULL. The copy is made later than the
+// block, so a rewritten instruction can hold a form of another length by then, and the copy ends there.
+static void* twinEntry(const struct Block* block, int index) {
+	const struct Block* twin = block->twin;
+	return twin && twin->valid && index < twin->count && twin->offsets[index] == block->offsets[index] ? twin->entries[index] : NULL;
+}
+
 // Patches a block's exit to jump straight to its target, now that the target exists.
 static void linkExit(struct Jit* jit, struct Link* link, struct Block* target) {
 	(void) jit;
@@ -1707,10 +1714,8 @@ void gbJitRunLoop(struct GB* gb, uint32_t until) {
 		if (!entry && mid && !findBlock(jit, key)) {
 			int index = 0;
 			struct Block* within = blockWithin(jit, key, &index);
-			const struct Block* twin = within ? within->twin : NULL;
-			if (twin && twin->valid) {
-				entry = twin->entries[index];
-			} else if (within) {
+			entry = within ? twinEntry(within, index) : NULL;
+			if (!entry && within) {
 				++jit->midSteps;
 				stepCold(gb, first, key, within->count - index - 1);
 				continue;
@@ -1791,9 +1796,10 @@ void gbJitRunLoop(struct GB* gb, uint32_t until) {
 				}
 				if (earned && !jit->flushRequested && from->valid) {
 					struct Block* twin = twinOf(gb, from);
-					if (twin && link->index < twin->count) {
+					void* const copied = twinEntry(from, link->index);
+					if (copied) {
 						linkExit(jit, link, twin);
-						resume = twin->entries[link->index];
+						resume = copied;
 						// The copy's page, not the one mapped now: the block may have switched its own
 						// bank (work RAM's at FF70, or the ROM's) before the check, and then the
 						// instruction here is another's.
