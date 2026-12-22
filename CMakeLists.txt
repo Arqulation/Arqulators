@@ -63,6 +63,14 @@ target_include_directories(arqulators-opm INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/
 add_library(arqulators-ay8910 INTERFACE)
 target_include_directories(arqulators-ay8910 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/snd/ay8910)
 
+# Oki's MSM6295 ADPCM chip (snd/msm6295), the same way: msm6295.h has its state, msm6295.inc its steps.
+add_library(arqulators-msm6295 INTERFACE)
+target_include_directories(arqulators-msm6295 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/snd/msm6295)
+
+# Capcom's QSound (snd/qsound), the same way: qsound.h has its state, qsound.inc its steps.
+add_library(arqulators-qsound INTERFACE)
+target_include_directories(arqulators-qsound INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/snd/qsound)
+
 # General Instrument's SP0256 speech processor and SPB640 speech buffer (snd/sp0256), the same way:
 # sp0256.h has its state, sp0256.inc its steps.
 add_library(arqulators-sp0256 INTERFACE)

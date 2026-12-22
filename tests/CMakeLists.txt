@@ -233,15 +233,43 @@ set(ARQULATORS_SP0256_012 "" CACHE FILEPATH "The SP0256-012's 2 KiB ROM, for the
 add_test(NAME sp0256 COMMAND sp0256test ${ARQULATORS_SP0256_012})
 add_test(NAME sp0256-wide COMMAND sp0256test-wide ${ARQULATORS_SP0256_012})
 
-# Save states from elsewhere (a file, a netplay host): the AY-3-8910, SN76489, TMS9918, OPN, OPLL, OPM and
-# SP0256 given random states, each brought into range by its Loaded, which must change nothing in a state the chip saved
+# The MSM6295 (snd/msm6295) on a made-up sample ROM (tests/msm6295play.h): by hand, then given random
+# commands for a million samples, in runs and one at a time, what it gave when it was made, which was the
+# same as MAME's (tests/msm6295test.c).
+add_executable(msm6295test msm6295test.c)
+set_target_properties(msm6295test PROPERTIES C_STANDARD 11)
+target_compile_options(msm6295test PRIVATE -Wall -Wextra -Wno-unused-function -O2)
+target_link_libraries(msm6295test arqulators-msm6295 m)
+add_test(NAME msm6295 COMMAND msm6295test 1 1000000)
+set_tests_properties(msm6295 PROPERTIES PASS_REGULAR_EXPRESSION "^0 failures, 1000000 samples, hash d60618e3b8d9b33f")
+
+# QSound (snd/qsound) on a made-up sample ROM and DSP program ROM (tests/qsoundplay.h): by hand, then given
+# registers as a sound program writes them for a million samples and any values at all for a million more, in
+# runs and one at a time, what it gave when it was made, which was the same as MAME's (tests/qsoundtest.c).
+add_executable(qsoundtest qsoundtest.c)
+set_target_properties(qsoundtest PROPERTIES C_STANDARD 11)
+target_compile_options(qsoundtest PRIVATE -Wall -Wextra -Wno-unused-function -O2)
+target_link_libraries(qsoundtest arqulators-qsound)
+add_test(NAME qsound COMMAND qsoundtest 1 1000000)
+set_tests_properties(qsound PROPERTIES PASS_REGULAR_EXPRESSION
+	"^plain: 0 failures, 1000000 samples, hash 2acf2202f1687a9b\nwild: 0 failures, 1000000 samples, hash f9eda1bf9b3f4b81")
+
+# The chips ported from MAME in lockstep with MAME's own, given its source: cmake
+# -DARQULATORS_MAME=path/to/mame.
+set(ARQULATORS_MAME "" CACHE PATH "A MAME source tree (0.289), for the lockstep tests of the chips ported from it")
+if(ARQULATORS_MAME)
+	add_subdirectory(mame)
+endif()
+
+# Save states from elsewhere (a file, a netplay host): the AY-3-8910, SN76489, TMS9918, OPN, OPLL, OPM, MSM6295,
+# QSound and SP0256 given random states, each brought into range by its Loaded, which must change nothing in a state the chip saved
 # itself (tests/chipstatefuzz.c). Built with -fsanitize=address,undefined in CMAKE_C_FLAGS it also stops
 # at a read past a table or a shift out of range.
 add_executable(chipstatefuzz chipstatefuzz.c)
 set_target_properties(chipstatefuzz PROPERTIES C_STANDARD 11)
 target_compile_options(chipstatefuzz PRIVATE -Wall -Wextra -Wno-unused-function -O1)
 target_link_libraries(chipstatefuzz arqulators-ay8910 arqulators-sn76489 arqulators-tms9918 arqulators-opn arqulators-opll arqulators-opm
-	arqulators-sp0256 m)
+	arqulators-msm6295 arqulators-qsound arqulators-sp0256 m)
 add_test(NAME chip-states COMMAND chipstatefuzz 1 200)
 
 # Save states from elsewhere for arqGB (a file, a netplay host), on cartridges the test makes for each
