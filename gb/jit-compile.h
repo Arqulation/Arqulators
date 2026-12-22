@@ -97,11 +97,8 @@ static void analyze(struct Compiler* c) {
 		uint8_t reads = flagReads(in);
 		uint8_t writes = flagWrites(in);
 		if (in->poly) {
-			// Any form's reads, and only what every form writes.
-			for (int f = 0; f < in->poly->count; ++f) {
-				reads |= flagReads(&in->poly->forms[f]);
-				writes &= flagWrites(&in->poly->forms[f]);
-			}
+			// By the time it runs it may hold a form it wasn't compiled for, which reads any of them.
+			reads = F_ALL;
 		}
 		live = reads | (live & (uint8_t) ~writes);
 	}
