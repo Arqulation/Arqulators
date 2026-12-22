@@ -4,7 +4,7 @@
 
 // v30test: the V30MZ (cpu/v30) against NEC's V30MZ manual (A13761EJ1V1UM00), the WSdev wiki's V30MZ
 // pages (ws.nesdev.org, CC0: "NEC V30MZ instruction set", "flags" and "interrupts") and what FluBBa's
-// WSCpuTest 0.7.1, which passes on the chip, finds of the flags the manual leaves undefined.
+// WSCpuTest 0.7.6, which passes on the chip, finds of the flags the manual leaves undefined.
 // - Clocks: every form the wiki times, both counts for those that branch, against NEC's Appendix A (which
 //   the wiki gives too, but where it marks a count measured otherwise).
 // - The PSW's bits that are always 1 or 0.
@@ -499,7 +499,7 @@ static void interruptTests(void) {
 	}
 }
 
-// The flags the manuals leave undefined, as FluBBa's WSCpuTest 0.7.1 finds them on the chip (its README
+// The flags the manuals leave undefined, as FluBBa's WSCpuTest 0.7.6 finds them on the chip (its README
 // and source), each case worked by hand; and 0x82 as 0x80. Arithmetic flags only (0x08d5: V, S, Z, AC, P
 // and CY); a divide error's are the ones it pushed.
 #define ARITHMETIC 0x08d5
@@ -514,37 +514,57 @@ struct Divide {
 	const char* name;
 	uint8_t code[2];
 	uint16_t aw, dw, bw, psw;
-	uint8_t mulCarry;
+	uint8_t mulCarry;           // 1 the 8 x 8 bit multiply's, 2 the 16 x 16's
 	int vector;                 // 0 for a divide error, -1 for none
 	uint16_t wantAw, wantDw, wantFlags;
 };
 
 static void flagTests(void) {
 	static const struct Divide divides[] = {
-		// DIV BL (16/8): CY and V are the last multiply's; Z with remainder 0 and an odd quotient
+		// DIV BL (16/8): CY and V are the last 8 x 8 multiply's; Z with remainder 0 and an odd quotient
 		{ "divu 16/8, 9 / 3", { 0xf6, 0xf3 }, 0x0009, 0, 0x0003, 0x08d5, 1, -1, 0x0003, 0, F_CY | F_V | F_Z },
 		{ "divu 16/8, 8 / 4", { 0xf6, 0xf3 }, 0x0008, 0, 0x0004, 0x08d5, 0, -1, 0x0002, 0, 0 },
 		{ "divu 16/8, 7 / 2", { 0xf6, 0xf3 }, 0x0007, 0, 0x0002, 0x08d5, 0, -1, 0x0103, 0, 0 },
-		// ...a divide error keeps Z (the test doesn't check it) and AW
+		{ "divu 16/8, 9 / 3, 16 x 16 carried", { 0xf6, 0xf3 }, 0x0009, 0, 0x0003, 0x08d5, 2, -1, 0x0003, 0, F_Z },
+		// ...a divide error keeps AW, and Z depends on AW's top 10 bits: set for 0x300 + 3 and 0x100 + 3 x 3
 		{ "divu 16/8, 0x300 / 3", { 0xf6, 0xf3 }, 0x0300, 0, 0x0003, F_Z | F_S | F_AC | F_P, 1, 0, 0x0300, 0,
-			F_Z | F_CY | F_V },
+			F_CY | F_V },
+		{ "divu 16/8, 0xc0ff / 3", { 0xf6, 0xf3 }, 0xc0ff, 0, 0x0003, 0x0000, 2, 0, 0xc0ff, 0, F_Z },
+		{ "divu 16/8, 0x4240 / 3", { 0xf6, 0xf3 }, 0x4240, 0, 0x0003, 0x0000, 0, 0, 0x4240, 0, F_Z },
+		{ "divu 16/8, 0xc03f / 0", { 0xf6, 0xf3 }, 0xc03f, 0, 0x0000, 0x0000, 0, 0, 0xc03f, 0, F_Z },
+		{ "divu 16/8, 0x0040 / 0", { 0xf6, 0xf3 }, 0x0040, 0, 0x0000, 0x08d5, 0, 0, 0x0040, 0, 0 },
 		// IDIV BL (16/8): P, Z and S from the quotient; CY, V and AC cleared
 		{ "divi 16/8, -7 / 2", { 0xf6, 0xfb }, 0xfff9, 0, 0x0002, 0x08d5, 1, -1, 0xfffd, 0, F_S },
 		{ "divi 16/8, 0 / 5", { 0xf6, 0xfb }, 0x0000, 0, 0x0005, 0x0000, 1, -1, 0x0000, 0, F_Z | F_P },
 		{ "divi 16/8, -127 / 1", { 0xf6, 0xfb }, 0xff81, 0, 0x0001, 0x0000, 0, -1, 0x0081, 0, F_S | F_P },
-		// ...-128 is a divide error, whose CY and V are the last multiply's; 0x8000 / 0 isn't
+		// ...-128 is a divide error, whose CY and V are the last 8 x 8 multiply's; 0x8000 / 0 isn't
 		{ "divi 16/8, -128 / 1", { 0xf6, 0xfb }, 0xff80, 0, 0x0001, 0x0000, 1, 0, 0xff80, 0, F_CY | F_V },
 		{ "divi 16/8, 0x8000 / 0", { 0xf6, 0xfb }, 0x8000, 0, 0x0000, 0x08d5, 1, -1, 0x0081, 0, F_S | F_P },
 		{ "divi 16/8, 0x7fff / 0", { 0xf6, 0xfb }, 0x7fff, 0, 0x0000, 0x0000, 0, 0, 0x7fff, 0, 0 },
-		// DIV BW (32/16): CY and V cleared, whatever the last multiply left
+		// ...where Z is set for the size of the number divided at 9, 11, 13 or 15 times the divisor's (16ths)
+		{ "divi 16/8, 9 x 0x50 / 5", { 0xf6, 0xfb }, 0x02d0, 0, 0x0005, 0x0000, 0, 0, 0x02d0, 0, F_Z },
+		{ "divi 16/8, 9 x 0x50 / -5", { 0xf6, 0xfb }, 0x02d0, 0, 0x00fb, 0x0000, 2, 0, 0x02d0, 0, F_Z },
+		{ "divi 16/8, 10 x 0x50 / 5", { 0xf6, 0xfb }, 0x0320, 0, 0x0005, 0x08d5, 0, 0, 0x0320, 0, 0 },
+		{ "divi 16/8, -0x700f / 0", { 0xf6, 0xfb }, 0x8ff1, 0, 0x0000, 0x0000, 0, 0, 0x8ff1, 0, F_Z },
+		// DIV BW (32/16): CY and V are the last 16 x 16 multiply's
 		{ "divu 32/16, 9 / 3", { 0xf7, 0xf3 }, 0x0009, 0, 0x0003, 0x08d5, 1, -1, 0x0003, 0, F_Z },
-		{ "divu 32/16, 0x10000 / 1", { 0xf7, 0xf3 }, 0x0000, 1, 0x0001, 0x08d5, 1, 0, 0x0000, 1, F_Z },
-		// IDIV BW (32/16): Z as DIVU's; -32768 a divide error; 0x80000000 / 0 isn't
+		{ "divu 32/16, 8 / 3, 16 x 16 carried", { 0xf7, 0xf3 }, 0x0008, 0, 0x0003, 0x0000, 2, -1, 0x0002, 2, F_CY | F_V },
+		{ "divu 32/16, 0x10000 / 1", { 0xf7, 0xf3 }, 0x0000, 1, 0x0001, 0x08d5, 1, 0, 0x0000, 1, 0 },
+		{ "divu 32/16, 0xc0004000 / 1", { 0xf7, 0xf3 }, 0x4000, 0xc000, 0x0001, 0x0000, 2, 0, 0x4000, 0xc000,
+			F_Z | F_CY | F_V },
+		{ "divu 32/16, 0x40003fff / 0", { 0xf7, 0xf3 }, 0x3fff, 0x4000, 0x0000, 0x0000, 0, 0, 0x3fff, 0x4000, F_Z },
+		// IDIV BW (32/16): Z as DIVU's; -32768 a divide error; 0x80000000 / 0 isn't; CY and V
+		// are the last 16 x 16 multiply's
 		{ "divi 32/16, -9 / 3", { 0xf7, 0xfb }, 0xfff7, 0xffff, 0x0003, 0x08d5, 1, -1, 0xfffd, 0, F_Z },
 		{ "divi 32/16, -8 / 3", { 0xf7, 0xfb }, 0xfff8, 0xffff, 0x0003, 0x0000, 1, -1, 0xfffe, 0xfffe, 0 },
 		{ "divi 32/16, -32768 / 1", { 0xf7, 0xfb }, 0x8000, 0xffff, 0x0001, 0x0000, 1, 0, 0x8000, 0xffff, 0 },
 		{ "divi 32/16, 0x80000000 / 0", { 0xf7, 0xfb }, 0x0000, 0x8000, 0x0000, 0x08d5, 1, -1, 0x8001, 0, F_Z },
-		// AAM: P, Z and S from AL; divided by 0, Z when AL is below 0x40, CY and V the last multiply's
+		{ "divi 32/16, -9 / 3, 16 x 16 carried", { 0xf7, 0xfb }, 0xfff7, 0xffff, 0x0003, 0x0000, 2, -1, 0xfffd, 0,
+			F_Z | F_CY | F_V },
+		{ "divi 32/16, -0x9000 / 1", { 0xf7, 0xfb }, 0x7000, 0xffff, 0x0001, 0x0000, 2, 0, 0x7000, 0xffff,
+			F_Z | F_CY | F_V },
+		{ "divi 32/16, 0x70000fff / 0", { 0xf7, 0xfb }, 0x0fff, 0x7000, 0x0000, 0x0000, 0, 0, 0x0fff, 0x7000, F_Z },
+		// AAM: P, Z and S from AL; divided by 0, Z when AL is below 0x40, CY and V the last 8 x 8 multiply's
 		{ "aam 10, 37", { 0xd4, 0x0a }, 0x0025, 0, 0, 0x08d5, 1, -1, 0x0307, 0, 0 },
 		{ "aam 0xff, 0x80", { 0xd4, 0xff }, 0x0080, 0, 0, 0x0000, 0, -1, 0x0080, 0, F_S },
 		{ "aam 1, 0x8f", { 0xd4, 0x01 }, 0x008f, 0, 0, 0x08d5, 0, -1, 0x8f00, 0, F_Z | F_P },
@@ -596,6 +616,26 @@ static void flagTests(void) {
 		check(what, v30Psw() & ARITHMETIC, F_Z);
 	}
 	aswan = 0;
+
+	// What each multiply keeps: its own size's CY, the other's left alone; AAD's is a 16 x 16 one's
+	static const struct { const char* name; uint8_t code[4]; uint8_t length; uint16_t aw, bw; uint8_t before, after; } kept[] = {
+		{ "mulu 8 x 8", { 0xf6, 0xe3 }, 2, 0x0010, 0x0010, 0, 1 },
+		{ "mulu 8 x 8, small", { 0xf6, 0xe3 }, 2, 0x0002, 0x0010, 3, 2 },
+		{ "muli 8 x 8", { 0xf6, 0xeb }, 2, 0x0040, 0x0002, 2, 3 },
+		{ "mulu 16 x 16", { 0xf7, 0xe3 }, 2, 0x0100, 0x0100, 1, 3 },
+		{ "muli 16 x 16, small", { 0xf7, 0xeb }, 2, 0x0100, 0x0010, 3, 1 },
+		{ "muli reg,reg,imm8", { 0x6b, 0xc3, 0x40 }, 3, 0x0000, 0x0200, 0, 2 },
+		{ "aad, 0x80 x 0xff", { 0xd5, 0x80 }, 2, 0xff00, 0, 1, 1 },
+		{ "aad, 0x81 x 0xff", { 0xd5, 0x81 }, 2, 0xff00, 0, 1, 3 },
+	};
+	for (size_t n = 0; n < sizeof kept / sizeof kept[0]; ++n) {
+		start(kept[n].code, kept[n].length);
+		cpu.r[0] = kept[n].aw;
+		cpu.r[3] = kept[n].bw;
+		cpu.mulCarry = kept[n].before;
+		v30Instruction();
+		check(kept[n].name, cpu.mulCarry, kept[n].after);
+	}
 
 	// 0x82 as 0x80: each operation on AL with every immediate, from AL and CY of a few kinds
 	static const uint8_t als[] = { 0x00, 0x01, 0x7f, 0x80, 0xff, 0x5a };

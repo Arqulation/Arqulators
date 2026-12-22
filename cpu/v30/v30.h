@@ -63,7 +63,7 @@ struct V30 {
 	u8 interrupt;    // IE as it was before this instruction
 	u8 brk;          // BRK as it was before this instruction
 	u8 nmi;          // the NMI line
-	u8 mulCarry;     // CY and V as the last multiply left them, which a 16/8 divide gives back
+	u8 mulCarry;     // the last multiplies' CY (and V): bit 0 of the 8 x 8 bit ones, bit 1 of the 16 x 16
 };
 _Static_assert(sizeof(struct V30) == 70, "struct V30 has no padding");
 

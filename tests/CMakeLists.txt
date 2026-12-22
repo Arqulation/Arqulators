@@ -95,7 +95,7 @@ target_compile_options(v30fuzz PRIVATE -Wall -Wextra -Wno-unused-function -O1)
 target_link_libraries(v30fuzz arqulators-v30)
 add_test(NAME v30 COMMAND v30fuzz 1 1000000)
 set_tests_properties(v30 PROPERTIES PASS_REGULAR_EXPRESSION
-	"1000000 aw=5245 cw=31d9 dw=0000 bw=01ad sp=0500 bp=b11e ix=c9ec iy=b601 ds1=1a26 ps=d2c1 ss=2088 ds0=0bfb pc=a451 pfp=a453 psw=f007 halt=0 clock=6548213 hash=aaeb26471e9cfa5d")
+	"1000000 aw=2530 cw=813c dw=1caa bw=730b sp=7d46 bp=3bea ix=0660 iy=15f8 ds1=1dc4 ps=e757 ss=fff2 ds0=95f0 pc=3daa pfp=3daa psw=f002 halt=0 clock=5645177 hash=2b0b283c4f138d2e")
 
 # The TLCS-900/H (cpu/tlcs900) the same way, for a million instructions on 1 MiB of random memory seen all
 # over the 24-bit address space, with buses of both widths and four speeds (tests/tlcs900bus.h),

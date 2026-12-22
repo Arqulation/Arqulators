@@ -36,7 +36,7 @@
 // Where a test that passes on the chip or NEC's V30MZ manual (A13761EJ1V1UM00, Appendix A) shows ares
 // wrong, this follows them instead, each place marked "Not ares's" and logged in arqPCKT's docs/OPEN.md:
 // - the flags of the divides and AAM, the signed divides' results for the lowest number divided by 0 and
-//   for a quotient of -128 or -32768, and unsigned multiplies' Z by SoC (FluBBa's WSCpuTest 0.7.1);
+//   for a quotient of -128 or -32768, and unsigned multiplies' Z by SoC (FluBBa's WSCpuTest 0.7.6);
 // - 0x82 as a byte operation on a byte immediate (NEC's encoding, 1000 00sW; and the 8086's);
 // - the clocks NEC's Appendix A gives (as the WSdev wiki does) for MOV mem16,sreg, POP reg16 (8F),
 //   POPA, ENTER with a level above 0, LEAVE, JMP through a register or memory, CALL near and far,
@@ -450,11 +450,22 @@ static inline u16 v30DEC_(unsigned size, u16 x) {
 
 // Not ares's: the divides' flags and edge cases are the chip's (FluBBa's WSCpuTest, which ares fails).
 // AC, P and S are cleared, and Z is set when the remainder is 0 and the quotient odd, but in a signed
-// 16/8 divide P, Z and S come from the quotient. CY and V are cleared, but an unsigned 16/8 divide, and a
-// signed one's divide error, give back the last multiply's. A divide error sets them before the interrupt
-// pushes them, but for Z, which the test doesn't check there: that stays as it was (ares's). A quotient of
-// -128 or -32768 is a divide error, as on the 8086; the lowest number divided by 0 isn't, but gives -127
-// or -32767 (0x81, 0x8001) and a remainder of 0.
+// 16/8 divide P, Z and S come from the quotient. CY and V are those of the last multiply of the divide's
+// size, 8 x 8 bits for a 16/8 divide and 16 x 16 for a 32/16 one, but a signed 16/8 divide without an
+// error clears them. A divide error sets them all before the interrupt pushes them. A quotient of -128 or
+// -32768 is a divide error, as on the 8086; the lowest number divided by 0 isn't, but gives -127 or
+// -32767 (0x81, 0x8001) and a remainder of 0.
+enum { V30_CARRY8 = 1, V30_CARRY16 = 2 }; // v30.mulCarry's bits
+
+static inline bool v30MulCarry_(unsigned size) {
+	return v30.mulCarry & (size == V30_BYTE ? V30_CARRY8 : V30_CARRY16);
+}
+
+static inline void v30KeepMulCarry_(unsigned size, bool carry) {
+	u8 const bit = size == V30_BYTE ? V30_CARRY8 : V30_CARRY16;
+	v30.mulCarry = (u8) ((v30.mulCarry & ~bit) | (carry ? bit : 0));
+}
+
 static inline void v30DivideFlags_(bool carry, bool zero) {
 	v30SetFlag_(V30_CY, carry);
 	v30SetFlag_(V30_P, 0);
@@ -464,58 +475,69 @@ static inline void v30DivideFlags_(bool carry, bool zero) {
 	v30SetFlag_(V30_V, carry);
 }
 
-static u32 v30DivideError_(u32 x, bool carry) {
-	v30DivideFlags_(carry, FLAG(V30_Z));
+// A divide error's Z looks at the dividend's top bits alone, above the last `steps` quotient bits' worth
+// of divisor (2 unsigned, 4 signed, on the numbers' sizes without their signs), as if the chip gave up
+// after so many steps: it is set where they are an odd multiple of the divisor, or of the divisor less
+// 2^8 or 2^16, and, divided by 0, where the divisor's width of them is 0. (The test lists the cases; this
+// is one rule for them all.)
+static bool v30DivideErrorZero_(unsigned size, unsigned steps, u32 x, u32 y) {
+	u32 const above = V30_MASK(size) + 1;
+	u32 const top = x >> (V30_BITS(size) - steps);
+	if (y == 0) {
+		return !(top & V30_MASK(size));
+	}
+	for (u32 n = 1; n < 1u << steps; n += 2) {
+		if (top == n * y || top == (n * (y - above) & ((above << steps) - 1))) {
+			return true;
+		}
+	}
+	return false;
+}
+
+static u32 v30DivideError_(unsigned size, u32 x, bool zero) {
+	v30DivideFlags_(v30MulCarry_(size), zero);
 	v30Interrupt_(0, V30_FROM_CPU);
 	return x;
 }
 
 static u32 v30DIVI_(unsigned size, i32 x, i32 y) {
-	bool const carry = size == V30_BYTE && v30.mulCarry;
 	x = size == V30_BYTE ? (i16) x : x;
 	y = size == V30_BYTE ? (i8) y : (i16) y;
-	if (y == 0) {
-		if (x != (size == V30_BYTE ? INT16_MIN : INT32_MIN)) {
-			return v30DivideError_((u32) x, carry);
-		}
+	u32 const dividend = x < 0 ? 0u - (u32) x : (u32) x;
+	u32 const divisor = y < 0 ? 0u - (u32) y : (u32) y;
+	if (y == 0 && x == (size == V30_BYTE ? INT16_MIN : INT32_MIN)) {
 		// Remainder 0, quotient 0x81 or 0x8001
-		v30DivideFlags_(0, size == V30_WORD);
 		if (size == V30_BYTE) {
+			v30DivideFlags_(0, 0);
 			v30SetFlag_(V30_S, 1);
 			v30SetFlag_(V30_P, v30Parity_(0x81));
 			return 0x0081;
 		}
+		v30DivideFlags_(v30MulCarry_(size), 1);
 		return 0x00008001;
 	}
-	if (x == INT32_MIN && y == -1) {
-		return v30DivideError_((u32) x, carry);
+	if (y == 0 || dividend / divisor > V30_MASK(size) >> 1) {
+		return v30DivideError_(size, (u32) x, v30DivideErrorZero_(size, 4, dividend, divisor));
 	}
 	i32 quotient = x / y;
 	i32 remainder = x % y;
-	if (quotient > (i32) (V30_MASK(size) >> 1) || quotient < -(i32) (V30_MASK(size) >> 1)) {
-		return v30DivideError_((u32) x, carry);
-	}
 	if (size == V30_BYTE) {
 		v30DivideFlags_(0, (u8) quotient == 0);
 		v30SetFlag_(V30_S, quotient & 0x80);
 		v30SetFlag_(V30_P, v30Parity_((u8) quotient));
 	} else {
-		v30DivideFlags_(0, remainder == 0 && (quotient & 1));
+		v30DivideFlags_(v30MulCarry_(size), remainder == 0 && (quotient & 1));
 	}
 	return ((u32) remainder & V30_MASK(size)) << V30_BITS(size) | ((u32) quotient & V30_MASK(size));
 }
 
 static u32 v30DIVU_(unsigned size, u32 x, u32 y) {
-	bool const carry = size == V30_BYTE && v30.mulCarry;
-	if (y == 0) {
-		return v30DivideError_(x, carry);
+	if (y == 0 || x / y > V30_MASK(size)) {
+		return v30DivideError_(size, x, v30DivideErrorZero_(size, 2, x, y));
 	}
 	u32 quotient = x / y;
 	u32 remainder = x % y;
-	if (quotient > V30_MASK(size)) {
-		return v30DivideError_(x, carry);
-	}
-	v30DivideFlags_(carry, remainder == 0 && (quotient & 1));
+	v30DivideFlags_(v30MulCarry_(size), remainder == 0 && (quotient & 1));
 	return (remainder & V30_MASK(size)) << V30_BITS(size) | (quotient & V30_MASK(size));
 }
 
@@ -531,8 +553,7 @@ static inline u16 v30INC_(unsigned size, u16 x) {
 
 // MUL and IMUL leave P, AC, Z and S at fixed values, undefined in the manuals; Z is 1 but where an
 // unsigned multiply clears it on the mono WonderSwan (not ares's: FluBBa's WSCpuTest, on the chip). Each
-// keeps its CY and V for a 16/8 divide to give back (the same test). AAD multiplies here too; whether its
-// multiply is kept on the chip is open (arqPCKT's docs/OPEN.md).
+// keeps its CY and V for the divides of its size to give back (the same test).
 static u32 v30MULI_(unsigned size, i16 x, i16 y) {
 	x = size == V30_BYTE ? (i8) x : x;
 	y = size == V30_BYTE ? (i8) y : y;
@@ -544,7 +565,7 @@ static u32 v30MULI_(unsigned size, i16 x, i16 y) {
 	v30SetFlag_(V30_AC, 0);
 	v30SetFlag_(V30_Z, 1);
 	v30SetFlag_(V30_S, 0);
-	v30.mulCarry = result != truncated;
+	v30KeepMulCarry_(size, result != truncated);
 	return (u32) result;
 }
 
@@ -556,7 +577,7 @@ static u32 v30MULU_(unsigned size, u16 x, u16 y) {
 	v30SetFlag_(V30_AC, 0);
 	v30SetFlag_(V30_Z, !(V30_ASWAN));
 	v30SetFlag_(V30_S, 0);
-	v30.mulCarry = (result >> V30_BITS(size)) != 0;
+	v30KeepMulCarry_(size, result >> V30_BITS(size));
 	return result;
 }
 
@@ -829,14 +850,14 @@ static void v30AsciiAdjust_(bool negate) {
 }
 
 // Not ares's flags: the chip's (FluBBa's WSCpuTest). P, Z and S come from AL, and AC, CY and V are
-// cleared. Divided by 0, AW stays as it was, AC, P and S are cleared, CY and V are the last multiply's,
+// cleared. Divided by 0, AW stays as it was, AC, P and S are cleared, CY and V are the last 8 x 8 multiply's,
 // and Z is set when AL is below 0x40, as the test checks it on the chip (its README says the opposite;
 // see arqPCKT's docs/OPEN.md).
 static void v30AdjustAfterMultiply_(void) {
 	v30Wait_(16);
 	u8 imm = (u8) v30FetchB_();
 	if (imm == 0) {
-		v30DivideFlags_(v30.mulCarry, AL < 0x40);
+		v30DivideFlags_(v30MulCarry_(V30_BYTE), AL < 0x40);
 		v30Interrupt_(0, V30_FROM_CPU);
 		return;
 	}
@@ -847,10 +868,14 @@ static void v30AdjustAfterMultiply_(void) {
 	v30SetFlag_(V30_P, v30Parity_(AL));
 }
 
+// The flags are the addition's. Not ares's: the multiply is kept as a 16 x 16 one, which carries from
+// 0x8000 up (FluBBa's WSCpuTest).
 static void v30AdjustAfterDivide_(void) {
 	v30Wait_(6);
 	u8 imm = (u8) v30FetchB_();
-	AL = (u8) v30ADD_(V30_BYTE, AL, (u16) (v30MULU_(V30_BYTE, AH, imm) & 0xff), 0);
+	u16 product = (u16) (AH * imm);
+	v30KeepMulCarry_(V30_WORD, product >= 0x8000);
+	AL = (u8) v30ADD_(V30_BYTE, AL, product & 0xff, 0);
 	AH = 0;
 }
 
@@ -1689,10 +1714,11 @@ static __attribute__((unused)) void v30Power(void) {
 // one-bit ones made 0 or 1. A state the core saved is left as it was.
 static __attribute__((cold, unused)) void v30Loaded(void) {
 	u8* const flags[] = { &v30.halt, &v30.poll, &v30.prefix, &v30.interrupt, &v30.brk, &v30.nmi,
-		&v30.modrmUseAddress, &v30.mulCarry };
+		&v30.modrmUseAddress };
 	for (size_t n = 0; n < sizeof(flags) / sizeof(flags[0]); ++n) {
 		*flags[n] = *flags[n] != 0;
 	}
+	v30.mulCarry &= V30_CARRY8 | V30_CARRY16;
 	v30.modrmMod &= 3;
 	v30.modrmReg &= 7;
 	v30.modrmMem &= 7;
