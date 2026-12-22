@@ -3,7 +3,8 @@
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
 // chipstatefuzz seed rounds: save states for the shared sound and video chips (the AY-3-8910, the
-// SN76489, the TMS9918, the OPN, the OPLL and the SP0256), as a frontend or a netplay host could hand them over.
+// SN76489, the TMS9918, the OPN, the OPLL, the OPM and the SP0256), as a frontend or a netplay host could
+// hand them over.
 // Each round runs a chip from power-on with random register writes (the SP0256 random addresses and
 // decles, speaking from random bytes) and checks that its Loaded changes nothing in the state it saved;
 // then fills the chip's state with random bytes, lets Loaded bring it into range, and runs the chip on,
@@ -12,6 +13,7 @@
 // a shift out of range stops it.
 #include "ay8910.h"
 #include "opll.h"
+#include "opm.h"
 #include "opn.h"
 #include "sn76489.h"
 #include "sp0256.h"
@@ -37,6 +39,9 @@
 #define OPLL_ROM opllRomVrc7
 #define OPLL_VOICES 6
 #include "opll.inc"
+
+#define OPM_NAME(x) fuzzOpm##x
+#include "opm.inc"
 
 // The TMS9918 drawing into 192 lines and a spare row for the lines not shown
 struct Vdp {
@@ -235,6 +240,31 @@ static void opllRound(unsigned round) {
 	}
 }
 
+// In runs of up to 100 samples, with the timers and the CSM mode
+static void opmRound(unsigned round) {
+	static struct Opm y;
+	int16_t out[2 * 101];
+	fuzzOpmPower(&y);
+	for (int i = 0; i < 4000; i++) {
+		if (i == 2000) {
+			struct Opm saved = y;
+			fuzzOpmLoaded(&y);
+			check(!memcmp(&saved, &y, sizeof y), "OPM", "Loaded changed a state the chip saved", round);
+			randomBytes(&y, sizeof y);
+			CHECKED(fuzzOpmLoaded(&y));
+		}
+		uint32_t const r = next();
+		if (i < 2000 || r % 8 == 0) {
+			fuzzOpmAddress(&y, (uint8_t) (r % 3 ? r >> 8 : r >> 8 & 0x1f));
+			fuzzOpmWrite(&y, (uint8_t) next());
+		}
+		uint32_t const clocks = next() % 6400, due = fuzzOpmDue(&y, clocks), ahead = fuzzOpmStatus(&y, clocks);
+		check(fuzzOpmNextTimer(&y) > 0, "OPM", "a timer with no time left", round);
+		check(due <= 100 && fuzzOpmRun(&y, clocks, out) == due, "OPM", "not the samples it said", round);
+		check(ahead == fuzzOpmStatus(&y, 0), "OPM", "not the status it said", round);
+	}
+}
+
 // Now and then an address, a decle or a reset of the FIFO and the chip
 static void spWrite(struct Sp0256* s) {
 	uint32_t const r = next();
@@ -295,7 +325,7 @@ int main(int argc, char** argv) {
 	}
 	fuzzRandom = strtoull(argv[1], NULL, 10);
 	unsigned const rounds = (unsigned) strtoul(argv[2], NULL, 10);
-	// (CHIPSTATE_ONLY=ay, sn, vdp, opn, opll or sp: just that chip)
+	// (CHIPSTATE_ONLY=ay, sn, vdp, opn, opll, opm or sp: just that chip)
 	char const* const only = getenv("CHIPSTATE_ONLY");
 	for (unsigned round = 0; round < rounds; round++) {
 		if (!only || !strcmp(only, "ay")) {
@@ -312,6 +342,9 @@ int main(int argc, char** argv) {
 		}
 		if (!only || !strcmp(only, "opll")) {
 			opllRound(round);
+		}
+		if (!only || !strcmp(only, "opm")) {
+			opmRound(round);
 		}
 		if (!only || !strcmp(only, "sp")) {
 			spRound(round);

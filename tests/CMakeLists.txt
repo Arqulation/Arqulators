@@ -180,6 +180,33 @@ set_tests_properties(opll PROPERTIES PASS_REGULAR_EXPRESSION "1000000 140 afebf9
 add_test(NAME opll-vrc7 COMMAND opllfuzz-vrc7 1 1000000)
 set_tests_properties(opll-vrc7 PROPERTIES PASS_REGULAR_EXPRESSION "1000000 284 999eebcabee8ee89")
 
+# The OPM (snd/opm): against the YM2151 Application Manual's rules, and run in blocks against a few clocks at a
+# time (tests/opmtest.c), then given random register writes at random clocks for a million samples, what it
+# gave when it was made (tests/opmfuzz.c), the same on x86-64 and on AArch64.
+add_executable(opmtest opmtest.c)
+add_executable(opmfuzz opmfuzz.c)
+foreach(form opmtest opmfuzz)
+	set_target_properties(${form} PROPERTIES C_STANDARD 11)
+	target_compile_options(${form} PRIVATE -Wall -Wextra -Wno-unused-function -O1)
+	target_link_libraries(${form} arqulators-opm m)
+endforeach()
+add_test(NAME opm-manual COMMAND opmtest)
+add_test(NAME opm COMMAND opmfuzz 1 1000000)
+set_tests_properties(opm PROPERTIES PASS_REGULAR_EXPRESSION "1000002 9 e4f640a470259135")
+
+# The OPM beside ymfm's YM2151, which it is ported from, bit for bit (tests/opmlockstep.c), given ymfm's
+# folder: cmake -DARQULATORS_YMFM=path/to/ymfm. Eight million samples take about ten seconds.
+set(ARQULATORS_YMFM "" CACHE PATH "Aaron Giles' ymfm, for the opm-ymfm test")
+if(ARQULATORS_YMFM)
+	enable_language(CXX)
+	add_executable(opmlockstep opmlockstep.c opmymfm.cpp ${ARQULATORS_YMFM}/src/ymfm_opm.cpp)
+	set_target_properties(opmlockstep PROPERTIES C_STANDARD 11 CXX_STANDARD 14)
+	target_compile_options(opmlockstep PRIVATE -Wall -Wextra -Wno-unused-function -Wno-unused-parameter -O2)
+	target_include_directories(opmlockstep PRIVATE ${ARQULATORS_YMFM}/src)
+	target_link_libraries(opmlockstep arqulators-opm)
+	add_test(NAME opm-ymfm COMMAND opmlockstep 1 8000000)
+endif()
+
 # The AY-3-8910 (snd/ay8910) and AY-3-8914: Skip, which takes steps in runs, against Step taking them one at
 # a time, for a million runs between random register writes (tests/ayskip.c).
 foreach(form ayskip ayskip-8914)
@@ -206,14 +233,15 @@ set(ARQULATORS_SP0256_012 "" CACHE FILEPATH "The SP0256-012's 2 KiB ROM, for the
 add_test(NAME sp0256 COMMAND sp0256test ${ARQULATORS_SP0256_012})
 add_test(NAME sp0256-wide COMMAND sp0256test-wide ${ARQULATORS_SP0256_012})
 
-# Save states from elsewhere (a file, a netplay host): the AY-3-8910, SN76489, TMS9918, OPN and SP0256 given
-# random states, each brought into range by its Loaded, which must change nothing in a state the chip saved
+# Save states from elsewhere (a file, a netplay host): the AY-3-8910, SN76489, TMS9918, OPN, OPLL, OPM and
+# SP0256 given random states, each brought into range by its Loaded, which must change nothing in a state the chip saved
 # itself (tests/chipstatefuzz.c). Built with -fsanitize=address,undefined in CMAKE_C_FLAGS it also stops
 # at a read past a table or a shift out of range.
 add_executable(chipstatefuzz chipstatefuzz.c)
 set_target_properties(chipstatefuzz PROPERTIES C_STANDARD 11)
 target_compile_options(chipstatefuzz PRIVATE -Wall -Wextra -Wno-unused-function -O1)
-target_link_libraries(chipstatefuzz arqulators-ay8910 arqulators-sn76489 arqulators-tms9918 arqulators-opn arqulators-opll arqulators-sp0256 m)
+target_link_libraries(chipstatefuzz arqulators-ay8910 arqulators-sn76489 arqulators-tms9918 arqulators-opn arqulators-opll arqulators-opm
+	arqulators-sp0256 m)
 add_test(NAME chip-states COMMAND chipstatefuzz 1 200)
 
 # Save states from elsewhere for arqGB (a file, a netplay host), on cartridges the test makes for each
