@@ -91,6 +91,19 @@ layout every core's options follow, in RetroArch and in the app alike.
   brought up to date. `opm.inc` lists how the timers count, and what ymfm does that isn't known of the
   chip. Checked in `tests/opmtest.c`, and bit for bit against ymfm in `tests/opmlockstep.c` when it's
   given (`ARQULATORS_YMFM`).
+- `snd/msm6295`: Oki's MSM6295 (`arqulators-msm6295`), four voices of ADPCM from a sample ROM, a port of
+  MAME's, for arcade boards: `msm6295.h` has its state and `msm6295.inc` its steps, which the emulator
+  includes with its sample ROM defined as a macro, so that a board can bank it. It makes the chip's own
+  samples, n at a time, one every 132 or 165 clocks as its pin 7 says, in steps of its 12-bit DAC, or in
+  32nds of those with the volume's fraction kept (`MSM6295_FINE`); `msm6295.inc` says how they match
+  MAME's levels. Checked in `tests/msm6295test.c`, and sample for sample against MAME's own when its
+  source is given (`-DARQULATORS_MAME=path/to/mame`, `tests/mame`).
+- `snd/qsound`: Capcom's QSound, the DL-1425 (`arqulators-qsound`), a port of MAME's high-level emulation of
+  its DSP's program, for arcade boards: sixteen voices of samples and three of ADPCM placed in stereo, with
+  its echo, filters and delays. `qsound.h` has its state and `qsound.inc` its steps, which the emulator
+  includes with its sample ROM and the DSP's program ROM (`dl-1425.bin`, which isn't here) defined as macros.
+  It makes the chip's own samples, 24,038 pairs a second, n at a time, the same as MAME's to the bit.
+  Checked in `tests/qsoundtest.c` on ROMs the test makes, and against MAME's own as the MSM6295 is.
 - `snd/ay8910`: General Instrument's AY-3-8910 family of PSGs (`arqulators-ay8910`), written from GI's
   data sheet for arqCLSC's Intellivision: as the AY-3-8910, 8912 or 8913, or as the AY-3-8914
   (`AY8910_8914`), with its own register map and its envelope at full, half or quarter strength. It
@@ -235,8 +248,9 @@ when `ARQULATORS_SPIRV_TOOL` names one.
 
 Licensed under the GNU General Public License, version 2 or (at your option) any later version (`LICENSE`),
 with the parts of `gb/` that follow SameBoy under its Expat license too (`LICENSES/SameBoy.txt`) and
-`cpu/m68k`, `cpu/v30`, `snd/opn`, `snd/sn76489` and `vdp/tms9918`, ported from ares, under ares's ISC license too (`LICENSES/ISC-ares.txt`), `snd/opll`, made from emu2413 (MIT, `LICENSES/MIT-emu2413.txt`) and ares (ISC), and `snd/opm`, ported from
-ymfm (BSD-3-Clause, `LICENSES/BSD-3-Clause-ymfm.txt`), except
+`cpu/m68k`, `cpu/v30`, `snd/opn`, `snd/sn76489` and `vdp/tms9918`, ported from ares, under ares's ISC license too (`LICENSES/ISC-ares.txt`), `snd/opll`, made from emu2413 (MIT, `LICENSES/MIT-emu2413.txt`) and ares (ISC), `snd/opm`, ported from
+ymfm (BSD-3-Clause, `LICENSES/BSD-3-Clause-ymfm.txt`), and `snd/msm6295` and `snd/qsound`, ported from MAME, under
+their BSD-3-Clause license too (`LICENSES/BSD-3-Clause-MAME.txt`), except
 `libretro/vulkan/libretro_vulkan.h` (MIT, its own header), `app/stb_truetype.h`
 (public domain or MIT), `app/gfx/sgsr.frag` (BSD-3-Clause, from Qualcomm's Snapdragon Game Super Resolution:
 `LICENSES/BSD-3-Clause-SGSR.txt`), the fonts in `app/fonts/` (SIL Open Font License 1.1,
