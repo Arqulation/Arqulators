@@ -415,6 +415,9 @@ uint8_t gbRead(struct GB* gb, uint16_t address) {
 		if (address < 0xFE00) {
 			return gb->memMap[0xD][address & 0xFFF];
 		}
+		if (address < 0xFF00 && !gbColor(gb)) {
+			gbOamBug(gb, address, gb->oamStepRead ? GB_OAM_READ_STEP : GB_OAM_READ);
+		}
 		if (address < 0xFEA0) {
 			gbPpuSync(gb);
 			if (gb->ppu.oamReadBlocked) {
@@ -494,6 +497,9 @@ void gbWrite(struct GB* gb, uint16_t address, uint8_t value) {
 		wramWrite(gb, (uint32_t) (gb->memMap[0xD] - gb->wram) + (address & 0xFFF), value);
 		return;
 	default:
+		if (address >= 0xFE00 && address < 0xFF00 && !gbColor(gb)) {
+			gbOamBug(gb, address, GB_OAM_WRITE);
+		}
 		if (address < 0xFE00) {
 			wramWrite(gb, (uint32_t) (gb->memMap[0xD] - gb->wram) + (address & 0xFFF), value);
 		} else if (address < 0xFEA0) {

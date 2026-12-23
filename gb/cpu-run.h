@@ -56,6 +56,22 @@ static inline __attribute__((always_inline)) void CPU(write8)(struct GB* gb, uin
 	CPU(tick)(gb);
 }
 
+// A 16-bit register stepped up or down puts its old value on the address bus: in OAM on the original
+// Game Boy, a write as far as the OAM bug goes.
+static inline __attribute__((always_inline)) void CPU(stepped)(struct GB* gb, uint16_t value) {
+	if ((value >> 8) == 0xFE && !gbColor(gb)) {
+		gbOamBug(gb, value, GB_OAM_WRITE);
+	}
+}
+
+// A read in the M-cycle its address register steps: the OAM bug's read and write at once.
+static inline __attribute__((always_inline)) uint8_t CPU(readStepping)(struct GB* gb, uint16_t address) {
+	gb->oamStepRead = true;
+	uint8_t value = CPU(read8)(gb, address);
+	gb->oamStepRead = false;
+	return value;
+}
+
 // Instruction bytes, which aren't data.
 static inline __attribute__((always_inline)) uint8_t CPU(fetch)(struct GB* gb) {
 	struct GBCpu* cpu = &gb->cpu;
@@ -129,7 +145,7 @@ static inline __attribute__((always_inline)) void CPU(push)(struct GB* gb, uint1
 
 static inline __attribute__((always_inline)) uint16_t CPU(pop)(struct GB* gb) {
 	struct GBCpu* cpu = &gb->cpu;
-	uint8_t lo = CPU(read8)(gb, cpu->sp++);
+	uint8_t lo = CPU(readStepping)(gb, cpu->sp++);
 	return lo | CPU(read8)(gb, cpu->sp++) << 8;
 }
 
@@ -205,6 +221,7 @@ static __attribute__((unused)) void CPU(dispatch)(struct GB* gb) {
 	cpu->ime = false;
 	CPU(tick)(gb);
 	CPU(tick)(gb);
+	CPU(stepped)(gb, cpu->sp);
 	CPU(tick)(gb);
 	CPU(write8)(gb, --cpu->sp, cpu->pc >> 8);
 	uint8_t enabled = gb->ie;
@@ -265,13 +282,13 @@ static inline __attribute__((always_inline)) void CPU(step)(struct GB* gb, uint8
 		break;
 	case 0x2A: { // LD A,(HL+)
 		uint16_t hl = getHL(cpu);
-		cpu->a = CPU(read8)(gb, hl);
+		cpu->a = CPU(readStepping)(gb, hl);
 		setHL(cpu, hl + 1);
 		break;
 	}
 	case 0x3A: { // LD A,(HL-)
 		uint16_t hl = getHL(cpu);
-		cpu->a = CPU(read8)(gb, hl);
+		cpu->a = CPU(readStepping)(gb, hl);
 		setHL(cpu, hl - 1);
 		break;
 	}
@@ -279,6 +296,7 @@ static inline __attribute__((always_inline)) void CPU(step)(struct GB* gb, uint8
 	case 0x13:
 	case 0x23:
 	case 0x33: // INC rr
+		CPU(stepped)(gb, getRR(cpu, op >> 4));
 		setRR(cpu, op >> 4, getRR(cpu, op >> 4) + 1);
 		CPU(tick)(gb);
 		break;
@@ -286,6 +304,7 @@ static inline __attribute__((always_inline)) void CPU(step)(struct GB* gb, uint8
 	case 0x1B:
 	case 0x2B:
 	case 0x3B: // DEC rr
+		CPU(stepped)(gb, getRR(cpu, op >> 4));
 		setRR(cpu, op >> 4, getRR(cpu, op >> 4) - 1);
 		CPU(tick)(gb);
 		break;
@@ -475,10 +494,12 @@ static inline __attribute__((always_inline)) void CPU(step)(struct GB* gb, uint8
 	case 0xC5:
 	case 0xD5:
 	case 0xE5: // PUSH rr
+		CPU(stepped)(gb, cpu->sp);
 		CPU(tick)(gb);
 		CPU(push)(gb, getRR(cpu, op >> 4 & 3));
 		break;
 	case 0xF5: // PUSH AF
+		CPU(stepped)(gb, cpu->sp);
 		CPU(tick)(gb);
 		CPU(push)(gb, pair(cpu->a, cpu->f));
 		break;
@@ -506,6 +527,7 @@ static inline __attribute__((always_inline)) void CPU(step)(struct GB* gb, uint8
 	case 0xDC: { // CALL cc,nn
 		uint16_t address = CPU(fetch16)(gb);
 		if (condition(cpu, op >> 3 & 3)) {
+			CPU(stepped)(gb, cpu->sp);
 			CPU(tick)(gb);
 			CPU(push)(gb, cpu->pc);
 			cpu->pc = address;
@@ -514,6 +536,7 @@ static inline __attribute__((always_inline)) void CPU(step)(struct GB* gb, uint8
 	}
 	case 0xCD: { // CALL nn
 		uint16_t address = CPU(fetch16)(gb);
+		CPU(stepped)(gb, cpu->sp);
 		CPU(tick)(gb);
 		CPU(push)(gb, cpu->pc);
 		cpu->pc = address;
@@ -527,6 +550,7 @@ static inline __attribute__((always_inline)) void CPU(step)(struct GB* gb, uint8
 	case 0xEF:
 	case 0xF7:
 	case 0xFF: // RST
+		CPU(stepped)(gb, cpu->sp);
 		CPU(tick)(gb);
 		CPU(push)(gb, cpu->pc);
 		cpu->pc = op & 0x38;

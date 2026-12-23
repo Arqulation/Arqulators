@@ -584,7 +584,7 @@ static int pixelNow(struct GB* gb) {
 				at[i] = -1;
 			}
 		}
-		x = x - wait < next ? next : x - (int32_t) wait;
+		x = x - (int32_t) wait < next ? next : x - (int32_t) wait;
 		pixel = next + 1;
 	}
 	return x < 0 ? 0 : x > GB_WIDTH ? GB_WIDTH : x;
@@ -1044,6 +1044,62 @@ void gbPpuFreeze(struct GB* gb, uint32_t dots) {
 }
 
 // Whether the PPU is in an H-blank for a DMA started now: mode 0 on a visible line, though not in the
+
+// The OAM bug (Pan Docs, "OAM Corruption Bug"). On the original Game Boy, an access to OAM (FE00-FEFF),
+// or a 16-bit register there stepping up or down, while mode 2 scans OAM corrupts the 8-byte row the
+// scan reads in that M-cycle: rows from the first word of each and the row before it, 16-bit words.
+static uint16_t oamWord(const struct GB* gb, int row, int word) {
+	return gb->oam[row * 8 + word * 2] | gb->oam[row * 8 + word * 2 + 1] << 8;
+}
+
+static void setOamWord(struct GB* gb, int row, int word, uint16_t value) {
+	gb->oam[row * 8 + word * 2] = value;
+	gb->oam[row * 8 + word * 2 + 1] = value >> 8;
+}
+
+// The row's first word becomes first, and the rest are the row before's.
+static void oamRowFrom(struct GB* gb, int row, uint16_t first) {
+	setOamWord(gb, row, 0, first);
+	memcpy(&gb->oam[row * 8 + 2], &gb->oam[(row - 1) * 8 + 2], 6);
+}
+
+void gbOamBug(struct GB* gb, uint16_t address, enum GBOamBug kind) {
+	struct GBPpu* ppu = &gb->ppu;
+	gbPpuSync(gb);
+	if (!(ppu->lcdc & LCDC_ON) || ppu->line >= GB_HEIGHT || ppu->firstLine || gb->dma.active) {
+		return;
+	}
+	// Row by M-cycle from the line's start (blargg's oam_bug tests).
+	int32_t dots = gbSince(gb->now, ppu->lineStart);
+	int row = dots / 4;
+	if (dots < 0 || row >= 20 || !row) {
+		return;
+	}
+	uint16_t a = oamWord(gb, row, 0), b = oamWord(gb, row - 1, 0), c = oamWord(gb, row - 1, 2);
+	switch (kind) {
+	case GB_OAM_WRITE:
+		oamRowFrom(gb, row, ((a ^ c) & (b ^ c)) ^ c);
+		break;
+	case GB_OAM_READ_STEP:
+		// A read and a write in one M-cycle: first the row before is mixed from the two before it and
+		// this one, and copied over both; then a read's corruption as usual. Not in the first four rows
+		// or the last.
+		if (row >= 4 && row < 19) {
+			uint16_t a2 = oamWord(gb, row - 2, 0), d = oamWord(gb, row - 1, 2);
+			setOamWord(gb, row - 1, 0, (b & (a2 | a | d)) | (a2 & a & d));
+			memcpy(&gb->oam[row * 8], &gb->oam[(row - 1) * 8], 8);
+			memcpy(&gb->oam[(row - 2) * 8], &gb->oam[(row - 1) * 8], 8);
+			a = oamWord(gb, row, 0);
+			b = oamWord(gb, row - 1, 0);
+			c = oamWord(gb, row - 1, 2);
+		}
+		// Fall through.
+	case GB_OAM_READ:
+		oamRowFrom(gb, row, b | (a & c));
+		break;
+	}
+}
+
 // dot before mode 2 shows (SameBoy's display state 7).
 bool gbPpuInHblank(struct GB* gb) {
 	const struct GBPpu* ppu = &gb->ppu;
