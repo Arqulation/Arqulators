@@ -122,6 +122,13 @@ if(NOT TARGET ZLIB::ZLIB)
 	endif()
 endif()
 
+# Floppy disk images (floppy): .ipf, .adf, .st and .dsk as the cells a drive's head reads;
+# and Western Digital's controllers (wd179x.h), which read them.
+add_library(arqulators-floppy STATIC EXCLUDE_FROM_ALL floppy/disk.c floppy/ipf.c floppy/wd179x.c)
+target_include_directories(arqulators-floppy PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/floppy)
+target_link_libraries(arqulators-floppy PRIVATE arqulators-common)
+set_target_properties(arqulators-floppy PROPERTIES C_STANDARD 11 POSITION_INDEPENDENT_CODE ON)
+
 # Pieces a libretro core shares: options, soft patches, worker threads, stick calibration, reading
 # files and reporting a game that didn't load (files), an on-screen keyboard (osk) and a computer's keys
 # on the player's keyboard and pad (keys), the NTSC and PAL composite filter, copying what the emulators'
