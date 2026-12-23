@@ -84,20 +84,20 @@ int main(void) {
 	PLAYS("tap cut short", false, "0:2168x3223 1:667 0:735 1:1710x16 1:3500 0:3496500 0:2168x3223 1:667 0:735 1:1710x16 1:3500 0:3496500 ",
 		1, 0, 0xFF, 9, 0, 0xFF);
 	PLAYS("tap whose first block is cut short", false, "none", 9, 0, 0xFF);
-	PLAYS("standard", false, "0:2168x3223 1:667 0:735 1:1710x16 ", TZX, 0x10, 0, 0, 1, 0, 0xFF);
+	PLAYS("standard", false, "0:2168x3223 1:667 0:735 1:1710x16 1:3500 ", TZX, 0x10, 0, 0, 1, 0, 0xFF);
 	PLAYS("turbo, 2 bits of its last byte", false, "0:1000x3 1:500 0:600 1:200x2 1:300x2 1:3500 ",
 		TZX, 0x11, 0xE8, 3, 0xF4, 1, 0x58, 2, 200, 0, 0x2C, 1, 3, 0, 2, 1, 0, 1, 0, 0, 0x40);
-	PLAYS("tone", false, "0:7x3 ", TZX, 0x12, 7, 0, 3, 0);
-	PLAYS("pulses", false, "0:1 1:2 0:515 ", TZX, 0x13, 3, 1, 0, 2, 0, 3, 2);
+	PLAYS("tone", false, "0:7x3 1:3500 ", TZX, 0x12, 7, 0, 3, 0);
+	PLAYS("pulses", false, "0:1 1:2 0:515 1:3500 ", TZX, 0x13, 3, 1, 0, 2, 0, 3, 2);
 	PLAYS("pure data and its pause", false, "0:100x2 0:200x2 0:3500 0:3500 ", TZX, 0x14, 100, 0, 200, 0, 2, 2, 0, 1, 0, 0, 0x40);
 	PLAYS("direct", false, "1:9 1:9x2 ", TZX, 0x15, 9, 0, 0, 0, 3, 1, 0, 0, 0xC0);
-	PLAYS("loop", false, "0:7x3 ", TZX, 0x24, 3, 0, 0x12, 7, 0, 1, 0, 0x25);
+	PLAYS("loop", false, "0:7x3 1:3500 ", TZX, 0x24, 3, 0, 0x12, 7, 0, 1, 0, 0x25);
 	PLAYS("jump over a tone", false, "0:7 1:9 ", TZX, 0x12, 7, 0, 1, 0, 0x23, 2, 0, 0x12, 8, 0, 1, 0, 0x12, 9, 0, 1, 0);
-	PLAYS("stop", false, "0:7 S 1:7 ", TZX, 0x12, 7, 0, 1, 0, 0x20, 0, 0, 0x12, 7, 0, 1, 0);
-	PLAYS("stop if 48K, on one", true, "0:7 S 1:7 ", TZX, 0x12, 7, 0, 1, 0, 0x2A, 0, 0, 0, 0, 0x12, 7, 0, 1, 0);
+	PLAYS("stop", false, "0:7 1:3500 S 0:7 1:3500 ", TZX, 0x12, 7, 0, 1, 0, 0x20, 0, 0, 0x12, 7, 0, 1, 0);
+	PLAYS("stop if 48K, on one", true, "0:7 1:3500 S 0:7 1:3500 ", TZX, 0x12, 7, 0, 1, 0, 0x2A, 0, 0, 0, 0, 0x12, 7, 0, 1, 0);
 	PLAYS("stop if 48K, on another", false, "0:7x2 ", TZX, 0x12, 7, 0, 1, 0, 0x2A, 0, 0, 0, 0, 0x12, 7, 0, 1, 0);
 	PLAYS("level", false, "1:7 ", TZX, 0x2B, 1, 0, 0, 0, 1, 0x12, 7, 0, 1, 0);
-	PLAYS("text and a block to come", false, "0:7 ", TZX, 0x30, 2, 'h', 'i', 0x7F, 2, 0, 0, 0, 1, 2, 0x12, 7, 0, 1, 0);
+	PLAYS("text and a block to come", false, "0:7 1:3500 ", TZX, 0x30, 2, 'h', 'i', 0x7F, 2, 0, 0, 0, 1, 2, 0x12, 7, 0, 1, 0);
 	PLAYS("nothing to play", false, "none", TZX, 0x30, 2, 'h', 'i');
 
 	// Spoilt images: an image of every block, some of its bytes changed and its end cut off
