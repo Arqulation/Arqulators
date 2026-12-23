@@ -203,13 +203,58 @@ ALWAYS void m_busWrite(bool upper, bool lower, u32 address, u32 data) {
 }
 
 #ifdef M68K_ADDRESS_ERROR
+static u32 m_startPc;     // pc as the instruction started
+static bool m_excepting;  // another exception is being processed
+
+// What the processor had done by then, where this core's order of doing it differs, is put right here:
+// measured on a 68000 with one instruction of each kind.
 static __attribute__((noinline, cold)) void m_addressError(u32 address, bool read, bool program) {
 	if (m68k.r.faulting) {
 		m68k.r.halt = true;  // a second one while the first is processed: halted
 	}
+	bool const instruction = !m68k.r.faulting && !m_excepting;
+	u16 const op = m68k.r.ird;
+	u32 const mode = op >> 3 & 7, size = op >> 6 & 3;
+	bool const move = op >> 12 >= 1 && op >> 12 <= 3;
+	bool const movem = (op & 0xfb80) == 0x4880;
+	bool const extended = ((op & 0xb130) == 0x9100 && size != 3) || ((op & 0xf138) == 0xb108 && size != 3);  // ADDX, SUBX, CMPM
+	if (instruction && program) {
+		m68k.r.pc = m_startPc;  // a jump: still the jump's own
+	} else if (instruction && movem) {
+		if (mode >= 2 && mode <= 4) {
+			m68k.r.pc += 2;
+		} else if (mode == 6 || (op & 0x3f) == 0x3b) {
+			m68k.r.pc -= 2;
+		}
+		if (mode == 4 && size == 3) {
+			address += 2;  // a long's low word goes first
+		}
+	} else if (instruction && extended) {
+		m68k.r.pc += 2;
+		if ((op & 0xf000) != 0xb000 && size == 2) {
+			address += 2;
+		}
+	} else if (instruction && read && mode == 4) {
+		m68k.r.a[op & 7] = address;
+		bool const addressLong = (op & 0x91c0) == 0x91c0;  // ADDA.L, SUBA.L and CMPA.L
+		bool const check = (op & 0xf1c0) == 0x4180;
+		if (move ? op >> 12 != 2 : (size == 1 || size == 3 || check) && !addressLong) {
+			m68k.r.pc += 2;
+		}
+	} else if (instruction && !read && move) {
+		u32 const to = op >> 6 & 7;
+		if (to == 2 || to == 3) {
+			m68k.r.pc += 2;
+		} else if (to == 4 && op >> 12 == 2) {
+			address += 2;
+		} else if (to == 4) {
+			m68k.r.ird = m68k.r.ir;  // the next instruction has been taken in
+		}
+	}
+	m_excepting = false;
 	m68k.r.fault = true;
 	m68k.r.faultAddress = address;
-	m68k.r.faultStatus = (u16) (read << 4 | !program << 3 | m68k.r.s << 2 | (program ? 2 : 1));
+	m68k.r.faultStatus = (u16) (read << 4 | !instruction << 3 | m68k.r.s << 2 | (program ? 2 : 1));
 	M68K_ADDRESS_ERROR();
 	__builtin_unreachable();
 }
@@ -660,6 +705,9 @@ ALWAYS u32 m_SUB(u32 Size, int extend, u32 source, u32 target) {
 
 static void m_exception(u32 exception, u32 vector, u32 priority) {
 	m68k.r.stop = false;
+#ifdef M68K_ADDRESS_ERROR
+	m_excepting = true;
+#endif
 	// register setup (+6 cycles)
 	m_idle(6);
 	u32 pc = m68k.r.pc - 4;
@@ -691,6 +739,9 @@ static void m_exception(u32 exception, u32 vector, u32 priority) {
 		m_idle(2);
 	}
 	m_prefetch();
+#ifdef M68K_ADDRESS_ERROR
+	m_excepting = false;
+#endif
 }
 
 static bool m_supervisor(void) {
@@ -720,8 +771,7 @@ static void m68kInterrupt(u32 vector, u32 priority) {
 // An address error's exception: 50 clocks, four reads and seven writes (the User's Manual's table). Above
 // the usual frame go the instruction, the address accessed and what kind of access it was. The program
 // counter saved is the processor's as it stood (the manual: 2 to 10 bytes past the instruction's first
-// word), which is this core's pc - 2; after a jump to an odd address that is near the target, where the
-// manual has it near the jump.
+// word), which is this core's pc - 2 once m_addressError has put it right.
 static void m_fault(void) {
 	m68k.r.fault = false;
 	m68k.r.faulting = true;
@@ -758,6 +808,9 @@ static void m68kInstruction(void) {
 	}
 #endif
 	if (!m68k.r.stop) {
+#ifdef M68K_ADDRESS_ERROR
+		m_startPc = m68k.r.pc;
+#endif
 		m68k.r.ird = m68k.r.ir;
 		m68kExecuteFast(&m68kOps[m68k.r.ird]);
 	} else {

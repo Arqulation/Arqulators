@@ -62,7 +62,7 @@ struct M68000 {
 		bool faulting;     // one is being processed (another now halts the processor)
 		bool halt;         // halted by a double fault, until reset
 		u32 faultAddress;  // the address accessed
-		u16 faultStatus;   // bit 4: read, bit 3: not an instruction, bits 0-2: the function code
+		u16 faultStatus;   // bit 4: read, bit 3: in another exception's processing, bits 0-2: the function code
 #endif
 	} r;
 };
