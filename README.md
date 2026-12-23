@@ -85,6 +85,10 @@ layout every core's options follow, in RetroArch and in the app alike.
   the 9-bit output from ares's YM2413, and both corrected where Yamaha's manual or measurements of the
   chip differ (`opll.inc` lists where, and what is still open). Checked against the manual's tables in
   `tests/oplltest.c`.
+- `snd/opl`: Yamaha's OPL (`arqulators-opl`), for the MSX-AUDIO cartridges of arqMSX: the Y8950, with its ADPCM,
+  timers and memory, or without those as a YM3526. `opl.h` has its state and `opl.inc` its steps, which the
+  emulator includes with its prefix and its memory defined. Written from Yamaha's manual, and what others measured
+  where that differs (`opl.inc` lists where). Checked against the manual's tables in `tests/opltest.c`.
 - `snd/opm`: Yamaha's OPM, the YM2151, with the YM3012 DAC it plays through (`arqulators-opm`), a C port of
   Aaron Giles' ymfm (BSD-3-Clause), for arcade boards: `opm.h` has its state and `opm.inc` its steps, which
   the emulator includes with its prefix defined, and hooks for the IRQ line and the CT pins if it wants
