@@ -243,6 +243,7 @@ struct Sh2 {
 	uint32_t jit_drop;  // compiled code was written over: this CPU's native code leaves at its next boundary
 	uint32_t jit_mac;   // Turbo's compiled MAC.L: the first operand over the second read
 	const uint8_t* jit_map;  // Turbo's compiled code: the code map, or while this CPU's DMA runs one with every word marked, so its writes go the long way
+	const struct Sh2Jump* jit_jumps;  // Turbo's: this CPU's blocks by address, for a jump to one known only as it runs
 	int32_t jit_lim;    // Turbo's limit in its compiled code, for a count or wait loop's round
 };
 

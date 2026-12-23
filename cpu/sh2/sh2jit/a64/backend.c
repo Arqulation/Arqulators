@@ -49,6 +49,7 @@ static a64ins* StubExitMem[2];
 static a64ins* StubSwitch[2];    // x9: the state writer or 0, x30: where to go on
 static a64ins* StubBoundary[2];  // a boundary's slow path: x9 the state writer or 0, x30 its compare
 static a64ins* StubResume[2];
+static a64ins* StubJump[2];      // Turbo's: a jump to w2 that found no block (jumpSeen), or the limit reached
 // Ic: w1 a line's address; w0 = 0 when a way of its set holds it as memory does (sh2.h ic_way), the
 // lookup then done (the LRU bits, ic_ok, ic_k, ic_ptr); 1 otherwise.
 static a64ins* StubIcWay;
@@ -504,6 +505,24 @@ void backendStubs(void)
 		a64_patch(a64_b(e), StubExitMem[w]);
 		a64_patch(lazy, e->p);
 		a64_patch(a64_b(e), StubExitLazy[w]);
+	}
+
+	for (unsigned w = 0; w < 2; w++) {
+		StubJump[w] = e->p;
+		stubWriteBack(e, w);
+		a64_mov_x(e, 0, RC);
+		a64_mov_w(e, 1, 2);
+		a64_mov_x_imm(e, 16, (uintptr_t) jumpSeen);
+		a64_call_c(e, 16);
+		a64ins* const limit = e->p;
+		a64_cmp_w(e, RTS, RLIM);
+		a64ins* const reached = a64_bcond(e, A64_GE);
+		stubWriteBack(e, w);
+		a64_patch(a64_b(e), StubDispatch);
+		a64_patch(reached, e->p);
+		a64_mov_x(e, 9, XZR);
+		a64_patch(a64_adr(e, 30), limit);
+		a64_patch(a64_b(e), StubBoundary[w]);
 	}
 
 	for (unsigned w = 0; w < 2; w++) {
@@ -2391,6 +2410,29 @@ static void emitSlotAndOn(struct Ctx* x, uint32_t constTarget, uint16_t slotWord
 }
 
 
+// Turbo: to the block at w2 by its address alone, if it has been jumped to before (sh2jit.c Jumps), with
+// the registers written back and no state written; otherwise by the Jump stub.
+static void turboJump(struct Ctx* x)
+{
+	struct A64* e = &x->e;
+	stat(x, ST_X_CHAIN);
+	regsFlush(x);
+	tsFlush(x);
+	a64_ldr_x(e, 10, RC, OFF(jit_jumps));
+	a64_ubfm_w(e, 9, 2, 1, JUMP_BITS);
+	a64_add_x_lsl(e, 10, 10, 9, 4);
+	a64_ldr_w(e, 9, 10, offsetof(struct Sh2Jump, at));
+	a64_ldr_x(e, 17, 10, offsetof(struct Sh2Jump, fast));
+	// (Another block's, or none: as with the limit reached.)
+	a64_cmp_w(e, 9, 2);
+	a64_ccmp_w(e, RTS, RLIM, 0, A64_EQ);
+	a64ins* const no = a64_bcond(e, A64_GE);
+	a64_br(e, 17);
+	a64_patch(no, e->p);
+	a64_patch(a64_b(e), StubJump[x->which]);
+	a64_br(e, 17);   // (not reached: marks the block's end for the check in compile())
+}
+
 // Whether a branch to T (known when the block is compiled) is taken without its state going
 // into memory: the place's block is branched to, and the state written only where it has to be.
 static bool lazyTarget(const struct Ctx* x, uint32_t T)
@@ -2729,6 +2771,8 @@ static void* compileBlock(struct Sh2* c, unsigned which, void** fast, const stru
 		if (Lean && (op == OP_STC_L || op == OP_LDC_L)) {
 			ok = false;
 		}
+		// Turbo: a jump that writes no state (turboJump).
+		const bool jump = Lean && x.noFetch && slotOk && !isPcRelOp(Decode[w1]) && (op == OP_BRAF_REG || op == OP_BSRF_REG || op == OP_JMP_REGINDIR || op == OP_JSR_REGINDIR || op == OP_RTS);
 		// The state before this instruction (lazy).
 		const struct State before = { true, A + 4, w | ((uint32_t) op << 24), w1, false };
 		// (A block ends early rather than run out of room for its thunks and exits.)
@@ -2742,7 +2786,8 @@ static void* compileBlock(struct Sh2* c, unsigned which, void** fast, const stru
 		}
 		struct Thunk* exBefore = NULL;
 		if (count) {
-			exBefore = emitLoopWork(&x, &before, leanBoundary(&x, op));
+			// (The slave's delay slot after such a jump may use the memory: looked at here, a cycle or two early.)
+			exBefore = emitLoopWork(&x, &before, leanBoundary(&x, op) && (!jump || leanBoundary(&x, Decode[w1])));
 		}
 		if (!ok || !inPage(&x, A + 4)) {
 			break;
@@ -2758,6 +2803,14 @@ static void* compileBlock(struct Sh2* c, unsigned which, void** fast, const stru
 			// at 0x80000000 and up (an address error, the cache's arrays), or in a CPU's own code
 			// (sh2.h SH2_FETCH_OWN), is left to the interpreter.
 			const int to = Lean ? 2 : 5;  // (w5 is one of Turbo's registers)
+			uint32_t at;
+			if (jump && op != OP_RTS && regKnown(&x, n, &at)) {
+				// A literal's address: known when it's compiled after all.
+				at += op == OP_BRAF_REG || op == OP_BSRF_REG ? A + 4 : 0;
+				if (lazyTarget(&x, at) && compilableAddr(at) && compilableAddr(at + 2)) {
+					constTarget = at;
+				}
+			}
 			if (constTarget == ~0u) {
 				if (op == OP_RTS) {
 					ld(&x, to, OFF(PR));
@@ -2800,6 +2853,27 @@ static void* compileBlock(struct Sh2* c, unsigned which, void** fast, const stru
 					imm(&x, 9, A + 4);
 					st(&x, 9, OFF(PR));
 				}
+			}
+			if (jump && constTarget == ~0u) {
+				if (op != OP_RTS) {
+					st(&x, to, OFF(jit_ictmp));
+				}
+				// (The instruction's cycle, and the two fetches at the target.)
+				for (unsigned i = 0; i < 3; i++) {
+					tsStep(&x);
+				}
+				stat(&x, ST_INSTR);
+				emitSlotBody(&x, Decode[w1], w1, ~0u);
+				ld(&x, to, op == OP_RTS ? OFF(PR) : OFF(jit_ictmp));
+				turboDead(&x);
+				turboJump(&x);
+				count += 2;
+				if (turboJoins(&x, A + 4)) {
+					A += 4;
+					turboJoin(&x, A, true);
+					continue;
+				}
+				break;
 			}
 			if (lazyTarget(&x, constTarget)) {
 				// (The instruction's cycle and the fetch at the target.)

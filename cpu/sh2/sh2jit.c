@@ -94,6 +94,7 @@ void sh2CodeHit(uint32_t A, unsigned size)
 #if SH2JIT_NATIVE
 
 struct Entry Table[2][1u << TABLE_BITS];
+static struct Sh2Jump Jumps[2][1u << JUMP_BITS];
 
 jitins* CodeBlocks;
 // Balanced and Fast: the master's turn in cycles before the slave catches up (sh2.c runTurns); 0 in Exact
@@ -335,6 +336,12 @@ static bool blocksRoom(void)
 	return BlkCount < BLKS && SrcUsed + 8 * BLOCK_MAX + 32 <= SRC_POOL && MemberCount + 2 * BLOCK_MAX + 16 <= MEMBERS && LinkCount + 4 * BLOCK_MAX <= LINKS;
 }
 
+static void tablesClear(void)
+{
+	memset(Table, 0, sizeof(Table));
+	memset(Jumps, 0, sizeof(Jumps));
+}
+
 static uint32_t blkMark(const struct Blk* b, unsigned i)
 {
 	return SrcPool[b->src + ((b->hi - b->lo) >> 1) + 1 + 2 * i];
@@ -455,6 +462,10 @@ static void blkKill(struct Blk* b, bool cpu)
 		en->seen = 0;
 		en->tried = false;
 	}
+	struct Sh2Jump* jump = &Jumps[b->which][JUMP_INDEX(b->pc - 4)];
+	if (jump->at == b->pc - 4) {
+		jump->at = 0;
+	}
 	for (int32_t i = LinkHeads[TABLE_INDEX(b->pc) & (LINK_HEADS - 1)]; i >= 0; i = Links[i].next) {
 		struct Link* l = &Links[i];
 		if (l->patched && l->which == b->which && l->pc == b->pc && l->pid == b->pid && l->pif == b->pif) {
@@ -482,6 +493,20 @@ static void codeKill(uint32_t A, unsigned size, bool cpu)
 	if (any) {
 		CPU[0].jit_drop = CPU[1].jit_drop = 1;
 		StatDrops++;
+	}
+}
+
+// A jump to `target` that found no block: the state there written, and if there's a block for it, in its
+// place for the next one.
+void jumpSeen(struct Sh2* c, uint32_t target)
+{
+	const uint16_t w = sh2JitFetchWord(c, target);
+	c->PC = target + 4;
+	c->Pipe_ID = w | (uint32_t) Decode[w] << 24;
+	c->Pipe_IF = sh2JitFetchWord(c, target + 2);
+	const struct Entry* en = &Table[c->which][TABLE_INDEX(c->PC)];
+	if (en->fast && en->pc == c->PC && en->pipe_id == c->Pipe_ID && en->pipe_if == c->Pipe_IF && SH2_JIT_IN_RAM(target) && noFetchAt(target)) {
+		Jumps[c->which][JUMP_INDEX(target)] = (struct Sh2Jump) { target, en->fast };
 	}
 }
 
@@ -570,7 +595,7 @@ static void* blockAgain(const struct Sh2* c, unsigned which, void** fast)
 // next flush.
 static void dropCode(void)
 {
-	memset(Table, 0, sizeof(Table));
+	tablesClear();
 	linksReset();
 	blocksReset();
 	CPU[0].jit_drop = CPU[1].jit_drop = 1;
@@ -601,11 +626,12 @@ void sh2JitInit(const int32_t* next_event_ts)
 	memset(sh2CodeSmc, 0, sizeof(sh2CodeSmc));
 	backendStubs();
 	chunkAt(CodeBlocks);
-	memset(Table, 0, sizeof(Table));
+	tablesClear();
 	linksReset();
 	blocksReset();
 	for (unsigned w = 0; w < 2; w++) {
 		CPU[w].jit_table = Table[w];
+		CPU[w].jit_jumps = Jumps[w];
 		CPU[w].jit_resume = NULL;
 		CPU[w].jit_mem_ts = &SH7095_mem_timestamp;
 		CPU[w].jit_next_event = NextEvent;
@@ -979,7 +1005,7 @@ struct Entry* lookupOrCompile(struct Sh2* c, unsigned which, bool mayFlush)
 			if (!chunkRoom(true)) {
 				StatFlushes++;
 				chunkAt(CodeBlocks);
-				memset(Table, 0, sizeof(Table));
+				tablesClear();
 				codeMapClear();
 				linksReset();
 				blocksReset();

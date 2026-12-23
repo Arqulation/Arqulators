@@ -138,6 +138,7 @@ static inline void a64_adcs_w(struct A64* e, int rd, int rn, int rm) { a64(e, 0x
 static inline void a64_sbcs_w(struct A64* e, int rd, int rn, int rm) { a64(e, 0x7A000000 | (rm << 16) | (rn << 5) | rd); }
 // If cond, rn compared with a constant (0 to 31), else the flags set to nzcv.
 static inline void a64_ccmp_w_imm(struct A64* e, int rn, uint32_t imm5, uint32_t nzcv, int cond) { a64(e, 0x7A400800 | (imm5 << 16) | (cond << 12) | (rn << 5) | nzcv); }
+static inline void a64_ccmp_w(struct A64* e, int rn, int rm, uint32_t nzcv, int cond) { a64(e, 0x7A400000 | (rm << 16) | (cond << 12) | (rn << 5) | nzcv); }
 // rm shifted first
 static inline void a64_add_w_lsl(struct A64* e, int rd, int rn, int rm, int s) { a64(e, 0x0B000000 | (rm << 16) | (s << 10) | (rn << 5) | rd); }
 static inline void a64_eor_w_lsr(struct A64* e, int rd, int rn, int rm, int s) { a64(e, 0x4A400000 | (rm << 16) | (s << 10) | (rn << 5) | rd); }

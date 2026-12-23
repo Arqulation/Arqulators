@@ -82,6 +82,16 @@ struct Entry {
 };
 _Static_assert(sizeof(struct Entry) == 32, "Entry size");
 
+// Turbo: blocks of the RAM by the address of their first instruction, a place for each (jumpSeen). A
+// block there needs no look at the pipeline: a write to its code takes it out.
+struct Sh2Jump {
+	uint32_t at;  // (0: none)
+	void* fast;
+};
+#define JUMP_BITS 10
+#define JUMP_INDEX(at) (((at) >> 1) & ((1u << JUMP_BITS) - 1))
+void jumpSeen(struct Sh2* c, uint32_t target);
+
 #define TABLE_BITS 18
 extern struct Entry Table[2][1u << TABLE_BITS];
 #define TABLE_INDEX(pc) ((((pc) >> 1) ^ ((pc) >> 17) ^ ((pc) >> 25)) & ((1u << TABLE_BITS) - 1))
