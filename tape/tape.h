@@ -51,7 +51,7 @@ struct ArqTape {
 
 // Where a tape is, for a save state: nothing in it points outside.
 struct ArqTapeAt {
-	uint32_t block, pulse, byte;
+	uint32_t block, pulse, byte;  // byte is 0 until the block's data starts
 	uint32_t loopBlock, loopsLeft;
 	uint8_t stage, bit, half, level;
 };

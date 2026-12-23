@@ -100,6 +100,20 @@ int main(void) {
 	PLAYS("text and a block to come", false, "0:7 1:3500 ", TZX, 0x30, 2, 'h', 'i', 0x7F, 2, 0, 0, 0, 1, 2, 0x12, 7, 0, 1, 0);
 	PLAYS("nothing to play", false, "none", TZX, 0x30, 2, 'h', 'i');
 
+	// In the pause after a block's data, the tape is at the next block and none of it has been read
+	static const uint8_t two[] = { TZX, 0x14, 100, 0, 200, 0, 8, 2, 0, 2, 0, 0, 0x40, 0x40, 0x12, 7, 0, 1, 0 };
+	struct ArqTape* const pair = arqTapeOpen(two, sizeof(two));
+	struct ArqTapeAt after;
+	arqTapeSeek(&after, 0);
+	uint32_t clocks;
+	uint8_t low;
+	for (int i = 0; i < 34; i++) {
+		arqTapeNext(pair, &after, false, &clocks, &low);
+	}
+	check("the block in a pause", after.block, 1);
+	check("its bytes read", after.byte, 0);
+	arqTapeClose(pair);
+
 	// Spoilt images: an image of every block, some of its bytes changed and its end cut off
 	static const uint8_t whole[] = { TZX,
 		0x10, 1, 0, 2, 0, 0xFF, 1, 0x11, 9, 0, 9, 0, 9, 0, 5, 0, 6, 0, 4, 0, 8, 1, 0, 2, 0, 0, 3, 4, 0x24, 2, 0,
