@@ -69,6 +69,11 @@ layout every core's options follow, in RetroArch and in the app alike.
   checked against NEC's manual, the repeats' against FluBBa's WSTimingTest too, the interrupt rules
   against the WSdev wiki, and the flags the manual leaves undefined against FluBBa's WSCpuTest
   (`tests/v30test.c`).
+- `cpu/m68020`: Motorola's MC68EC020 (`arqulators-m68020`), for arcade boards and, later, arqAMI: `m68020.h` has its registers
+  and `m68020.inc` its instructions, addressing modes, exceptions and interrupts, which the emulator includes with its bus and
+  clock defined as macros (`m68020.inc` lists them). Written from Motorola's manuals, with what they leave undefined as in MAME's.
+  Its clocks are the manual's cache case, checked in `tests/m68020test.c`; its instructions are checked beside MAME's in
+  `tests/m68020lock.c`, when a MAME source tree is given, which also says where the two differ and why.
 - `snd/sn76489`: the SN76489 sound chip, from arqGEN, a port of ares's (`arqulators-sn76489`), for
   arqMOS's CreatiVision (arqGEN's SG-1000 has its own copy until it moves here): as the PSG in Sega's
   VDPs, or as Texas Instruments' own SN76489A (`SN76489_TI`), whose noise register and longest
@@ -261,7 +266,7 @@ when `ARQULATORS_SPIRV_TOOL` names one.
 Licensed under the GNU General Public License, version 2 or (at your option) any later version (`LICENSE`),
 with the parts of `gb/` that follow SameBoy under its Expat license too (`LICENSES/SameBoy.txt`) and
 `cpu/m68k`, `cpu/v30`, `snd/opn`, `snd/sn76489` and `vdp/tms9918`, ported from ares, under ares's ISC license too (`LICENSES/ISC-ares.txt`), `snd/opll`, made from emu2413 (MIT, `LICENSES/MIT-emu2413.txt`) and ares (ISC), `snd/opm`, ported from
-ymfm (BSD-3-Clause, `LICENSES/BSD-3-Clause-ymfm.txt`), and `snd/msm6295` and `snd/qsound`, ported from MAME, under
+ymfm (BSD-3-Clause, `LICENSES/BSD-3-Clause-ymfm.txt`), and `cpu/m68020` (in part), `snd/msm6295` and `snd/qsound`, ported from or after MAME, under
 their BSD-3-Clause license too (`LICENSES/BSD-3-Clause-MAME.txt`), except
 `libretro/vulkan/libretro_vulkan.h` (MIT, its own header), `app/stb_truetype.h`
 (public domain or MIT), `app/gfx/sgsr.frag` (BSD-3-Clause, from Qualcomm's Snapdragon Game Super Resolution:

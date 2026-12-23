@@ -19,3 +19,13 @@ foreach(form msm6295lock qsoundlock)
 	target_compile_options(${form} PRIVATE -O2 -Wno-unused-function $<$<COMPILE_LANGUAGE:C>:-Wall -Wextra>
 		$<$<COMPILE_LANGUAGE:CXX>:-fwrapv -fno-lifetime-dse -Wno-unused-value>)
 endforeach()
+
+# (this one has an emu.h of its own; -O1, as MAME's instructions are one file of 36,000 lines)
+add_executable(m68020lock ../m68020lock.c m68020/m68020.cpp m68020/stubs.cpp)
+set_target_properties(m68020lock PROPERTIES C_STANDARD 11 CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
+target_include_directories(m68020lock PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/m68020 ${CMAKE_CURRENT_SOURCE_DIR}/.. ${ARQULATORS_MAME}/src/devices ${ARQULATORS_MAME}/3rdparty)
+target_compile_options(m68020lock PRIVATE -O1 -Wno-unused-function $<$<COMPILE_LANGUAGE:C>:-Wall -Wextra> $<$<COMPILE_LANGUAGE:CXX>:-w -fwrapv -fno-lifetime-dse>)
+target_link_libraries(m68020lock arqulators-m68020)
+add_test(NAME m68020-mame COMMAND m68020lock 1 20)
+add_test(NAME m68020-mame-traced COMMAND ${CMAKE_COMMAND} -E env TRACE=1 $<TARGET_FILE:m68020lock> 2 20)
+add_test(NAME m68020-mame-programs COMMAND ${CMAKE_COMMAND} -E env PROGRAMS=4000 $<TARGET_FILE:m68020lock> 3 400)

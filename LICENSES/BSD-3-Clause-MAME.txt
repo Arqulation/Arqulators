@@ -6,6 +6,9 @@ snd/msm6295:
   src/devices/sound/okim6295.cpp, okim6295.h    Copyright Mirko Buffoni, Aaron Giles
   src/devices/sound/okiadpcm.cpp, okiadpcm.h    Copyright Andrew Gardner, Aaron Giles
 
+cpu/m68020 (what Motorola's manuals leave undefined):
+  src/devices/cpu/m68000/                       Copyright Karl Stenerud
+
 snd/qsound:
   src/devices/sound/qsoundhle.cpp, qsoundhle.h  Copyright superctr, Valley Bell
   src/devices/sound/qsound.cpp (its comments)   Copyright Vas Crabb

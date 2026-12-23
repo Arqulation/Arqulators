@@ -35,6 +35,10 @@ target_include_directories(arqulators-mcs48 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR
 add_library(arqulators-v30 INTERFACE)
 target_include_directories(arqulators-v30 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/cpu/v30)
 
+# The Motorola 68EC020 (cpu/m68020), the same way: m68020.h has its registers, m68020.inc its instructions.
+add_library(arqulators-m68020 INTERFACE)
+target_include_directories(arqulators-m68020 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/cpu/m68020)
+
 # The Toshiba TLCS-900/H (cpu/tlcs900), the same way: tlcs900.h has its registers, tlcs900.inc its
 # instructions.
 add_library(arqulators-tlcs900 INTERFACE)
