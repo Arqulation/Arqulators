@@ -312,6 +312,13 @@ target_link_libraries(discfuzz arqulators-disc)
 file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/discfuzz-files)
 add_test(NAME disc-images COMMAND discfuzz ${CMAKE_CURRENT_BINARY_DIR}/discfuzz-files)
 
+# Floppy images: their sectors read back from the cells, writes, and spoilt files (tests/disktest.c).
+add_executable(disktest disktest.c)
+set_target_properties(disktest PROPERTIES C_STANDARD 11)
+target_compile_options(disktest PRIVATE -Wall -Wextra -O1)
+target_link_libraries(disktest arqulators-floppy)
+add_test(NAME floppy-images COMMAND disktest)
+
 # The gfx tests run on the machine's Vulkan. They have their own folder because it enables C++. The tests
 # above build without C++, so arqulators-spirv is built on its own for them, while this folder builds it
 # as part of the main build.
