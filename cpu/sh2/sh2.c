@@ -3056,9 +3056,57 @@ uint32_t sh2JitStale(struct Sh2* c, uint32_t A)
 }
 uint32_t sh2JitRead16I(struct Sh2* c, uint32_t A) { return MemRead(c, A, 2, (c->CCR & CCR_CE) ? -1 : 0); }
 uint32_t sh2JitRead32I(struct Sh2* c, uint32_t A) { return MemRead(c, A, 4, (c->CCR & CCR_CE) ? -1 : 0); }
-void sh2JitWrite8(struct Sh2* c, uint32_t A, uint32_t V) { MemWrite(c, A, V, 1); }
-void sh2JitWrite16(struct Sh2* c, uint32_t A, uint32_t V) { MemWrite(c, A, V, 2); }
-void sh2JitWrite32(struct Sh2* c, uint32_t A, uint32_t V) { MemWrite(c, A, V, 4); }
+// A write as MemWrite() and ExtBusWrite() have it, but to where the machine takes it in one step
+// (sh2config.h SH2_DIRECT_WRITE); false for any other.
+static INLINE bool directWrite(struct Sh2* c, uint32_t A, uint32_t V, unsigned size)
+{
+#ifdef SH2_DIRECT_WRITE
+	if (SH2_DIRECT_WRITE(A) && !(A & (size - 1)) && !Sync) {
+		V &= typeMask(size);
+		c->MA_until = MAX(MAX(c->MA_until, c->timestamp + 1), c->write_finish_timestamp + 1);
+		c->park_ops++;
+		IdleDirty = 3;
+		int32_t t = MAX(SH7095_mem_timestamp, c->timestamp);
+		c->DMA_PenaltyKludgeAccum += c->DMA_PenaltyKludgeAmount;
+		t += (t == c->BSC.last_mem_time) & c->BSC.last_mem_type;
+		const uint32_t shift = ((A & 3) ^ (4 - size)) << 3;
+		SH7095_DB = (SH7095_DB & ~(typeMask(size) << shift)) | V << shift;
+		t = SH2_DIRECT_WRITE_AT(A, V, size, t);
+		SH7095_mem_timestamp = t;
+		c->BSC.last_mem_addr = A & 0x07FFFFFF;
+		c->BSC.last_mem_type = 0;
+		c->BSC.last_mem_time = t;
+		c->write_finish_timestamp = t;
+		return true;
+	}
+#else
+	(void) c, (void) A, (void) V, (void) size;
+#endif
+	return false;
+}
+
+void sh2JitWrite8(struct Sh2* c, uint32_t A, uint32_t V)
+{
+	if (!directWrite(c, A, V, 1)) {
+		MemWrite(c, A, V, 1);
+	}
+}
+
+
+void sh2JitWrite16(struct Sh2* c, uint32_t A, uint32_t V)
+{
+	if (!directWrite(c, A, V, 2)) {
+		MemWrite(c, A, V, 2);
+	}
+}
+
+void sh2JitWrite32(struct Sh2* c, uint32_t A, uint32_t V)
+{
+	if (!directWrite(c, A, V, 4)) {
+		MemWrite(c, A, V, 4);
+	}
+}
+
 
 #ifdef SH2_PCPROF
 // A profiling build's count of steps by PC (SH2_PCPROF), printed by sh2PcProfReport().
@@ -3943,6 +3991,15 @@ static NO_INLINE int32_t runTurns(const int32_t* next_event_ts, const int32_t tu
 // there), and with the slave so the master's turns end here (jit_solo).
 static uint32_t JitLastPC[2];
 static unsigned MasterAway;
+
+#ifdef SH2_POLL_PORTS
+void sh2SpinSpan(struct Sh2* c, uint32_t lo, uint32_t hi)
+{
+	if (hi - lo > IDLE_WINDOW && !IdleMode[c->which]) {
+		Idle[c->which].countdown = 256;
+	}
+}
+#endif
 
 static void jitIdleTick(void)
 {

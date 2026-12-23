@@ -619,6 +619,70 @@ static void writes(void) {
 	free(image);
 }
 
+// A .dmk of one head: a sector, one with a bad CRC, one with no data, A1s in a sector's data that aren't marks, and
+// a track the file ends before
+static uint16_t dmkCrc(const uint8_t* p, uint32_t n) {
+	uint16_t crc = 0xFFFF;
+	while (n--) {
+		crc ^= (uint16_t) (*p++ << 8);
+		for (int i = 0; i < 8; i++) {
+			crc = (uint16_t) (crc << 1 ^ (crc & 0x8000 ? 0x1021 : 0));
+		}
+	}
+	return crc;
+}
+
+static void dmkDisk(void) {
+	enum { LENGTH = 0x1900, TRACK_AT = 16 };
+	static uint8_t f[TRACK_AT + LENGTH];
+	memset(f, 0x4E, sizeof(f));
+	memset(f, 0, TRACK_AT + 128);
+	f[1] = 2, f[2] = LENGTH & 0xFF, f[3] = LENGTH >> 8, f[4] = 0x10;
+	uint8_t* const t = f + TRACK_AT;
+	uint32_t n = 300;
+	for (uint8_t b = 1; b <= 3; b++) {
+		memset(t + n, 0xA1, 3);
+		t[n + 3] = 0xFE, t[n + 4] = 0, t[n + 5] = 0, t[n + 6] = b, t[n + 7] = 0;
+		uint16_t const id = dmkCrc(t + n, 8);
+		t[n + 8] = (uint8_t) (id >> 8), t[n + 9] = (uint8_t) id;
+		t[b * 2 - 2] = (uint8_t) (n + 3), t[b * 2 - 1] = (uint8_t) ((n + 3) >> 8 | 0x80);
+		n += 32;
+		if (b < 3) {
+			memset(t + n, 0xA1, 3);
+			t[n + 3] = 0xFB;
+			memset(t + n + 4, 0xA1, 128);
+			t[n + 40] = 0xFE;
+			uint16_t const sum = (uint16_t) (dmkCrc(t + n, 132) ^ (b == 2));
+			t[n + 132] = (uint8_t) (sum >> 8), t[n + 133] = (uint8_t) sum;
+			n += 200;
+		}
+	}
+	struct ArqDisk* d = arqDiskOpen(f, sizeof(f));
+	check("a .dmk opens", d && arqDiskKind(d) == ARQ_DISK_DMK && arqDiskHeads(d) == 1 && arqDiskCylinders(d) == 2, 1);
+	const struct ArqDiskTrack* const track = arqDiskTrack(d, 0, 0);
+	check("its cells", track->count, (LENGTH - 128) * 16);
+	struct Found const one = find(track, 1, 128, 1), two = find(track, 2, 128, 1), three = find(track, 3, 128, 1);
+	check("its sector", one.idGood && one.dataGood && one.bytes[0] == 0xA1 && one.bytes[36] == 0xFE, 1);
+	check("its bad sector", two.idGood && !two.dataGood, 1);
+	check("its ID alone", three.idGood && !three.dataGood, 1);
+	check("a track past its end", arqDiskTrack(d, 1, 0)->weak != NULL, 1);
+	arqDiskClose(d);
+	for (int r = 0; r < 200; r++) {
+		static uint8_t g[sizeof(f)];
+		memcpy(g, f, sizeof(f));
+		for (int k = 0; k < 20; k++) {
+			g[dice() % (k & 1 ? sizeof(g) : 160)] = (uint8_t) dice();
+		}
+		d = arqDiskOpen(g, sizeof(g) - dice() % 300);
+		if (d) {
+			for (unsigned c = 0; c < arqDiskCylinders(d); c++) {
+				arqDiskTrack(d, c, 0), arqDiskTrack(d, c, 1);
+			}
+			arqDiskClose(d);
+		}
+	}
+}
+
 static void spoilt(void) {
 	uint8_t* const image = cpcImage();
 	uint8_t* const copy = malloc(CPC_SIZE);
@@ -660,6 +724,7 @@ int main(void) {
 	longSectors();
 	ipfDisk();
 	writes();
+	dmkDisk();
 	spoilt();
 	printf("%d checks, %d failures\n", checks, failures);
 	return failures != 0;
