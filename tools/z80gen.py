@@ -108,12 +108,45 @@ for op in 'RES_o RL RLC RR RRC SET_o SLA SLL SRA SRL'.split():
 	WAITS[op + '_irr_r'] = ['(*addr)']
 
 
-def waits(name, text):
-	"""zwait(clocks) as zwaitAt(clocks, address); every wait has its address in WAITS."""
-	addresses = WAITS.pop(name.replace('instruction', '', 1), [])
-	assert len(re.findall(r'\bzwait\(', text)) == len(addresses), name
-	text = re.sub(r'\bzwait\((\w+)\)', lambda m: 'zwaitAt(%s, %s)' % (m[1], addresses.pop(0)), text)
+# The R800's cycles at the same places (Z80_R800 in z80.inc), 0 where it has none; and what it needs that a Z80
+# doesn't: its own waits, a jump's new page, no new page as ex (sp),hl turns to writing, a call's late cycle.
+# By the measurements r800.h names.
+R800 = {
+	'DEC_irr': [1], 'INC_irr': [1], 'RLD': [1], 'RRD': [1], 'PUSH_rr': [1], 'RST_o': [1], 'DJNZ_e': [0, 1], 'JR_c_e': [1],
+	'CPD': [1], 'CPI': [1], 'CPDR': [2], 'CPIR': [2],
+}
+for op in 'RES_o RL RLC RR RRC SET_o SLA SLL SRA SRL'.split():
+	R800[op + '_irr_r'] = [1]
+OWN = {
+	'DI': [('^', 'r800Wait(1);')], 'IM_o': [('^', 'r800Wait(1);')], 'HALT': [('^', 'r800Wait(1);')],
+	'RETI': [('^', 'r800Wait(1);')], 'RETN': [('^', 'r800Wait(1);')],
+	'IN_a_in': [('A = zin', 'r800Wait(1);')], 'IN_r_ic': [('^', 'r800Wait(1);')],
+	'OUT_ic_r': [('^', 'r800Wait(1);')], 'OUT_ic': [('^', 'r800Wait(1);')], 'OUT_in_a': [('zout', 'r800Wait(1);')],
+	'JP_rr': [('$', 'r800Jump();')], 'EX_irr_rr': [('zwrite', 'r800Turn((*x));')],
+	'JR_c_e': [('zwaitAt(5', 'r800Branch();')], 'DJNZ_e': [('zwaitAt(5', 'r800Branch();')],
+	'CALL_c_nn': [('$', 'r800Called();')], 'RST_o': [('$', 'r800Called();')],
+}
+
+
+def own(name, text):
+	for before, what in OWN.pop(name.replace('instruction', '', 1), []):
+		at = text.index('\n') + 1 if before == '^' else len(text) if before == '$' else text.rindex('\n', 0, text.index(before)) + 1
+		text = text[:at] + '  ' + what + '\n' + text[at:]
 	return text
+
+
+def waits(name, text):
+	"""zwait(clocks) as zwaitAt(clocks, address, R800's); every wait has its address in WAITS."""
+	name = name.replace('instruction', '', 1)
+	addresses = WAITS.pop(name, [])
+	cycles = R800.pop(name, [0] * len(addresses))
+	assert len(cycles) == len(addresses), name
+	assert len(re.findall(r'\bzwait\(', text)) == len(addresses), name
+	text = re.sub(r'\bzwait\((\w+)\)', lambda m: 'zwaitAt(%s, %s, %d)' % (m[1], addresses.pop(0), cycles.pop(0)), text)
+	if name == 'JP_c_nn':
+		text = text.replace('if(c) PC = WZ;', 'if(!c) return;\n  r800Jump();\n  PC = WZ;')
+		assert 'r800Jump' in text
+	return own(name, text)
 
 
 lines = ['// Made by tools/z80gen.py from ares\'s Z80 (component/processor/z80); edit that, not this.', '']
@@ -130,7 +163,7 @@ for m in re.finditer(r'^auto Z80::(\w+)\((.*?)\) -> void \{(.*?)^\}', source, re
 	protos.append('static void %s(%s);' % (name, ', '.join(cparams) or 'void'))
 	defs.append('static void %s(%s) {%s}\n' % (name, ', '.join(cparams) or 'void', waits(name, body(text, refs))))
 
-assert not WAITS, WAITS
+assert not WAITS and not R800 and not OWN, (WAITS, R800, OWN)
 lines += protos + [''] + defs
 REGS = set('A B C D E H L _H _L I R _ AF BC DE HL _HL SP IX IY AF_ BC_ DE_ HL_ addr'.split())
 source = open(z + 'instruction.cpp').read()

@@ -78,6 +78,13 @@ target_compile_options(mcs48test PRIVATE -Wall -Wextra -Wno-unused-function -O1)
 target_link_libraries(mcs48test arqulators-mcs48)
 add_test(NAME mcs48-manual COMMAND mcs48test)
 
+# The R800 against a turbo R's own times (tests/r800test.c).
+add_executable(r800test r800test.c)
+set_target_properties(r800test PROPERTIES C_STANDARD 11)
+target_compile_options(r800test PRIVATE -Wall -Wextra -Wno-unused-function -O1)
+target_link_libraries(r800test arqulators-z80)
+add_test(NAME r800 COMMAND r800test)
+
 # ZEXALL, the instruction exerciser whose CRCs come from a real Z80 (tests/z80zexall.c), given MAME's
 # zexall set: cmake -DARQULATORS_ZEXALL=path/to/zexall.zip. It runs 46.7 billion clocks, about a
 # minute.

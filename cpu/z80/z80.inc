@@ -14,6 +14,7 @@
 //                            inside the CPU, with the address left on the bus, for a machine whose memory
 //                            delays the CPU by it (the ZX Spectrum's); clocks can be 0. With it defined a halted CPU also
 //                            fetches from PC (the byte ignored) instead of only waiting.
+//   Z80_R800                 (optional) the R800 instead: r800.h says what else it takes
 // and gets z80Power, z80Reset, z80Irq, z80Nmi, z80Instruction, z80PackFlags and z80UnpackFlags, and
 // z80Loaded to call after a save state is put back into z80 (a crafted one checked, a saved one
 // unchanged).
@@ -93,11 +94,21 @@ static void zwait(u32 clocks) {
 }
 
 // An instruction's internal cycles, with the address on the bus (evaluated only for a machine that takes it).
-#ifdef Z80_INTERNAL
-#define zwaitAt(clocks, address) Z80_INTERNAL((clocks), (u16) (address))
+// The last is the R800's cycles there instead.
+#ifdef Z80_R800
+#define zwaitAt(clocks, address, r800) r800Wait(r800)
+#include "r800.inc"
 #else
-#define zwaitAt(clocks, address) zwait(clocks)
+#ifdef Z80_INTERNAL
+#define zwaitAt(clocks, address, r800) Z80_INTERNAL((clocks), (u16) (address))
+#else
+#define zwaitAt(clocks, address, r800) zwait(clocks)
 #endif
+#define r800Wait(cycles) ((void) 0)
+#define r800Jump() ((void) 0)
+#define r800Branch() ((void) 0)
+#define r800Turn(address) ((void) 0)
+#define r800Called() ((void) 0)
 
 static u8 zopcode(void) {
 	Z80_STEP(4);
@@ -107,11 +118,6 @@ static u8 zopcode(void) {
 static u8 zoperand(void) {
 	Z80_STEP(3);
 	return Z80_READ(PC++);
-}
-
-static u16 zoperands(void) {
-	u16 data = zoperand();
-	return (u16) (data | zoperand() << 8);
 }
 
 static u8 zread(u16 address) {
@@ -133,6 +139,12 @@ static void zout(u16 address, u8 data) {
 	Z80_STEP(4);
 	Z80_OUT(address, data);
 }
+#endif
+
+static u16 zoperands(void) {
+	u16 data = zoperand();
+	return (u16) (data | zoperand() << 8);
+}
 
 static void zpush(u16 x) {
 	zwrite(--SP, (u8) (x >> 8));
@@ -149,7 +161,7 @@ static u16 displace_(u16* x, u32 wclocks) {
 		return *x;
 	}
 	u8 d = zoperand();
-	zwaitAt(wclocks, PC - 1);
+	zwaitAt(wclocks, PC - 1, wclocks != 0);
 	WZ = (u16) (*x + (i8) d);
 	return WZ;
 }
@@ -303,6 +315,9 @@ static u8 aluSLA(u8 x) {
 }
 
 static u8 aluSLL(u8 x) {
+#ifdef Z80_R800
+	return aluSLA(x);
+#endif
 	bool c = BIT(x, 7);
 	return shifted((u8) (x << 1 | 1), c);
 }
@@ -354,6 +369,9 @@ static u8 aluXOR(u8 x, u8 y) {
 // instruction.cpp
 
 static void z80Instruction(void) {
+#ifdef Z80_R800
+	r800Refresh();
+#endif
 	EI = 0;
 	P = 0;
 	if (HALT) {
@@ -384,14 +402,21 @@ static void z80Instruction(void) {
 		WZ = (u16) (HL + (i8) zoperand());
 		// A pseudo opcode fetch (3 cycles); R is not incremented here.
 		u8 opcd = zoperand();
-		zwaitAt(2, PC - 1);
+		zwaitAt(2, PC - 1, 0);
 		instructionCBdCode(WZ, opcd);
 	} else if (code == 0xcb) {
 		R = (u8) ((R & 0x80) | ((R + 1) & 0x7f));
 		instructionCBCode(zopcode());
 	} else if (code == 0xed) {
 		R = (u8) ((R & 0x80) | ((R + 1) & 0x7f));
+#ifdef Z80_R800
+		code = zopcode();
+		if (!r800Multiply(code)) {
+			instructionEDCode(code);
+		}
+#else
 		instructionEDCode(zopcode());
+#endif
 	} else {
 		instructionCode(code);
 	}
@@ -467,7 +492,7 @@ static bool z80Irq(u8 extbus) {
 		// fall through
 	case 0:
 		WZ = extbus;
-		zwait(6);
+		zwaitAt(6, PC, 2);
 		instructionCode((u8) WZ);
 		break;
 	case 2: {
@@ -475,7 +500,7 @@ static bool z80Irq(u8 extbus) {
 		u16 address = (u16) (I << 8 | extbus);
 		WZL = zread((u16) (address + 0));
 		WZH = zread((u16) (address + 1));
-		zwait(7);
+		zwaitAt(7, PC, 2);
 		zpush(PC);
 		PC = WZ;
 		break;
@@ -495,7 +520,7 @@ static bool z80Irq(u8 extbus) {
 static bool z80Nmi(void) {
 	// Zilog's UM0080: a 5 T state M1 cycle (its opcode ignored), then the two writes of the push.
 	R = (u8) ((R & 0x80) | ((R + 1) & 0x7f));
-	zwait(5);
+	zwaitAt(5, PC, 2);
 	zpush(PC);
 	WZ = 0x66;
 	PC = WZ;
@@ -557,3 +582,9 @@ static bool z80Nmi(void) {
 #undef auto
 #undef swap
 #undef displace
+#undef zwaitAt
+#undef r800Wait
+#undef r800Jump
+#undef r800Branch
+#undef r800Turn
+#undef r800Called
