@@ -344,8 +344,8 @@ struct Jit {
 	// The dispatch routine's miss path: an empty lookup entry points here.
 	uint8_t* lookupMiss;
 	uint8_t* exitLinkRoutine;
-	// read, write, push, pop (enum MemKind)
-	uint8_t* memRoutines[4];
+	// read, write, push, pop, and on the original Game Boy the OAM bug's (enum MemKind)
+	uint8_t* memRoutines[6];
 	// The same going straight to gbRead and gbWrite, for I/O registers
 	uint8_t* slowRoutines[2];
 	uint8_t* daaRoutine;
@@ -442,6 +442,11 @@ enum MemKind {
 	// A word pushed, and popped
 	MEM_PUSH,
 	MEM_POP,
+	// On the original Game Boy, for the OAM bug: a read as its address register steps (LD A,(HL+) and
+	// LD A,(HL-)), as MEM_READ; and a 16-bit register in OAM stepping (INC rr, DEC rr), its old value
+	// in, called only for one in FE00-FEFF.
+	MEM_READ_STEP,
+	MEM_STEP,
 };
 
 void gbJitRecordSite(struct Jit*, const uint8_t* ret, uint16_t pc);
@@ -478,6 +483,8 @@ void gbJitSlowRead(struct GB*, uint32_t address);
 void gbJitSlowWrite(struct GB*, uint32_t address);
 void gbJitSlowPush(struct GB*, uint32_t value);
 void gbJitSlowPop(struct GB*, uint32_t unused);
+void gbJitSlowReadStep(struct GB*, uint32_t address);
+void gbJitSlowStep(struct GB*, uint32_t address);
 void gbJitHelperDaa(struct GB*);
 enum {
 	CAREFUL_RUN,

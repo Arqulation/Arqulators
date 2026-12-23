@@ -2437,7 +2437,7 @@ typedef int64_t int64;
 				timestamp = MA_until; \
 			Pipe_IF = *(uint16_t*) (SH2_FETCH_MAP(c, PC) + (PC & ~1u)); \
 			if (UNLIKELY((int32_t) PC < 0)) \
-				Pipe_IF = lineRead(c->Cache[(PC >> 4) & 0x3F].Data[(PC >> 10) & 0x3], PC, 2); \
+				Pipe_IF = SH2_FETCH_ARRAY(c, PC, lineRead(c->Cache[(PC >> 4) & 0x3F].Data[(PC >> 10) & 0x3], PC, 2)); \
 		} \
 		timestamp++; \
 	}
@@ -2454,7 +2454,7 @@ typedef int64_t int64;
 				timestamp = MA_until; \
 			Pipe_IF = *(uint16_t*) (SH2_FETCH_MAP(c, PC) + (PC & ~1u)); \
 			if (UNLIKELY((int32_t) PC < 0)) \
-				Pipe_IF = lineRead(c->Cache[(PC >> 4) & 0x3F].Data[(PC >> 10) & 0x3], PC, 2); \
+				Pipe_IF = SH2_FETCH_ARRAY(c, PC, lineRead(c->Cache[(PC >> 4) & 0x3F].Data[(PC >> 10) & 0x3], PC, 2)); \
 		} \
 		timestamp++; \
 	}

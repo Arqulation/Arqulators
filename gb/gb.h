@@ -224,6 +224,9 @@ struct GBPpu {
 	uint8_t line;
 	uint8_t ly;
 	uint8_t step;
+	// How much of the line was drawn already, before a register that changes the picture was written
+	// while mode 3 drew it (0: none). It takes the byte that was padding, so states keep their layout.
+	uint8_t drawnTo;
 	uint32_t lineStart;
 	uint32_t lineEnd;
 	uint32_t drawStart;
@@ -549,6 +552,9 @@ struct GB {
 
 	// Not saved: the cartridge and where it is mapped, and the frontend's hooks.
 	const uint8_t* rom;
+	// Set by the interpreter for a read in the same M-cycle as a 16-bit register steps (LD A,(HL+),
+	// POP), which the OAM bug treats as a read and a write at once. Only within an instruction.
+	bool oamStepRead;
 	size_t romSize;
 	const uint8_t* boot;
 	size_t bootSize;
@@ -804,6 +810,9 @@ void gbPpuWrite(struct GB*, uint8_t reg, uint8_t value);
 void gbPpuEvent(struct GB*);
 void gbPpuReplan(struct GB*);
 bool gbPpuInHblank(struct GB*);
+// The original Game Boy's OAM bug: what touched OAM while mode 2 scanned it.
+enum GBOamBug { GB_OAM_WRITE, GB_OAM_READ, GB_OAM_READ_STEP };
+void gbOamBug(struct GB*, uint16_t address, enum GBOamBug);
 void gbPpuFreeze(struct GB*, uint32_t dots);
 // ppu-simd.c: a line's tiles through their palettes (see there).
 void gbExpandTiles(uint32_t* line, uint8_t* info, const uint64_t* pixels, const uint32_t* const* colors, const uint8_t* front, int count);
