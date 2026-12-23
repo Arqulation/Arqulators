@@ -116,6 +116,11 @@ if(NOT TARGET ZLIB::ZLIB)
 	endif()
 endif()
 
+# Cassette images (tape): .tap, .tzx and .cdt as the pulses a computer's tape input hears.
+add_library(arqulators-tape STATIC EXCLUDE_FROM_ALL tape/tape.c)
+target_include_directories(arqulators-tape PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/tape)
+set_target_properties(arqulators-tape PROPERTIES C_STANDARD 11 POSITION_INDEPENDENT_CODE ON)
+
 # Pieces a libretro core shares: options, soft patches, worker threads, stick calibration, reading
 # files and reporting a game that didn't load (files), the NTSC and PAL composite filter, copying
 # what the emulators' old arm names left to the new ones (migrate), and Link Mode's cable and second
