@@ -124,7 +124,7 @@ layout every core's options follow, in RetroArch and in the app alike.
   with hooks for its interrupts and the bytes its MIDI port sends. arqSAT keeps its own copy, tied to its
   68000's timing and threads, until this one is measured as fast there.
 - `tape`: cassette images (`arqulators-tape`), written from the TZX 1.20 specification and the MSX Technical
-  Data Book: .tap, .tzx, .cdt and .cas files as the pulses a computer's tape input hears, or a block's bytes
+  Data Book: .tap, .tzx, .cdt, .tsx and .cas files as the pulses a computer's tape input hears, or a block's bytes
   at once.
 - `vdp/tms9918`: the TMS9918A and TMS9929A video chips, from arqGEN's SG-1000, a port of ares's
   (`arqulators-tms9918`), for arqMOS's CreatiVision: drawn a dot at a time into the emulator's picture,
