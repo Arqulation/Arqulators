@@ -1210,9 +1210,9 @@ static void emitChainOrExit(struct Ctx* x, uint32_t pc, unsigned what, const str
 	stat(x, what);
 	// (A state in memory may carry pending exceptions in Pipe_ID: Turbo's link compares it first.)
 	if (x->noFetch && (lazy || Lean) && SH2_JIT_KEPT(pc) && !(pc & 1) && !smcNear(pc - 4, 2)) {
-		const uint16_t w = wordAt(pc - 4);
+		const uint16_t w = *(const uint16_t*) (SH2_FETCH_TABLE[(pc - 4) >> SH7095_EXT_MAP_GRAN_BITS] + (pc - 4));
 		const uint32_t pid = w | (uint32_t) Decode[w] << 24;
-		const uint32_t pif = wordAt(pc - 2);
+		const uint32_t pif = *(const uint16_t*) (SH2_FETCH_TABLE[(pc - 2) >> SH7095_EXT_MAP_GRAN_BITS] + (pc - 2));
 		const struct Entry* en = &Table[x->which][TABLE_INDEX(pc)];
 		if (!lazy) {
 			ld(x, 11, OFF(Pipe_ID));
