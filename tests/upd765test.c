@@ -258,6 +258,19 @@ int main(void) {
 	COMMAND(0x4A, 0);
 	check("an unformatted track", result[0] << 8 | result[1], 0x4001);
 
+	// The motor off for a moment, and for longer
+	upd765Motor(&f, false);
+	upd765Run(&f, &d, 50000000);
+	upd765Motor(&f, true);
+	COMMAND(0x04, 0);
+	check("still ready", result[0] & 0x20, 0x20);
+	upd765Motor(&f, false);
+	for (int i = 0; i < 5; i++) {
+		upd765Run(&f, &d, 90000000);
+	}
+	COMMAND(0x04, 0);
+	check("no longer", result[0] & 0x20, 0);
+
 	// However the time is cut up, and from a state, the same
 	uint8_t first[512];
 	open();

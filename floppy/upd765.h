@@ -36,7 +36,7 @@ struct Upd765Drive {
 struct Upd765 {
 	struct Upd765Drive drives[2];
 	uint32_t angle;             // how far the disks have turned from the index hole, in nanoseconds
-	uint32_t spinning;          // how long the motor has been on, up to when the drives are ready
+	uint32_t spinning;          // the disks' speed, as how long the motor takes to bring them to it
 	uint32_t wait;              // until the head is down, or the next byte is written
 	uint32_t loaded;            // how long the head stays down
 	struct ArqDiskAt at;

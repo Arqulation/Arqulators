@@ -9,7 +9,9 @@ enum { PHASE_COMMAND, PHASE_EXECUTION, PHASE_RESULT };
 enum { STEP_HEAD, STEP_ID, STEP_MARK, STEP_DATA, STEP_INDEX, STEP_WRITE };
 enum { MODE_READ, MODE_READ_TRACK, MODE_READ_ID, MODE_WRITE, MODE_FORMAT, MODE_SCAN };
 enum { REQUEST_NONE, REQUEST_READ, REQUEST_WRITE };
-enum { BYTE_TIME = 32000, CELL_TIME = 2000, READY_TIME = 2 * ARQ_DISK_TURN };
+enum { BYTE_TIME = 32000, CELL_TIME = 2000, READY_TIME = 2 * ARQ_DISK_TURN, FULL_SPEED = 3 * ARQ_DISK_TURN };
+// A drive is ready two turns after its motor starts, and stays so for a turn after it stops, while the disk runs on:
+// some of the +3's games turn it off and on again and read at once.
 
 enum { ST0_ABNORMAL = 0x40, ST0_INVALID = 0x80, ST0_READY_CHANGED = 0xC0, ST0_SEEK_END = 0x20, ST0_CHECK = 0x10, ST0_NOT_READY = 0x08 };
 enum { ST1_END = 0x80, ST1_DATA_ERROR = 0x20, ST1_OVERRUN = 0x10, ST1_NO_DATA = 0x04, ST1_PROTECTED = 0x02, ST1_NO_MARK = 0x01 };
@@ -33,7 +35,7 @@ static unsigned head(const struct Upd765* f) {
 }
 
 static bool ready(const struct Upd765* f, const struct Upd765Drives* d, unsigned drive) {
-	return f->motor && f->spinning >= READY_TIME && d->heads[drive] && d->disk[drive];
+	return f->spinning >= READY_TIME && d->heads[drive] && d->disk[drive];
 }
 
 // A drive with one head has it whatever the chip asks for
@@ -80,9 +82,6 @@ void upd765Reset(struct Upd765* f) {
 }
 
 void upd765Motor(struct Upd765* f, bool on) {
-	if (!on) {
-		f->spinning = 0;
-	}
 	f->motor = on;
 }
 
@@ -782,7 +781,10 @@ void upd765Run(struct Upd765* f, const struct Upd765Drives* d, uint32_t time) {
 		runSeek(f, d, &f->drives[1], part);
 		if (f->motor) {
 			f->angle = (f->angle + part) % ARQ_DISK_TURN;
-			f->spinning = f->spinning + part < READY_TIME ? f->spinning + part : READY_TIME;
+			f->spinning = f->spinning + part < FULL_SPEED ? f->spinning + part : FULL_SPEED;
+		} else if (f->spinning) {
+			f->angle = (f->angle + part) % ARQ_DISK_TURN;
+			f->spinning -= f->spinning < part ? f->spinning : part;
 		}
 		time -= part;
 		for (unsigned i = 0; i < 2; i++) {
@@ -806,6 +808,7 @@ void upd765Changed(struct Upd765* f, const struct Upd765Drives* d) {
 void upd765Loaded(struct Upd765* f, const struct Upd765Drives* d) {
 	f->angle %= ARQ_DISK_TURN;
 	f->written %= ARQ_DISK_TURN;
+	f->spinning = f->spinning < FULL_SPEED ? f->spinning : FULL_SPEED;
 	f->at.random = f->at.random ? f->at.random : 1;
 	bool good = f->phase <= PHASE_RESULT && f->step <= STEP_WRITE && f->mode <= MODE_SCAN && f->given <= 8 && f->wanted <= 8 &&
 		(f->phase != PHASE_RESULT || (f->results <= 7 && f->told < f->results)) && f->fields <= 6 && f->bits < 16 &&
