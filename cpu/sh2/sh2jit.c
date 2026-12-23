@@ -25,13 +25,26 @@ bool sh2JitOn;
 // ---- Code written over (sh2.h)
 
 uint8_t sh2CodeMap[(SH2_JIT_RAM_MASK + 1) >> 1];
+uint8_t sh2CodeMapAll[((SH2_JIT_RAM_MASK + 1) >> 1) + 1];
 uint8_t sh2CodeSmc[(SH2_JIT_RAM_MASK + 1) >> 8];
 void (*sh2CodeDrop)(void);
 void (*sh2CodeKill)(uint32_t A, unsigned size, bool cpu);
 
-void sh2CodeChanged(void)
+// No compiled code in the RAM. (Turbo: but for the page each CPU reads through its own cache, whose words
+// stay marked, so compiled writes there go the long way without looking for it.)
+static void codeMapClear(void)
 {
 	memset(sh2CodeMap, 0, sizeof(sh2CodeMap));
+#ifdef SH2_RAM_CACHED_PAGE
+	if (Lean) {
+		memset(&sh2CodeMap[SH2_RAM_CACHED_PAGE << 7], 0xFF, 0x80);
+	}
+#endif
+}
+
+void sh2CodeChanged(void)
+{
+	codeMapClear();
 	if (sh2CodeDrop) {
 		sh2CodeDrop();
 	}
@@ -583,7 +596,8 @@ void sh2JitInit(const int32_t* next_event_ts)
 	sh2CodeDrop = dropCode;
 	sh2CodeKill = codeKill;
 	CacheKill = cacheKill;
-	memset(sh2CodeMap, 0, sizeof(sh2CodeMap));
+	codeMapClear();
+	memset(sh2CodeMapAll, 0xFF, sizeof(sh2CodeMapAll));
 	memset(sh2CodeSmc, 0, sizeof(sh2CodeSmc));
 	backendStubs();
 	chunkAt(CodeBlocks);
@@ -966,7 +980,7 @@ struct Entry* lookupOrCompile(struct Sh2* c, unsigned which, bool mayFlush)
 				StatFlushes++;
 				chunkAt(CodeBlocks);
 				memset(Table, 0, sizeof(Table));
-				memset(sh2CodeMap, 0, sizeof(sh2CodeMap));
+				codeMapClear();
 				linksReset();
 				blocksReset();
 			}

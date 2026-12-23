@@ -132,6 +132,18 @@ static inline void a64_adds_w(struct A64* e, int rd, int rn, int rm) { a64(e, 0x
 static inline void a64_subs_w(struct A64* e, int rd, int rn, int rm) { a64(e, 0x6B000000 | (rm << 16) | (rn << 5) | rd); }
 static inline void a64_adds_x(struct A64* e, int rd, int rn, int rm) { a64(e, 0xAB000000 | (rm << 16) | (rn << 5) | rd); }
 static inline void a64_subs_w_imm(struct A64* e, int rd, int rn, uint32_t imm12) { a64(e, 0x71000000 | ((imm12 & 0xFFF) << 10) | (rn << 5) | rd); }
+static inline void a64_cmn_w_imm(struct A64* e, int rn, uint32_t imm12) { a64(e, 0x3100001F | ((imm12 & 0xFFF) << 10) | (rn << 5)); }
+// With the carry in (a subtraction's: 1 for no borrow) and out.
+static inline void a64_adcs_w(struct A64* e, int rd, int rn, int rm) { a64(e, 0x3A000000 | (rm << 16) | (rn << 5) | rd); }
+static inline void a64_sbcs_w(struct A64* e, int rd, int rn, int rm) { a64(e, 0x7A000000 | (rm << 16) | (rn << 5) | rd); }
+// If cond, rn compared with a constant (0 to 31), else the flags set to nzcv.
+static inline void a64_ccmp_w_imm(struct A64* e, int rn, uint32_t imm5, uint32_t nzcv, int cond) { a64(e, 0x7A400800 | (imm5 << 16) | (cond << 12) | (rn << 5) | nzcv); }
+// rm shifted first
+static inline void a64_add_w_lsl(struct A64* e, int rd, int rn, int rm, int s) { a64(e, 0x0B000000 | (rm << 16) | (s << 10) | (rn << 5) | rd); }
+static inline void a64_eor_w_lsr(struct A64* e, int rd, int rn, int rm, int s) { a64(e, 0x4A400000 | (rm << 16) | (s << 10) | (rn << 5) | rd); }
+// The 32 bits from bit s of rn:rm, and the bytes of each half the other way round.
+static inline void a64_extr_w(struct A64* e, int rd, int rn, int rm, int s) { a64(e, 0x13800000 | (rm << 16) | (s << 10) | (rn << 5) | rd); }
+static inline void a64_rev16_w(struct A64* e, int rd, int rn) { a64(e, 0x5AC00400 | (rn << 5) | rd); }
 
 // A 32-bit logical immediate's N:immr:imms (bits 22-10 of the instruction), or -1 if v has none.
 static inline int32_t a64_logimm32(uint32_t v)
@@ -167,6 +179,7 @@ static inline int32_t a64_logimm32(uint32_t v)
 static inline void a64_orr_w_imm(struct A64* e, int rd, int rn, uint32_t v) { a64(e, 0x32000000 | ((uint32_t) a64_logimm32(v) << 10) | (rn << 5) | rd); }
 static inline void a64_and_w_imm(struct A64* e, int rd, int rn, uint32_t v) { a64(e, 0x12000000 | ((uint32_t) a64_logimm32(v) << 10) | (rn << 5) | rd); }
 static inline void a64_eor_w_imm(struct A64* e, int rd, int rn, uint32_t v) { a64(e, 0x52000000 | ((uint32_t) a64_logimm32(v) << 10) | (rn << 5) | rd); }
+static inline void a64_tst_w_imm(struct A64* e, int rn, uint32_t v) { a64(e, 0x7200001F | ((uint32_t) a64_logimm32(v) << 10) | (rn << 5)); }
 // Insert bit 0 of rn into bit 0 of rd (SR's T bit).
 static inline void a64_bfi0_w(struct A64* e, int rd, int rn) { a64_bfm_w(e, rd, rn, 0, 0); }
 
@@ -179,7 +192,11 @@ static inline void a64_ldrh_w(struct A64* e, int rt, int rn, uint32_t off) { a64
 static inline void a64_strh_w(struct A64* e, int rt, int rn, uint32_t off) { a64(e, 0x79000000 | ((off >> 1) << 10) | (rn << 5) | rt); }
 static inline void a64_ldrb_w(struct A64* e, int rt, int rn, uint32_t off) { a64(e, 0x39400000 | (off << 10) | (rn << 5) | rt); }
 static inline void a64_strb_w(struct A64* e, int rt, int rn, uint32_t off) { a64(e, 0x39000000 | (off << 10) | (rn << 5) | rt); }
+static inline void a64_ldrsh_w(struct A64* e, int rt, int rn, uint32_t off) { a64(e, 0x79C00000 | ((off >> 1) << 10) | (rn << 5) | rt); }
+static inline void a64_ldrsb_w(struct A64* e, int rt, int rn, uint32_t off) { a64(e, 0x39C00000 | (off << 10) | (rn << 5) | rt); }
 // Register offsets
+static inline void a64_ldrsh_w_reg(struct A64* e, int rt, int rn, int rm) { a64(e, 0x78E06800 | (rm << 16) | (rn << 5) | rt); }
+static inline void a64_ldrsb_w_reg(struct A64* e, int rt, int rn, int rm) { a64(e, 0x38E06800 | (rm << 16) | (rn << 5) | rt); }
 static inline void a64_ldrb_w_reg(struct A64* e, int rt, int rn, int rm) { a64(e, 0x38606800 | (rm << 16) | (rn << 5) | rt); }
 static inline void a64_ldrh_w_reg(struct A64* e, int rt, int rn, int rm) { a64(e, 0x78606800 | (rm << 16) | (rn << 5) | rt); }
 static inline void a64_ldr_w_reg(struct A64* e, int rt, int rn, int rm) { a64(e, 0xB8606800 | (rm << 16) | (rn << 5) | rt); }

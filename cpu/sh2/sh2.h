@@ -242,6 +242,7 @@ struct Sh2 {
 	int32_t jit_solo;  // the master's turns end in C (the slave in a wait loop: parked, or being checked)
 	uint32_t jit_drop;  // compiled code was written over: this CPU's native code leaves at its next boundary
 	uint32_t jit_mac;   // Turbo's compiled MAC.L: the first operand over the second read
+	const uint8_t* jit_map;  // Turbo's compiled code: the code map, or while this CPU's DMA runs one with every word marked, so its writes go the long way
 	int32_t jit_lim;    // Turbo's limit in its compiled code, for a count or wait loop's round
 };
 
@@ -307,6 +308,7 @@ void sh2StateAction(struct Sh2* c, SH2_STATE* sm, bool load);
 // often code an SH-2 wrote over has run again changed (code that changes itself is compiled to
 // compare its instructions with memory as it runs instead).
 extern uint8_t sh2CodeMap[(SH2_JIT_RAM_MASK + 1) >> 1];
+extern uint8_t sh2CodeMapAll[((SH2_JIT_RAM_MASK + 1) >> 1) + 1];  // (Turbo's, every word marked)
 extern uint8_t sh2CodeSmc[(SH2_JIT_RAM_MASK + 1) >> 8];
 enum { SH2_CODE_SMC = 3 };
 extern void (*sh2CodeDrop)(void);

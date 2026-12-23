@@ -114,9 +114,17 @@ void sh2SetExtHaltDMAKludgeFromVDP2(struct Sh2* c, bool state)
 
 static void exactPlainInit(void);
 
+// After DMA_PenaltyKludgeAmount changes: while it's not 0, Turbo's compiled writes find every word of the
+// RAM marked as code, so they go the long way, which counts it.
+static INLINE void dmaPenalty(struct Sh2* c)
+{
+	c->jit_map = c->DMA_PenaltyKludgeAmount ? sh2CodeMapAll : sh2CodeMap;
+}
+
 void sh2Init(struct Sh2* c, unsigned which, unsigned dmaEvent, uint8_t (*exIVecFetch)(void))
 {
 	memset(c, 0, sizeof(*c));
+	dmaPenalty(c);
 	exactPlainInit();
 #ifdef SH2_SYNC_WRITE
 	SlaveSyncs = false;
@@ -215,6 +223,7 @@ void sh2TruePowerOn(struct Sh2* c)
 	c->DMA_SGEndTimestamp = c->timestamp;
 	c->DMA_RoundRobinRockinBoppin = 0;
 	c->DMA_PenaltyKludgeAmount = 0;
+	dmaPenalty(c);
 	c->DMA_PenaltyKludgeAccum = 0;
 	memset(c->DMACH, 0, sizeof(c->DMACH));
 	c->DMAOR = 0;
@@ -670,6 +679,7 @@ static NO_INLINE void DMA_RecalcRunning(struct Sh2* c)
 	if (UNLIKELY(SH2_NO_DMA_PENALTY)) {
 		c->DMA_PenaltyKludgeAmount = 0;
 	}
+	dmaPenalty(c);
 }
 
 #ifdef SH2_DREQ
@@ -2950,6 +2960,7 @@ static __attribute__((cold)) void loadedCheck(struct Sh2* c)
 	}
 	// DMA_RecalcRunning()'s 0, 19 or 23 clocks, added up with each bus access.
 	c->DMA_PenaltyKludgeAmount = MIN(c->DMA_PenaltyKludgeAmount, 23u);
+	dmaPenalty(c);
 	// The times. The machine moves them all back by each frame's length (sh2AdjustTS()), so a running
 	// CPU's stay within a frame or so of 0, or no further back than sh2AdjustTS()'s floor of -1000000;
 	// the timers' are the exception, their next event up to 2^24 clocks after their last count
