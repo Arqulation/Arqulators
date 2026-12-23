@@ -498,11 +498,112 @@ static void ports(void) {
 	}
 }
 
+// The V9958's: scrolling across in each mode against the picture unscrolled, YJK against the data book's
+// sums, a command in a character mode, the CPU's wait, and none of it on a V9938
+static uint16_t yjkDot(int x, int y, bool attributes) {
+	const uint8_t* const four = flat + (v->reg[2] >> 5 & 1) * 0x10000 + y * 256 + (x & ~3);
+	int const own = flat[(v->reg[2] >> 5 & 1) * 0x10000 + y * 256 + x], bright = own >> 3;
+	if (attributes && own & 8) {
+		return v->color[own >> 4];
+	}
+	int k = (four[0] & 7) + (four[1] & 7) * 8, j = (four[2] & 7) + (four[3] & 7) * 8;
+	k -= k > 31 ? 64 : 0, j -= j > 31 ? 64 : 0;
+	int c[3] = { bright + j, bright + k, 0 };
+	int const blue = 5 * bright - 2 * j - k;
+	c[2] = blue < 0 ? 0 : blue / 4;
+	for (int i = 0; i < 3; i++) {
+		c[i] = c[i] < 0 ? 0 : c[i] > 31 ? 31 : c[i];
+	}
+	return (uint16_t) (c[0] << 10 | c[1] << 5 | c[2]);
+}
+
+static void later(void) {
+	static const int modes[] = { V9938_G1, V9938_MC, V9938_G2, V9938_G3, V9938_G4, V9938_G5, V9938_G6, V9938_G7 };
+	static uint16_t pages[2][212][512];
+	for (int n = 0; n < 8; n++) {
+		int const mode = modes[n];
+		power(mode);
+		v->v9958 = 1;
+		fill(mode);
+		set(9, 0x80), set(4, 0x3C), set(3, 0xFF), set(10, 3), set(7, 0x53);
+		int const whole = tIsBitmap(mode) ? 0x1F : 0;
+		for (int page = 0; page < 2; page++) {
+			set(2, whole | page << 5);
+			frame();
+			frame();
+			for (int y = 0; y < 212; y++) {
+				for (int x = 0; x < 512; x++) {
+					pages[page][y][x] = shown(x, y);
+				}
+			}
+		}
+		for (int round = 0; round < 12; round++) {
+			int const coarse = (int) (rnd() & 63), fine = (int) (rnd() & 7), two = round & 1, mask = round >> 1 & 1;
+			set(25, two | mask << 1), set(26, coarse), set(27, fine);
+			frame();
+			frame();
+			int const hidden = mask ? 16 : fine * 2;
+			int bad = 0;
+			for (int y = 0; y < 212; y++) {
+				for (int x = hidden; x < 512; x++) {
+					int const from = coarse * 16 + x - fine * 2;
+					bad += shown(x, y) != pages[two ? from >> 9 & 1 : 1][y][from & 511];
+				}
+			}
+			CHECK(!bad);
+			CHECK(!hidden || shown(0, 9) == shown(-2, 9));
+		}
+	}
+	for (int round = 0; round < 4; round++) {
+		power(V9938_G7);
+		v->v9958 = 1;
+		fill(V9938_G7);
+		set(2, 0x1F | (round & 1) << 5);
+		set(25, 8 | (round & 2) << 3);
+		frame();
+		frame();
+		int bad = 0;
+		for (int y = 0; y < 192; y++) {
+			for (int x = 0; x < 256; x++) {
+				bad += shown(x * 2, y) != yjkDot(x, y, round & 2);
+			}
+		}
+		CHECK(!bad);
+	}
+	// A command in Graphics 2, only when it's let
+	for (int let = 0; let < 2; let++) {
+		power(V9938_G2);
+		v->v9958 = 1;
+		fill(V9938_G2);
+		set(25, let << 6);
+		area(0, 0, 10, 20, 5, 3, 0xA7, 0);
+		set(46, 0xC0);
+		for (int i = 0; i < 20; i++) {
+			tRun(&o, 1000);
+		}
+		for (int y = 20; let && y < 23; y++) {
+			memset(flat + y * 256 + 10, 0xA7, 5);
+		}
+		CHECK(!memcmp(v->vram, flat, sizeof(flat)));
+	}
+	set(25, 4);
+	tDataWrite(&o, 1);
+	CHECK(v->request && tWait(&o) > 0 && !v->request && !tWait(&o));
+	set(15, 1);
+	CHECK((tStatus(&o) & 0x3E) == 4);
+	power(V9938_G7);
+	set(25, 0xFF), set(26, 0xFF), set(27, 0xFF);
+	CHECK(!v->reg[25] && !v->reg[26] && !v->reg[27]);
+	set(15, 1);
+	CHECK(!(tStatus(&o) & 0x3E));
+}
+
 static void states(void) {
 	static struct V9938 saved;
 	for (int i = 0; i < 3000; i++) {
 		if (!(i & 7)) {
 			power((int) rnd() & 31);
+			v->v9958 = rnd() & 1;
 			fill(0);
 		}
 		for (int k = 0; k < 60; k++) {
@@ -535,6 +636,7 @@ int main(int argc, char** argv) {
 	commands();
 	times();
 	ports();
+	later();
 	states();
 	printf(failures ? "v9938test: %d failures\n" : "v9938test: all passed\n", failures);
 	return failures != 0;

@@ -127,7 +127,7 @@ layout every core's options follow, in RetroArch and in the app alike.
   arqSAT, a C port of Mednafen's (GPL-2.0-or-later), for arqMDL's Model 2 boards: one sample at a time,
   with hooks for its interrupts and the bytes its MIDI port sends. arqSAT keeps its own copy, tied to its
   68000's timing and threads, until this one is measured as fast there.
-- `vdp/v9938`: the V9938, the MSX2's video chip (`arqulators-v9938`), for arqMSX: begun from ares's, with
+- `vdp/v9938`: the V9938 and V9958, the MSX2's and MSX2+'s video chips (`arqulators-v9938`), for arqMSX: begun from ares's, with
   the modes, memory slots and command timing from the chip's manuals and measurements. Drawn as the beam
   reaches it, half a dot at a time.
 - `vdp/tms9918`: the TMS9918A and TMS9929A video chips, from arqGEN's SG-1000, a port of ares's
