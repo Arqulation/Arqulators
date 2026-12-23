@@ -440,7 +440,10 @@ bool disksOpen(retro_environment_t environment, retro_log_printf_t log, const st
 	const char* const path = game->path ? game->path : "";
 	const char* const hash = strchr(path, '#');
 	char first[PATH] = "";
-	if (arqHasExtension(path, "m3u")) {
+	if (how.blankAlone) {
+		addImage(how.blank, how.blankSize, "", "Blank disk to save on");
+		how.blank = NULL;
+	} else if (arqHasExtension(path, "m3u")) {
 		addPlaylist(path);
 	} else if (path[0] && addFile(path, NULL, true)) {
 		// The one the frontend picked in an archive is put in first
@@ -458,7 +461,7 @@ bool disksOpen(retro_environment_t environment, retro_log_printf_t log, const st
 	if (!count) {
 		return false;
 	}
-	ofGame = count;
+	ofGame = how.blankAlone ? 0 : count;
 	if (how.blank) {
 		addImage(how.blank, how.blankSize, "", "Blank disk to save on");
 	}

@@ -24,6 +24,8 @@ struct DisksGame {
 	// A formatted disk with nothing on it, offered after the game's for it to save on; NULL for none
 	const uint8_t* blank;
 	size_t blankSize;
+	// The game isn't on a disk: the blank one alone, for it to save on
+	bool blankAlone;
 };
 
 // Whether a path is a playlist or has one of the extensions, an archive's file being the one after #.
