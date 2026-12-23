@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  * Licensed under the GNU General Public License, version 2 or (at your option) any later version: see LICENSE. */
 #include "patch.h"
+#include "xdelta.h"
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -229,6 +230,11 @@ static bool applyBps(struct Patch* p) {
 	return made == targetSize && read32(footer + 4) == (uint32_t) crc32(0, p->out, (uInt) targetSize);
 }
 
+// xdelta: read by xdelta.c.
+static bool applyXdelta(struct Patch* p) {
+	return xdeltaApply(p->at, (size_t) (p->end - p->at), p->source, p->sourceSize, PATCHED_MOST, &p->out, &p->outSize);
+}
+
 static uint8_t* readFile(const char* path, size_t* size) {
 	FILE* f = fopen(path, "rb");
 	if (!f) {
@@ -248,7 +254,8 @@ static uint8_t* readFile(const char* path, size_t* size) {
 	return data;
 }
 
-static const char* const kinds[] = { "bps", "ups", "ips" };
+enum { KINDS = 4 };
+static const char* const kinds[KINDS] = { "bps", "ups", "ips", "xdelta" };
 
 // The game's path without the part in an archive or the extension.
 static void patchBase(const char* path, char* base, size_t size) {
@@ -268,7 +275,7 @@ bool patchesBeside(const char* path) {
 	char base[4096];
 	patchBase(path, base, sizeof(base));
 	for (int number = 0; number < 2; ++number) {
-		for (int kind = 0; kind < 3; ++kind) {
+		for (int kind = 0; kind < KINDS; ++kind) {
 			char file[4200];
 			snprintf(file, sizeof(file), number ? "%s.%s%d" : "%s.%s", base, kinds[kind], number);
 			if (!access(file, F_OK)) {
@@ -282,7 +289,7 @@ bool patchesBeside(const char* path) {
 int patchGame(const char* path, void** data, size_t* size, char* name, size_t nameSize) {
 	char base[4096];
 	patchBase(path, base, sizeof(base));
-	static bool (*const appliers[])(struct Patch*) = { applyBps, applyUps, applyIps };
+	static bool (*const appliers[KINDS])(struct Patch*) = { applyBps, applyUps, applyIps, applyXdelta };
 	uint8_t* game = *data;
 	size_t gameSize = *size;
 	int applied = 0;
@@ -291,7 +298,7 @@ int patchGame(const char* path, void** data, size_t* size, char* name, size_t na
 		uint8_t* patch = NULL;
 		size_t patchSize = 0;
 		int kind = 0;
-		for (; kind < 3 && !patch; ++kind) {
+		for (; kind < KINDS && !patch; ++kind) {
 			snprintf(file, sizeof(file), number ? "%s.%s%d" : "%s.%s", base, kinds[kind], number);
 			patch = readFile(file, &patchSize);
 		}

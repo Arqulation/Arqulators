@@ -312,6 +312,17 @@ target_link_libraries(discfuzz arqulators-disc)
 file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/discfuzz-files)
 add_test(NAME disc-images COMMAND discfuzz ${CMAKE_CURRENT_BINARY_DIR}/discfuzz-files)
 
+# xdelta patches (tests/xdeltafuzz.c): made by xdelta3 3.0.11 from LICENSE, with each compression it
+# reads, applied and compared, then spoilt.
+add_executable(xdeltafuzz xdeltafuzz.c)
+set_target_properties(xdeltafuzz PROPERTIES C_STANDARD 11)
+target_compile_options(xdeltafuzz PRIVATE -Wall -Wextra -O1)
+target_link_libraries(xdeltafuzz arqulators-libretro)
+foreach(compression none djw lzma)
+	add_test(NAME xdelta-${compression} COMMAND xdeltafuzz ${CMAKE_CURRENT_SOURCE_DIR}/../LICENSE
+		${CMAKE_CURRENT_SOURCE_DIR}/xdelta/${compression}.xdelta ${CMAKE_CURRENT_SOURCE_DIR}/xdelta/patched.txt 2000)
+endforeach()
+
 # Floppy images: their sectors read back from the cells, writes, and spoilt files (tests/disktest.c).
 add_executable(disktest disktest.c)
 set_target_properties(disktest PROPERTIES C_STANDARD 11)

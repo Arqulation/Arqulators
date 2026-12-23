@@ -128,9 +128,11 @@ set_target_properties(arqulators-floppy PROPERTIES C_STANDARD 11 POSITION_INDEPE
 # console (linkmode, linksession, pair: docs/LINK.md).
 find_package(Threads REQUIRED)
 add_library(arqulators-libretro STATIC libretro/options.c libretro/patch.c libretro/workers.c libretro/stick.c
-	libretro/files.c libretro/composite.c libretro/migrate.c libretro/linkmode.c libretro/linksession.c libretro/pair.c)
+	libretro/files.c libretro/composite.c libretro/migrate.c libretro/linkmode.c libretro/linksession.c libretro/pair.c
+	libretro/xdelta.c)
 target_include_directories(arqulators-libretro PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/libretro)
-target_link_libraries(arqulators-libretro PUBLIC arqulators-common ZLIB::ZLIB Threads::Threads m)
+target_link_libraries(arqulators-libretro PUBLIC arqulators-common ZLIB::ZLIB Threads::Threads m
+	PRIVATE arqulators-archive)  # (its LZMA decoder, for xdelta patches)
 set_target_properties(arqulators-libretro PROPERTIES C_STANDARD 11 POSITION_INDEPENDENT_CODE ON)
 # The version script that keeps a core's exports to retro_*.
 get_directory_property(ARQULATORS_PARENT PARENT_DIRECTORY)
