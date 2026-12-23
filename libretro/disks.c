@@ -31,7 +31,7 @@ static size_t room;
 static char changesPath[PATH];
 static uint32_t keptCrc;
 
-static const char stateMagic[8] = "ARQDISKS";
+static const char stateMagic[] = "ARQDISKS";
 
 static void put32(uint8_t* p, uint32_t v) {
 	for (int i = 0; i < 4; i++) {
