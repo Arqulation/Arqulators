@@ -561,6 +561,7 @@ static void drawLine(struct GB* gb) {
 // with the mealybug-tearoom m3_ tests' pictures.)
 #define MIDLINE_LEAD 9
 _Static_assert(offsetof(struct GBPpu, lineStart) == 4, "drawnTo is in what was padding");
+// Below 0 before the first: how far off it is says whether its tile has been fetched.
 static int pixelNow(struct GB* gb) {
 	const struct GBPpu* ppu = &gb->ppu;
 	int32_t x = gbSince(gb->now, ppu->drawStart) - MIDLINE_LEAD - (ppu->scx & 7);
@@ -588,7 +589,7 @@ static int pixelNow(struct GB* gb) {
 		x = x - (int32_t) wait < next ? next : x - (int32_t) wait;
 		pixel = next + 1;
 	}
-	return x < 0 ? 0 : x > GB_WIDTH ? GB_WIDTH : x;
+	return x > GB_WIDTH ? GB_WIDTH : x;
 }
 
 // A register that changes the picture is about to be written: if the line is being drawn, the pixels
