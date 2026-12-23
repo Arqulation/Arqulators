@@ -116,8 +116,9 @@ if(NOT TARGET ZLIB::ZLIB)
 	endif()
 endif()
 
-# Floppy disk images (floppy): .ipf, .adf, .st and .dsk as the cells a drive's head reads.
-add_library(arqulators-floppy STATIC EXCLUDE_FROM_ALL floppy/disk.c floppy/ipf.c)
+# Floppy disk images (floppy): .ipf, .adf, .st and .dsk as the cells a drive's head reads;
+# and Western Digital's controllers (wd179x.h), which read them.
+add_library(arqulators-floppy STATIC EXCLUDE_FROM_ALL floppy/disk.c floppy/ipf.c floppy/wd179x.c)
 target_include_directories(arqulators-floppy PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/floppy)
 target_link_libraries(arqulators-floppy PRIVATE arqulators-common)
 set_target_properties(arqulators-floppy PROPERTIES C_STANDARD 11 POSITION_INDEPENDENT_CODE ON)
@@ -158,6 +159,11 @@ if(NOT TARGET arqulators-archive)
 	set_target_properties(arqulators-archive PROPERTIES POSITION_INDEPENDENT_CODE ON)
 	target_link_libraries(arqulators-archive PUBLIC ZLIB::ZLIB)
 endif()
+
+# A game's floppy disks for a libretro core (libretro/disks.h): playlists, archives, disk control, and what's written.
+add_library(arqulators-disks STATIC EXCLUDE_FROM_ALL libretro/disks.c)
+target_link_libraries(arqulators-disks PUBLIC arqulators-floppy arqulators-libretro PRIVATE arqulators-archive)
+set_target_properties(arqulators-disks PROPERTIES C_STANDARD 11 POSITION_INDEPENDENT_CODE ON)
 
 # Link Mode Together's second console (libretro/pair.h, docs/LINK.md): the objects of OBJECTS (an object
 # library of the core and its libretro frontend, built with ARQ_PAIR_COPY defined), with Arqulators'

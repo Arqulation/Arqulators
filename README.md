@@ -173,6 +173,8 @@ layout every core's options follow, in RetroArch and in the app alike.
   description, .adf, .st, and .dsk (sectors
   alone, or the Amstrad CPC's standard and extended) as the cells a drive's head reads, with weak cells and
   each cell's timing. What a machine writes is kept apart from the image.
+  `wd179x.h` is Western Digital's controllers (FD1793, WD2793, WD1770, WD1772, WD1773), which read and write them.
+  `libretro/disks.h` gives a core playlists, disk control and the file of what was written.
 - `gfx/`: gfx, what the renderers and the app draw with (`gfx.h`): one C interface over the GPU's API,
   as Ryubing's renderers sit on its GAL. Vulkan's backend is `gfx/vk`: devices of its own or a libretro
   frontend's (`gfx-vulkan.h`), memory from AMD's Vulkan Memory Allocator, and pipelines made once for

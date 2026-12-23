@@ -1,0 +1,176 @@
+/* Copyright (c) 2026 Magnominus
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later */
+
+// diskstest <folder>: libretro/disks.h with a pretend frontend: a playlist, a set's others found beside its
+// first, changing disks, writes that come back after closing, save states, and spoilt ones.
+#include "disks.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static int failures;
+#define CHECK(x) do { if (!(x)) { failures++; printf("line %d: %s\n", __LINE__, #x); } } while (0)
+
+static const char* folder;
+static struct retro_disk_control_ext_callback control;
+static struct ArqDisk* in;
+static unsigned facing;
+static uint8_t image[720 * 1024];
+
+static bool RETRO_CALLCONV environment(unsigned command, void* data) {
+	switch (command) {
+	case RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY: *(const char**) data = folder; return true;
+	case RETRO_ENVIRONMENT_GET_DISK_CONTROL_INTERFACE_VERSION: *(unsigned*) data = 1; return true;
+	case RETRO_ENVIRONMENT_SET_DISK_CONTROL_EXT_INTERFACE: control = *(struct retro_disk_control_ext_callback*) data; return true;
+	default: return false;
+	}
+}
+
+static void insert(struct ArqDisk* disk, unsigned side) {
+	in = disk;
+	facing = side;
+}
+
+static void name(char* path, const char* file) {
+	snprintf(path, 4096, "%s/%s", folder, file);
+}
+
+static void put(const char* file, const void* data, size_t size) {
+	char path[4096];
+	name(path, file);
+	FILE* const f = fopen(path, "wb");
+	CHECK(f && fwrite(data, 1, size, f) == size);
+	if (f) {
+		fclose(f);
+	}
+}
+
+static void drop(const char* file) {
+	char path[4096];
+	name(path, file);
+	remove(path);
+}
+
+static bool start(const char* file) {
+	char path[4096];
+	name(path, file);
+	struct retro_game_info const game = { .path = path };
+	struct DisksGame const how = { "dsk|di1", 82, 2, false, insert, image, sizeof(image), false };
+	return disksOpen(environment, NULL, &game, &how);
+}
+
+static uint8_t firstCell(void) {
+	return arqDiskTrack(in, 3, 0)->cells[100];
+}
+
+static void writeCell(uint8_t value) {
+	CHECK(arqDiskWrite(in, 3, 0, 1600000, &value, 8, 16000));
+}
+
+int main(int argc, char** argv) {
+	folder = argc > 1 ? argv[1] : ".";
+	static const uint8_t boot[30] = { 0xEB, 0xFE, 0x90, 'T', 'E', 'S', 'T', ' ', ' ', ' ', ' ', 0, 2, 2, 1, 0, 2, 112, 0, 0xA0, 5, 0xF9, 3, 0, 9, 0, 2, 0, 0, 0 };
+	memcpy(image, boot, sizeof(boot));
+	static const char* const files[] = { "t (Disk 1 of 3).dsk", "t (Disk 2 of 3).dsk", "t (Disk 3 of 3).dsk" };
+	for (int i = 0; i < 3; i++) {
+		image[5000] = (uint8_t) i;
+		put(files[i], image, sizeof(image));
+	}
+	image[5000] = 99;
+	drop("t (Disk 1 of 3).disks"), drop("list.disks");
+	static const char list[] = "\xEF\xBB\xBF#EXTM3U\r\nt (Disk 2 of 3).dsk|The second\r\nmissing.dsk\r\nt (Disk 1 of 3).dsk\r\n";
+	put("list.m3u", list, sizeof(list) - 1);
+	CHECK(disksIs("a/b.M3U", "dsk") && disksIs("a.zip#b.DSK", "di1|dsk") && !disksIs("a.rom", "di1|dsk"));
+
+	CHECK(start("list.m3u") && disksCount() == 2 && control.get_num_images() == 3);
+	char label[64];
+	CHECK(control.get_image_label(0, label, sizeof(label)) && !strcmp(label, "The second"));
+	CHECK(control.get_image_label(1, label, sizeof(label)) && !strcmp(label, "t (Disk 1 of 3)"));
+	disksClose();
+	CHECK(!in && !disksStateSize());
+
+	CHECK(start(files[0]) && disksCount() == 3 && in && control.get_image_index() == 0);
+	struct ArqDisk* const first = in;
+	size_t const size = disksStateSize();
+	uint8_t* const before = malloc(size);
+	uint8_t* const after = malloc(size);
+	uint8_t* const again = malloc(size);
+	CHECK(before && after && again && disksSave(before));
+	uint8_t const was = firstCell(), now = (uint8_t) (was ^ 0x44);
+	writeCell(now);
+	CHECK(firstCell() == now);
+	CHECK(control.set_eject_state(true) && !in && control.set_image_index(2) && control.set_eject_state(false) && in && in != first);
+	writeCell((uint8_t) (was ^ 0x11));
+	CHECK(disksStateSize() == size && disksSave(after) && disksLoad(before, size) && in == first && firstCell() == was);
+	CHECK(disksLoad(after, size) && in != first && firstCell() == (uint8_t) (was ^ 0x11) && disksSave(again) && !memcmp(after, again, size));
+	// Spoilt states: refused with nothing changed, or taken whole
+	uint32_t seed = 7;
+	for (int i = 0; i < 3000; i++) {
+		seed ^= seed << 13, seed ^= seed >> 17, seed ^= seed << 5;
+		size_t const at = seed % (i & 1 ? 64 : 30000);
+		uint8_t const old = after[at];
+		after[at] = (uint8_t) (seed >> 24);
+		disksLoad(after, i % 7 ? size : seed % size);
+		after[at] = old;
+	}
+	CHECK(disksLoad(after, size) && disksSave(again) && !memcmp(after, again, size));
+	disksFrame(true);
+	disksFrame(false);
+	CHECK(control.set_image_index(0) && firstCell() == now);
+	disksClose();
+
+	// What was written comes back, and by the disk rather than its place
+	CHECK(start(files[0]) && firstCell() == now && control.set_image_index(2) && firstCell() == (uint8_t) (was ^ 0x11));
+	CHECK(control.set_image_index(1) && firstCell() == was);
+	char path[4096];
+	name(path, files[1]);
+	struct retro_game_info const other = { .path = path };
+	CHECK(control.add_image_index() && control.replace_image_index(4, &other) && control.get_num_images() == 5 && control.set_image_index(4) && in);
+	CHECK(control.replace_image_index(4, NULL) && control.get_num_images() == 4 && !in);
+	disksClose();
+	CHECK(!start("missing.dsk"));
+
+	// A drive with one head: both sides to choose from, one disk; and a file for each side
+	struct DisksGame const turned = { "dsk", 82, 1, true, insert, NULL, 0, false };
+	name(path, files[2]);
+	CHECK(disksOpen(environment, NULL, &other, &turned) && disksCount() == 2 && control.get_num_images() == 2 && facing == 0);
+	CHECK(control.get_image_label(1, label, sizeof(label)) && !strcmp(label, "t (Disk 3 of 3) - side B"));
+	struct ArqDisk* const both = in;
+	size_t const turnedSize = disksStateSize();
+	CHECK(control.set_image_index(1) && in == both && facing == 1 && turnedSize > arqDiskChangesMost(in, 82, 2));
+	uint8_t* const state = malloc(turnedSize);
+	uint8_t const back = 0xA5;
+	CHECK(arqDiskWrite(in, 3, 1, 1600000, &back, 8, 16000) && state && disksSave(state));
+	CHECK(control.set_image_index(0) && facing == 0 && disksLoad(state, turnedSize) && facing == 1);
+	CHECK(control.replace_image_index(0, NULL) && in == both && facing == 1 && control.get_num_images() == 1);
+	CHECK(control.add_image_index() && control.replace_image_index(1, &other) && control.get_num_images() == 3);
+	disksClose();
+	free(state);
+	drop("t (Disk 3 of 3).disks");
+	static const char* const sides[] = { "u (Disk 1 Side A).dsk", "u (Disk 1 Side B).dsk", "u (Disk 2 Side A).dsk", "u (Disk 2 Side B).dsk" };
+	for (int i = 0; i < 4; i++) {
+		put(sides[i], image, sizeof(image));
+	}
+	CHECK(start(sides[0]) && disksCount() == 4 && control.get_image_label(3, label, sizeof(label)) && !strcmp(label, "u (Disk 2 Side B)"));
+	disksClose();
+	for (int i = 0; i < 4; i++) {
+		drop(sides[i]);
+	}
+	name(path, "game.rom");
+	struct DisksGame const alone = { "dsk", 82, 2, false, insert, image, sizeof(image), true };
+	CHECK(disksOpen(environment, NULL, &other, &alone) && !disksCount() && control.get_num_images() == 1 && in);
+	writeCell(now);
+	disksClose();
+	CHECK(disksOpen(environment, NULL, &other, &alone) && firstCell() == now);
+	disksClose();
+	drop("game.disks");
+	for (int i = 0; i < 3; i++) {
+		drop(files[i]);
+	}
+	drop("list.m3u"), drop("t (Disk 1 of 3).disks");
+	free(before), free(after), free(again);
+	printf(failures ? "diskstest: %d failures\n" : "diskstest: all passed\n", failures);
+	return failures != 0;
+}
