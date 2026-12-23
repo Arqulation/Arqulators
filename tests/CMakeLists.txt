@@ -316,3 +316,9 @@ add_test(NAME disc-images COMMAND discfuzz ${CMAKE_CURRENT_BINARY_DIR}/discfuzz-
 # above build without C++, so arqulators-spirv is built on its own for them, while this folder builds it
 # as part of the main build.
 add_subdirectory(gfx)
+
+# The 6526 and 8520, by their data sheets
+add_executable(ciatest ciatest.c)
+set_target_properties(ciatest PROPERTIES C_STANDARD 11)
+target_link_libraries(ciatest arqulators-cia)
+add_test(NAME cia COMMAND ciatest)
