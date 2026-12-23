@@ -72,11 +72,13 @@ static const void* const Helpers[] = {
 #define NHELPERS (sizeof(Helpers) / sizeof(Helpers[0]))
 static a64ins* StubHelper[2][NHELPERS];
 // Turbo's count and wait loop rounds (sh2JitCount, sh2JitPoll): back with the limit it had.
-static a64ins* StubRound[2][2];
+static a64ins* StubRound[2][3];
 #ifdef SH2_POLL_PORTS
 #define RoundPoll sh2JitPoll
+#define RoundSpin sh2JitSpin
 #else
 #define RoundPoll sh2JitCount
+#define RoundSpin sh2JitCount
 #endif
 // Turbo's: the RAM (x26) and its code map (x27, the others' MA_until).
 #define RRAM 26
@@ -556,12 +558,12 @@ void backendStubs(void)
 	}
 
 	for (unsigned w = 0; w < 2; w++) {
-		for (unsigned h = 0; h < 2; h++) {
+		for (unsigned h = 0; h < 3; h++) {
 			StubRound[w][h] = e->p;
 			stubWriteBack(e, w);
 			a64_stp_x_pre(e, 29, 30, SP, -16);
 			a64_mov_x(e, 0, RC);
-			a64_mov_x_imm(e, 16, h ? (uintptr_t) RoundPoll : (uintptr_t) sh2JitCount);
+			a64_mov_x_imm(e, 16, h == 2 ? (uintptr_t) RoundSpin : h ? (uintptr_t) RoundPoll : (uintptr_t) sh2JitCount);
 			a64_call_c(e, 16);
 			a64_ldr_w(e, RTS, RC, OFF(timestamp));
 			a64_ldr_w(e, RMEM, RMEMP, 0);
@@ -2525,6 +2527,13 @@ static void emitCountRound(struct Ctx* x, uint32_t head, unsigned n)
 }
 
 #ifdef SH2_POLL_PORTS
+// Turbo: a wait loop of any shape, at its branch back to head: sh2JitSpin.
+static void emitSpin(struct Ctx* x, uint32_t head)
+{
+	a64_mov_w_imm(&x->e, 1, head);
+	roundCall(x, 2);
+}
+
 // A wait loop's round: sh2JitPoll with its head and the address it read, if one of the ports
 // (timedOnly: the timed ones alone, Turbo's emitPollSkip having taken the rest).
 static void emitPollRound(struct Ctx* x, const struct Poll* p, uint32_t head, bool timedOnly)
@@ -2673,6 +2682,11 @@ void* backendCompile(struct Sh2* c, unsigned which, void** fast)
 			if (!Ic && op == OP_BRA && constTarget == A && w1 == 0x0009) {
 				emitCountRound(&x, A, 16);
 			}
+#ifdef SH2_POLL_PORTS
+			if (Lean && op == OP_BRA && spinLoop(constTarget, A)) {
+				emitSpin(&x, constTarget);
+			}
+#endif
 			// BEGIN_OP_DLYIDIF; UCDelayBranch(target). A target known only at run time that's odd or
 			// at 0x80000000 and up (an address error, the cache's arrays), or in a CPU's own code
 			// (sh2.h SH2_FETCH_OWN), is left to the interpreter.
@@ -2818,6 +2832,9 @@ void* backendCompile(struct Sh2* c, unsigned which, void** fast)
 					if (poll.ok) {
 						emitPollRound(&x, &poll, constTarget, Lean && pollSkipLoop(constTarget, A).ok);
 					}
+				}
+				if (Lean && !((op == OP_BF || op == OP_BT) && pollRoundShape(constTarget, A).ok) && spinLoop(constTarget, A)) {
+					emitSpin(&x, constTarget);
 				}
 #endif
 				unsigned countReg;

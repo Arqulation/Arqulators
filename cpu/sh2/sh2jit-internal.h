@@ -163,6 +163,10 @@ bool countLoopShape(uint32_t T, uint32_t B, bool slot, unsigned* n);
 // Fast: a wait loop (from T to its branch back at B) of one load, the constants and register ops
 // around it and nothing else, for sh2JitPoll; base and disp as above.
 struct Poll pollRoundShape(uint32_t T, uint32_t B);
+// Turbo: whether the branch back to T may close a wait loop of any shape (several blocks, delay slots,
+// addresses loaded each round), for sh2JitSpin: some way round it from T writes no memory, and no way
+// round reads a register the loop writes before writing it.
+bool spinLoop(uint32_t T, uint32_t B);
 #endif
 // Turbo's loops whose time goes on to the limit: pollLoop's, and with ports those of pollRoundShape whose
 // rounds each start from nothing the last one left.

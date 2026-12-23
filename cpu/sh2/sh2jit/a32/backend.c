@@ -89,6 +89,7 @@ static const void* const Helpers[] = {
 	sh2JitMacLSum, sh2JitCount,
 #ifdef SH2_POLL_PORTS
 	sh2JitPoll,
+	sh2JitSpin,
 #endif
 	sh2JitFetchWord,
 };
@@ -2376,6 +2377,14 @@ static void emitCountRound(struct Ctx* x, uint32_t head, unsigned n)
 }
 
 #ifdef SH2_POLL_PORTS
+// Turbo: a wait loop of any shape, at its branch back to head: sh2JitSpin.
+static void emitSpin(struct Ctx* x, uint32_t head)
+{
+	movAbs(&x->e, 1, head);
+	st(x, RLIM, OFF(jit_lim));
+	callHelper(x, (const void*) sh2JitSpin);
+}
+
 // A wait loop's round (Fast): sh2JitPoll with its head and the address it read, if one of the ports.
 static void emitPollRound(struct Ctx* x, const struct Poll* p, uint32_t head)
 {
@@ -2507,6 +2516,11 @@ void* backendCompile(struct Sh2* c, unsigned which, void** fast)
 			if (!Lean && !Ic && op == OP_BRA && constTarget == A && w1 == 0x0009) {
 				emitCountRound(&x, A, 16);
 			}
+#ifdef SH2_POLL_PORTS
+			if (Lean && op == OP_BRA && spinLoop(constTarget, A)) {
+				emitSpin(&x, constTarget);
+			}
+#endif
 			// BEGIN_OP_DLYIDIF; UCDelayBranch(target). A target known only at run time that's odd or
 			// at 0x80000000 and up (an address error, the cache's arrays), or in a CPU's own code
 			// (sh2.h SH2_FETCH_OWN), is left to the interpreter.
@@ -2643,6 +2657,9 @@ void* backendCompile(struct Sh2* c, unsigned which, void** fast)
 					if (poll.ok) {
 						emitPollRound(&x, &poll, constTarget);
 					}
+				}
+				if (Lean && !((op == OP_BF || op == OP_BT) && pollRoundShape(constTarget, A).ok) && spinLoop(constTarget, A)) {
+					emitSpin(&x, constTarget);
 				}
 #endif
 				unsigned countReg;

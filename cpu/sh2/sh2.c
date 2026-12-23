@@ -3992,6 +3992,15 @@ static NO_INLINE int32_t runTurns(const int32_t* next_event_ts, const int32_t tu
 static uint32_t JitLastPC[2];
 static unsigned MasterAway;
 
+#ifdef SH2_POLL_PORTS
+void sh2SpinSpan(struct Sh2* c, uint32_t lo, uint32_t hi)
+{
+	if (hi - lo > IDLE_WINDOW && !IdleMode[c->which]) {
+		Idle[c->which].countdown = 256;
+	}
+}
+#endif
+
 static void jitIdleTick(void)
 {
 	for (unsigned w = 0; w < 2; w++) {

@@ -983,6 +983,375 @@ static bool pollRepeats(uint32_t T, uint32_t B)
 }
 #endif
 
+#ifdef SH2_POLL_PORTS
+// ---- Turbo's wait loops of any shape
+//
+// A round that writes no memory and reads no register another round wrote does the same each time, until
+// something else writes what it reads; and nothing else runs in a CPU's turn. So at a branch back to the
+// loop's head, one round is worked out from the registers and memory as they are: if it comes back to the
+// head, the CPU's time goes on to its limit. The loop's next round is run by its code as always, so the
+// registers a round leaves needn't be written.
+enum { SPIN_T = 16, SPIN_GBR, SPIN_OPS = 96, SPIN_ROUND = 64, SPIN_SPAN = 0x1000 };
+
+// What an instruction that only uses registers (R0-R15, T, GBR), or also reads memory, reads and writes;
+// false for any other.
+static bool spinOp(uint16_t w, uint32_t* reads, uint32_t* writes, bool* load)
+{
+	const uint32_t rn = 1u << ((w >> 8) & 0xF), rm = 1u << ((w >> 4) & 0xF), t = 1u << SPIN_T;
+	*reads = *writes = 0;
+	*load = false;
+	switch (w >> 12) {
+	case 0x0:
+		if (w == 0x0009) {
+			return true;  // nop
+		}
+		if (w == 0x0008 || w == 0x0018) {
+			*writes = t;  // clrt, sett
+			return true;
+		}
+		if ((w & 0xF0FF) == 0x0029) {
+			*reads = t, *writes = rn;  // movt
+			return true;
+		}
+		if ((w & 0xF) >= 0xC && (w & 0xF) <= 0xE) {
+			*reads = rm | 1, *writes = rn, *load = true;  // mov.x @(R0,Rm),Rn
+			return true;
+		}
+		return false;
+	case 0x2:
+		if ((w & 0xF) < 8 || (w & 0xF) > 0xB) {
+			return false;
+		}
+		*reads = rn | rm, *writes = (w & 3) ? rn : t;  // tst, and, xor, or
+		return true;
+	case 0x3:
+		*reads = rn | rm;
+		switch (w & 0xF) {
+		case 0x0: case 0x2: case 0x3: case 0x6: case 0x7:
+			*writes = t;  // cmp
+			return true;
+		case 0x8: case 0xC:
+			*writes = rn;  // sub, add
+			return true;
+		}
+		return false;
+	case 0x4:
+		*reads = rn;
+		switch (w & 0xFF) {
+		case 0x11: case 0x15:
+			*writes = t;  // cmp/pz, cmp/pl
+			return true;
+		case 0x00: case 0x01: case 0x04: case 0x05: case 0x20: case 0x21:
+			*writes = rn | t;  // shll, shlr, rotl, rotr, shal, shar
+			return true;
+		case 0x08: case 0x09: case 0x18: case 0x19: case 0x28: case 0x29:
+			*writes = rn;  // shll2 to shlr16
+			return true;
+		}
+		return false;
+	case 0x5:
+		*reads = rm, *writes = rn, *load = true;  // mov.l @(disp,Rm),Rn
+		return true;
+	case 0x6:
+		if ((w & 0xF) >= 4 && (w & 0xF) != 7 && (w & 0xF) != 8 && (w & 0xF) != 9 && (w & 0xF) < 0xB) {
+			return false;  // (mov.x @Rm+,Rn, negc)
+		}
+		*reads = rm, *writes = rn, *load = (w & 0xF) < 3;
+		return true;
+	case 0x7:
+		*reads = *writes = rn;  // add #imm,Rn
+		return true;
+	case 0x8:
+		if ((w & 0x0E00) == 0x0400) {
+			*reads = rm, *writes = 1, *load = true;  // mov.b/w @(disp,Rm),R0
+			return true;
+		}
+		*reads = 1, *writes = t;  // cmp/eq #imm,R0
+		return (w & 0x0F00) == 0x0800;
+	case 0x9: case 0xD:
+		*writes = rn, *load = true;  // mov.w/l @(disp,PC),Rn
+		return true;
+	case 0xE:
+		*writes = rn;  // mov #imm,Rn
+		return true;
+	case 0xC: {
+		const unsigned kind = (w >> 8) & 0xF;
+		if (kind >= 4 && kind <= 6) {
+			*reads = 1u << SPIN_GBR, *writes = 1, *load = true;  // mov.x @(disp,GBR),R0
+			return true;
+		}
+		*reads = 1, *writes = kind == 8 ? t : 1;  // tst, and, xor, or #imm,R0
+		return kind >= 8 && kind <= 0xB;
+	}
+	}
+	return false;
+}
+
+struct Spin {
+	uint32_t head, needs, written;
+	unsigned ops;
+	bool back, load;
+};
+
+// Every way from pc: those that come back to the head noted, those that go elsewhere left.
+static void spinWalk(struct Spin* s, uint32_t pc, uint32_t written, uint32_t needs, bool load, bool first)
+{
+	for (;; first = false) {
+		if (pc == s->head && !first) {
+			s->back = true;
+			s->load |= load;
+			s->needs |= needs;
+			s->written |= written;
+			return;
+		}
+		if (s->ops >= SPIN_OPS || !compilableAddr(pc) || !compilableAddr(pc + 2)) {
+			return;
+		}
+		s->ops++;
+		const uint16_t w = wordAt(pc);
+		uint32_t reads, writes;
+		bool loads;
+		const bool bra = (w >> 12) == 0xA, slot = bra || (w & 0xFD00) == 0x8D00;
+		if (bra || (w & 0xF900) == 0x8900) {
+			uint32_t after = written, wants = needs;
+			if (!bra) {
+				needs |= (1u << SPIN_T) & ~written;
+				wants = needs;
+			}
+			bool ok = true;
+			if (slot) {
+				ok = spinOp(wordAt(pc + 2), &reads, &writes, &loads) && !loads;
+				wants |= ok ? reads & ~after : 0;
+				after |= ok ? writes : 0;
+			}
+			const uint32_t to = bra ? braTarget(pc, w) : pc + 4 + ((uint32_t) (int8_t) w << 1);
+			if (bra) {
+				if (!ok) {
+					return;
+				}
+				pc = to, written = after, needs = wants;
+				continue;
+			}
+			if (ok) {
+				spinWalk(s, to, after, wants, load, false);
+			}
+			pc += 2;
+			continue;
+		}
+		if (!spinOp(w, &reads, &writes, &loads)) {
+			return;
+		}
+		needs |= reads & ~written;
+		written |= writes;
+		load |= loads;
+		pc += 2;
+	}
+}
+
+bool spinLoop(uint32_t T, uint32_t B)
+{
+	if (T > B || B - T > SPIN_SPAN) {
+		return false;
+	}
+	struct Spin s = { .head = T };
+	spinWalk(&s, T, 0, 0, false, true);
+	return s.back && s.load && s.ops < SPIN_OPS && !(s.needs & s.written);
+}
+
+// What a read gives, if it's of something that stays as it is while this CPU's turn lasts.
+static bool spinRead(uint32_t A, unsigned size, uint32_t* v)
+{
+	const uint32_t A27 = A & 0x07FFFFFF;
+	uint16_t word[2];
+	if (A & (size - 1)) {
+		return false;
+	}
+	for (unsigned i = 0; i < (size == 4 ? 2 : 1); i++) {
+		const uint32_t at = (A27 & ~1u) + 2 * i;
+		if ((A >> 29) <= ((A27 >> 25) == 3 ? 1u : 0u) && SH2_PLAIN(at)) {
+			word[i] = *(const uint16_t*) (SH7095_FastMap[at >> SH7095_EXT_MAP_GRAN_BITS] + at);
+		} else if ((A >> 4) == (SH2_POLL_PORTS >> 4)) {
+			word[i] = SH2_POLL_PORT(at);
+		} else if ((A >> 6) == (0xFFFFFF40u >> 6) && size > 1) {
+			word[i] = 0;  // (the user break controller's, which sh2.c doesn't have: OnChipRegRead)
+		} else {
+			return false;
+		}
+	}
+	*v = size == 4 ? (uint32_t) word[0] << 16 | word[1] : size == 2 ? word[0] : (uint8_t) (word[0] >> (A & 1 ? 0 : 8));
+	return true;
+}
+
+static inline uint32_t spinExt(uint32_t v, unsigned size)
+{
+	return size == 1 ? (uint32_t) (int8_t) v : size == 2 ? (uint32_t) (int16_t) v : v;
+}
+
+// One instruction that spinOp takes, on r (R0-R15, T, GBR).
+static bool spinStep(uint32_t* r, uint32_t pc, uint16_t w)
+{
+	const unsigned n = (w >> 8) & 0xF, m = (w >> 4) & 0xF, low = w & 0xF;
+	const uint32_t a = r[n], b = r[m];
+	uint32_t ea = 0, v;
+	unsigned size = 1u << (low & 3), to = n;
+	switch (w >> 12) {
+	case 0x0:
+		if (low >= 0xC) {
+			ea = r[0] + b;
+			break;
+		}
+		if (low == 8) {
+			r[SPIN_T] = w == 0x0018;
+		} else if (w != 0x0009) {
+			r[n] = r[SPIN_T];
+		}
+		return true;
+	case 0x2:
+		if (low == 8) {
+			r[SPIN_T] = !(a & b);
+		} else {
+			r[n] = low == 9 ? a & b : low == 0xA ? a ^ b : a | b;
+		}
+		return true;
+	case 0x3:
+		if (low >= 8) {
+			r[n] = low == 8 ? a - b : a + b;
+		} else {
+			r[SPIN_T] = low == 0 ? a == b : low == 2 ? a >= b : low == 3 ? (int32_t) a >= (int32_t) b : low == 6 ? a > b : (int32_t) a > (int32_t) b;
+		}
+		return true;
+	case 0x4:
+		switch (w & 0xFF) {
+		case 0x11: r[SPIN_T] = (int32_t) a >= 0; break;
+		case 0x15: r[SPIN_T] = (int32_t) a > 0; break;
+		case 0x00: case 0x20: r[SPIN_T] = a >> 31, r[n] = a << 1; break;
+		case 0x01: r[SPIN_T] = a & 1, r[n] = a >> 1; break;
+		case 0x21: r[SPIN_T] = a & 1, r[n] = (uint32_t) ((int32_t) a >> 1); break;
+		case 0x04: r[SPIN_T] = a >> 31, r[n] = a << 1 | a >> 31; break;
+		case 0x05: r[SPIN_T] = a & 1, r[n] = a >> 1 | a << 31; break;
+		case 0x08: r[n] = a << 2; break;
+		case 0x09: r[n] = a >> 2; break;
+		case 0x18: r[n] = a << 8; break;
+		case 0x19: r[n] = a >> 8; break;
+		case 0x28: r[n] = a << 16; break;
+		case 0x29: r[n] = a >> 16; break;
+		}
+		return true;
+	case 0x5:
+		ea = b + (low << 2), size = 4;
+		break;
+	case 0x6:
+		switch (low) {
+		case 0x3: r[n] = b; return true;
+		case 0x7: r[n] = ~b; return true;
+		case 0x8: r[n] = (b & 0xFFFF0000) | (b & 0xFF) << 8 | (b >> 8 & 0xFF); return true;
+		case 0x9: r[n] = b << 16 | b >> 16; return true;
+		case 0xB: r[n] = 0 - b; return true;
+		case 0xC: r[n] = (uint8_t) b; return true;
+		case 0xD: r[n] = (uint16_t) b; return true;
+		case 0xE: r[n] = (uint32_t) (int8_t) b; return true;
+		case 0xF: r[n] = (uint32_t) (int16_t) b; return true;
+		}
+		ea = b;
+		break;
+	case 0x7:
+		r[n] = a + (uint32_t) (int8_t) w;
+		return true;
+	case 0x8:
+		if (n == 8) {
+			r[SPIN_T] = r[0] == (uint32_t) (int8_t) w;
+			return true;
+		}
+		size = 1u << (n & 1), ea = b + low * size, to = 0;
+		break;
+	case 0x9:
+		size = 2, ea = pc + 4 + (w & 0xFF) * 2;
+		break;
+	case 0xD:
+		size = 4, ea = (pc & ~3u) + 4 + (w & 0xFF) * 4;
+		break;
+	case 0xE:
+		r[n] = (uint32_t) (int8_t) w;
+		return true;
+	case 0xC:
+		if (n == 8) {
+			r[SPIN_T] = !(r[0] & (w & 0xFF));
+			return true;
+		}
+		if (n > 8) {
+			r[0] = n == 9 ? r[0] & (w & 0xFF) : n == 0xA ? r[0] ^ (w & 0xFF) : r[0] | (w & 0xFF);
+			return true;
+		}
+		size = 1u << (n - 4), ea = r[SPIN_GBR] + (w & 0xFF) * size, to = 0;
+		break;
+	}
+	if (!spinRead(ea, size, &v)) {
+		return false;
+	}
+	r[to] = spinExt(v, size);
+	return true;
+}
+
+// At the branch back to head (spinLoop took it), before the branch's delay slot. The code may have been
+// written over since: what a round reads and writes is looked at again.
+void sh2JitSpin(struct Sh2* c, uint32_t head)
+{
+	uint32_t r[SPIN_GBR + 1];
+	uint32_t needs = 0, written = 0, reads, writes, pc = head, lo = head, hi = head;
+	bool load;
+	if (c->timestamp >= c->jit_lim) {
+		return;
+	}
+	memcpy(r, c->R, 16 * sizeof(r[0]));
+	r[SPIN_T] = c->SR & 1;
+	r[SPIN_GBR] = c->GBR;
+	for (unsigned i = 0; i < SPIN_ROUND; i++) {
+		if (!compilableAddr(pc) || !compilableAddr(pc + 2)) {
+			return;
+		}
+		lo = pc < lo ? pc : lo;
+		hi = pc > hi ? pc : hi;
+		const uint16_t w = *(const uint16_t*) wordHost(c->which, pc);
+		const bool bra = (w >> 12) == 0xA;
+		if (bra || (w & 0xF900) == 0x8900) {
+			bool taken = true;
+			if (!bra) {
+				needs |= (1u << SPIN_T) & ~written;
+				taken = r[SPIN_T] == (((w >> 9) & 1) ? 0u : 1u);  // bf, bf/s: bit 9
+			}
+			if (!taken) {
+				pc += 2;
+				continue;
+			}
+			if (bra || (w & 0x0400)) {
+				const uint16_t slot = *(const uint16_t*) wordHost(c->which, pc + 2);
+				if (!spinOp(slot, &reads, &writes, &load) || load) {
+					return;
+				}
+				needs |= reads & ~written;
+				written |= writes;
+				spinStep(r, pc + 2, slot);
+			}
+			pc = bra ? braTarget(pc, w) : pc + 4 + ((uint32_t) (int8_t) w << 1);
+			if (pc == head) {
+				if (!(needs & written)) {
+					c->timestamp = c->jit_lim;
+					sh2SpinSpan(c, lo, hi);
+				}
+				return;
+			}
+			continue;
+		}
+		if (!spinOp(w, &reads, &writes, &load) || !spinStep(r, pc, w)) {
+			return;
+		}
+		needs |= reads & ~written;
+		written |= writes;
+		pc += 2;
+	}
+}
+#endif
+
 struct Poll pollSkipLoop(uint32_t T, uint32_t B)
 {
 	struct Poll p = pollLoop(T, B);
