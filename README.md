@@ -126,6 +126,8 @@ layout every core's options follow, in RetroArch and in the app alike.
 - `vdp/tms9918`: the TMS9918A and TMS9929A video chips, from arqGEN's SG-1000, a port of ares's
   (`arqulators-tms9918`), for arqMOS's CreatiVision: drawn a dot at a time into the emulator's picture,
   with 262 lines a frame or the TMS9929A's 313.
+- `vdp/mc6845`: the 6845 CRT controller and its makes (`arqulators-mc6845`), for arqZ80's Amstrad CPC: its
+  counters a character at a time, inlined. No interlace, skew or light pen yet.
 - `disc/`: compact discs, for arqGEN, arqPSX and arqSAT (`arqulators-disc`). `disc.h` reads .cue/.bin (with
   WAV, Ogg Vorbis, FLAC or MP3 tracks, and REM LOOP points), .ccd/.img (and .sub), .iso, .mds, .ecm, .chd and
   a PlayStation .pbp, .m3u lists of them, their tables of contents and their subchannel, each track's layout

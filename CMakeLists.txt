@@ -63,6 +63,11 @@ target_include_directories(arqulators-opm INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/
 add_library(arqulators-ay8910 INTERFACE)
 target_include_directories(arqulators-ay8910 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/snd/ay8910)
 
+# The 6845 CRT controller and its makes (vdp/mc6845): mc6845.h has its state and its step, inlined.
+add_library(arqulators-mc6845 STATIC EXCLUDE_FROM_ALL vdp/mc6845/mc6845.c)
+target_include_directories(arqulators-mc6845 PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/vdp/mc6845)
+set_target_properties(arqulators-mc6845 PROPERTIES C_STANDARD 11 POSITION_INDEPENDENT_CODE ON)
+
 # Oki's MSM6295 ADPCM chip (snd/msm6295), the same way: msm6295.h has its state, msm6295.inc its steps.
 add_library(arqulators-msm6295 INTERFACE)
 target_include_directories(arqulators-msm6295 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/snd/msm6295)

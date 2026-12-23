@@ -1,0 +1,98 @@
+/* Copyright (c) 2026 Magnominus
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later */
+// The 6845's counts, with the registers the Amstrad CPC's firmware gives it
+#include "mc6845.h"
+
+#include <stdio.h>
+#include <string.h>
+
+static int checks, failures;
+
+static void check(const char* what, unsigned got, unsigned wanted) {
+	checks++;
+	if (got != wanted) {
+		failures++;
+		printf("%s: %u, not %u\n", what, got, wanted);
+	}
+}
+
+static void set(struct Mc6845* c, unsigned r, uint8_t value) {
+	mc6845Address(c, (uint8_t) r);
+	mc6845Write(c, value);
+}
+
+static void toVsync(struct Mc6845* c) {
+	for (int i = 0; i < 200000 && c->vsync; i++) {
+		mc6845Step(c);
+	}
+	for (int i = 0; i < 200000 && !c->vsync; i++) {
+		mc6845Step(c);
+	}
+}
+
+struct Counts {
+	unsigned length, shown, hsyncs, hsync, vsync, cursor, first, last;
+};
+
+// One frame, from one vertical sync to the next
+static struct Counts frame(struct Mc6845* c) {
+	struct Counts n = { 0 };
+	bool before = true, line = c->hsync;
+	do {
+		n.length++;
+		n.first = c->de && !n.shown ? c->ma : n.first;
+		n.last = c->de ? c->ma : n.last;
+		n.shown += c->de;
+		n.hsync += c->hsync;
+		n.hsyncs += c->hsync && !line;
+		n.vsync += c->vsync;
+		n.cursor += c->cursor;
+		before = c->vsync, line = c->hsync;
+		mc6845Step(c);
+	} while (n.length < 200000 && !(c->vsync && !before));
+	return n;
+}
+
+int main(void) {
+	static const uint8_t firmware[16] = { 63, 40, 46, 0x8E, 38, 0, 25, 30, 0, 7, 0, 7, 0x30, 0, 0x30, 5 };
+	for (unsigned type = 0; type < MC6845_TYPES; type++) {
+		struct Mc6845 c;
+		mc6845Power(&c, type);
+		for (unsigned r = 0; r < 16; r++) {
+			set(&c, r, firmware[r]);
+		}
+		toVsync(&c);
+		toVsync(&c);
+		struct Counts n = frame(&c);
+		bool const has = type == 0 || type >= 3;
+		check("a frame's characters", n.length, 64 * 312);
+		check("shown", n.shown, 40 * 200);
+		check("horizontal syncs", n.hsyncs, 312);
+		check("their length", n.hsync, 312 * 14);
+		check("vertical sync's length", n.vsync, (has ? 8 : 16) * 64);
+		check("first address", n.first, 0x3000);
+		check("last address", n.last, 0x3000 + 999);
+		check("cursor's lines", n.cursor, 8);
+		set(&c, 5, 6);
+		toVsync(&c);
+		check("with six lines more", frame(&c).length, 64 * 318);
+		set(&c, 5, 0);
+		set(&c, 3, 0);
+		toVsync(&c);
+		n = frame(&c);
+		check("sync lengths of 0, across", n.hsync, type >= 2 ? 312 * 16 : 0);
+		check("and down", n.vsync, 16 * 64);
+		set(&c, 12, 0x3F);
+		set(&c, 13, 0xF0);
+		toVsync(&c);
+		check("an address past the end comes round", frame(&c).last, (0x3FF0 + 999) & 0x3FFF);
+		mc6845Address(&c, 12);
+		check("R12 read", mc6845Read(&c), type == 0 || type >= 3 ? 0x3F : 0);
+		struct Mc6845 const saved = c;
+		mc6845Loaded(&c);
+		check("a state loaded otherwise than saved", memcmp(&saved, &c, sizeof(c)) != 0, 0);
+	}
+	printf("%d checks, %d failed\n", checks, failures);
+	return failures != 0;
+}
