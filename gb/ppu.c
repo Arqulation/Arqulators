@@ -494,10 +494,11 @@ static void drawLineCgb(struct GB* gb, uint16_t* frameLine, uint32_t* videoLine)
 	}
 }
 
-// Draws the line's pixels from x0 up to x1 with the registers as they are now. A whole line is drawn
-// in place; a part (the rest is drawn after a register that changes the picture is written while the
-// line is being drawn) is drawn in full aside and only its pixels copied, and moves no window line.
-static void drawSpan(struct GB* gb, int x0, int x1) {
+// Draws the line's pixels from x0 up to x1 with the registers as they are now. The whole line at
+// mode 3's end is drawn in place. Otherwise (a register that changes the picture is written while the
+// line is being drawn) the line is drawn in full aside and only those pixels copied, and the window's
+// line doesn't move.
+static void drawSpan(struct GB* gb, int x0, int x1, bool whole) {
 	struct GBPpu* ppu = &gb->ppu;
 	int y = ppu->line;
 	if (y >= GB_HEIGHT || x0 >= x1) {
@@ -505,7 +506,7 @@ static void drawSpan(struct GB* gb, int x0, int x1) {
 	}
 	uint16_t* frameLine = gb->frame[y];
 	uint32_t* videoLine = gb->video ? gb->video + y * GB_WIDTH : NULL;
-	if (!x0 && x1 == GB_WIDTH) {
+	if (whole) {
 		if (gbColor(gb)) {
 			drawLineCgb(gb, frameLine, videoLine);
 		} else {
@@ -546,13 +547,13 @@ static void drawLine(struct GB* gb) {
 	}
 	if (from) {
 		// The part drawn aside leaves the window's line as it was: the rest moves it.
-		drawSpan(gb, from, GB_WIDTH);
+		drawSpan(gb, from, GB_WIDTH, false);
 		if (ppu->line < GB_HEIGHT && !ppu->hiddenFrame && windowOnLine(gb)) {
 			++ppu->windowLine;
 		}
 		return;
 	}
-	drawSpan(gb, 0, GB_WIDTH);
+	drawSpan(gb, 0, GB_WIDTH, true);
 }
 
 // The pixel the LCD is given now, while mode 3 draws: from the first, MIDLINE_LEAD dots after the fetch
@@ -607,7 +608,7 @@ static void beforeMidlineWrite(struct GB* gb, int fetched) {
 		x = x > GB_WIDTH ? GB_WIDTH : x;
 	}
 	if (x > ppu->drawnTo) {
-		drawSpan(gb, ppu->drawnTo, x);
+		drawSpan(gb, ppu->drawnTo, x, false);
 		ppu->drawnTo = x;
 	}
 }
