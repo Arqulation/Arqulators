@@ -141,7 +141,7 @@ void arqCableSharedReset(struct ArqCableShared* shared) {
 const struct ArqCable* arqCableTogether(struct ArqCableShared* shared, unsigned side) {
 	here.shared = shared;
 	here.side = side & 1;
-	here.together = (struct ArqCable) { NULL, togetherLookahead, togetherSend, togetherReceive, togetherProgress };
+	here.together = (struct ArqCable) { NULL, togetherLookahead, togetherSend, togetherReceive, togetherProgress, NULL };
 	return shared ? &here.together : NULL;
 }
 
@@ -271,21 +271,33 @@ static void netSendPacket(const uint8_t* packet, size_t size) {
 	}
 }
 
-// ---- Exact at even intervals: both run one, swap what they sent in it, and only then run the next ----
-// What's sent arrives an interval later to the tick, however long the network took, so the network can
-// slow the consoles but never change what they do. The host numbers each start; both count link time from
-// the first look at the cable after it.
-enum { STEP_EVENTS = 128, STEP_HEAD = 7, STEP_EVENT = 7 };
+// ---- Exact at even intervals: both run one, swap what they sent in it, and run it again until it's settled ----
+// Each runs an interval with what it knows the other sent, then they swap what each sent in it. If either
+// list isn't the one the interval was run with, both go back and run it again with the new ones; when
+// neither has changed, both have run it with exactly what came, at the tick it came, and go on. Each pass
+// is right for at least a lookahead longer than the one before, so it always settles: after one swap
+// when nothing was sent, two or three when something was. The host numbers each start; both count link
+// time from the end of the interval they were in when they were ready.
+enum { STEP_EVENTS = 128, STEP_HEAD = 7, STEP_EVENT = 7, STEP_PACKET = STEP_HEAD + STEP_EVENTS * STEP_EVENT };
 static const int64_t STEP_WAIT_NS = 2000000000; // then the other isn't there: run on, and start again when it is
+
+struct StepList {
+	bool here;
+	uint8_t count;
+	uint32_t swap;
+	uint8_t events[STEP_EVENTS * STEP_EVENT]; // each: its arrival's ticks into the interval, kind, value, extra
+};
 
 static struct {
 	uint64_t interval;
 	uint8_t start; // this start's number, never 0
 	bool ready, running;
-	uint64_t origin, last;
-	uint32_t closed, heard; // intervals this console has finished, and the other
-	unsigned count;
-	uint8_t out[STEP_HEAD + STEP_EVENTS * STEP_EVENT];
+	uint64_t origin; // the interval's first tick is origin + done * interval
+	uint32_t done, swap; // intervals settled, and lists swapped
+	// What this console sends in this pass and sent in the last, and what the other did. The other may be
+	// a swap ahead, so its lists wait in two places.
+	struct StepList sending, sent, came, heard[2];
+	unsigned kept; // how much of the inbox came before this interval's passes, to arrive in it
 } step;
 
 static void put32(uint8_t* to, uint32_t value) {
@@ -300,8 +312,10 @@ static uint32_t get32(const uint8_t* from) {
 
 static void stepReset(void) {
 	step.ready = step.running = false;
-	step.closed = step.heard = 0;
-	step.count = 0;
+	step.done = step.swap = 0;
+	step.sending.count = step.sent.count = step.came.count = 0;
+	step.heard[0].here = step.heard[1].here = false;
+	step.kept = 0;
 	net.inHead = net.inTail = 0;
 }
 
@@ -335,85 +349,131 @@ static void stepPacket(const uint8_t* b, size_t size) {
 		}
 		return;
 	}
-	if (size < STEP_HEAD || b[0] != PACKET_STEP || b[1] != step.start || size != (size_t) STEP_HEAD + b[6] * STEP_EVENT) {
+	if (size < STEP_HEAD || b[0] != PACKET_STEP || b[1] != step.start || b[6] > STEP_EVENTS ||
+		size != (size_t) STEP_HEAD + b[6] * STEP_EVENT) {
 		return;
 	}
-	uint32_t const index = get32(b + 2);
-	for (const uint8_t* e = b + STEP_HEAD; e < b + size && net.inHead - net.inTail < INBOX; e += STEP_EVENT) {
-		net.inbox[net.inHead++ % INBOX] = (struct ArqCableEvent) {
-			(index + (uint64_t) 1) * step.interval + get32(e), e[4], e[5], e[6] };
-	}
-	step.heard = index + 1;
+	uint32_t const swap = get32(b + 2);
+	struct StepList* const list = &step.heard[swap & 1];
+	list->here = true;
+	list->swap = swap;
+	list->count = b[6];
+	memcpy(list->events, b + STEP_HEAD, size - STEP_HEAD);
 }
 
-static void stepSend(uint64_t tick, const struct ArqCableEvent* event) {
-	if (!step.running || step.count >= STEP_EVENTS) {
+static uint64_t stepBegan(void) {
+	return step.origin + step.done * step.interval;
+}
+
+static void stepSend(const struct ArqCableEvent* event) {
+	if (!step.running || step.sending.count >= STEP_EVENTS) {
 		return; // nothing plugged in yet
 	}
-	uint8_t* const e = step.out + STEP_HEAD + step.count++ * STEP_EVENT;
-	put32(e, (uint32_t) (tick - step.origin - step.closed * step.interval));
+	uint8_t* const e = step.sending.events + step.sending.count++ * STEP_EVENT;
+	put32(e, (uint32_t) (event->arrive - stepBegan()));
 	e[4] = event->kind;
 	e[5] = event->value;
 	e[6] = event->extra;
 }
 
 static bool stepReceive(uint64_t tick, struct ArqCableEvent* event) {
-	if (!net.connected || !step.ready) {
+	if (!step.running) {
 		if (arqLinkSessionOn() && (tick < net.polledAt || tick - net.polledAt >= net.pollTicks)) {
 			net.polledAt = tick;
 			arqLinkSessionPoll();
 		}
 		return false;
 	}
-	if (!step.running) {
-		step.running = true;
-		step.origin = step.last = tick;
-	}
-	if (tick < step.last || tick - step.last >= step.interval) {
-		stepStart(); // a state loaded
-		return false;
-	}
-	step.last = tick;
-	uint64_t const at = tick - step.origin;
-	if (at >= (step.closed + (uint64_t) 1) * step.interval) {
-		step.out[0] = PACKET_STEP;
-		step.out[1] = step.start;
-		put32(step.out + 2, step.closed++);
-		step.out[6] = (uint8_t) step.count;
-		netSendPacket(step.out, STEP_HEAD + step.count * STEP_EVENT);
-		step.count = 0;
-		uint8_t const start = step.start;
-		int64_t const began = monotonicNs();
-		arqLinkSessionPoll();
-		while (step.heard < step.closed) {
-			if (!net.connected || !step.ready || step.start != start || !arqLinkSessionOn()) {
-				return false;
-			}
-			if (monotonicNs() - began > STEP_WAIT_NS) {
-				tell("the other player isn't answering", 180);
-				stepStart();
-				return false;
-			}
-#if !defined(_WIN32)
-			nanosleep(&(struct timespec) { 0, 200000 }, NULL);
-#else
-			Sleep(1);
-#endif
-			arqLinkSessionPoll();
-		}
-	}
-	if (net.inHead == net.inTail || net.inbox[net.inTail % INBOX].arrive > at) {
+	if (net.inHead == net.inTail || net.inbox[net.inTail % INBOX].arrive > tick) {
 		return false;
 	}
 	*event = net.inbox[net.inTail++ % INBOX];
-	event->arrive += step.origin;
 	return true;
+}
+
+static bool stepSame(const struct StepList* a, const struct StepList* b) {
+	return a->count == b->count && memcmp(a->events, b->events, (size_t) a->count * STEP_EVENT) == 0;
+}
+
+// The other's list for this swap, or NULL if it isn't coming
+static const struct StepList* stepSwap(void) {
+	uint8_t packet[STEP_PACKET] = { PACKET_STEP, step.start };
+	put32(packet + 2, step.swap);
+	packet[6] = step.sending.count;
+	memcpy(packet + STEP_HEAD, step.sending.events, (size_t) step.sending.count * STEP_EVENT);
+	netSendPacket(packet, STEP_HEAD + (size_t) step.sending.count * STEP_EVENT);
+	struct StepList* const list = &step.heard[step.swap & 1];
+	int64_t const began = monotonicNs();
+	arqLinkSessionPoll();
+	while (step.running && !(list->here && list->swap == step.swap)) { // a new start or a parting stops it running
+		if (!arqLinkSessionOn()) {
+			return NULL;
+		}
+		if (monotonicNs() - began > STEP_WAIT_NS) {
+			tell("the other player isn't answering", 180);
+			stepStart();
+			return NULL;
+		}
+#if !defined(_WIN32)
+		nanosleep(&(struct timespec) { 0, 200000 }, NULL);
+#else
+		Sleep(1);
+#endif
+		arqLinkSessionPoll();
+	}
+	if (!step.running) {
+		return NULL;
+	}
+	list->here = false;
+	step.swap++;
+	return list;
+}
+
+static bool stepAgain(void* context, uint64_t tick) {
+	(void) context;
+	if (!step.running) {
+		if (net.connected && step.ready) {
+			step.running = true;
+			step.origin = tick;
+		}
+		return false;
+	}
+	uint64_t const end = stepBegan() + step.interval;
+	if (tick + step.interval / 2 < end || tick > end + step.interval / 2) {
+		stepStart(); // a state loaded
+		return false;
+	}
+	const struct StepList* const heard = stepSwap();
+	if (!heard) {
+		return false;
+	}
+	bool const settled = stepSame(&step.sending, &step.sent) && stepSame(heard, &step.came);
+	if (settled) {
+		step.done++;
+		step.kept = net.inHead - net.inTail; // still on their way
+		for (unsigned i = 0; i < step.kept; i++) {
+			net.inbox[i] = net.inbox[(net.inTail + i) % INBOX];
+		}
+		step.sent.count = step.came.count = 0;
+	} else {
+		step.sent = step.sending;
+		step.came = *heard;
+	}
+	step.sending.count = 0;
+	net.inTail = 0;
+	net.inHead = step.kept;
+	uint64_t const from = stepBegan();
+	for (unsigned i = 0; i < step.came.count && net.inHead < INBOX; i++) {
+		const uint8_t* const e = step.came.events + i * STEP_EVENT;
+		net.inbox[net.inHead++] = (struct ArqCableEvent) { from + get32(e), e[4], e[5], e[6] };
+	}
+	return !settled;
 }
 
 static void separateSend(void* context, uint64_t tick, const struct ArqCableEvent* event) {
 	(void) context;
 	if (net.exact && step.interval) {
-		stepSend(tick, event);
+		stepSend(event);
 		return;
 	}
 	net.now = tick;
@@ -630,7 +690,8 @@ const struct ArqCable* arqCableSeparate(retro_environment_t environment, bool on
 			snprintf(net.protocol, sizeof net.protocol, "%s %s", protocol, exact ? "exact" : "standard");
 			net.session = (struct ArqLinkSession) { .protocol = net.protocol, .players = 1, .started = netStarted,
 				.cableChanged = netCableChanged, .packet = netPacket };
-			here.separate = (struct ArqCable) { NULL, separateLookahead, separateSend, separateReceive, separateProgress };
+			here.separate = (struct ArqCable) { NULL, separateLookahead, separateSend, separateReceive, separateProgress,
+				exact && step.interval ? stepAgain : NULL };
 			arqLinkSessionSetKind(1);
 		}
 		arqLinkSessionOffer(environment, on ? &net.session : NULL);

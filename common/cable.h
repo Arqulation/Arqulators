@@ -39,6 +39,10 @@ struct ArqCable {
 	bool (*receive)(void* context, uint64_t tick, bool listening, struct ArqCableEvent* event);
 	// How far this console has got, given now and then (each tick it counts)
 	void (*progress)(void* context, uint64_t tick);
+	// NULL, or for a console that can go back (Exact at even intervals, libretro/linkmode.h): given at each
+	// interval's end. True: go back to how it was at the interval's start and run it again, which now
+	// takes what the other sent in it at the tick it arrives; false: go on.
+	bool (*again)(void* context, uint64_t tick);
 };
 
 #endif
