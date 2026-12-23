@@ -71,6 +71,10 @@ target_include_directories(arqulators-msm6295 INTERFACE ${CMAKE_CURRENT_SOURCE_D
 add_library(arqulators-qsound INTERFACE)
 target_include_directories(arqulators-qsound INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/snd/qsound)
 
+# Konami's SCC (snd/scc), the K051649, the same way: scc.h has its state, scc.inc its steps.
+add_library(arqulators-scc INTERFACE)
+target_include_directories(arqulators-scc INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/snd/scc)
+
 # General Instrument's SP0256 speech processor and SPB640 speech buffer (snd/sp0256), the same way:
 # sp0256.h has its state, sp0256.inc its steps.
 add_library(arqulators-sp0256 INTERFACE)

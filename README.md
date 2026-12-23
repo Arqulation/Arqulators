@@ -111,6 +111,10 @@ layout every core's options follow, in RetroArch and in the app alike.
   steps one step at a time, or in runs that leave the levels of the channels heard as they are (`Skip`),
   for a machine that adds up its output a run at a time. arqMOS's Gamate has its own copy until it moves
   here.
+- `snd/scc`: Konami's SCC, the K051649 (`arqulators-scc`), for arqMSX's cartridges: five channels of 32-byte
+  waves. `scc.h` has its state and `scc.inc` its steps, which the emulator includes with its prefix defined.
+  It gives the exact sum of its output over any stretch of its clock, so the machine picks its own sample
+  rate. Checked against a clock at a time in `tests/scctest.c`.
 - `snd/sp0256`: General Instrument's SP0256 speech processor (`arqulators-sp0256`), for arqCLSC's
   Intellivoice (the SP0256-012) and the Odyssey2's The Voice: `sp0256.h` has its state and `sp0256.inc`
   its steps, which the emulator includes with its speech memory defined as a macro (`sp0256.inc` lists
