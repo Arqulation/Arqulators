@@ -10,6 +10,8 @@
 //     address: 00-7F the waves (the last 32 bytes the fourth's and the fifth's), 80-89 the periods, low
 //     byte first, 8A-8E the volumes, 8F the channels on, 90-9F the same again, E0-FF the test register.
 //     The registers can't be read.
+//   SCC_NAME(ReadI)(s, address, own), SCC_NAME(WriteI)(s, address, data, own): the same for the SCC-I (the
+//       K052539), laid out as the SCC is or in its own way.
 //   SCC_NAME(Run)(s, clocks): the chip clocks clocks on. Gives the sum of its output over them, each
 //     clock's output being the channels' levels added up (-640 to 635), so the machine divides by the
 //     clocks it asked for, or adds several runs up first. The result is exact however the time is cut up.
@@ -81,6 +83,42 @@ static void SCC_NAME(Write)(struct Scc* s, unsigned address, uint8_t data) {
 		}
 	} else if (address >= 0xE0) {
 		s->test = data;
+	}
+}
+
+// The K052539's (the SCC-I): laid out nearly as the SCC, or in its own way, with five waves in a row and the
+// rest 20 (hexadecimal) further on. The test register is at C0 in both, and its bit 7 does nothing.
+static __attribute__((unused)) uint8_t SCC_NAME(ReadI)(struct Scc* s, unsigned address, bool own) {
+	address &= 0xFF;
+	if (address < 0xA0) {
+		// (As the SCC, the fifth wave can still be read)
+		unsigned const n = address >> 5;
+		if (!own && n == 4) {
+			return 0xFF;
+		}
+		return (uint8_t) s->wave[n][(address + (s->test & 0x40 ? s->position[n] : 0)) & 31];
+	}
+	if (!own && address < 0xC0) {
+		return (uint8_t) s->wave[4][(address + (s->test & 0x40 ? s->position[4] : 0)) & 31];
+	}
+	if ((address & 0xE0) == 0xC0) {
+		s->test = 0x7F;
+	}
+	return 0xFF;
+}
+
+static __attribute__((unused)) void SCC_NAME(WriteI)(struct Scc* s, unsigned address, uint8_t data, bool own) {
+	address &= 0xFF;
+	unsigned const rest = own ? 0xA0 : 0x80;
+	if ((address & 0xE0) == 0xC0) {
+		s->test = data & 0x7F;
+	} else if ((address & 0xE0) == rest) {
+		SCC_NAME(Write)(s, 0x80 | (address & 31), data);
+	} else if (address < rest && !(s->test & 0x40)) {
+		s->wave[address >> 5][address & 31] = (int8_t) data;
+		if (!own && address >= 0x60) {
+			s->wave[4][address & 31] = (int8_t) data;
+		}
 	}
 }
 

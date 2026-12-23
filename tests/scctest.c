@@ -63,6 +63,25 @@ int main(int argc, char** argv) {
 	}
 	testWrite(&a, 0x80, 99), testWrite(&a, 0x8F, 1);
 	CHECK(testRun(&a, 3200) == 16 * 100 * (127 * 15 / 16) && a.position[0] == 0 && a.count[0] == 0);
+	// The SCC-I's two layouts: five waves of its own, or the fourth written to the fifth too; the test register
+	for (int own = 0; own < 2; own++) {
+		testPower(&a);
+		for (unsigned i = 0; i < 0xA0; i++) {
+			if (own || i < 0x80) {
+				testWriteI(&a, i, (uint8_t) (i * 3), own);
+			}
+		}
+		unsigned const rest = own ? 0xA0 : 0x80;
+		testWriteI(&a, rest + 8, 0x34, own), testWriteI(&a, rest + 0x19, 0x12, own);
+		testWriteI(&a, rest + 14, 7, own), testWriteI(&a, rest + 15, 0x10, own);
+		CHECK(a.period[4] == 0x234 && a.volume[4] == 7 && a.keys == 0x10);
+		CHECK(testReadI(&a, 0x65, own) == (uint8_t) (0x65 * 3));
+		CHECK(testReadI(&a, own ? 0x85 : 0xA5, own) == (uint8_t) ((own ? 0x85 : 0x65) * 3) && testReadI(&a, own ? 0xA5 : 0x85, own) == 0xFF);
+		testWriteI(&a, 0xC3, 0xC0, own);
+		a.position[1] = 2;
+		testWriteI(&a, 0x20, 99, own);
+		CHECK(a.test == 0x40 && testReadI(&a, 0x20, own) == (uint8_t) (0x22 * 3));
+	}
 	testPower(&a);
 	b = a;
 	for (int r = 0; r < rounds; r++) {
