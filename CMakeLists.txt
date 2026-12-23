@@ -45,6 +45,10 @@ target_include_directories(arqulators-nec INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/
 add_library(arqulators-upd7810 INTERFACE)
 target_include_directories(arqulators-upd7810 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/cpu/upd7810)
 
+# The Motorola 68EC020 (cpu/m68020), the same way: m68020.h has its registers, m68020.inc its instructions.
+add_library(arqulators-m68020 INTERFACE)
+target_include_directories(arqulators-m68020 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/cpu/m68020)
+
 # The NEC V60 (cpu/v60), the same way: v60.h has its registers, v60.inc its instructions. The file that
 # includes it is built with -ffp-contract=off.
 add_library(arqulators-v60 INTERFACE)

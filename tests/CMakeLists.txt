@@ -42,6 +42,19 @@ add_test(NAME m68k COMMAND m68kfuzz 1 1000000)
 add_test(NAME m68k-split COMMAND m68kfuzz-split 1 1000000)
 set_tests_properties(m68k m68k-split PROPERTIES PASS_REGULAR_EXPRESSION "${M68K_RESULT}")
 
+# The 68EC020 (cpu/m68020) the same way, and its clocks beside the manual's tables (tests/m68020test.c).
+add_executable(m68020fuzz m68020fuzz.c)
+add_executable(m68020test m68020test.c)
+foreach(form m68020fuzz m68020test)
+	set_target_properties(${form} PROPERTIES C_STANDARD 11)
+	target_compile_options(${form} PRIVATE -Wall -Wextra -Wno-unused-function -O1)
+	target_link_libraries(${form} arqulators-m68020)
+endforeach()
+add_test(NAME m68020 COMMAND m68020fuzz 1 1000000)
+set_tests_properties(m68020 PROPERTIES PASS_REGULAR_EXPRESSION
+	"1000000 pc=c4cfae50 sr=2419 d0=298d371f d1=dced4bae d2=436d6a45 d3=dcf69f39 d4=cf26d3f6 d5=e4c3f8ea d6=76265f3e d7=89f408e4 a0=396250c6 a1=7dfc703d a2=fc00af14 a3=56823753 a4=bfe41f7c a5=48f757d1 a6=2e21ebfc a7=b6d59524 sp=6c74d0b6,b6d5952c,9217e3f4 vbr=00000000 stop=0 halt=0 clock=13627916 hash=994f076ab8ec43a9")
+add_test(NAME m68020-manual COMMAND m68020test)
+
 # The Z80 (cpu/z80) the same way, for a million instructions with interrupts among them. arqGEN's copy
 # (which it compares with ares's Z80) waits out a HALT a T state at a time with R still; this one runs
 # NOPs there, as Zilog's manual has it, so its clock and R differ and the rest is the same: arqGEN's
@@ -302,7 +315,7 @@ add_test(NAME gb-states COMMAND gbstatefuzz 1 1000)
 add_test(NAME gb-states-jit COMMAND gbstatefuzz 1 1000 jit)
 
 # Save states for the CPUs from elsewhere (a file, a netplay host): the Z80, 68000, 6502, ARM, SH-2,
-# MCS-48, V30MZ and TLCS-900/H given spoilt states, each brought into range by its Loaded (the SH-2's in
+# MCS-48, V30MZ, TLCS-900/H, 68EC020 and uPD7810 given spoilt states, each brought into range by its Loaded (the SH-2's in
 # sh2StateAction), which must change nothing in a state the CPU saved itself (tests/cpustatefuzz.c).
 # Built with -fsanitize=address,undefined in CMAKE_C_FLAGS it also stops at a read past a table, a
 # bool that is neither 0 nor 1, a time that overflows, or a shift or read the random code makes that
@@ -315,7 +328,7 @@ set_target_properties(cpustatefuzz PROPERTIES C_STANDARD 11)
 target_compile_options(cpustatefuzz PRIVATE -Wall -Wextra -Wno-unused-function -O1)
 target_include_directories(cpustatefuzz PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/cpustatefuzz-sh2)
 target_link_libraries(cpustatefuzz arqulators-z80 arqulators-m68k arqulators-m6502 arqulators-arm arqulators-sh2
-	arqulators-mcs48 arqulators-v30 arqulators-tlcs900)
+	arqulators-mcs48 arqulators-v30 arqulators-tlcs900 arqulators-m68020 arqulators-upd7810)
 add_test(NAME cpu-states COMMAND cpustatefuzz 1 300)
 
 # Disc images made to break disc/'s readers (tests/discfuzz.c): too many files in a cue sheet, a track

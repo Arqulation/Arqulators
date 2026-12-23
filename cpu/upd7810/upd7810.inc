@@ -796,7 +796,7 @@ static void updOp74(unsigned op) {
 	} else if (!n) {
 		uint8_t const by = updRead(updPage());
 		upd.r[UPD_A] = (uint8_t) updAlu(kind, upd.r[UPD_A], by, 0xFF);
-	} else {
+	} else if (n > 4) {  // (1 to 4 are no instructions)
 		upd.ea = (uint16_t) updAlu(kind, upd.ea, updPair((n - 4) * 2), 0xFFFF);
 	}
 }
@@ -1177,4 +1177,5 @@ static void updLoaded(void) {
 	}
 	upd.analogTime = upd.analogTime < 0 || upd.analogTime > 192 ? 192 : upd.analogTime;
 	upd.analogClock = upd.analogClock < 0 || upd.analogClock > 4096 ? 0 : upd.analogClock;
+	upd.clock = upd.clock < -(1 << 24) || upd.clock > 1 << 24 ? 0 : upd.clock;
 }

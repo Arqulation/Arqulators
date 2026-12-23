@@ -14,6 +14,12 @@ cpu/nec:
 cpu/v60:
   src/devices/cpu/v60/                          Copyright Farfetch'd, R. Belmont
 
+cpu/upd7810:
+  src/devices/cpu/upd7810/                      Copyright Juergen Buchmueller
+
+cpu/m68020 (what Motorola's manuals leave undefined):
+  src/devices/cpu/m68000/                       Copyright Karl Stenerud
+
 snd/multipcm:
   src/devices/sound/multipcm.cpp, multipcm.h, gew.cpp, gew.h
                                                 Copyright Miguel Angel Horna
