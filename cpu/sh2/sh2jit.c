@@ -339,7 +339,9 @@ static bool blocksRoom(void)
 static void tablesClear(void)
 {
 	memset(Table, 0, sizeof(Table));
-	memset(Jumps, 0, sizeof(Jumps));
+	for (unsigned i = 0; i < 1u << JUMP_BITS; i++) {
+		Jumps[0][i].at = Jumps[1][i].at = JUMP_NONE(i);
+	}
 }
 
 static uint32_t blkMark(const struct Blk* b, unsigned i)
@@ -464,7 +466,7 @@ static void blkKill(struct Blk* b, bool cpu)
 	}
 	struct Sh2Jump* jump = &Jumps[b->which][JUMP_INDEX(b->pc - 4)];
 	if (jump->at == b->pc - 4) {
-		jump->at = 0;
+		jump->at = JUMP_NONE(jump - Jumps[b->which]);
 	}
 	for (int32_t i = LinkHeads[TABLE_INDEX(b->pc) & (LINK_HEADS - 1)]; i >= 0; i = Links[i].next) {
 		struct Link* l = &Links[i];
