@@ -54,6 +54,13 @@ lookahead of 256.)
   arrives. Both sending at once, the host keeps the lead. A follower waits at most 60 ms in a frame for
   the leader, then runs on and lines up again when it next hears it. The network's delay slows both
   consoles, so it wants a short ping (arqPCKT's measures: links to about 4 ms each way, not 8).
+- **Exact at even intervals**, for a core that gives `arqCableSeparateInterval` (the Gamate's): neither
+  leads. Both run one interval, swap what they sent in it, and only then run the next; what's sent
+  arrives an interval later, to the tick. So the network slows both but never changes what they do:
+  full speed while it takes less than an interval each way, and slower in proportion past that. The
+  interval is the longest delay the games put up with (half a frame for the Gamate's, some of which
+  drop the link at one frame). A console that hears nothing for 2 seconds runs on alone, and the host
+  starts the count again when the other is back.
 
 The protocol string given to `arqCableSeparate` has the timing added, so RetroArch joins only players
 who chose the same. The host and the first player to join share the cable.

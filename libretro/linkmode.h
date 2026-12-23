@@ -56,6 +56,11 @@ const struct ArqCable* arqCableSeparate(retro_environment_t environment, bool on
 // default) for any. Past it the second comes in at once, so one that was late on the network doesn't make
 // all after it late. For a port either console sends on whenever it likes; given before arqCableSeparate.
 void arqCableSeparateLongestGap(uint64_t ticks);
+// Exact at even intervals of so many ticks, or 0 (the default) for one console leading: both run an
+// interval, swap what they sent in it and run the next, and what's sent arrives an interval later to the
+// tick. The network slows both but never changes what they do: at full speed while it takes less than an
+// interval. Given before arqCableSeparate.
+void arqCableSeparateInterval(uint64_t ticks);
 
 // ---- Both ----
 

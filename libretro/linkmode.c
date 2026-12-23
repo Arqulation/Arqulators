@@ -197,7 +197,7 @@ void arqCableSharedLoad(struct ArqCableShared* shared, const uint8_t* data) {
 // The packets go through the netplay session (libretro/linksession.h), which joins the host and the first
 // player to join: an event is type 3, a grant 4.
 
-enum { PACKET_EVENT = 3, PACKET_GRANT = 4, EVENT_BYTES = 24, GRANT_BYTES = 9, INBOX = 256 };
+enum { PACKET_EVENT = 3, PACKET_GRANT = 4, PACKET_START = 5, PACKET_STEP = 6, EVENT_BYTES = 24, GRANT_BYTES = 9, INBOX = 256 };
 // The longest a follower waits for the leader in a frame before running on alone
 static const int64_t FOLLOW_WAIT_NS = 60000000;
 
@@ -271,8 +271,151 @@ static void netSendPacket(const uint8_t* packet, size_t size) {
 	}
 }
 
+// ---- Exact at even intervals: both run one, swap what they sent in it, and only then run the next ----
+// What's sent arrives an interval later to the tick, however long the network took, so the network can
+// slow the consoles but never change what they do. The host numbers each start; both count link time from
+// the first look at the cable after it.
+enum { STEP_EVENTS = 128, STEP_HEAD = 7, STEP_EVENT = 7 };
+static const int64_t STEP_WAIT_NS = 2000000000; // then the other isn't there: run on, and start again when it is
+
+static struct {
+	uint64_t interval;
+	uint8_t start; // this start's number, never 0
+	bool ready, running;
+	uint64_t origin, last;
+	uint32_t closed, heard; // intervals this console has finished, and the other
+	unsigned count;
+	uint8_t out[STEP_HEAD + STEP_EVENTS * STEP_EVENT];
+} step;
+
+static void put32(uint8_t* to, uint32_t value) {
+	for (int i = 0; i < 4; i++) {
+		to[i] = (uint8_t) (value >> 8 * i);
+	}
+}
+
+static uint32_t get32(const uint8_t* from) {
+	return (uint32_t) from[0] | (uint32_t) from[1] << 8 | (uint32_t) from[2] << 16 | (uint32_t) from[3] << 24;
+}
+
+static void stepReset(void) {
+	step.ready = step.running = false;
+	step.closed = step.heard = 0;
+	step.count = 0;
+	net.inHead = net.inTail = 0;
+}
+
+static void stepSayStart(uint8_t start) {
+	uint8_t const packet[2] = { PACKET_START, start };
+	netSendPacket(packet, sizeof packet);
+}
+
+// The host starts the count again, or is asked to
+static void stepStart(void) {
+	stepReset();
+	if (arqLinkSessionHosting()) {
+		step.start = step.start == 255 ? 1 : step.start + 1;
+		stepSayStart(step.start);
+	} else {
+		stepSayStart(0);
+	}
+}
+
+static void stepPacket(const uint8_t* b, size_t size) {
+	if (size == 2 && b[0] == PACKET_START) {
+		if (!arqLinkSessionHosting()) {
+			stepReset();
+			step.start = b[1];
+			stepSayStart(b[1]);
+			step.ready = true;
+		} else if (b[1] == 0) {
+			stepStart();
+		} else if (b[1] == step.start) {
+			step.ready = true;
+		}
+		return;
+	}
+	if (size < STEP_HEAD || b[0] != PACKET_STEP || b[1] != step.start || size != (size_t) STEP_HEAD + b[6] * STEP_EVENT) {
+		return;
+	}
+	uint32_t const index = get32(b + 2);
+	for (const uint8_t* e = b + STEP_HEAD; e < b + size && net.inHead - net.inTail < INBOX; e += STEP_EVENT) {
+		net.inbox[net.inHead++ % INBOX] = (struct ArqCableEvent) {
+			(index + (uint64_t) 1) * step.interval + get32(e), e[4], e[5], e[6] };
+	}
+	step.heard = index + 1;
+}
+
+static void stepSend(uint64_t tick, const struct ArqCableEvent* event) {
+	if (!step.running || step.count >= STEP_EVENTS) {
+		return; // nothing plugged in yet
+	}
+	uint8_t* const e = step.out + STEP_HEAD + step.count++ * STEP_EVENT;
+	put32(e, (uint32_t) (tick - step.origin - step.closed * step.interval));
+	e[4] = event->kind;
+	e[5] = event->value;
+	e[6] = event->extra;
+}
+
+static bool stepReceive(uint64_t tick, struct ArqCableEvent* event) {
+	if (!net.connected || !step.ready) {
+		if (arqLinkSessionOn() && (tick < net.polledAt || tick - net.polledAt >= net.pollTicks)) {
+			net.polledAt = tick;
+			arqLinkSessionPoll();
+		}
+		return false;
+	}
+	if (!step.running) {
+		step.running = true;
+		step.origin = step.last = tick;
+	}
+	if (tick < step.last || tick - step.last >= step.interval) {
+		stepStart(); // a state loaded
+		return false;
+	}
+	step.last = tick;
+	uint64_t const at = tick - step.origin;
+	if (at >= (step.closed + (uint64_t) 1) * step.interval) {
+		step.out[0] = PACKET_STEP;
+		step.out[1] = step.start;
+		put32(step.out + 2, step.closed++);
+		step.out[6] = (uint8_t) step.count;
+		netSendPacket(step.out, STEP_HEAD + step.count * STEP_EVENT);
+		step.count = 0;
+		uint8_t const start = step.start;
+		int64_t const began = monotonicNs();
+		arqLinkSessionPoll();
+		while (step.heard < step.closed) {
+			if (!net.connected || !step.ready || step.start != start || !arqLinkSessionOn()) {
+				return false;
+			}
+			if (monotonicNs() - began > STEP_WAIT_NS) {
+				tell("the other player isn't answering", 180);
+				stepStart();
+				return false;
+			}
+#if !defined(_WIN32)
+			nanosleep(&(struct timespec) { 0, 200000 }, NULL);
+#else
+			Sleep(1);
+#endif
+			arqLinkSessionPoll();
+		}
+	}
+	if (net.inHead == net.inTail || net.inbox[net.inTail % INBOX].arrive > at) {
+		return false;
+	}
+	*event = net.inbox[net.inTail++ % INBOX];
+	event->arrive += step.origin;
+	return true;
+}
+
 static void separateSend(void* context, uint64_t tick, const struct ArqCableEvent* event) {
 	(void) context;
+	if (net.exact && step.interval) {
+		stepSend(tick, event);
+		return;
+	}
 	net.now = tick;
 	uint8_t packet[EVENT_BYTES] = { PACKET_EVENT, event->kind, event->value, event->extra };
 	if (net.exact) {
@@ -301,6 +444,9 @@ static bool followerMayRun(uint64_t tick) {
 
 static bool separateReceive(void* context, uint64_t tick, bool listening, struct ArqCableEvent* event) {
 	(void) context;
+	if (net.exact && step.interval) {
+		return stepReceive(tick, event);
+	}
 	if (tick < net.polledAt) {
 		net.polledAt = tick; // a state loaded
 	}
@@ -382,6 +528,7 @@ static void netReset(void) {
 	net.paced = net.aligned = net.leading = net.following = false;
 	net.granted = net.told = 0;
 	net.sentSeq = net.seenSeq = 0;
+	stepReset();
 }
 
 // What the leader says: it has got this far, and anything more it sends arrives after
@@ -399,6 +546,10 @@ static void heardLeader(uint64_t at) {
 
 static void netPacket(const uint8_t* b, size_t size, uint16_t from) {
 	if (!net.connected || !arqLinkSessionPartner(from)) {
+		return;
+	}
+	if (net.exact && step.interval) {
+		stepPacket(b, size);
 		return;
 	}
 	if (size == GRANT_BYTES && b[0] == PACKET_GRANT) {
@@ -445,6 +596,9 @@ static void netCableChanged(void) {
 	}
 	net.connected = on;
 	netReset();
+	if (on && net.exact && step.interval && arqLinkSessionHosting()) {
+		stepStart();
+	}
 	if (on) {
 		tell(arqLinkSessionHosting() ? "a player joined" : "joined to the host's console", arqLinkSessionHosting() ? 180 : 240);
 	} else if (arqLinkSessionOn()) {
@@ -454,6 +608,10 @@ static void netCableChanged(void) {
 
 void arqCableSeparateLongestGap(uint64_t ticks) {
 	net.longestGap = ticks;
+}
+
+void arqCableSeparateInterval(uint64_t ticks) {
+	step.interval = ticks;
 }
 
 const struct ArqCable* arqCableSeparate(retro_environment_t environment, bool on, bool exact, uint64_t lookahead,
