@@ -5,7 +5,7 @@
 #define ARQULATORS_DISKS_H
 
 // A game's floppy disks for a libretro core: the image it's given, or every one of an .m3u playlist's or an
-// archive's, or the others beside a "(Disk 1)"; the frontend's disk control to change them; and what the
+// archive's, or the others beside a "(Disk 1)" or "Side A"; the frontend's disk control to change them; and what the
 // machine writes on them (floppy/disk.h keeps it apart from the images), in the save states and in a file of
 // the save folder, <game>.disks. A core with a drive calls these and has the disk put in by insert.
 //
@@ -19,8 +19,11 @@ enum { DISKS_MOST = 32 };
 struct DisksGame {
 	const char* extensions;     // the images' in an archive, as "dsk|di1"
 	unsigned cylinders, heads;  // the drive's
-	// Puts a disk in the drive, or takes it out (NULL)
-	void (*insert)(struct ArqDisk* disk);
+	// The drive has one head, and the player turns the disk over: an image with both sides formatted is two
+	// choices, "side A" and "side B"
+	bool turns;
+	// Puts a disk in the drive, or takes it out (NULL); and with turns, which side is to the head (else 0)
+	void (*insert)(struct ArqDisk* disk, unsigned side);
 	// A formatted disk with nothing on it, offered after the game's for it to save on; NULL for none
 	const uint8_t* blank;
 	size_t blankSize;

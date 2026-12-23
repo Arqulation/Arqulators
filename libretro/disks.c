@@ -15,8 +15,10 @@
 
 enum { PATH = 4096, HEAD = 16 };
 
+// What can be chosen: two of them may be the sides of one disk
 struct Image {
 	struct ArqDisk* disk;
+	unsigned side;
 	char path[PATH];
 	char label[256];
 };
@@ -43,6 +45,16 @@ static uint32_t get32(const uint8_t* p) {
 	return p[0] | (uint32_t) p[1] << 8 | (uint32_t) p[2] << 16 | (uint32_t) p[3] << 24;
 }
 
+// Whether a choice is the first of its disk's, which stands for it where each disk counts once
+static bool owns(unsigned index) {
+	for (unsigned i = 0; i < index; i++) {
+		if (images[i].disk == images[index].disk) {
+			return false;
+		}
+	}
+	return images[index].disk != NULL;
+}
+
 // --- Finding them
 
 static bool hasOne(const char* path, const char* extensions) {
@@ -62,6 +74,18 @@ bool disksIs(const char* path, const char* extensions) {
 	return path && (arqHasExtension(path, "m3u") || hasOne(path, extensions));
 }
 
+static bool formatted(struct ArqDisk* disk, unsigned head) {
+	for (unsigned c = 0; head < arqDiskHeads(disk) && c < arqDiskCylinders(disk); c++) {
+		const struct ArqDiskTrack* const t = arqDiskTrack(disk, c, head);
+		for (uint32_t i = 0; i < t->count / 8; i++) {
+			if (!t->weak || t->weak[i] != 0xFF) {
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
 static bool addImage(const uint8_t* data, size_t size, const char* path, const char* label) {
 	struct ArqDisk* const disk = data && count < DISKS_MOST ? arqDiskOpen(data, size) : NULL;
 	if (!disk) {
@@ -75,6 +99,14 @@ static bool addImage(const uint8_t* data, size_t size, const char* path, const c
 	char* const dot = label ? NULL : strrchr(image->label, '.');
 	if (dot) {
 		*dot = 0;
+	}
+	if (how.turns && count < DISKS_MOST && formatted(disk, 1)) {
+		struct Image* const other = &images[count++];
+		*other = *image;
+		other->side = 1;
+		size_t const end = strlen(image->label), most = sizeof(image->label) - 10;
+		strcpy(image->label + (end < most ? end : most), " - side A");
+		strcpy(other->label + (end < most ? end : most), " - side B");
 	}
 	return true;
 }
@@ -148,25 +180,41 @@ static void addPlaylist(const char* path) {
 	free(text);
 }
 
-// The others of a set, beside a file named "(Disk 1..." or "(Disk A..."
-static void addOthers(const char* path) {
-	static const char* const words[] = { "(Disk ", "(disk ", "(Disc ", "(DISK " };
-	const char* const name = path_basename(path);
-	for (size_t i = 0; i < sizeof(words) / sizeof(*words); i++) {
-		const char* const found = strstr(name, words[i]);
-		const char* const number = found ? found + strlen(words[i]) : NULL;
-		if (!number || (*number != '1' && *number != 'A' && *number != 'a') || (number[1] >= '0' && number[1] <= '9')) {
-			continue;
+// Where the number or letter after a word is in a file's name, when it's the first: "(Disk 1", "Side A"
+static const char* firstAfter(const char* name, const char* const* words) {
+	for (; *words; words++) {
+		const char* const found = strstr(name, *words);
+		const char* const number = found ? found + strlen(*words) : NULL;
+		if (number && (*number == '1' || *number == 'A' || *number == 'a') && !(number[1] >= '0' && number[1] <= '9') &&
+			!(number[1] >= 'a' && number[1] <= 'z')) {
+			return number;
 		}
-		for (int n = 1; n < 9; n++) {
+	}
+	return NULL;
+}
+
+// The others of a set, beside a file whose name says it's the first disk, or the first side, or both
+static void addOthers(const char* path) {
+	static const char* const disks[] = { "(Disk ", "(disk ", "(Disc ", "(DISK ", NULL };
+	static const char* const sides[] = { "Side ", "side ", "SIDE ", NULL };
+	const char* const disk = firstAfter(path_basename(path), disks);
+	const char* const side = firstAfter(path_basename(path), sides);
+	for (int n = 0; n < (disk ? 9 : 1); n++) {
+		bool any = !n;
+		for (int s = n ? 0 : 1; s < (side ? 2 : 1); s++) {
 			char other[PATH];
 			snprintf(other, sizeof(other), "%s", path);
-			other[number - path] = (char) (*number + n);
-			if (!addFile(other, NULL, false)) {
-				break;
+			if (disk) {
+				other[disk - path] = (char) (*disk + n);
 			}
+			if (side) {
+				other[side - path] = (char) (*side + s);
+			}
+			any |= addFile(other, NULL, false) != 0;
 		}
-		return;
+		if (!any) {
+			break;
+		}
 	}
 }
 
@@ -175,7 +223,7 @@ static void addOthers(const char* path) {
 static size_t usedSize(void) {
 	size_t used = HEAD;
 	for (unsigned i = 0; i < count; i++) {
-		used += 4 + (images[i].disk ? arqDiskChangesSize(images[i].disk) : 0);
+		used += 4 + (owns(i) ? arqDiskChangesSize(images[i].disk) : 0);
 	}
 	return used;
 }
@@ -194,7 +242,7 @@ static bool save(uint8_t* p, size_t size) {
 	put32(p + 12, count);
 	uint8_t* at = p + HEAD;
 	for (unsigned i = 0; i < count; i++) {
-		size_t const one = images[i].disk ? arqDiskChangesSize(images[i].disk) : 0;
+		size_t const one = owns(i) ? arqDiskChangesSize(images[i].disk) : 0;
 		put32(at, (uint32_t) one);
 		if (one && !arqDiskChangesSave(images[i].disk, at + 4, one)) {
 			return false;
@@ -213,7 +261,7 @@ static bool putBack(const uint8_t* p, size_t size) {
 	size_t at = HEAD;
 	for (unsigned i = 0; i < count; i++) {
 		size_t const one = size - at >= 4 ? get32(p + at) : SIZE_MAX;
-		if (one > size - at - 4 || (images[i].disk ? !arqDiskChangesLoad(images[i].disk, p + at + 4, one) : one != 0)) {
+		if (one > size - at - 4 || (owns(i) ? !arqDiskChangesLoad(images[i].disk, p + at + 4, one) : one != 0)) {
 			return false;
 		}
 		at += 4 + one;
@@ -222,7 +270,8 @@ static bool putBack(const uint8_t* p, size_t size) {
 }
 
 static void insertNow(void) {
-	how.insert(!out && inserted < count ? images[inserted].disk : NULL);
+	bool const in = !out && inserted < count;
+	how.insert(in ? images[inserted].disk : NULL, in ? images[inserted].side : 0);
 }
 
 bool disksLoad(const void* from, size_t size) {
@@ -305,7 +354,7 @@ static void bringBack(void) {
 				break;
 			}
 			for (unsigned n = 0; one && n < count; n++) {
-				if (images[n].disk && !arqDiskChanged(images[n].disk) && arqDiskChangesLoad(images[n].disk, p + at + 4, one)) {
+				if (owns(n) && !arqDiskChanged(images[n].disk) && arqDiskChangesLoad(images[n].disk, p + at + 4, one)) {
 					break;
 				}
 			}
@@ -350,13 +399,17 @@ static unsigned getCount(void) {
 }
 
 static void dropImage(unsigned index) {
-	if (images[index].disk) {
-		if (index == inserted) {
-			how.insert(NULL);
-		}
-		arqDiskClose(images[index].disk);
-	}
+	struct ArqDisk* const disk = images[index].disk;
 	memset(&images[index], 0, sizeof(images[index]));
+	if (disk && index == inserted) {
+		how.insert(NULL, 0);
+	}
+	for (unsigned i = 0; i < count; i++) {
+		if (images[i].disk == disk) {
+			return;  // its other side is still there to choose
+		}
+	}
+	arqDiskClose(disk);
 }
 
 static bool replace(unsigned index, const struct retro_game_info* info) {
@@ -381,10 +434,14 @@ static bool replace(unsigned index, const struct retro_game_info* info) {
 	if (!added) {
 		return false;
 	}
+	// (Of an archive's several, or a disk's two sides, the first takes the place and the rest stay at the end)
+	unsigned const all = count;
+	count = last;
 	dropImage(index);
 	images[index] = images[last];
-	memset(&images[last], 0, sizeof(*images));
-	count = last;
+	memmove(&images[last], &images[last + 1], (all - last - 1) * sizeof(*images));
+	memset(&images[all - 1], 0, sizeof(*images));
+	count = all - 1;
 	insertNow();
 	return true;
 }
@@ -451,7 +508,7 @@ bool disksOpen(retro_environment_t environment, retro_log_printf_t log, const st
 			const char* const inner = strchr(images[i].path, '#');
 			inserted = inner && !strcmp(inner, hash) ? i : inserted;
 		}
-		if (count == 1) {
+		if (count == 1 || (count == 2 && !owns(1))) {
 			snprintf(first, sizeof(first), "%.*s", hash ? (int) (hash - path) : (int) strlen(path), path);
 			addOthers(first);
 		}
@@ -467,7 +524,7 @@ bool disksOpen(retro_environment_t environment, retro_log_printf_t log, const st
 	}
 	// Room in a state for everything on one disk written over, or as much on several
 	for (unsigned i = 0; i < count; i++) {
-		size_t const most = arqDiskChangesMost(images[i].disk, how.cylinders, how.heads);
+		size_t const most = !owns(i) ? 0 : arqDiskChangesMost(images[i].disk, how.cylinders, how.turns ? 2 : how.heads);
 		room = most > room ? most : room;
 	}
 	room += HEAD + DISKS_MOST * 64;
@@ -495,9 +552,9 @@ void disksClose(void) {
 		return;
 	}
 	keep();
-	how.insert(NULL);
-	for (unsigned i = 0; i < count; i++) {
-		if (images[i].disk) {
+	how.insert(NULL, 0);
+	for (unsigned i = count; i--;) {
+		if (owns(i)) {
 			arqDiskClose(images[i].disk);
 		}
 	}

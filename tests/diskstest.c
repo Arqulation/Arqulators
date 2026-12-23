@@ -16,6 +16,7 @@ static int failures;
 static const char* folder;
 static struct retro_disk_control_ext_callback control;
 static struct ArqDisk* in;
+static unsigned facing;
 static uint8_t image[720 * 1024];
 
 static bool RETRO_CALLCONV environment(unsigned command, void* data) {
@@ -27,8 +28,9 @@ static bool RETRO_CALLCONV environment(unsigned command, void* data) {
 	}
 }
 
-static void insert(struct ArqDisk* disk) {
+static void insert(struct ArqDisk* disk, unsigned side) {
 	in = disk;
+	facing = side;
 }
 
 static void name(char* path, const char* file) {
@@ -55,7 +57,7 @@ static bool start(const char* file) {
 	char path[4096];
 	name(path, file);
 	struct retro_game_info const game = { .path = path };
-	struct DisksGame const how = { "dsk|di1", 82, 2, insert, image, sizeof(image), false };
+	struct DisksGame const how = { "dsk|di1", 82, 2, false, insert, image, sizeof(image), false };
 	return disksOpen(environment, NULL, &game, &how);
 }
 
@@ -129,8 +131,35 @@ int main(int argc, char** argv) {
 	CHECK(control.replace_image_index(4, NULL) && control.get_num_images() == 4 && !in);
 	disksClose();
 	CHECK(!start("missing.dsk"));
+
+	// A drive with one head: both sides to choose from, one disk; and a file for each side
+	struct DisksGame const turned = { "dsk", 82, 1, true, insert, NULL, 0, false };
+	name(path, files[2]);
+	CHECK(disksOpen(environment, NULL, &other, &turned) && disksCount() == 2 && control.get_num_images() == 2 && facing == 0);
+	CHECK(control.get_image_label(1, label, sizeof(label)) && !strcmp(label, "t (Disk 3 of 3) - side B"));
+	struct ArqDisk* const both = in;
+	size_t const turnedSize = disksStateSize();
+	CHECK(control.set_image_index(1) && in == both && facing == 1 && turnedSize > arqDiskChangesMost(in, 82, 2));
+	uint8_t* const state = malloc(turnedSize);
+	uint8_t const back = 0xA5;
+	CHECK(arqDiskWrite(in, 3, 1, 1600000, &back, 8, 16000) && state && disksSave(state));
+	CHECK(control.set_image_index(0) && facing == 0 && disksLoad(state, turnedSize) && facing == 1);
+	CHECK(control.replace_image_index(0, NULL) && in == both && facing == 1 && control.get_num_images() == 1);
+	CHECK(control.add_image_index() && control.replace_image_index(1, &other) && control.get_num_images() == 3);
+	disksClose();
+	free(state);
+	drop("t (Disk 3 of 3).disks");
+	static const char* const sides[] = { "u (Disk 1 Side A).dsk", "u (Disk 1 Side B).dsk", "u (Disk 2 Side A).dsk", "u (Disk 2 Side B).dsk" };
+	for (int i = 0; i < 4; i++) {
+		put(sides[i], image, sizeof(image));
+	}
+	CHECK(start(sides[0]) && disksCount() == 4 && control.get_image_label(3, label, sizeof(label)) && !strcmp(label, "u (Disk 2 Side B)"));
+	disksClose();
+	for (int i = 0; i < 4; i++) {
+		drop(sides[i]);
+	}
 	name(path, "game.rom");
-	struct DisksGame const alone = { "dsk", 82, 2, insert, image, sizeof(image), true };
+	struct DisksGame const alone = { "dsk", 82, 2, false, insert, image, sizeof(image), true };
 	CHECK(disksOpen(environment, NULL, &other, &alone) && !disksCount() && control.get_num_images() == 1 && in);
 	writeCell(now);
 	disksClose();
