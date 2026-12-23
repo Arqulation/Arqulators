@@ -814,7 +814,7 @@ void upd765Loaded(struct Upd765* f, const struct Upd765Drives* d) {
 	bool good = f->phase <= PHASE_RESULT && f->step <= STEP_WRITE && f->mode <= MODE_SCAN && f->given <= 8 && f->wanted <= 8 &&
 		(f->phase != PHASE_RESULT || (f->results <= 7 && f->told < f->results)) && f->fields <= 6 && f->bits < 16 &&
 		f->segment <= SEGMENT_GAP_4 && f->chunkBytes < sizeof(f->chunk) && !(f->chunkBytes & 1) &&
-		(f->step != STEP_DATA || f->left) && f->stepRate < 16;
+		(f->phase != PHASE_EXECUTION || f->step != STEP_DATA || f->left) && f->stepRate < 16;
 	for (unsigned i = 0; i < 2; i++) {
 		f->drives[i].cylinder = (uint8_t) (f->drives[i].cylinder < ARQ_DISK_CYLINDERS ? f->drives[i].cylinder : 0);
 	}
