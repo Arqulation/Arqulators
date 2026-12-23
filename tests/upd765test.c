@@ -55,9 +55,20 @@ static unsigned results, count;
 static const uint8_t* give;   // what the CPU writes
 static unsigned slow;         // it stops answering after so many bytes (0 for never)
 
+// Whatever it's doing, a state of it loads as it was saved
+static unsigned spoilt;
+
+static void reload(void) {
+	struct Upd765 const saved = f;
+	upd765Loaded(&f, &d);
+	spoilt += memcmp(&saved, &f, sizeof(f)) != 0;
+	f = saved;
+}
+
 static uint8_t wait(void) {
 	uint8_t s = 0;
 	for (int i = 0; i < 400000; i++) {
+		reload();
 		s = upd765Status(&f);
 		if (s & 0x80) {
 			return s;
@@ -317,6 +328,7 @@ int main(void) {
 	check("still seeking", steps && steps - f.drives[1].steps <= 1, 1);
 	arqDiskClose(d.disk[1]);
 	arqDiskClose(d.disk[0]);
+	check("states loaded otherwise than saved", spoilt, 0);
 	printf("%d checks, %d failed\n", checks, failures);
 	return failures != 0;
 }
