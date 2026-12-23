@@ -207,6 +207,11 @@ if(ARQULATORS_YMFM)
 	add_test(NAME opm-ymfm COMMAND opmlockstep 1 8000000)
 endif()
 
+# Konami's SCC (snd/scc): run in stretches against a clock at a time
+add_executable(scctest scctest.c)
+target_link_libraries(scctest arqulators-scc)
+add_test(NAME scc COMMAND scctest 1 20000)
+
 # The AY-3-8910 (snd/ay8910) and AY-3-8914: Skip, which takes steps in runs, against Step taking them one at
 # a time, for a million runs between random register writes (tests/ayskip.c).
 foreach(form ayskip ayskip-8914)
