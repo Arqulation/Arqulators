@@ -14,6 +14,9 @@
 //                            inside the CPU, with the address left on the bus, for a machine whose memory
 //                            delays the CPU by it (the ZX Spectrum's); clocks can be 0. With it defined a halted CPU also
 //                            fetches from PC (the byte ignored) instead of only waiting.
+//   Z80_ACKNOWLEDGE(clocks)  (optional) in place of Z80_STEP for the start of an interrupt's acknowledge,
+//                            where a machine may hold WAIT; mode 2 then stacks PC before it reads its table,
+//                            as the chip does
 // and gets z80Power, z80Reset, z80Irq, z80Nmi, z80Instruction, z80PackFlags and z80UnpackFlags, and
 // z80Loaded to call after a save state is put back into z80 (a crafted one checked, a saved one
 // unchanged).
@@ -467,16 +470,26 @@ static bool z80Irq(u8 extbus) {
 		// fall through
 	case 0:
 		WZ = extbus;
+#ifdef Z80_ACKNOWLEDGE
+		Z80_ACKNOWLEDGE(6);
+#else
 		zwait(6);
+#endif
 		instructionCode((u8) WZ);
 		break;
 	case 2: {
 		// The vector table, with the external data bus.
 		u16 address = (u16) (I << 8 | extbus);
+#ifdef Z80_ACKNOWLEDGE
+		Z80_ACKNOWLEDGE(7);
+		zpush(PC);
+#endif
 		WZL = zread((u16) (address + 0));
 		WZH = zread((u16) (address + 1));
+#ifndef Z80_ACKNOWLEDGE
 		zwait(7);
 		zpush(PC);
+#endif
 		PC = WZ;
 		break;
 	}
