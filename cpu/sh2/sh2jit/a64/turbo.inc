@@ -292,6 +292,100 @@ static void regsFlush(struct Ctx* x)
 	regsForget(&x->regs);
 }
 
+// The registers made to be as `to` has them, which is how another way through the block left them or will
+// find them: what `to` keeps elsewhere is written back, what it has and isn't here loaded. (A constant
+// `to` knows is known here too.)
+static void regsTo(struct Ctx* x, const struct Regs* to)
+{
+	struct Regs* const r = &x->regs;
+	struct A64* const e = &x->e;
+	// (T first, which goes into SR.)
+	for (unsigned k = 0; k < GUESTS; k++) {
+		const unsigned g = k ? k - 1 : GT;
+		const uint32_t bit = 1u << g;
+		if (to->known & bit) {
+			if (r->dirty & ~to->dirty & bit) {
+				hostFree(x, g);
+			}
+			r->host[g] = to->host[g] == r->host[g] ? r->host[g] : -1;
+		} else if (r->host[g] >= 0 ? r->host[g] != to->host[g] : (r->known & bit) && to->host[g] < 0) {
+			hostFree(x, g);
+		} else if (r->dirty & ~to->dirty & bit) {
+			// (Kept, and written back.)
+			const int8_t h = r->host[g];
+			const uint32_t known = r->known & bit, v = r->val[g];
+			hostFree(x, g);
+			r->host[g] = h;
+			r->known |= known;
+			r->val[g] = v;
+		}
+	}
+	// (SR before T, which may be taken from it.)
+	for (int g = GSR; g >= 0; g--) {
+		if (to->host[g] >= 0 && r->host[g] < 0) {
+			if (r->known & (1u << g)) {
+				a64_mov_w_imm(e, to->host[g], r->val[g]);
+			} else {
+				a64_ldr_w(e, to->host[g], RC, GuestOff[g]);
+			}
+			r->host[g] = to->host[g];
+		}
+	}
+	if (to->host[GT] >= 0 && r->host[GT] < 0) {
+		if (r->known & (1u << GT)) {
+			a64_mov_w_imm(e, to->host[GT], r->val[GT]);
+		} else if (r->host[GSR] >= 0) {
+			a64_ubfm_w(e, to->host[GT], r->host[GSR], 0, 0);
+		} else {
+			a64_ldr_w(e, to->host[GT], RC, OFF(SR));
+			a64_ubfm_w(e, to->host[GT], to->host[GT], 0, 0);
+		}
+	}
+	*r = *to;
+}
+
+// How a loop's registers are at its head, from how they were at its end when it was compiled without
+// keeping them: those in a register there stay in it, and constants get one if there is one.
+static void regsLoop(struct Regs* r)
+{
+	uint32_t taken = 0;
+	for (unsigned g = 0; g < GUESTS; g++) {
+		taken |= r->host[g] >= 0 ? 1u << r->host[g] : 0;
+	}
+	for (unsigned g = 0; g < GUESTS; g++) {
+		for (unsigned i = 0; r->host[g] < 0 && (r->known >> g & 1) && i < sizeof(RegPool); i++) {
+			if (!(taken >> RegPool[i] & 1)) {
+				r->host[g] = (int8_t) RegPool[i];
+				taken |= 1u << RegPool[i];
+			}
+		}
+		r->val[g] = 0;
+		if (r->host[g] < 0) {
+			r->dirty &= ~(1u << g);
+		}
+	}
+	r->known = 0;
+}
+
+// Where ways through the block meet (the main path and the joins to A): a constant that isn't one on
+// all of them goes into a register.
+static void turboMeet(struct Ctx* x, uint32_t A)
+{
+	for (unsigned g = 0; g < GUESTS; g++) {
+		bool same = true;
+		for (unsigned i = 0; i < x->njoins; i++) {
+			const struct Regs* const r = &x->joins[i].regs;
+			same &= x->joins[i].at != A || ((r->known >> g & 1) && r->val[g] == x->regs.val[g]);
+		}
+		if ((x->regs.known >> g & 1) && !same) {
+			x->regPinned = 0;
+			regRead(x, g);
+			x->regs.known &= ~(1u << g);
+			x->regs.val[g] = 0;
+		}
+	}
+}
+
 // g = f (both by their place in struct Sh2).
 static void regCopy(struct Ctx* x, unsigned g, unsigned f)
 {
@@ -375,7 +469,7 @@ static a64ins* turboSlow(struct Ctx* x, const void* fn, a64ins* const* from, uns
 	x->e = hot;
 	x->tsPend = tsPend;
 	x->e.full |= x->cold.full;
-	a64_patch(back, x->e.p);
+	(a64_patch)(back, x->e.p);
 	return back;
 }
 
@@ -398,7 +492,7 @@ static const void* turboFn(unsigned size, bool write, bool data)
 
 // Whether w[ea] is an aligned address of the RAM: a branch when not, its offset in w9 when it is. A read
 // looks for the page each CPU reads through its own cache too; the code map has that page marked for a
-// write (sh2jit.c codeMapClear).
+// write (sh2jit.c codeMapClear). (These branches leave the pending steps to turboSlow.)
 static a64ins* turboRange(struct Ctx* x, unsigned size, bool write, int ea)
 {
 	struct A64* const e = &x->e;
@@ -408,14 +502,14 @@ static a64ins* turboRange(struct Ctx* x, unsigned size, bool write, int ea)
 		a64_ubfm_w(e, 10, 9, 8, SH2_JIT_RAM_BITS - 1);
 		a64_tst_w_imm(e, 9, 0xFE000000 | (size - 1));
 		a64_ccmp_w_imm(e, 10, SH2_RAM_CACHED_PAGE, 4, A64_EQ);
-		a64ins* const slow = a64_bcond(e, A64_EQ);
+		a64ins* const slow = (a64_bcond)(e, A64_EQ);
 		a64_ubfm_w(e, 9, 9, 0, SH2_JIT_RAM_BITS - 1);
 		return slow;
 	}
 #endif
 	(void) write;
 	a64_tst_w_imm(e, 9, 0xFE000000 | (size - 1));
-	a64ins* const slow = a64_bcond(e, A64_NE);
+	a64ins* const slow = (a64_bcond)(e, A64_NE);
 	a64_ubfm_w(e, 9, 9, 0, SH2_JIT_RAM_BITS - 1);
 	return slow;
 }
@@ -544,7 +638,7 @@ static void turboWrite(struct Ctx* x, struct Ea a, unsigned size, int val)
 	} else {
 		a64_ldrb_w_reg(e, 10, RMAP, 10);
 	}
-	from[1] = a64_cbnz_w(e, 10);
+	from[1] = (a64_cbnz_w)(e, 10);
 	if (!x->wrote) {
 		// Counted once on a path through the block: a wait loop only asks whether anything was written.
 		a64_ldr_w(e, 10, RC, OFF(park_ops));

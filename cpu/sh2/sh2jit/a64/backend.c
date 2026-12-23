@@ -702,6 +702,23 @@ struct Ctx {
 	bool checkNext;
 	bool missed;        // a fetch since the last boundary may have found a changed word (x29 bit 0)
 	unsigned srChecks;  // boundaries until exceptions pending are looked for after an LDC to SR
+	// Turbo: a branch back to the block's start stays in the block, its registers kept (loop: as they
+	// are at the head; not known until the block has been compiled once, which ends at `again`).
+	const struct Regs* loop;
+	a64ins* head;
+	bool again;
+	struct Regs end;
+	// Turbo: branches to places further on in the block, by the registers and timestamp they leave with.
+	struct Join {
+		uint32_t at;
+		a64ins* site;
+		struct Regs regs;
+		uint16_t tsPend;
+		bool wrote;
+	} joins[8];
+	unsigned njoins;
+	uint32_t at;  // the instruction being compiled
+	bool joined;  // past the block's end: what's left of the joins goes on elsewhere
 };
 
 static struct Ctx* TsCtx;
@@ -738,6 +755,17 @@ static inline void tsPatch(a64ins* at, const a64ins* target)
 		target = TsCtx->e.p;
 	}
 	(a64_patch)(at, target);
+}
+
+// (Branches that leave the pending steps as they are.)
+static a64ins* a64_cbz_w_far(struct A64* e, int rt)
+{
+	return a64_cbz_w(e, rt);
+}
+
+static a64ins* a64_cbnz_w_far(struct A64* e, int rt)
+{
+	return a64_cbnz_w(e, rt);
 }
 
 // (A branch, and a place branched to, has the pending steps added first.)
@@ -2133,7 +2161,7 @@ static void emitPcRel(struct Ctx* x, unsigned op, uint16_t w, uint32_t pc)
 		wbCheck(x, 0);
 	}
 	const uint32_t L = (word ? pc : (pc & ~3u)) + disp;
-	if (op != OP_MOVA_PCREL_REG0 && Lean && pc != ~0u && x->noFetch && (L >> 25) == 3 && !SH2_RAM_CACHED(L) && !smcNear(L, 4) && x->nmarks + 2 <= sizeof(x->marks) / sizeof(x->marks[0])) {
+	if (op != OP_MOVA_PCREL_REG0 && Lean && pc != ~0u && x->noFetch && (L >> 25) == 3 && !SH2_RAM_CACHED(L) && !smcNear(L, 4) && x->nmarks + 2 + 2 * x->njoins <= sizeof(x->marks) / sizeof(x->marks[0])) {
 		// A literal of the work RAM's: its words are marks, so a write over them drops the block.
 		x->marks[x->nmarks++] = L;
 		if (word) {
@@ -2368,7 +2396,7 @@ static void emitSlotAndOn(struct Ctx* x, uint32_t constTarget, uint16_t slotWord
 static bool lazyTarget(const struct Ctx* x, uint32_t T)
 {
 	return x->noFetch && T != ~0u && !(T & 1) && SH2_JIT_IN_RAM(T) && SH2_JIT_IN_RAM(T + 2) && !smcNear(T, 2) &&
-	       x->nmarks + 2 <= sizeof(x->marks) / sizeof(x->marks[0]);
+	       x->nmarks + 2 + 2 * x->njoins <= sizeof(x->marks) / sizeof(x->marks[0]);
 }
 
 // At T with the state not in memory: the pending exceptions taken stock of, the loop's work, and on.
@@ -2376,6 +2404,27 @@ static void emitOnLazy(struct Ctx* x, uint32_t T, bool snap)
 {
 	const uint16_t wT = wordAt(T);
 	const struct State on = { true, T + 4, wT | (uint32_t) Decode[wT] << 24, wordAt(T + 2), false };
+	if (Lean && !x->joined && T >= x->at + 4 && T - x->at <= 96 && x->njoins < sizeof(x->joins) / sizeof(x->joins[0]) &&
+	    !x->coldBack && !x->checkNext && !x->missed && !x->srChecks) {
+		// Further on in the block, if it gets there (turboJoin).
+		x->joins[x->njoins++] = (struct Join) { T, (a64_b)(&x->e), x->regs, x->tsPend, x->wrote };
+		return;
+	}
+	if (Lean && T == x->pageAddr) {
+		// Round the block again.
+		if (!x->loop) {
+			if (!x->again) {
+				x->again = true;
+				x->end = x->regs;
+			}
+			return;
+		}
+		regsTo(x, x->loop);
+		emitLoopWork(x, &on, false);
+		a64_patch(a64_b(&x->e), x->head);
+		a64_br(&x->e, 17);   // (not reached: marks the block's end for the check in compile())
+		return;
+	}
 	if (snap && !Lean) {
 		a64_mov_w(&x->e, RSNAP, REP);
 	}
@@ -2516,7 +2565,81 @@ static void emitPollRound(struct Ctx* x, const struct Poll* p, uint32_t head, bo
 }
 #endif
 
-void* backendCompile(struct Sh2* c, unsigned which, void** fast)
+// The joins to A, where the main path is now (dead: it isn't, the place is only branched to).
+static void turboJoin(struct Ctx* x, uint32_t A, bool dead)
+{
+	unsigned i = 0;
+	if (dead) {
+		// The first of them is the main path from here.
+		while (x->joins[i].at != A) {
+			i++;
+		}
+		x->regs = x->joins[i].regs;
+		x->tsPend = x->joins[i].tsPend;
+		x->wrote = x->joins[i].wrote;
+	}
+	turboMeet(x, A);
+	const struct Regs regs = x->regs;
+	const uint16_t tsPend = x->tsPend;
+	bool wrote = x->wrote;
+	const struct A64 hot = x->e;
+	unsigned kept = 0;
+	for (i = 0; i < x->njoins; i++) {
+		struct Join* const j = &x->joins[i];
+		if (j->at != A) {
+			x->joins[kept++] = *j;
+			continue;
+		}
+		wrote &= j->wrote;
+		// (Out of line, unless there's nothing to do.)
+		x->e = x->cold;
+		x->tsPend = 0;
+		a64ins* const start = x->e.p;
+		x->regs = j->regs;
+		regsTo(x, &regs);
+		if (j->tsPend > tsPend) {
+			a64_add_w_imm(&x->e, RTS, RTS, j->tsPend - tsPend);
+		} else if (j->tsPend < tsPend) {
+			a64_sub_w_imm(&x->e, RTS, RTS, tsPend - j->tsPend);
+		}
+		if (x->e.p == start) {
+			(a64_patch)(j->site, hot.p);
+		} else {
+			(a64_patch)(j->site, start);
+			(a64_patch)((a64_b)(&x->e), hot.p);
+		}
+		x->cold = x->e;
+	}
+	x->njoins = kept;
+	x->e = hot;
+	x->e.full |= x->cold.full;
+	x->regs = regs;
+	x->tsPend = tsPend;
+	x->wrote = wrote;
+}
+
+// Past a branch always taken: nothing from before it goes on.
+static void turboDead(struct Ctx* x)
+{
+	x->coldBack = NULL;
+	x->checkNext = false;
+	x->missed = false;
+	x->srChecks = 0;
+}
+
+// Whether a branch further back goes to A.
+static bool turboJoins(const struct Ctx* x, uint32_t A)
+{
+	for (unsigned i = 0; i < x->njoins; i++) {
+		if (x->joins[i].at == A) {
+			return true;
+		}
+	}
+	return false;
+}
+
+// (loop: Turbo's, how a loop's registers are at its head, once *found from a first try.)
+static void* compileBlock(struct Sh2* c, unsigned which, void** fast, const struct Regs* loop, struct Regs* found)
 {
 	const uint32_t A0 = c->PC - 4;
 	if (!compilableAddr(A0) || (c->Pipe_ID >> 16) != (uint32_t) Decode[(uint16_t) c->Pipe_ID] << 8 || Decode[(uint16_t) c->Pipe_ID] >= 0x80) {
@@ -2563,10 +2686,23 @@ void* backendCompile(struct Sh2* c, unsigned which, void** fast)
 		a64_mov_w(e, RSNAP, WZR);
 		setPage(&x);
 	}
+	x.loop = loop;
+	if (loop) {
+		regsTo(&x, loop);
+		x.head = e->p;
+	}
 
 	unsigned count = 0;
 	uint32_t A = A0;
 	for (;;) {
+		if (x.njoins && turboJoins(&x, A)) {
+			turboJoin(&x, A, false);
+		}
+		if (x.again) {
+			// (Compiled again with the loop's registers kept.)
+			break;
+		}
+		x.at = A;
 		x.regPinned = 0;
 		const uint16_t w = wordAt(A);
 		const uint16_t w1 = wordAt(A + 2);
@@ -2596,7 +2732,7 @@ void* backendCompile(struct Sh2* c, unsigned which, void** fast)
 		// The state before this instruction (lazy).
 		const struct State before = { true, A + 4, w | ((uint32_t) op << 24), w1, false };
 		// (A block ends early rather than run out of room for its thunks and exits.)
-		const bool room = x.nthunks + 24 <= sizeof(x.thunks) / sizeof(x.thunks[0]) && x.nmemExits + 40 <= sizeof(x.memExits) / sizeof(x.memExits[0]);
+		const bool room = x.nthunks + 24 + 4 * x.njoins <= sizeof(x.thunks) / sizeof(x.thunks[0]) && x.nmemExits + 40 + 8 * x.njoins <= sizeof(x.memExits) / sizeof(x.memExits[0]);
 		if (count && (!ok || !inPage(&x, A + 4) || count >= BLOCK_MAX || !room)) {
 			// Block end: the loop's work, the state written, then on into the next block if any.
 			stat(&x, ST_X_END);
@@ -2682,6 +2818,12 @@ void* backendCompile(struct Sh2* c, unsigned which, void** fast)
 				count++;
 				emitSlotLazy(&x, constTarget, w1);
 				count++;
+				if (turboJoins(&x, A + 4)) {
+					A += 4;
+					turboDead(&x);
+					turboJoin(&x, A, true);
+					continue;
+				}
 				break;
 			}
 			imm(&x, 9, w1 | ((uint32_t) (Decode[w1] | 0x80) << 24));
@@ -2704,6 +2846,12 @@ void* backendCompile(struct Sh2* c, unsigned which, void** fast)
 			count++;
 			emitSlotAndOn(&x, constTarget, w1);
 			count++;
+			if (turboJoins(&x, A + 4)) {
+				A += 4;
+				turboDead(&x);
+				turboJoin(&x, A, true);
+				continue;
+			}
 			break;
 		}
 
@@ -2833,7 +2981,9 @@ void* backendCompile(struct Sh2* c, unsigned which, void** fast)
 					ld(&x, t, OFF(SR));
 				}
 				const bool onFalse = op == OP_BF || op == OP_BF_S;
-				a64ins* notTaken = onFalse ? a64_tbnz(e, t, 0) : a64_tbz(e, t, 0);
+				// (Turbo's T is 0 or 1 whole, and its steps pending are added by each way for itself.)
+				a64ins* notTaken = Lean ? (onFalse ? a64_cbnz_w_far(e, t) : a64_cbz_w_far(e, t)) : onFalse ? a64_tbnz(e, t, 0) : a64_tbz(e, t, 0);
+				const uint16_t tsPend = x.tsPend;
 				const struct Regs regs = x.regs;
 				const bool wrote = x.wrote;
 				const bool missed = x.missed;
@@ -2925,7 +3075,19 @@ void* backendCompile(struct Sh2* c, unsigned which, void** fast)
 					st(&x, 9, OFF(PC));
 					emitSlotAndOn(&x, constTarget, w1);
 				}
-				a64_patch(notTaken, e->p);
+				if (Lean) {
+					if (x.njoins && x.joins[x.njoins - 1].site == notTaken + 1 && e->p == notTaken + 2) {
+						// (A branch over a branch: the one branch.)
+						*notTaken ^= 1u << 24;
+						x.joins[x.njoins - 1].site = notTaken;
+						e->p = notTaken + 1;
+					} else {
+						(a64_patch)(notTaken, e->p);
+					}
+					x.tsPend = tsPend;
+				} else {
+					a64_patch(notTaken, e->p);
+				}
 				x.wbDone = wbDone;
 				x.helped = helped;
 				x.repZero = repZero;
@@ -2946,6 +3108,23 @@ void* backendCompile(struct Sh2* c, unsigned which, void** fast)
 	}
 	if (!count) {
 		return NULL;
+	}
+	if (x.again) {
+		*found = x.end;
+		regsLoop(found);
+		linksRollback(link0);
+		return NULL;
+	}
+	x.joined = true;
+	for (unsigned i = 0; i < x.njoins; i++) {
+		// (The block ended before the place.)
+		const struct Join* const j = &x.joins[i];
+		turboDead(&x);
+		x.regs = j->regs;
+		x.tsPend = j->tsPend;
+		x.wrote = j->wrote;
+		(a64_patch)(j->site, e->p);
+		emitOnLazy(&x, j->at, false);
 	}
 	if (!a64_ends_br(e, 17)) {
 		// Every way through ends in the chain's BR x17; anything else is a mistake here.
@@ -2978,6 +3157,13 @@ void* backendCompile(struct Sh2* c, unsigned which, void** fast)
 	StatInstrs += count;
 	*fast = x.fastEntry;
 	return start;
+}
+
+void* backendCompile(struct Sh2* c, unsigned which, void** fast)
+{
+	struct Regs loop = { .known = ~0u };
+	void* const code = compileBlock(c, which, fast, NULL, &loop);
+	return code || loop.known ? code : compileBlock(c, which, fast, &loop, NULL);
 }
 
 
