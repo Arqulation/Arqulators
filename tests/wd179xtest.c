@@ -245,6 +245,15 @@ static void states(void) {
 		for (size_t k = 0; k < sizeof(f); k++) {
 			((uint8_t*) &f)[k] = rnd() & 1 ? (uint8_t) rnd() : (uint8_t) (rnd() & 7);
 		}
+		if (i & 1) {
+			// A read under way, with its head somewhere else on the track
+			start(WD179X_2793);
+			put(0, 0xE0);
+			run(rnd() % 400000000);
+			f.at.cell = rnd() % 100000;
+			f.at.zone = 0;
+			f.angle = rnd() % ARQ_DISK_TURN;
+		}
 		wd179xLoaded(&f, &d);
 		for (int k = 0; k < 20; k++) {
 			run(rnd() % 20000000);

@@ -639,7 +639,8 @@ static uint32_t runCommand(struct Wd179x* f, const struct Wd179xDrives* d, uint3
 			break;
 		}
 	}
-	return at - f->angle;
+	// (A spoilt state's head may be behind the disk: it takes no time to catch up)
+	return at > f->angle ? at - f->angle : 0;
 }
 
 void wd179xRun(struct Wd179x* f, const struct Wd179xDrives* d, uint32_t time) {
