@@ -352,6 +352,11 @@ target_compile_options(diskstest PRIVATE -Wall -Wextra -O1)
 target_link_libraries(diskstest arqulators-disks arqulators-archive)
 add_test(NAME disks COMMAND diskstest ${CMAKE_CURRENT_BINARY_DIR})
 
+# The uPD765 disk controller on disks made there
+add_executable(upd765test upd765test.c)
+target_link_libraries(upd765test arqulators-floppy)
+add_test(NAME upd765 COMMAND upd765test)
+
 # The gfx tests run on the machine's Vulkan. They have their own folder because it enables C++. The tests
 # above build without C++, so arqulators-spirv is built on its own for them, while this folder builds it
 # as part of the main build.
