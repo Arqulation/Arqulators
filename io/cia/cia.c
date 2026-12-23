@@ -204,8 +204,14 @@ void ciaTod(struct Cia* c) {
 		return;
 	}
 	if (c->kind == CIA_8520) {
-		c->tod = (c->tod + 1) & 0xFFFFFF;
+		// The carry into the upper half comes late, and the alarm sees the count without it
+		bool const carry = (c->tod & 0xFFF) == 0xFFF;
+		c->tod = (c->tod & 0xFFF000) | ((c->tod + 1) & 0xFFF);
 		alarm(c);
+		if (carry) {
+			c->tod = (c->tod + 0x1000) & 0xFFFFFF;
+			alarm(c);
+		}
 		return;
 	}
 	if (++c->todTicks < (c->cra & A_50HZ ? 5 : 6)) {
@@ -250,11 +256,12 @@ static void todWrite(struct Cia* c, unsigned n, uint8_t data) {
 		if (!n) {
 			c->todTicks = c->todStopped ? 0 : c->todTicks;
 			c->todStopped = 0;
-		} else if (c->kind == CIA_8520 || n == 3) {
+		} else if (n == (c->kind == CIA_8520 ? 2 : 3)) {
 			c->todStopped = 1;
 		}
 	}
-	if (*to != was) {
+	// (The 8520 looks for the alarm at a write to the upper bytes, the same or not, and never at the low one)
+	if (c->kind == CIA_8520 ? n != 0 : *to != was) {
 		alarm(c);
 	}
 }

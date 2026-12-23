@@ -264,7 +264,48 @@ static void leaps(enum CiaKind kind) {
 	check("no interrupt before ciaNext", late, 0);
 }
 
+// The 8520's count and alarm as pictures of real Amigas show them (vAmigaTS, CIA/TOD)
+static void event8520(void) {
+	static const struct { uint32_t alarm, count; uint8_t fires; } carries[] = {
+		{ 0x000100, 0x0000FF, 1 }, { 0x000000, 0x000FFF, 1 }, { 0x000000, 0x001FFF, 0 }, { 0x001000, 0x001FFF, 1 },
+		{ 0x000000, 0x00FFFF, 0 }, { 0x00F000, 0x00FFFF, 1 }, { 0x000000, 0x0000FF, 0 }, { 0x100000, 0x0FFFFF, 1 },
+		{ 0x000000, 0x0FFFFF, 0 }, { 0x100000, 0x1FFFFF, 0 }, { 0x000000, 0xFFFFFF, 1 }, { 0xFFFF00, 0xFFFFFF, 0 },
+		{ 0x000000, 0x00000F, 0 }, { 0xFFF000, 0xFFFFFF, 1 }, { 0x100000, 0x100FFF, 1 },
+	};
+	struct Cia c;
+	for (size_t i = 0; i < sizeof(carries) / sizeof(*carries); i++) {
+		ciaPower(&c, CIA_8520);
+		for (int alarm = 1; alarm >= 0; alarm--) {
+			uint32_t const v = alarm ? carries[i].alarm : carries[i].count;
+			ciaWrite(&c, CIA_CRB, alarm ? 0x80 : 0);
+			ciaWrite(&c, CIA_TOD1, (uint8_t) (v >> 8));
+			ciaWrite(&c, CIA_TOD2, (uint8_t) (v >> 16));
+			ciaWrite(&c, CIA_TOD0, (uint8_t) v);
+		}
+		ciaRead(&c, CIA_ICR);
+		ciaTod(&c);
+		ciaRun(&c, 4);
+		check("an alarm as a carry goes up", ciaRead(&c, CIA_ICR) >> 2 & 1, carries[i].fires);
+		check("and the count after it", ciaRead(&c, CIA_TOD2) << 16 | ciaRead(&c, CIA_TOD1) << 8 | ciaRead(&c, CIA_TOD0),
+			(carries[i].count + 1) & 0xFFFFFF);
+	}
+	static const uint8_t stops[3] = { 0, 0, 1 }, fires[3] = { 0, 1, 1 };
+	for (unsigned n = 0; n < 3; n++) {
+		ciaPower(&c, CIA_8520);
+		ciaWrite(&c, CIA_TOD2, 0);
+		ciaWrite(&c, CIA_TOD0, 0);
+		ciaRun(&c, 4);
+		ciaRead(&c, CIA_ICR);
+		ciaWrite(&c, CIA_TOD0 + n, 0);
+		ciaRun(&c, 4);
+		check("a byte written looks for the alarm", ciaRead(&c, CIA_ICR) >> 2 & 1, fires[n]);
+		ciaTod(&c);
+		check("or stops the count", ciaRead(&c, CIA_TOD0), !stops[n]);
+	}
+}
+
 int main(void) {
+	event8520();
 	for (int kind = CIA_6526; kind <= CIA_8520; kind++) {
 		timers(kind);
 		serial(kind);
