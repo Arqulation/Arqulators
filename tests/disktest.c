@@ -280,6 +280,63 @@ static void cpcDisk(void) {
 }
 
 // A track of one 8 KB sector, and one whose 8 KB sector has another inside it
+static void manySectors(void) {
+	enum { COUNT = 40, SIZE = 0x100 + 0x200 + COUNT * 128 };
+	uint8_t* const image = noise(SIZE);
+	memset(image, 0, 0x300);
+	memcpy(image, "EXTENDED CPC DSK File\r\nDisk-Info\r\n", 34);
+	image[0x30] = 1, image[0x31] = 1, image[0x34] = 0x16;
+	uint8_t* const t = image + 0x100;
+	memcpy(t, "Track-Info\r\n", 12);
+	t[0x15] = COUNT, t[0x16] = 10;
+	for (int i = 0; i < COUNT; i++) {
+		t[0x18 + 8 * i + 2] = (uint8_t) (i + 1);
+		t[0x18 + 8 * i + 6] = 128;
+	}
+	struct ArqDisk* const d = arqDiskOpen(image, SIZE);
+	int good = 0;
+	for (int i = 0; i < COUNT; i += 13) {
+		struct Found const f = find(arqDiskTrack(d, 0, 0), (uint8_t) (i + 1), 128, 1);
+		good += f.idGood && f.dataGood && !memcmp(f.bytes, t + 0x200 + i * 128, 128);
+	}
+	check("forty sectors on a track", good, 4);
+	arqDiskClose(d);
+	free(image);
+}
+
+// A sector with a wrong CRC and one reading: weak on track 0 where most are deleted, and otherwise the same each time
+static void speedlock(void) {
+	enum { SECTORS = 9, TRACK = 0x100 + SECTORS * 512, SIZE = 0x100 + 2 * TRACK };
+	for (int marked = 0; marked < 2; marked++) {
+		uint8_t* const image = noise(SIZE);
+		memset(image, 0, 0x100);
+		memcpy(image, "EXTENDED CPC DSK File\r\nDisk-Info\r\n", 34);
+		image[0x30] = 2, image[0x31] = 1, image[0x34] = image[0x35] = TRACK >> 8;
+		for (int t = 0; t < 2; t++) {
+			uint8_t* const b = image + 0x100 + t * TRACK;
+			memset(b, 0, 0x100);
+			memcpy(b, "Track-Info\r\n", 12);
+			b[0x10] = (uint8_t) t, b[0x14] = 2, b[0x15] = SECTORS, b[0x16] = 82;
+			for (int i = 0; i < SECTORS; i++) {
+				uint8_t* const e = b + 0x18 + 8 * i;
+				e[0] = (uint8_t) t, e[2] = (uint8_t) (i + 1), e[3] = 2, e[7] = 2;
+				e[4] = i == 1 ? 0x20 : 0;
+				e[5] = i == 1 ? 0x20 : i > 2 && marked ? 0x40 : 0;
+			}
+		}
+		struct ArqDisk* const d = arqDiskOpen(image, SIZE);
+		for (unsigned t = 0; t < 2; t++) {
+			const struct ArqDiskTrack* const track = arqDiskTrack(d, t, 0);
+			struct Found const one = find(track, 2, 512, 1), two = find(track, 2, 512, 99);
+			check("a Speedlock sector differs", one.id && two.id && memcmp(one.bytes, two.bytes, 512) != 0, !t && marked);
+			check("the one before it doesn't", find(track, 1, 512, 1).dataGood && find(track, 1, 512, 99).dataGood, 1);
+			check("nor the one after", find(track, 3, 512, 1).dataGood && find(track, 3, 512, 99).dataGood, 1);
+		}
+		arqDiskClose(d);
+		free(image);
+	}
+}
+
 static void longSectors(void) {
 	enum { SIZE = 0x100 + 0x2400 };
 	for (int inside = 0; inside < 2; inside++) {
@@ -598,6 +655,8 @@ int main(void) {
 	shortImage();
 	amigaImage();
 	cpcDisk();
+	manySectors();
+	speedlock();
 	longSectors();
 	ipfDisk();
 	writes();
