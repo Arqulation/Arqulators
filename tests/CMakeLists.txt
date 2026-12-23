@@ -183,6 +183,14 @@ foreach(form oplltest opllfuzz opllfuzz-vrc7)
 	target_link_libraries(${form} arqulators-opll m)
 endforeach()
 add_test(NAME opll-manual COMMAND oplltest)
+
+# The OPL (snd/opl) as a Y8950 against its Application Manual (tests/opltest.c).
+add_executable(opltest opltest.c)
+set_target_properties(opltest PROPERTIES C_STANDARD 11)
+target_compile_options(opltest PRIVATE -Wall -Wextra -Wno-unused-function -O1)
+target_link_libraries(opltest arqulators-opl m)
+add_test(NAME opl-manual COMMAND opltest)
+
 add_test(NAME opll COMMAND opllfuzz 1 1000000)
 set_tests_properties(opll PROPERTIES PASS_REGULAR_EXPRESSION "1000000 140 afebf9d96d1b7a8d")
 add_test(NAME opll-vrc7 COMMAND opllfuzz-vrc7 1 1000000)
