@@ -195,6 +195,7 @@ static void serial(enum CiaKind kind) {
 	ciaWrite(&c, CIA_SDR, sent[0]);
 	for (int i = 0; i < 400; i++) {
 		ciaRun(&c, 1);
+		ciaRun(&to, 1);
 		ciaSp(&to, c.spOut);
 		ciaCnt(&to, c.cntOut);
 		if (ciaRead(&c, CIA_ICR) & CIA_INT_SERIAL && ++told < 4) {
@@ -207,6 +208,23 @@ static void serial(enum CiaKind kind) {
 	}
 	check("how many came", got, 4);
 	check("the clock rests high", c.cntOut, 1);
+	// A byte that has come in takes some cycles to be there, and is lost if the port is an output by then
+	for (int lost = 0; lost < 2; lost++) {
+		ciaPower(&to, kind);
+		ciaWrite(&to, CIA_SDR, 0x8F);
+		for (int bit = 0; bit < 8; bit++) {
+			ciaCnt(&to, false);
+			ciaSp(&to, 0x5A >> (7 - bit) & 1);
+			ciaRun(&to, 5);
+			ciaCnt(&to, true);
+		}
+		ciaRun(&to, 3);
+		check("a byte that's on its way", ciaRead(&to, CIA_ICR) & CIA_INT_SERIAL, 0);
+		ciaWrite(&to, CIA_CRA, lost ? 0x40 : 0);
+		ciaRun(&to, 2);
+		check("is announced", ciaRead(&to, CIA_ICR) & CIA_INT_SERIAL, CIA_INT_SERIAL);
+		check(lost ? "but lost to an output" : "and there", ciaRead(&to, CIA_SDR), lost ? 0x8F : 0x5A);
+	}
 }
 
 static void ports(void) {

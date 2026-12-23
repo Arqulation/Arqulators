@@ -39,6 +39,7 @@ struct Cia {
 	uint8_t cnt, sp;     // the serial pins as they are outside
 	uint8_t cntOut, spOut;
 	uint8_t sdr, shift, shifts, full;
+	uint8_t serialSoon;  // the cycles until a byte that has come in is in the register
 	uint32_t tod, alarm, todLatch;   // binary, or hours, minutes, seconds and tenths in BCD, a byte each
 	uint8_t todStopped, todLatched, todTicks;
 	uint8_t todMatched;      // whether the clock was at its alarm when the 8520 last looked

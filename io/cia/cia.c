@@ -13,6 +13,7 @@ enum { START = 1, PB_ON = 2, TOGGLE = 4, ONE_SHOT = 8, LOAD = 16, A_CNT = 0x20, 
 // at 0, is what makes an underflow.
 enum { WAY_COUNT = 1, WAY_NEAR = 2, WAY_FAR = 4, WAY_ENTER = 8, WAY_ALL = 15 };
 enum { LOAD_NOW = 1, LOAD_SOON = 2 };
+enum { SERIAL_DELAY = 4 };   // the cycles from a byte's last pulse until it's in the register, and asks
 
 static uint32_t todMask(const struct Cia* c, unsigned n) {
 	static const uint8_t clock[] = { 0x0F, 0x7F, 0x7F, 0x9F };
@@ -91,8 +92,7 @@ void ciaCnt(struct Cia* c, bool level) {
 		c->shift = (uint8_t) (c->shift << 1 | (c->sp & 1));
 		if (++c->shifts >= 8) {
 			c->shifts = 0;
-			c->sdr = c->shift;
-			interrupt(c, CIA_INT_SERIAL);
+			c->serialSoon = SERIAL_DELAY;
 		}
 	}
 }
@@ -134,6 +134,11 @@ static void step(struct Cia* c) {
 		c->irqSoon = 0;
 		c->irq = 1;
 	}
+	if (c->serialSoon && !--c->serialSoon) {
+		// (Turned to an output meanwhile, the port still asks, but the byte is lost)
+		c->sdr = c->cra & A_OUTPUT ? c->sdr : c->shift;
+		interrupt(c, CIA_INT_SERIAL);
+	}
 	bool const under = timerStep(&c->a, &c->cra, clockedA(c));
 	if (under) {
 		interrupt(c, CIA_INT_TA);
@@ -163,7 +168,7 @@ static uint32_t quiet(const struct CiaTimer* t, uint8_t control, bool clocked) {
 void ciaRun(struct Cia* c, uint32_t cycles) {
 	while (cycles) {
 		uint32_t const a = quiet(&c->a, c->cra, clockedA(c)), b = quiet(&c->b, c->crb, clockedB(c));
-		uint32_t n = c->irqSoon ? 0 : a < b ? a : b;
+		uint32_t n = c->irqSoon || c->serialSoon ? 0 : a < b ? a : b;
 		if (!n) {
 			step(c);
 			cycles--;
@@ -178,7 +183,7 @@ void ciaRun(struct Cia* c, uint32_t cycles) {
 
 uint32_t ciaNext(const struct Cia* c) {
 	uint32_t const a = quiet(&c->a, c->cra, clockedA(c)), b = quiet(&c->b, c->crb, clockedB(c));
-	uint32_t const n = c->irqSoon ? 0 : a < b ? a : b;
+	uint32_t const n = c->irqSoon || c->serialSoon ? 0 : a < b ? a : b;
 	return n == UINT32_MAX ? n : n + 1;
 }
 
