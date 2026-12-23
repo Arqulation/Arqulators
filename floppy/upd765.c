@@ -36,13 +36,18 @@ static bool ready(const struct Upd765* f, const struct Upd765Drives* d, unsigned
 	return f->motor && f->spinning >= READY_TIME && d->heads[drive] && d->disk[drive];
 }
 
+// A drive with one head has it whatever the chip asks for
+static unsigned side(const struct Upd765* f, const struct Upd765Drives* d) {
+	unsigned const drive = unit(f);
+	return d->heads[drive] > 1 ? head(f) : d->side[drive] & 1u;
+}
+
 static const struct ArqDiskTrack* track(const struct Upd765* f, const struct Upd765Drives* d) {
 	unsigned const drive = unit(f);
 	if (!d->disk[drive]) {
 		return NULL;
 	}
-	// A drive with one head has it whatever the chip asks for
-	return arqDiskTrack(d->disk[drive], f->drives[drive].cylinder, d->heads[drive] > 1 ? head(f) : 0);
+	return arqDiskTrack(d->disk[drive], f->drives[drive].cylinder, side(f, d));
 }
 
 static uint32_t ticks(const struct Upd765Drives* d, uint32_t milliseconds) {
@@ -370,7 +375,7 @@ static void flush(struct Upd765* f, const struct Upd765Drives* d) {
 	unsigned const drive = unit(f);
 	uint32_t const cells = f->chunkBytes * 8u, time = cells * CELL_TIME;
 	if (d->disk[drive]) {
-		arqDiskWrite(d->disk[drive], f->drives[drive].cylinder, d->heads[drive] > 1 ? head(f) : 0, f->written, f->chunk, cells, time);
+		arqDiskWrite(d->disk[drive], f->drives[drive].cylinder, side(f, d), f->written, f->chunk, cells, time);
 	}
 	f->written = (f->written + time) % ARQ_DISK_TURN;
 	f->chunkBytes = 0;
