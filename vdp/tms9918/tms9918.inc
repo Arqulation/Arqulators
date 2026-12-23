@@ -63,6 +63,12 @@ static inline void TMS9918_NAME(BackgroundRun)(struct Tms9918* v, uint32_t hoffs
 		return;
 	}
 	case 1: {  // text 1
+		// 40 characters of 6 dots, 240 in all, 6 dots further in than the other modes' 256 (the data
+		// manual's horizontal timing: 19 dots of left border to their 13, 25 of right border to their 15)
+		hoffset -= 6;
+		if (hoffset >= 240) {
+			return;
+		}
 		nameAddress = (((voffset >> 3) * 40 + hoffset / 6) & 0x3ff) | (uint32_t) v->background.io.nameTableAddress << 10;
 		pattern = TMS9918_NAME(VramRead)(v, nameAddress);
 		patternAddress = (voffset & 7) | pattern << 3 | (uint32_t) v->background.io.patternTableAddress << 11;
@@ -83,14 +89,12 @@ static inline void TMS9918_NAME(BackgroundRun)(struct Tms9918* v, uint32_t hoffs
 	case 4: {  // graphics 2
 		nameAddress = (hoffset >> 3) | (voffset >> 3) << 5 | (uint32_t) v->background.io.nameTableAddress << 10;
 		pattern = TMS9918_NAME(VramRead)(v, nameAddress);
-		patternAddress = (voffset & 7) | pattern << 3;
-		if (voffset >= 64 && voffset <= 127) {
-			patternAddress |= TMS9918_BIT(v->background.io.patternTableAddress, 0) << 11;
-		}
-		if (voffset >= 128 && voffset <= 191) {
-			patternAddress |= TMS9918_BIT(v->background.io.patternTableAddress, 1) << 12;
-		}
-		uint32_t colorAddress = patternAddress;
+		// The third of the screen is the address's bits 12-11. The registers' low bits are ANDed with the
+		// address, the pattern's two with the third, the colour's seven with bits 12-6: the data manual says
+		// to set them all, and programs clear some to have the thirds share a table.
+		patternAddress = (voffset & 7) | pattern << 3 | (voffset >> 6) << 11;
+		uint32_t colorAddress = patternAddress & ((v->background.io.colorTableAddress & 0x7fu) << 6 | 0x3f);
+		patternAddress &= (v->background.io.patternTableAddress & 3u) << 11 | 0x7ff;
 		patternAddress |= TMS9918_BIT(v->background.io.patternTableAddress, 2) << 13;
 		colorAddress |= TMS9918_BIT(v->background.io.colorTableAddress, 7) << 13;
 		uint8_t color = TMS9918_NAME(VramRead)(v, colorAddress);
@@ -148,11 +152,11 @@ static void TMS9918_NAME(SpriteSetup)(struct Tms9918* v, uint32_t voffset) {
 }
 
 static inline void TMS9918_NAME(SpriteRun)(struct Tms9918* v, uint32_t hoffset, uint32_t voffset) {
-	// Text mode has no sprites (and leaves the last one's colour as it was).
+	v->sprite.color = 0;
+	// Text mode has no sprites.
 	if (v->io.videoMode == 1) {
 		return;
 	}
-	v->sprite.color = 0;
 	uint32_t color = 0;
 	int32_t hlimit = ((8 << v->sprite.io.zoom << v->sprite.io.size) - 1) & 31, vlimit = hlimit;
 	for (int n = 0; n < 4; ++n) {
