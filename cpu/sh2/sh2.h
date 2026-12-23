@@ -18,8 +18,14 @@
 #define SH2_FETCH_MAP(c, A) SH7095_FastMap[(A) >> SH7095_EXT_MAP_GRAN_BITS]
 #endif
 
+// The table that map is in, for the recompiler's code to read (by A >> SH7095_EXT_MAP_GRAN_BITS): a
+// machine whose own map is another table, the same for every CPU, names it.
+#ifndef SH2_FETCH_TABLE
+#define SH2_FETCH_TABLE SH7095_FastMap
+#endif
+
 // An instruction V fetched at A from the cache's data array, as the CPU executes it: a machine whose
-// CPU decrypts its program as it fetches has its own in sh2config.h (the interpreter's only).
+// CPU decrypts its program as it fetches has its own in sh2config.h.
 #ifndef SH2_FETCH_ARRAY
 #define SH2_FETCH_ARRAY(c, A, V) (V)
 #endif
@@ -298,10 +304,26 @@ void sh2SlaveSettle(void);
 // could make go wrong is brought back to what the CPU itself leaves (sh2.c loadedCheck()).
 void sh2StateAction(struct Sh2* c, SH2_STATE* sm, bool load);
 
-// The recompiler's RAM (sh2config.h SH2_JIT_RAM): area 3, from 0x06000000, 1 << SH2_JIT_RAM_BITS bytes
-// mirrored over it.
+// The recompiler's RAM (sh2config.h SH2_JIT_RAM): 1 << SH2_JIT_RAM_BITS bytes from SH2_JIT_RAM_BASE,
+// mirrored over the 1 << SH2_JIT_RAM_AREA bytes there. Area 3 where a machine doesn't say otherwise.
+#ifndef SH2_JIT_RAM_BASE
+#define SH2_JIT_RAM_BASE 0x06000000u
+#define SH2_JIT_RAM_AREA 25
+#endif
 #define SH2_JIT_RAM_MASK ((1u << SH2_JIT_RAM_BITS) - 1)
-#define SH2_JIT_IN_RAM(A) (((A) & 0x07FFFFFF & ~SH2_JIT_RAM_MASK) == 0x06000000)
+#define SH2_JIT_IN_RAM(A) (((A) & 0x07FFFFFF & ~SH2_JIT_RAM_MASK) == SH2_JIT_RAM_BASE)
+
+// Code outside that RAM that nothing but the machine changes, which then calls sh2CodeChanged() (A: the
+// whole address): compiled without comparing its instructions with memory as it runs, and linked, as the
+// RAM's is.
+#ifndef SH2_CODE_STILL
+#define SH2_CODE_STILL(A) false
+#endif
+// Where code is compiled that way: a machine that doesn't report its writes to the RAM leaves the RAM out,
+// here and in SH2_CODE.
+#ifndef SH2_JIT_KEPT
+#define SH2_JIT_KEPT(A) (SH2_JIT_IN_RAM(A) || SH2_CODE_STILL(A))
+#endif
 #ifdef SH2_RAM_CACHED_PAGE
 #define SH2_RAM_CACHED(A) ((((A) & SH2_JIT_RAM_MASK) >> 8) == SH2_RAM_CACHED_PAGE)
 #else

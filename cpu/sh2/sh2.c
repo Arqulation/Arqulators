@@ -3024,7 +3024,7 @@ uint32_t sh2JitFetch(struct Sh2* c, uint32_t A)
 uint32_t sh2JitFetchWord(struct Sh2* c, uint32_t A)
 {
 	if ((int32_t) A < 0) {
-		return lineRead(c->Cache[(A >> 4) & 0x3F].Data[(A >> 10) & 0x3], A, 2);
+		return SH2_FETCH_ARRAY(c, A, lineRead(c->Cache[(A >> 4) & 0x3F].Data[(A >> 10) & 0x3], A, 2));
 	}
 	return *(const uint16_t*) (SH2_FETCH_MAP(c, A) + A);
 }

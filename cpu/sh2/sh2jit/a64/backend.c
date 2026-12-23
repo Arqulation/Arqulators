@@ -1209,10 +1209,10 @@ static void emitChainOrExit(struct Ctx* x, uint32_t pc, unsigned what, const str
 	struct A64* e = &x->e;
 	stat(x, what);
 	// (A state in memory may carry pending exceptions in Pipe_ID: Turbo's link compares it first.)
-	if (x->noFetch && (lazy || Lean) && SH2_JIT_IN_RAM(pc) && !(pc & 1) && !smcNear(pc - 4, 2)) {
-		const uint16_t w = *(const uint16_t*) (SH7095_FastMap[(pc - 4) >> SH7095_EXT_MAP_GRAN_BITS] + (pc - 4));
+	if (x->noFetch && (lazy || Lean) && SH2_JIT_KEPT(pc) && !(pc & 1) && !smcNear(pc - 4, 2)) {
+		const uint16_t w = wordAt(pc - 4);
 		const uint32_t pid = w | (uint32_t) Decode[w] << 24;
-		const uint32_t pif = *(const uint16_t*) (SH7095_FastMap[(pc - 2) >> SH7095_EXT_MAP_GRAN_BITS] + (pc - 2));
+		const uint32_t pif = wordAt(pc - 2);
 		const struct Entry* en = &Table[x->which][TABLE_INDEX(pc)];
 		if (!lazy) {
 			ld(x, 11, OFF(Pipe_ID));
@@ -1465,14 +1465,14 @@ static a64ins* cachedPageCheck(struct Ctx* x)
 static void emitRamAccess(struct Ctx* x, unsigned size, bool write, const void* fn)
 {
 	struct A64* e = &x->e;
-	// ea's bits 31-25 == 3 (0x06000000-0x07FFFFFF) and aligned.
+	// ea's bits from SH2_JIT_RAM_AREA up as in the RAM's base (0x06000000-0x07FFFFFF) and aligned.
 	if (size == 1) {
-		a64_lsr_w_imm(e, 9, 1, 25);
+		a64_lsr_w_imm(e, 9, 1, SH2_JIT_RAM_AREA);
 	} else {
-		a64_ror_w_imm(e, 9, 1, 25);
-		a64_ubfm_w(e, 9, 9, 0, size == 4 ? 8 : 7);
+		a64_ror_w_imm(e, 9, 1, SH2_JIT_RAM_AREA);
+		a64_ubfm_w(e, 9, 9, 0, 32 - SH2_JIT_RAM_AREA + (size == 4));
 	}
-	a64_cmp_w_imm(e, 9, 3);
+	a64_cmp_w_imm(e, 9, SH2_JIT_RAM_BASE >> SH2_JIT_RAM_AREA);
 	a64ins* slow = a64_bcond(e, A64_NE);
 	a64ins* code = NULL;
 	a64_ubfm_w(e, 9, 1, 0, SH2_JIT_RAM_BITS - 1);
@@ -1530,12 +1530,12 @@ static void emitRamReadFast(struct Ctx* x, unsigned size, const void* fn)
 {
 	struct A64* e = &x->e;
 	if (size == 1) {
-		a64_lsr_w_imm(e, 9, 1, 25);
+		a64_lsr_w_imm(e, 9, 1, SH2_JIT_RAM_AREA);
 	} else {
-		a64_ror_w_imm(e, 9, 1, 25);
-		a64_ubfm_w(e, 9, 9, 0, size == 4 ? 8 : 7);
+		a64_ror_w_imm(e, 9, 1, SH2_JIT_RAM_AREA);
+		a64_ubfm_w(e, 9, 9, 0, 32 - SH2_JIT_RAM_AREA + (size == 4));
 	}
-	a64_cmp_w_imm(e, 9, 3);
+	a64_cmp_w_imm(e, 9, SH2_JIT_RAM_BASE >> SH2_JIT_RAM_AREA);
 	a64ins* slow = a64_bcond(e, A64_NE);
 	a64ins* off = a64_cbz_x(e, RRAM);
 	a64_ubfm_w(e, 9, 1, 0, SH2_JIT_RAM_BITS - 1);
@@ -2110,7 +2110,7 @@ static void emitPcRel(struct Ctx* x, unsigned op, uint16_t w, uint32_t pc)
 		wbCheck(x, 0);
 	}
 	const uint32_t L = (word ? pc : (pc & ~3u)) + disp;
-	if (op != OP_MOVA_PCREL_REG0 && Lean && pc != ~0u && x->noFetch && (L >> 25) == 3 && !SH2_RAM_CACHED(L) && !smcNear(L, 4) && x->nmarks + 2 <= sizeof(x->marks) / sizeof(x->marks[0])) {
+	if (op != OP_MOVA_PCREL_REG0 && Lean && pc != ~0u && x->noFetch && L >> SH2_JIT_RAM_AREA == SH2_JIT_RAM_BASE >> SH2_JIT_RAM_AREA && !SH2_RAM_CACHED(L) && !smcNear(L, 4) && x->nmarks + 2 <= sizeof(x->marks) / sizeof(x->marks[0])) {
 		// A literal of the work RAM's: its words are marks, so a write over them drops the block.
 		x->marks[x->nmarks++] = L;
 		if (word) {
@@ -2286,7 +2286,7 @@ static void fetchDynamic(struct Ctx* x, int addrReg, bool forceFill)
 	a64_tst_w(e, addrReg, 9);
 	a64ins* const own = a64_bcond(e, A64_EQ);
 #endif
-	a64_mov_x_imm(e, 16, (uintptr_t) SH7095_FastMap);
+	a64_mov_x_imm(e, 16, (uintptr_t) SH2_FETCH_TABLE);
 	a64_lsr_w_imm(e, 9, addrReg, SH7095_EXT_MAP_GRAN_BITS);
 	a64_ldr_x_reg_lsl3(e, 16, 16, 9);
 	a64_ldrh_w_reg(e, 15, 16, addrReg);
@@ -2424,7 +2424,7 @@ static void emitSlotAndOn(struct Ctx* x, uint32_t constTarget, uint16_t slotWord
 // into memory: the place's block is branched to, and the state written only where it has to be.
 static bool lazyTarget(const struct Ctx* x, uint32_t T)
 {
-	return x->noFetch && T != ~0u && !(T & 1) && SH2_JIT_IN_RAM(T) && SH2_JIT_IN_RAM(T + 2) && !smcNear(T, 2) &&
+	return x->noFetch && T != ~0u && !(T & 1) && SH2_JIT_KEPT(T) && SH2_JIT_KEPT(T + 2) && !smcNear(T, 2) &&
 	       x->nmarks + 2 <= sizeof(x->marks) / sizeof(x->marks[0]);
 }
 

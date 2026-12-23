@@ -1122,7 +1122,7 @@ static void emitChainOrExit(struct Ctx* x, uint32_t pc, unsigned what, const str
 	struct Emitter* e = &x->e;
 	stat(x, what);
 	// (A state in memory may carry pending exceptions in Pipe_ID: Turbo's link compares it first.)
-	if (x->noFetch && (lazy || Lean) && SH2_JIT_IN_RAM(pc) && !(pc & 1) && !smcNear(pc - 4, 2)) {
+	if (x->noFetch && (lazy || Lean) && SH2_JIT_KEPT(pc) && !(pc & 1) && !smcNear(pc - 4, 2)) {
 		const uint16_t w = wordAt(pc - 4);
 		const uint32_t pid = w | (uint32_t) Decode[w] << 24;
 		const uint32_t pif = wordAt(pc - 2);
@@ -1276,19 +1276,19 @@ static void callHelperCold(struct Ctx* x, const void* fn, uint8_t* const* from, 
 	patchTo(back, x->e.p);
 }
 
-// eax = (esi's bits 31-25 == 3, the RAM) with its alignment for size; then compared with 3.
+// eax = esi's bits from SH2_JIT_RAM_AREA up with its alignment for size; then compared with the RAM's.
 // A page each CPU reads through its own cache goes through the helper's (cachedPageCheck).
 static uint8_t* ramCheck(struct Ctx* x, unsigned size)
 {
 	struct Emitter* e = &x->e;
 	xMovRR(e, 4, RAX, RSI);
 	if (size == 1) {
-		xShiftI(e, X_SHR, 4, R(RAX), 25);
+		xShiftI(e, X_SHR, 4, R(RAX), SH2_JIT_RAM_AREA);
 	} else {
-		xShiftI(e, X_ROR, 4, R(RAX), 25);
-		xAluI(e, X_AND, 4, R(RAX), size == 4 ? 0x1FF : 0xFF);
+		xShiftI(e, X_ROR, 4, R(RAX), SH2_JIT_RAM_AREA);
+		xAluI(e, X_AND, 4, R(RAX), (1 << (32 - SH2_JIT_RAM_AREA + (size == 4 ? 2 : 1))) - 1);
 	}
-	xAluI(e, X_CMP, 4, R(RAX), 3);
+	xAluI(e, X_CMP, 4, R(RAX), SH2_JIT_RAM_BASE >> SH2_JIT_RAM_AREA);
 	return xJcc(e, CC_NE, NULL);
 }
 
@@ -1917,7 +1917,7 @@ static void emitPcRel(struct Ctx* x, unsigned op, uint16_t w, uint32_t pc)
 		wbCheck(x, 0);
 	}
 	const uint32_t L = (word ? pc : (pc & ~3u)) + disp;
-	if (op != OP_MOVA_PCREL_REG0 && Lean && pc != ~0u && x->noFetch && (L >> 25) == 3 && !SH2_RAM_CACHED(L) && !smcNear(L, 4) && x->nmarks + 2 <= sizeof(x->marks) / sizeof(x->marks[0])) {
+	if (op != OP_MOVA_PCREL_REG0 && Lean && pc != ~0u && x->noFetch && L >> SH2_JIT_RAM_AREA == SH2_JIT_RAM_BASE >> SH2_JIT_RAM_AREA && !SH2_RAM_CACHED(L) && !smcNear(L, 4) && x->nmarks + 2 <= sizeof(x->marks) / sizeof(x->marks[0])) {
 		// A literal of the work RAM's: its words are marks, so a write over them drops the block.
 		x->marks[x->nmarks++] = L;
 		if (word) {
@@ -2101,7 +2101,7 @@ static void fetchDynamic(struct Ctx* x, bool forceFill)
 	xTestI(e, 4, R(RDI), SH2_FETCH_OWN);
 	uint8_t* const own = xJcc(e, CC_E, NULL);
 #endif
-	xMovI64(e, RAX, (uintptr_t) SH7095_FastMap);
+	xMovI64(e, RAX, (uintptr_t) SH2_FETCH_TABLE);
 	xMovRR(e, 4, RCX, RDI);
 	xShiftI(e, X_SHR, 4, R(RCX), SH7095_EXT_MAP_GRAN_BITS);
 	xLoad(e, 8, RAX, MI(RAX, RCX, 8, 0));
@@ -2248,7 +2248,7 @@ static void emitSlotAndOn(struct Ctx* x, uint32_t constTarget, uint16_t slotWord
 // into memory: the place's block is branched to, and the state written only where it has to be.
 static bool lazyTarget(const struct Ctx* x, uint32_t T)
 {
-	return x->noFetch && T != ~0u && !(T & 1) && SH2_JIT_IN_RAM(T) && SH2_JIT_IN_RAM(T + 2) && !smcNear(T, 2) &&
+	return x->noFetch && T != ~0u && !(T & 1) && SH2_JIT_KEPT(T) && SH2_JIT_KEPT(T + 2) && !smcNear(T, 2) &&
 	       x->nmarks + 2 <= sizeof(x->marks) / sizeof(x->marks[0]);
 }
 

@@ -46,7 +46,7 @@ void sh2CodeLoaded(const uint16_t* before, const uint16_t* now)
 	}
 	for (uint32_t i = 0; i < sizeof(sh2CodeMap); i++) {
 		if (sh2CodeMap[i] && before[i] != now[i]) {
-			sh2CodeKill(0x06000000 | i << 1, 2, false);
+			sh2CodeKill(SH2_JIT_RAM_BASE | i << 1, 2, false);
 		}
 	}
 }
@@ -338,6 +338,9 @@ static void blkCountWord(uint32_t a, int d)
 
 static void blkCount(const struct Blk* b, int d)
 {
+	if (SH2_CODE_STILL(b->lo)) {
+		return;  // (No write is looked up against it.)
+	}
 	if (blkInCache(b)) {
 		// (A cache's words are cleared where a write finds them gone: cacheKill.)
 		for (uint32_t a = b->lo; d > 0 && a <= b->hi; a += 2) {
@@ -419,7 +422,7 @@ void blockKeep(unsigned which, const struct Sh2* c, uint32_t lo, uint32_t hi, co
 	}
 	b->next = BlkHeads[BLK_HASH(which, b->pc)];
 	BlkHeads[BLK_HASH(which, b->pc)] = id;
-	if (noFetch) {
+	if (noFetch && !SH2_CODE_STILL(lo)) {
 		// (With the word past the last instruction, a delay slot or what the end's state carries.)
 		for (uint32_t a = lo; a <= hi; a += 2) {
 			blkJoin(id, a);
@@ -476,7 +479,7 @@ static void codeKill(uint32_t A, unsigned size, bool cpu)
 bool noFetchAt(uint32_t A0)
 {
 	// (Code an SH-2 keeps writing over gets the compare back; a cache's array has no compare.)
-	return (SH2_JIT_IN_RAM(A0) && !smcNear(A0, BLOCK_MAX * 2 + 8)) || (A0 >> 29) == 6;
+	return (SH2_JIT_KEPT(A0) && !smcNear(A0, BLOCK_MAX * 2 + 8)) || (A0 >> 29) == 6;
 }
 
 // The words of a line of a cache's data array (as sh2.h sh2CacheCode) that a block taken from it uses.
@@ -661,6 +664,9 @@ void sh2JitStats(uint64_t* blocks, uint64_t* runs, uint64_t* instrs)
 
 bool smcNear(uint32_t A, uint32_t n)
 {
+	if (SH2_CODE_STILL(A)) {
+		return false;
+	}
 	for (uint32_t r = (A & SH2_JIT_RAM_MASK) >> 8; r <= ((A + n) & SH2_JIT_RAM_MASK) >> 8; r++) {
 		if (sh2CodeSmc[r] >= SH2_CODE_SMC) {
 			return true;
@@ -684,7 +690,8 @@ uintptr_t wordHost(unsigned which, uint32_t A)
 
 uint16_t wordAt(uint32_t A)
 {
-	return *(const uint16_t*) wordHost(WordCpu->which, A);
+	const uint16_t w = *(const uint16_t*) wordHost(WordCpu->which, A);
+	return (A >> 29) == 6 ? SH2_FETCH_ARRAY(WordCpu, A, w) : w;
 }
 
 // Code from plain memory (sh2config.h SH2_CODE, read through SH2_FETCH_MAP), cached or
