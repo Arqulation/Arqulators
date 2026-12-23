@@ -213,6 +213,7 @@ static struct {
 	uint64_t polledAt;
 	uint64_t now; // the last tick this console looked at the cable
 	// Standard: the last thing taken, the sender's tick it named and the tick it came in here
+	uint64_t longestGap;
 	bool paced;
 	uint64_t pacedSent, pacedHere;
 	// Exact: link time = this console's tick - origin
@@ -343,7 +344,9 @@ static bool separateReceive(void* context, uint64_t tick, bool listening, struct
 		event->arrive = head->arrive < linkTime(tick) ? tick : head->arrive + net.origin;
 	} else {
 		// Keep the spacing a burst was sent with
-		uint64_t const due = net.paced && head->arrive > net.pacedSent ? net.pacedHere + (head->arrive - net.pacedSent) : 0;
+		bool const near = net.paced && head->arrive > net.pacedSent &&
+			(!net.longestGap || head->arrive - net.pacedSent <= net.longestGap);
+		uint64_t const due = near ? net.pacedHere + (head->arrive - net.pacedSent) : 0;
 		if (due > tick) {
 			return false;
 		}
@@ -447,6 +450,10 @@ static void netCableChanged(void) {
 	} else if (arqLinkSessionOn()) {
 		tell("the other player left", 180);
 	}
+}
+
+void arqCableSeparateLongestGap(uint64_t ticks) {
+	net.longestGap = ticks;
 }
 
 const struct ArqCable* arqCableSeparate(retro_environment_t environment, bool on, bool exact, uint64_t lookahead,

@@ -52,6 +52,10 @@ void arqCableSharedLoad(struct ArqCableShared* shared, const uint8_t* data);
 // just behind it, taking what's sent at the very tick it arrives; it wants a short ping.
 const struct ArqCable* arqCableSeparate(retro_environment_t environment, bool on, bool exact, uint64_t lookahead,
 	const char* protocol, const char* name);
+// Standard: the longest gap between two things sent that's kept as they come in, in ticks, or 0 (the
+// default) for any. Past it the second comes in at once, so one that was late on the network doesn't make
+// all after it late. For a port either console sends on whenever it likes; given before arqCableSeparate.
+void arqCableSeparateLongestGap(uint64_t ticks);
 
 // ---- Both ----
 
