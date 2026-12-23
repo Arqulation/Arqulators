@@ -55,7 +55,7 @@ static bool start(const char* file) {
 	char path[4096];
 	name(path, file);
 	struct retro_game_info const game = { .path = path };
-	struct DisksGame const how = { "dsk|di1", 82, 2, insert, image, sizeof(image) };
+	struct DisksGame const how = { "dsk|di1", 82, 2, insert, image, sizeof(image), false };
 	return disksOpen(environment, NULL, &game, &how);
 }
 
@@ -129,6 +129,14 @@ int main(int argc, char** argv) {
 	CHECK(control.replace_image_index(4, NULL) && control.get_num_images() == 4 && !in);
 	disksClose();
 	CHECK(!start("missing.dsk"));
+	name(path, "game.rom");
+	struct DisksGame const alone = { "dsk", 82, 2, insert, image, sizeof(image), true };
+	CHECK(disksOpen(environment, NULL, &other, &alone) && !disksCount() && control.get_num_images() == 1 && in);
+	writeCell(now);
+	disksClose();
+	CHECK(disksOpen(environment, NULL, &other, &alone) && firstCell() == now);
+	disksClose();
+	drop("game.disks");
 	for (int i = 0; i < 3; i++) {
 		drop(files[i]);
 	}
