@@ -42,6 +42,7 @@ struct V9938Command {
 
 struct V9938 {
 	uint8_t vram[0x20000];                      // as the chips hold it: Graphics 6 and 7 interleave the two halves
+	uint8_t v9958;                              // the machine's, not the chip's: which of the two it is
 	uint8_t reg[32];
 	uint16_t palette[16];                       // as written: 0GGG 0RRR 0BBB in its nibbles
 	uint16_t color[16];                         // and as dots

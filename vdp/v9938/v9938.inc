@@ -13,11 +13,15 @@
 //                         V9938_DOTS long, or -1 for a line not shown
 //   V9938_IRQ(m, level)   the interrupt output now (1 asserted)
 //   V9938_FRAME(m)        the frame's last line ended
+// A V9958 is the same with v9958 set in its state, after Power and before Loaded. It adds what its Technical
+// Data Book lists: scrolling across, YJK colours, commands in every mode and a wait for the CPU.
 // and gets:
 //   V9938_NAME(Run)(m, clocks)     runs it on; a machine calls it before using a port, and by Quiet's end
 //   V9938_NAME(Quiet)(m)           the clocks until it might next change the interrupt output
 //   V9938_NAME(Status)(m), V9938_NAME(DataRead)(m), V9938_NAME(DataWrite)(m, v), V9938_NAME(Control)(m, v),
 //   V9938_NAME(Palette)(m, v), V9938_NAME(Indirect)(m, v)   its ports 0 to 3
+//   V9938_NAME(Wait)(m)            for a V9958, before a port is used: runs it on until the CPU's last access is
+//                                  done, if R#25 asks, and gives the clocks the CPU is held for
 //   V9938_NAME(Power)(m), which keeps the video RAM, and V9938_NAME(Loaded)(m), after a save state
 
 #include <string.h>
@@ -26,6 +30,9 @@ enum { V9938_NOT_SHOWN = 0xFFFF };
 // The modes, M1 to M5 from bit 0
 enum { V9938_G1 = 0, V9938_T1 = 1, V9938_MC = 2, V9938_G2 = 4, V9938_G3 = 8, V9938_T2 = 9, V9938_G4 = 12, V9938_G5 = 16,
 	V9938_G6 = 20, V9938_G7 = 28 };
+// What commands work as outside Graphics 4 to 7 when a V9958's R#25 lets them: as in Graphics 7, by its
+// coordinates. (Its bytes are taken to be in the order the CPU has them in the mode, not in Graphics 7's.)
+enum { V9938_ANY = 32 };
 // The line's moments: the borders' and the display's ends (Data Book, appendix 7-1), and where its lines are
 // counted and its sprites found (the left border's start) and its line interrupt comes (the right border's)
 enum { V9938_BORDER = 202, V9938_DISPLAY = 258, V9938_DISPLAY_END = 1282, V9938_BLANK = 1341 };
@@ -86,6 +93,11 @@ static inline bool V9938_NAME(Interleaved)(int mode) {
 	return (mode & 0x14) == 0x14;
 }
 
+static inline int V9938_NAME(CommandMode)(const struct V9938* v) {
+	int const mode = V9938_NAME(Mode)(v);
+	return !V9938_NAME(IsBitmap)(mode) && v->reg[25] & 0x40 ? V9938_ANY : mode;
+}
+
 // An address as the chips see it: in Graphics 6 and 7 its lowest bit chooses the half
 static inline uint32_t V9938_NAME(Physical)(int mode, uint32_t address) {
 	address &= 0x1FFFF;
@@ -124,6 +136,25 @@ static inline uint16_t V9938_NAME(Direct)(uint8_t c) {
 	return V9938_NAME(Dot)(c >> 2 & 7, c >> 5, b << 1 | b >> 1);
 }
 
+// A V9958's YJK: a brightness for each dot, and the colour for the four together in their low three bits; with
+// attributes (R#25's YAE), a dot with bit 3 set is one of the palette's
+static uint16_t V9938_NAME(Yjk)(const struct V9938* v, const uint8_t* dots, unsigned dot) {
+	unsigned const at = dot & ~3u;
+	#define V9938_LOW(i) (dots[(at + (i)) * 2] & 7)
+	uint8_t const own = dots[dot * 2];
+	if (v->reg[25] & 0x10 && own & 8) {
+		return v->color[own >> 4];
+	}
+	int const y = own >> 3, k = ((V9938_LOW(0) | V9938_LOW(1) << 3) ^ 32) - 32, j = ((V9938_LOW(2) | V9938_LOW(3) << 3) ^ 32) - 32;
+	#undef V9938_LOW
+	int const mixed[3] = { y + j, y + k, (5 * y - 2 * j - k) >> 2 };
+	uint16_t out = 0;
+	for (int i = 0; i < 3; i++) {
+		out = (uint16_t) (out << 5 | (mixed[i] < 0 ? 0 : mixed[i] > 31 ? 31 : mixed[i]));
+	}
+	return out;
+}
+
 // --- The background
 
 // Whether the even page shows in place of the odd one R#2 chose: by the field (R#9's EO) or by time (R#13)
@@ -136,12 +167,23 @@ static inline bool V9938_NAME(EvenPage)(const struct V9938* v) {
 // what it counts, which is why programs set them all.
 static void V9938_NAME(Fetch)(struct V9938* v, int mode, unsigned g) {
 	unsigned const y = (v->y + v->reg[23]) & 0xFF;
-	uint32_t const names = (uint32_t) (v->reg[2] & 0x7F) << 10 | 0x3FF;
+	uint32_t names = (uint32_t) (v->reg[2] & 0x7F) << 10 | 0x3FF;
 	uint32_t const patterns = (uint32_t) (v->reg[4] & 0x3F) << 11 | 0x7FF;
 	uint32_t const colors = (uint32_t) (v->reg[10] & 7) << 14 | (uint32_t) v->reg[3] << 6 | 0x3F;
 	const uint8_t* const vram = v->vram;
 	uint8_t* out = v->dots + g * 16;
 	uint8_t bits, color;
+	// A V9958's scroll by whole groups, round one page or the two that R#2's highest bit chooses between.
+	// (Text isn't: the Data Book doesn't say what it does.)
+	bool even = false;
+	if (!V9938_NAME(IsText)(mode)) {
+		g += v->reg[26];
+		if (v->reg[25] & 1) {
+			even = !(g & 32);
+			names &= even ? 0x17FFF : 0x1FFFF;
+		}
+		g &= 31;
+	}
 	switch (mode) {
 	case V9938_G1:
 	case V9938_G2:
@@ -208,7 +250,7 @@ static void V9938_NAME(Fetch)(struct V9938* v, int mode, unsigned g) {
 	case V9938_G6:
 	case V9938_G7: {
 		// (Its address is a bit higher than R#2 has it, and the chips' halves take turns: v->vram's order)
-		uint32_t const page = v->reg[2] & 0x20 && !V9938_NAME(EvenPage)(v) ? 0x8000 : 0;
+		uint32_t const page = v->reg[2] & 0x20 && !even && !V9938_NAME(EvenPage)(v) ? 0x8000 : 0;
 		const uint8_t* const in = vram + (page | y << 7) + g * 4;
 		for (int i = 0; i < 8; i++, out += 2) {
 			color = in[(i >> 1) | (i & 1) << 16];
@@ -371,7 +413,12 @@ static void V9938_NAME(DrawTo)(V9938_BUS* m, int clock) {
 	}
 	int const left = V9938_LEFT + (text ? 18 : 0) - shift / 2;
 	int const right = shown ? left + (text ? 480 : 512) : left;
-	for (; x < end && x < left; x++) {
+	// A V9958's scroll by dots, to the right, and the eight it can hide at the left. (Those it uncovers hold
+	// nothing certain; here they're the border.)
+	int const fine = shown && !text ? v->reg[27] * 2 : 0;
+	int const from = left + (shown && !text && v->reg[25] & 2 ? 16 : fine);
+	bool const yjk = direct && v->reg[25] & 8;
+	for (; x < end && x < from; x++) {
 		out[x] = back[x & 1];
 	}
 	bool const zero = v->reg[8] & 0x20;
@@ -383,13 +430,17 @@ static void V9938_NAME(DrawTo)(V9938_BUS* m, int clock) {
 			colors[i][0] = zero ? v->color[0] : back[i];
 		}
 		if (!v->spritesShown) {
-			if (direct) {
+			if (yjk) {
 				for (; x < stop; x++) {
-					out[x] = V9938_NAME(Direct)(v->dots[x - left]);
+					out[x] = V9938_NAME(Yjk)(v, v->dots, (unsigned) (x - left - fine) >> 1);
+				}
+			} else if (direct) {
+				for (; x < stop; x++) {
+					out[x] = V9938_NAME(Direct)(v->dots[x - left - fine]);
 				}
 			} else {
 				for (; x < stop; x++) {
-					out[x] = colors[x & 1][v->dots[x - left] & 15];
+					out[x] = colors[x & 1][v->dots[x - left - fine] & 15];
 				}
 			}
 		} else {
@@ -399,9 +450,9 @@ static void V9938_NAME(DrawTo)(V9938_BUS* m, int clock) {
 			for (; x < stop; x++) {
 				uint8_t const sprite = v->sprites[(x - left) >> 1];
 				if (!sprite) {
-					uint8_t const dot = v->dots[x - left];
-					out[x] = direct ? V9938_NAME(Direct)(dot) : colors[x & 1][dot & 15];
-				} else if (direct) {
+					uint8_t const dot = v->dots[x - left - fine];
+					out[x] = yjk ? V9938_NAME(Yjk)(v, v->dots, (unsigned) (x - left - fine) >> 1) : direct ? V9938_NAME(Direct)(dot) : colors[x & 1][dot & 15];
+				} else if (direct && !yjk) {
 					uint16_t const c = fixed[sprite & 15];
 					out[x] = V9938_NAME(Dot)(c >> 4 & 7, c >> 8, c & 7);
 				} else {
@@ -439,7 +490,7 @@ static inline unsigned V9938_NAME(ScreenWidth)(int mode) {
 	return mode == V9938_G5 || mode == V9938_G6 ? 512 : 256;
 }
 static inline unsigned V9938_NAME(DotsInByte)(int mode) {
-	return mode == V9938_G5 ? 4 : mode == V9938_G7 ? 1 : 2;
+	return mode == V9938_G5 ? 4 : mode == V9938_G7 || mode == V9938_ANY ? 1 : 2;
 }
 static inline uint32_t V9938_NAME(DotAddress)(int mode, unsigned x, unsigned y) {
 	x &= V9938_NAME(ScreenWidth)(mode) - 1;
@@ -447,7 +498,7 @@ static inline uint32_t V9938_NAME(DotAddress)(int mode, unsigned x, unsigned y) 
 	return V9938_NAME(Physical)(mode, a);
 }
 static inline int V9938_NAME(DotShift)(int mode, unsigned x) {
-	return mode == V9938_G7 ? 0 : mode == V9938_G5 ? (int) (~x & 3) * 2 : (int) (~x & 1) * 4;
+	return mode == V9938_G7 || mode == V9938_ANY ? 0 : mode == V9938_G5 ? (int) (~x & 3) * 2 : (int) (~x & 1) * 4;
 }
 
 static uint8_t V9938_NAME(Logic)(int code, uint8_t source, uint8_t target) {
@@ -490,11 +541,11 @@ static void V9938_NAME(CommandLine)(struct V9938* v, int mode) {
 
 static void V9938_NAME(CommandStart)(struct V9938* v, uint8_t code) {
 	struct V9938Command* const c = &v->command;
-	int const mode = V9938_NAME(Mode)(v), kind = code >> 4;
+	int const mode = V9938_NAME(CommandMode)(v), kind = code >> 4;
 	c->code = code;
 	c->running = 0;
 	c->phase = 0;
-	if (kind < 4 || !V9938_NAME(IsBitmap)(mode)) {
+	if (kind < 4 || (!V9938_NAME(IsBitmap)(mode) && mode != V9938_ANY)) {
 		return;
 	}
 	c->running = 1;
@@ -553,13 +604,13 @@ static inline bool V9938_NAME(CommandWants)(const struct V9938* v) {
 static void V9938_NAME(CommandAccess)(V9938_BUS* m, int32_t now) {
 	struct V9938* const v = &V9938_STATE(m);
 	struct V9938Command* const c = &v->command;
-	int const mode = V9938_NAME(Mode)(v), kind = c->code >> 4;
-	if (!V9938_NAME(IsBitmap)(mode)) {
+	int const mode = V9938_NAME(CommandMode)(v), kind = c->code >> 4;
+	if (!V9938_NAME(IsBitmap)(mode) && mode != V9938_ANY) {
 		c->running = 0;
 		return;
 	}
 	const uint8_t* const times = V9938_NAME(CommandTimes)[kind];
-	uint8_t const mask = mode == V9938_G7 ? 0xFF : mode == V9938_G5 ? 3 : 15;
+	uint8_t const mask = mode == V9938_G7 || mode == V9938_ANY ? 0xFF : mode == V9938_G5 ? 3 : 15;
 	// (R#45's MXS and MXD choose expansion RAM, which no MSX has: it reads as ones)
 	bool const noSource = c->argument & 0x10, noTarget = c->argument & 0x20;
 	#define V9938_READ(none, x, y) ((none) ? 0xFF : v->vram[V9938_NAME(DotAddress)(mode, x, y)])
@@ -827,6 +878,11 @@ static void V9938_NAME(SetRegister)(V9938_BUS* m, unsigned r, uint8_t data) {
 	struct V9938Command* const c = &v->command;
 	static const uint8_t masks[24] = { 0x7E, 0x7B, 0x7F, 0xFF, 0x3F, 0xFF, 0x3F, 0xFF, 0xFB, 0xBF, 0x07, 0x03, 0xFF, 0xFF, 0x07, 0x0F, 0x0F,
 		0xBF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
+	if (v->v9958 && r >= 25 && r <= 27) {
+		V9938_NAME(DrawTo)(m, v->clock);
+		v->reg[r] = data & (r == 25 ? 0x7F : r == 26 ? 0x3F : 7);
+		return;
+	}
 	if (r < 24) {
 		V9938_NAME(DrawTo)(m, v->clock);
 		v->reg[r] = data & masks[r];
@@ -866,6 +922,16 @@ static void V9938_NAME(SetRegister)(V9938_BUS* m, unsigned r, uint8_t data) {
 	}
 }
 
+static inline int32_t V9938_NAME(Wait)(V9938_BUS* m) {
+	const struct V9938* const v = &V9938_STATE(m);
+	int32_t held = 0;
+	while (v->reg[25] & 4 && v->request && held < V9938_CLOCKS) {
+		V9938_NAME(Run)(m, 4);
+		held += 4;
+	}
+	return held;
+}
+
 static uint8_t V9938_NAME(Status)(V9938_BUS* m) {
 	struct V9938* const v = &V9938_STATE(m);
 	struct V9938Command* const c = &v->command;
@@ -878,7 +944,7 @@ static uint8_t V9938_NAME(Status)(V9938_BUS* m) {
 		V9938_NAME(Poll)(m);
 		return data;
 	case 1:
-		data = v->lineFlag;  // (its identification number is 0)
+		data = (uint8_t) (v->lineFlag | (v->v9958 ? 2 << 1 : 0));  // (its identification number is 0, a V9958's 2)
 		v->lineFlag = 0;
 		V9938_NAME(Poll)(m);
 		return data;
@@ -998,6 +1064,8 @@ static void V9938_NAME(Loaded)(V9938_BUS* m) {
 	#define V9938_WITHIN(x, least, most) ((x) = (x) < (least) ? (least) : (x) > (most) ? (most) : (x))
 	V9938_NAME(MakeSlots)();
 	v->reg[14] &= 7, v->reg[15] &= 15, v->reg[16] &= 15;
+	v->v9958 = v->v9958 != 0;
+	v->reg[25] &= v->v9958 ? 0x7F : 0, v->reg[26] &= v->v9958 ? 0x3F : 0, v->reg[27] &= v->v9958 ? 7 : 0;
 	for (int i = 0; i < 16; i++) {
 		v->palette[i] &= 0x777;
 		V9938_NAME(SetColor)(v, i);
