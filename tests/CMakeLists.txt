@@ -319,6 +319,13 @@ target_compile_options(disktest PRIVATE -Wall -Wextra -O1)
 target_link_libraries(disktest arqulators-floppy arqulators-common)
 add_test(NAME floppy-images COMMAND disktest)
 
+# Western Digital's floppy controllers, driven by their registers on a made-up disk (tests/wd179xtest.c).
+add_executable(wd179xtest wd179xtest.c)
+set_target_properties(wd179xtest PROPERTIES C_STANDARD 11)
+target_compile_options(wd179xtest PRIVATE -Wall -Wextra -O1)
+target_link_libraries(wd179xtest arqulators-floppy)
+add_test(NAME wd179x COMMAND wd179xtest)
+
 # The gfx tests run on the machine's Vulkan. They have their own folder because it enables C++. The tests
 # above build without C++, so arqulators-spirv is built on its own for them, while this folder builds it
 # as part of the main build.
