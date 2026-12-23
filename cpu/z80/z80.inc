@@ -10,6 +10,10 @@
 //   Z80_STEP(clocks)         the clock moved on and the other parts caught up
 //   Z80_READ(address), Z80_FETCH(address), Z80_WRITE(address, data), Z80_IN(address),
 //   Z80_OUT(address, data)   its bus
+//   Z80_INTERNAL(clocks, address)  (optional) in place of Z80_STEP for the cycles an instruction spends
+//                            inside the CPU, with the address left on the bus, for a machine whose memory
+//                            delays the CPU by it (the ZX Spectrum's); clocks can be 0. With it defined a halted CPU also
+//                            fetches from PC (the byte ignored) instead of only waiting.
 // and gets z80Power, z80Reset, z80Irq, z80Nmi, z80Instruction, z80PackFlags and z80UnpackFlags, and
 // z80Loaded to call after a save state is put back into z80 (a crafted one checked, a saved one
 // unchanged).
@@ -88,6 +92,13 @@ static void zwait(u32 clocks) {
 	Z80_STEP(clocks);
 }
 
+// An instruction's internal cycles, with the address on the bus (evaluated only for a machine that takes it).
+#ifdef Z80_INTERNAL
+#define zwaitAt(clocks, address) Z80_INTERNAL((clocks), (u16) (address))
+#else
+#define zwaitAt(clocks, address) zwait(clocks)
+#endif
+
 static u8 zopcode(void) {
 	Z80_STEP(4);
 	return Z80_FETCH(PC++);
@@ -138,7 +149,7 @@ static u16 displace_(u16* x, u32 wclocks) {
 		return *x;
 	}
 	u8 d = zoperand();
-	zwait(wclocks);
+	zwaitAt(wclocks, PC - 1);
 	WZ = (u16) (*x + (i8) d);
 	return WZ;
 }
@@ -347,9 +358,12 @@ static void z80Instruction(void) {
 	P = 0;
 	if (HALT) {
 		// A halted Z80 runs NOPs (Zilog's manual): 4 T states each, R counting, until an interrupt.
-		// (Their opcode fetch at PC is left out: its byte is ignored.)
+		// (Their opcode fetch at PC, whose byte is ignored, is made only for a machine that delays it.)
 		R = (u8) ((R & 0x80) | ((R + 1) & 0x7f));
 		zwait(4);
+#ifdef Z80_INTERNAL
+		(void) Z80_FETCH(PC);
+#endif
 		return;
 	}
 	u8 code;
@@ -370,7 +384,7 @@ static void z80Instruction(void) {
 		WZ = (u16) (HL + (i8) zoperand());
 		// A pseudo opcode fetch (3 cycles); R is not incremented here.
 		u8 opcd = zoperand();
-		zwait(2);
+		zwaitAt(2, PC - 1);
 		instructionCBdCode(WZ, opcd);
 	} else if (code == 0xcb) {
 		R = (u8) ((R & 0x80) | ((R + 1) & 0x7f));

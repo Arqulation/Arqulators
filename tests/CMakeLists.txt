@@ -64,6 +64,13 @@ target_compile_options(z80test PRIVATE -Wall -Wextra -Wno-unused-function -O1)
 target_link_libraries(z80test arqulators-z80)
 add_test(NAME z80-manual COMMAND z80test)
 
+# The address the Z80 has on the bus in each cycle, its internal ones too (tests/z80bus.c).
+add_executable(z80bus z80bus.c)
+set_target_properties(z80bus PROPERTIES C_STANDARD 11)
+target_compile_options(z80bus PRIVATE -Wall -Wextra -Wno-unused-function -O1)
+target_link_libraries(z80bus arqulators-z80)
+add_test(NAME z80-bus COMMAND z80bus)
+
 # The MCS-48's cycles, instructions, stack, interrupts and timer, from Intel's manual (tests/mcs48test.c).
 add_executable(mcs48test mcs48test.c)
 set_target_properties(mcs48test PROPERTIES C_STANDARD 11)

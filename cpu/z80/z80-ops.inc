@@ -137,9 +137,9 @@ static void instructionADC_a_r(u8* x) { Q = 1;
 
 static void instructionADC_hl_rr(u16* x) { Q = 1;
   WZ = HL + 1;
-  zwait(3);
+  zwaitAt(3, z80.ir.word);
   auto lo = aluADD(HL >> 0, (*x) >> 0, CF);
-  zwait(4);
+  zwaitAt(4, z80.ir.word);
   auto hi = aluADD(HL >> 8, (*x) >> 8, CF);
   HL = hi << 8 | lo << 0;
   ZF = HL == 0;
@@ -160,9 +160,9 @@ static void instructionADD_a_r(u8* x) { Q = 1;
 static void instructionADD_hl_rr(u16* x) { Q = 1;
   WZ = HL + 1;
   bool vf = VF, zf = ZF, sf = SF;
-  zwait(3);
+  zwaitAt(3, z80.ir.word);
   auto lo = aluADD(HL >> 0, (*x) >> 0, 0);
-  zwait(4);
+  zwaitAt(4, z80.ir.word);
   auto hi = aluADD(HL >> 8, (*x) >> 8, CF);
   HL = hi << 8 | lo << 0;
   VF = vf, ZF = zf, SF = sf;  //restore unaffected flags
@@ -182,7 +182,7 @@ static void instructionAND_a_r(u8* x) { Q = 1;
 
 static void instructionBIT_o_irr_r(unsigned bit, u16* addr, u8* x) { Q = 1;
   (*x) = aluBIT(bit, zread((*addr)));
-  zwait(1);
+  zwaitAt(1, (*addr));
   XF = BIT(WZH, 3);
   YF = BIT(WZH, 5);
 }
@@ -194,7 +194,7 @@ static void instructionBIT_o_r(unsigned bit, u8* x) { Q = 1;
 static void instructionCALL_c_nn(bool c) { Q = 0;
   WZ = zoperands();
   if(!c) return;
-  zwait(1);
+  zwaitAt(1, PC - 1);
   zpush(PC);
   PC = WZ;
 }
@@ -224,7 +224,7 @@ static void instructionCP_a_r(u8* x) { Q = 1;
 static void instructionCPD(void) { Q = 1;
   WZ--;
   u8 data = zread(_HL--);
-  zwait(5);
+  zwaitAt(5, _HL + 1);
   u8 n = A - data;
   NF = 1;
   VF = --BC != 0;
@@ -238,7 +238,7 @@ static void instructionCPD(void) { Q = 1;
 static void instructionCPDR(void) { Q = 1;
   instructionCPD();
   if(!BC || ZF) return;
-  zwait(5);
+  zwaitAt(5, _HL + 1);
   PC -= 2;
   WZ = PC + 1;
   XF = BIT(PC, 11);
@@ -248,7 +248,7 @@ static void instructionCPDR(void) { Q = 1;
 static void instructionCPI(void) { Q = 1;
   WZ++;
   u8 data = zread(_HL++);
-  zwait(5);
+  zwaitAt(5, _HL - 1);
   u8 n = A - data;
   NF = 1;
   VF = --BC != 0;
@@ -262,7 +262,7 @@ static void instructionCPI(void) { Q = 1;
 static void instructionCPIR(void) { Q = 1;
   instructionCPI();
   if(!BC || ZF) return;
-  zwait(5);
+  zwaitAt(5, _HL - 1);
   PC -= 2;
   WZ = PC + 1;
   XF = BIT(PC, 11);
@@ -294,7 +294,7 @@ static void instructionDAA(void) { Q = 1;
 static void instructionDEC_irr(u16* x) { Q = 1;
   auto addr = displace((*x), 5);
   auto data = zread(addr);
-  zwait(1);
+  zwaitAt(1, addr);
   zwrite(addr, aluDEC(data));
 }
 
@@ -303,7 +303,7 @@ static void instructionDEC_r(u8* x) { Q = 1;
 }
 
 static void instructionDEC_rr(u16* x) { Q = 0;
-  zwait(2);
+  zwaitAt(2, z80.ir.word);
   (*x)--;
 }
 
@@ -313,10 +313,10 @@ static void instructionDI(void) { Q = 0;
 }
 
 static void instructionDJNZ_e(void) { Q = 0;
-  zwait(1);
+  zwaitAt(1, z80.ir.word);
   auto displacement = (i8)zoperand();
   if(!--B) return;
-  zwait(5);
+  zwaitAt(5, PC - 1);
   WZ = PC + displacement;
   PC = WZ;
 }
@@ -330,10 +330,10 @@ static void instructionEI(void) { Q = 0;
 static void instructionEX_irr_rr(u16* x, u16* y) { Q = 0;
   WZL = zread((*x) + 0);
   WZH = zread((*x) + 1);
-  zwait(1);
+  zwaitAt(1, (*x) + 1);
   zwrite((*x) + 0, (*y) >> 0);
   zwrite((*x) + 1, (*y) >> 8);
-  zwait(2);
+  zwaitAt(2, (*x));
   (*y) = WZ;
 }
 
@@ -369,7 +369,7 @@ static void instructionIN_r_ic(u8* x) { Q = 1;
 static void instructionINC_irr(u16* x) { Q = 1;
   auto addr = displace((*x), 5);
   auto data = zread(addr);
-  zwait(1);
+  zwaitAt(1, addr);
   zwrite(addr, aluINC(data));
 }
 
@@ -378,13 +378,13 @@ static void instructionINC_r(u8* x) { Q = 1;
 }
 
 static void instructionINC_rr(u16* x) { Q = 0;
-  zwait(2);
+  zwaitAt(2, z80.ir.word);
   (*x)++;
 }
 
 static void instructionIND(void) { Q = 1;
   WZ = BC - 1;
-  zwait(1);
+  zwaitAt(1, z80.ir.word);
   auto data = zin(BC);
   B--;
   zwrite(_HL--, data);
@@ -401,7 +401,7 @@ static void instructionIND(void) { Q = 1;
 static void instructionINDR(void) { Q = 1;
   instructionIND();
   if(!B) return;
-  zwait(5);
+  zwaitAt(5, _HL + 1);
   PC -= 2;
   WZ = PC + 1;
   XF = BIT(PC, 11);
@@ -422,7 +422,7 @@ static void instructionINDR(void) { Q = 1;
 
 static void instructionINI(void) { Q = 1;
   WZ = BC + 1;
-  zwait(1);
+  zwaitAt(1, z80.ir.word);
   auto data = zin(BC);
   B--;
   zwrite(_HL++, data);
@@ -439,7 +439,7 @@ static void instructionINI(void) { Q = 1;
 static void instructionINIR(void) { Q = 1;
   instructionINI();
   if(!B) return;
-  zwait(5);
+  zwaitAt(5, _HL - 1);
   PC -= 2;
   WZ = PC + 1;
   XF = BIT(PC, 11);
@@ -470,7 +470,7 @@ static void instructionJP_rr(u16* x) { Q = 0;
 static void instructionJR_c_e(bool c) { Q = 0;
   auto displacement = (i8)zoperand();
   if(!c) return;
-  zwait(5);
+  zwaitAt(5, PC - 1);
   WZ = PC + displacement;
   PC = WZ;
 }
@@ -509,7 +509,7 @@ static void instructionLD_irr_a(u16* x) { Q = 0;
 static void instructionLD_irr_n(u16* x) { Q = 0;
   auto addr = displace((*x), 0); // special case: defer wait cycles (overlap with n fetch)
   auto data = zoperand();
-  if(&(*x) == &z80.ix.word || &(*x) == &z80.iy.word) zwait(2);
+  if(&(*x) == &z80.ix.word || &(*x) == &z80.iy.word) zwaitAt(2, PC - 1);
   zwrite(addr, data);
 }
 
@@ -530,12 +530,12 @@ static void instructionLD_r_r(u8* x, u8* y) { Q = 0;
 }
 
 static void instructionLD_r_r1(u8* x, u8* y) { Q = 0;
-  zwait(1);
+  zwaitAt(1, z80.ir.word);
   (*x) = (*y);
 }
 
 static void instructionLD_r_r2(u8* x, u8* y) { Q = 1;
-  zwait(1);
+  zwaitAt(1, z80.ir.word);
   (*x) = (*y);
   NF = 0;
   PF = IFF2;
@@ -559,14 +559,14 @@ static void instructionLD_rr_nn(u16* x) { Q = 0;
 }
 
 static void instructionLD_sp_rr(u16* x) { Q = 0;
-  zwait(2);
+  zwaitAt(2, z80.ir.word);
   SP = (*x);
 }
 
 static void instructionLDD(void) { Q = 1;
   auto data = zread(_HL--);
   zwrite(DE--, data);
-  zwait(2);
+  zwaitAt(2, DE + 1);
   NF = 0;
   VF = --BC != 0;
   XF = BIT((u8) (A + data), 3);
@@ -577,7 +577,7 @@ static void instructionLDD(void) { Q = 1;
 static void instructionLDDR(void) { Q = 1;
   instructionLDD();
   if(!BC) return;
-  zwait(5);
+  zwaitAt(5, DE + 1);
   PC -= 2;
   WZ = PC + 1;
   XF = BIT(PC, 11);
@@ -587,7 +587,7 @@ static void instructionLDDR(void) { Q = 1;
 static void instructionLDI(void) { Q = 1;
   auto data = zread(_HL++);
   zwrite(DE++, data);
-  zwait(2);
+  zwaitAt(2, DE - 1);
   NF = 0;
   VF = --BC != 0;
   XF = BIT((u8) (A + data), 3);
@@ -598,7 +598,7 @@ static void instructionLDI(void) { Q = 1;
 static void instructionLDIR(void) { Q = 1;
   instructionLDI();
   if(!BC) return;
-  zwait(5);
+  zwaitAt(5, DE - 1);
   PC -= 2;
   WZ = PC + 1;
   XF = BIT(PC, 11);
@@ -627,7 +627,7 @@ static void instructionOR_a_r(u8* x) { Q = 1;
 static void instructionOTDR(void) { Q = 1;
   instructionOUTD();
   if(!B) return;
-  zwait(5);
+  zwaitAt(5, BC);
   PC -= 2;
   WZ = PC + 1;
   XF = BIT(PC, 11);
@@ -649,7 +649,7 @@ static void instructionOTDR(void) { Q = 1;
 static void instructionOTIR(void) { Q = 1;
   instructionOUTI();
   if(!B) return;
-  zwait(5);
+  zwaitAt(5, BC);
   PC -= 2;
   WZ = PC + 1;
   XF = BIT(PC, 11);
@@ -687,7 +687,7 @@ static void instructionOUT_in_a(void) { Q = 0;
 }
 
 static void instructionOUTD(void) { Q = 1;
-  zwait(1);
+  zwaitAt(1, z80.ir.word);
   auto data = zread(_HL--);
   B--;
   zout(BC, data);
@@ -703,7 +703,7 @@ static void instructionOUTD(void) { Q = 1;
 }
 
 static void instructionOUTI(void) { Q = 1;
-  zwait(1);
+  zwaitAt(1, z80.ir.word);
   auto data = zread(_HL++);
   B--;
   zout(BC, data);
@@ -723,13 +723,13 @@ static void instructionPOP_rr(u16* x) { Q = 0;
 }
 
 static void instructionPUSH_rr(u16* x) { Q = 0;
-  zwait(1);
+  zwaitAt(1, z80.ir.word);
   zpush((*x));
 }
 
 static void instructionRES_o_irr_r(unsigned bit, u16* addr, u8* x) { Q = 0;
   auto data = zread((*addr));
-  zwait(1);
+  zwaitAt(1, (*addr));
   zwrite((*addr), (*x) = aluRES(bit, data));
 }
 
@@ -743,7 +743,7 @@ static void instructionRET(void) { Q = 0;
 }
 
 static void instructionRET_c(bool c) { Q = 0;
-  zwait(1);
+  zwaitAt(1, z80.ir.word);
   if(!c) return;
   WZ = zpop();
   PC = WZ;
@@ -763,7 +763,7 @@ static void instructionRETN(void) { Q = 0;
 
 static void instructionRL_irr_r(u16* addr, u8* x) { Q = 1;
   auto data = zread((*addr));
-  zwait(1);
+  zwaitAt(1, (*addr));
   zwrite((*addr), (*x) = aluRL(data));
 }
 
@@ -784,7 +784,7 @@ static void instructionRLA(void) { Q = 1;
 
 static void instructionRLC_irr_r(u16* addr, u8* x) { Q = 1;
   auto data = zread((*addr));
-  zwait(1);
+  zwaitAt(1, (*addr));
   zwrite((*addr), (*x) = aluRLC(data));
 }
 
@@ -806,7 +806,7 @@ static void instructionRLCA(void) { Q = 1;
 static void instructionRLD(void) { Q = 1;
   WZ = HL + 1;
   auto data = zread(HL);
-  zwait(4);
+  zwaitAt(4, HL);
   zwrite(HL, (data << 4) | (A & 0x0f));
   A = (A & 0xf0) | (data >> 4);
 
@@ -821,7 +821,7 @@ static void instructionRLD(void) { Q = 1;
 
 static void instructionRR_irr_r(u16* addr, u8* x) { Q = 1;
   auto data = zread((*addr));
-  zwait(1);
+  zwaitAt(1, (*addr));
   zwrite((*addr), (*x) = aluRR(data));
 }
 
@@ -842,7 +842,7 @@ static void instructionRRA(void) { Q = 1;
 
 static void instructionRRC_irr_r(u16* addr, u8* x) { Q = 1;
   auto data = zread((*addr));
-  zwait(1);
+  zwaitAt(1, (*addr));
   zwrite((*addr), (*x) = aluRRC(data));
 }
 
@@ -864,7 +864,7 @@ static void instructionRRCA(void) { Q = 1;
 static void instructionRRD(void) { Q = 1;
   WZ = HL + 1;
   auto data = zread(HL);
-  zwait(4);
+  zwaitAt(4, HL);
   zwrite(HL, (data >> 4) | (A << 4));
   A = (A & 0xf0) | (data & 0x0f);
 
@@ -878,7 +878,7 @@ static void instructionRRD(void) { Q = 1;
 }
 
 static void instructionRST_o(unsigned vector) { Q = 0;
-  zwait(1);
+  zwaitAt(1, z80.ir.word);
   zpush(PC);
   WZ = vector << 3;
   PC = WZ;
@@ -898,9 +898,9 @@ static void instructionSBC_a_r(u8* x) { Q = 1;
 
 static void instructionSBC_hl_rr(u16* x) { Q = 1;
   WZ = HL + 1;
-  zwait(3);
+  zwaitAt(3, z80.ir.word);
   auto lo = aluSUB(HL >> 0, (*x) >> 0, CF);
-  zwait(4);
+  zwaitAt(4, z80.ir.word);
   auto hi = aluSUB(HL >> 8, (*x) >> 8, CF);
   HL = hi << 8 | lo << 0;
   ZF = HL == 0;
@@ -918,7 +918,7 @@ static void instructionSCF(void) {
 
 static void instructionSET_o_irr_r(unsigned bit, u16* addr, u8* x) { Q = 0;
   auto data = zread((*addr));
-  zwait(1);
+  zwaitAt(1, (*addr));
   zwrite((*addr), (*x) = aluSET(bit, data));
 }
 
@@ -928,7 +928,7 @@ static void instructionSET_o_r(unsigned bit, u8* x) { Q = 0;
 
 static void instructionSLA_irr_r(u16* addr, u8* x) { Q = 1;
   auto data = zread((*addr));
-  zwait(1);
+  zwaitAt(1, (*addr));
   zwrite((*addr), (*x) = aluSLA(data));
 }
 
@@ -938,7 +938,7 @@ static void instructionSLA_r(u8* x) { Q = 1;
 
 static void instructionSLL_irr_r(u16* addr, u8* x) { Q = 1;
   auto data = zread((*addr));
-  zwait(1);
+  zwaitAt(1, (*addr));
   zwrite((*addr), (*x) = aluSLL(data));
 }
 
@@ -948,7 +948,7 @@ static void instructionSLL_r(u8* x) { Q = 1;
 
 static void instructionSRA_irr_r(u16* addr, u8* x) { Q = 1;
   auto data = zread((*addr));
-  zwait(1);
+  zwaitAt(1, (*addr));
   zwrite((*addr), (*x) = aluSRA(data));
 }
 
@@ -958,7 +958,7 @@ static void instructionSRA_r(u8* x) { Q = 1;
 
 static void instructionSRL_irr_r(u16* addr, u8* x) { Q = 1;
   auto data = zread((*addr));
-  zwait(1);
+  zwaitAt(1, (*addr));
   zwrite((*addr), (*x) = aluSRL(data));
 }
 
