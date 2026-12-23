@@ -24,6 +24,8 @@
 //     the manual's Table 3-6 (tests/opltest.c).
 //   - The ADPCM's weight against the FM is ymfm's: at its loudest it is as loud as one voice.
 //   - Status bits 1 and 2 read as 1, as openMSX has them.
+//   - The CPU's access to the memory takes a while: in the manual's 3-7 the flags are reset after each byte, and
+//     what's then waited for is that byte's flag. It doesn't say how long; here it's the second sample after.
 //   - Nothing is connected to the ADC: what's recorded is silence.
 
 #include <math.h>
@@ -253,6 +255,10 @@ static void OPL_NAME(Record)(OPL_Y) {
 
 static int OPL_NAME(Adpcm)(OPL_Y) {
 	bool const recording = y->regs[0x07] & 0x40;
+	if (y->adpcm.wait && !--y->adpcm.wait) {
+		OPL_NAME(Raise)(y, y->adpcm.due);
+		y->adpcm.due = 0;
+	}
 	if ((y->adpcm.busy && recording) || (y->regs[0x08] & 0x08)) {
 		y->adpcm.position += 72;
 		if (y->adpcm.position >= OPL_NAME(Prescale)(y)) {
@@ -279,6 +285,9 @@ static int OPL_NAME(Adpcm)(OPL_Y) {
 
 static void OPL_NAME(Control)(OPL_Y, uint8_t was) {
 	unsigned const now = y->regs[0x07];
+	if ((now ^ was) & 0xe0 || (now & 0x01)) {
+		y->adpcm.due = y->adpcm.wait = 0;
+	}
 	if (now & 0x01) {
 		y->adpcm.busy = y->adpcm.full = 0;
 		y->regs[0x07] &= 0x7f;
@@ -305,10 +314,8 @@ static void OPL_NAME(DataWrite)(OPL_Y, uint8_t data) {
 	unsigned const mode = y->regs[0x07] & 0xe0;
 	if (mode == 0x60) {
 		OPL_MEMORY(y)[y->adpcm.at] = data;
-		OPL_NAME(Raise)(y, OPL_READY);
-		if (OPL_NAME(Next)(y)) {
-			OPL_NAME(Raise)(y, OPL_END);
-		}
+		y->adpcm.due |= OPL_READY | (OPL_NAME(Next)(y) ? OPL_END : 0);
+		y->adpcm.wait = 2;
 	} else if (mode == 0x80) {
 		y->adpcm.latch = data;
 		y->adpcm.full = 1;
@@ -318,17 +325,18 @@ static void OPL_NAME(DataWrite)(OPL_Y, uint8_t data) {
 static uint8_t OPL_NAME(DataRead)(OPL_Y) {
 	uint8_t const data = y->adpcm.latch;
 	if ((y->regs[0x07] & 0xe0) == 0x20) {
-		// Two reads before the first byte's
+		// Two reads before the first byte's; the end comes with the last one's
 		if (y->adpcm.unread) {
 			y->adpcm.unread--;
+		} else if (y->adpcm.at == OPL_NAME(Start)(y)) {
+			y->adpcm.due |= OPL_END;
 		}
 		if (!y->adpcm.unread) {
 			y->adpcm.latch = OPL_MEMORY(y)[y->adpcm.at];
-			if (OPL_NAME(Next)(y)) {
-				OPL_NAME(Raise)(y, OPL_END);
-			}
+			OPL_NAME(Next)(y);
 		}
-		OPL_NAME(Raise)(y, OPL_READY);
+		y->adpcm.due |= OPL_READY;
+		y->adpcm.wait = 2;
 	}
 	return data;
 }
@@ -575,6 +583,9 @@ static uint32_t OPL_NAME(Quiet)(const struct Opl* y) {
 		}
 	}
 #ifdef OPL_MEMORY
+	if (y->adpcm.wait && y->adpcm.wait < quiet) {
+		quiet = y->adpcm.wait;
+	}
 	if ((y->adpcm.busy || (y->regs[0x08] & 0x08)) && (~y->regs[0x04] & (OPL_END | OPL_READY))) {
 		bool const timed = (y->regs[0x08] & 0x08) || (y->regs[0x07] & 0x40);
 		uint32_t const each = timed ? 72 : (uint32_t) (y->regs[0x11] << 8 | y->regs[0x10]), all = timed ? OPL_NAME(Prescale)(y) : 0x10000;
@@ -629,6 +640,8 @@ static void OPL_NAME(Loaded)(OPL_Y) {
 	y->adpcm.low &= 1;
 	y->adpcm.full &= 1;
 	y->adpcm.unread = y->adpcm.unread < 2 ? y->adpcm.unread : 2;
+	y->adpcm.wait = y->adpcm.wait < 2 ? y->adpcm.wait : 2;
+	y->adpcm.due = y->adpcm.wait ? y->adpcm.due & (OPL_END | OPL_READY) : 0;
 #endif
 }
 

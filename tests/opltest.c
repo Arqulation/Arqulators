@@ -194,10 +194,10 @@ static void adpcm(void) {
 	for (unsigned n = 0; n < 64; n++) {
 		check(!(testStatus(&chip) & 0x10), "%u bytes aren't the end", n);
 		store(0x0f, n < 32 ? 0x77 : 0xff);
+		testClock(&chip);
+		store(0x04, 0x80);  // (after the byte: its flag is still to come)
+		check(!(testStatus(&chip) & 0x18), "%u's flags came at once", n);
 		wait(0x08);
-		if (n < 63) {
-			store(0x04, 0x80);
-		}
 	}
 	check(testStatus(&chip) & 0x10, "the end of writing");
 	check(memory[0x40] == 0x77 && memory[0x7f] == 0xff && !memory[0x3f] && !memory[0x80], "where it was written");
@@ -207,7 +207,10 @@ static void adpcm(void) {
 	load(0x0f), load(0x0f);
 	for (unsigned n = 0; n < 64; n++) {
 		unsigned const got = load(0x0f);
+		store(0x04, 0x80);
+		wait(0x08);
 		check(got == (n < 32 ? 0x77 : 0xff), "byte %u reads %02x", n, got);
+		check(!(testStatus(&chip) & 0x10) == (n < 63), "the end's flag at byte %u", n);
 	}
 	check(testStatus(&chip) & 0x10, "the end of reading");
 	store(0x07, 0x00), store(0x04, 0x08), store(0x04, 0x80);
