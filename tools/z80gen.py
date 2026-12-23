@@ -87,6 +87,68 @@ def body(text, refs):
 	return text
 
 
+# The address on the bus during each instruction's internal cycles, in the order it waits, for a machine whose
+# memory delays the CPU by it (Z80_INTERNAL in z80.inc): the last one the bus had, which is IR's (the refresh)
+# after an opcode fetch and the operand's, (PC - 1), or the data's after a read or a write. By the 48K
+# Spectrum's documented delays (worldofspectrum.org/faq/reference/48kreference.htm), which leave out IR's.
+IR, OPERAND = 'z80.ir.word', 'PC - 1'
+WAITS = {
+	'ADC_hl_rr': [IR, IR], 'ADD_hl_rr': [IR, IR], 'SBC_hl_rr': [IR, IR],
+	'BIT_o_irr_r': ['(*addr)'], 'CALL_c_nn': [OPERAND],
+	'CPD': ['_HL + 1'], 'CPDR': ['_HL + 1'], 'CPI': ['_HL - 1'], 'CPIR': ['_HL - 1'],
+	'DEC_irr': ['addr'], 'INC_irr': ['addr'], 'DEC_rr': [IR], 'INC_rr': [IR],
+	'DJNZ_e': [IR, OPERAND], 'JR_c_e': [OPERAND], 'EX_irr_rr': ['(*x) + 1', '(*x)'],
+	'IND': [IR], 'INI': [IR], 'OUTD': [IR], 'OUTI': [IR],
+	'INDR': ['_HL + 1'], 'INIR': ['_HL - 1'], 'OTDR': ['BC'], 'OTIR': ['BC'],
+	'LD_irr_n': [OPERAND], 'LD_r_r1': [IR], 'LD_r_r2': [IR], 'LD_sp_rr': [IR],
+	'LDD': ['DE + 1'], 'LDDR': ['DE + 1'], 'LDI': ['DE - 1'], 'LDIR': ['DE - 1'],
+	'PUSH_rr': [IR], 'RET_c': [IR], 'RST_o': [IR], 'RLD': ['HL'], 'RRD': ['HL'],
+}
+for op in 'RES_o RL RLC RR RRC SET_o SLA SLL SRA SRL'.split():
+	WAITS[op + '_irr_r'] = ['(*addr)']
+
+
+# The R800's cycles at the same places (Z80_R800 in z80.inc), 0 where it has none; and what it needs that a Z80
+# doesn't: its own waits, a jump's new page, no new page as ex (sp),hl turns to writing, a call's late cycle.
+# By the measurements r800.h names.
+R800 = {
+	'DEC_irr': [1], 'INC_irr': [1], 'RLD': [1], 'RRD': [1], 'PUSH_rr': [1], 'RST_o': [1], 'DJNZ_e': [0, 1], 'JR_c_e': [1],
+	'CPD': [1], 'CPI': [1], 'CPDR': [2], 'CPIR': [2],
+}
+for op in 'RES_o RL RLC RR RRC SET_o SLA SLL SRA SRL'.split():
+	R800[op + '_irr_r'] = [1]
+OWN = {
+	'DI': [('^', 'r800Wait(1);')], 'IM_o': [('^', 'r800Wait(1);')], 'HALT': [('^', 'r800Wait(1);')],
+	'RETI': [('^', 'r800Wait(1);')], 'RETN': [('^', 'r800Wait(1);')],
+	'IN_a_in': [('A = zin', 'r800Wait(1);')], 'IN_r_ic': [('^', 'r800Wait(1);')],
+	'OUT_ic_r': [('^', 'r800Wait(1);')], 'OUT_ic': [('^', 'r800Wait(1);')], 'OUT_in_a': [('zout', 'r800Wait(1);')],
+	'JP_rr': [('$', 'r800Jump();')], 'EX_irr_rr': [('zwrite', 'r800Turn((*x));')],
+	'JR_c_e': [('zwaitAt(5', 'r800Branch();')], 'DJNZ_e': [('zwaitAt(5', 'r800Branch();')],
+	'CALL_c_nn': [('$', 'r800Called();')], 'RST_o': [('$', 'r800Called();')],
+}
+
+
+def own(name, text):
+	for before, what in OWN.pop(name.replace('instruction', '', 1), []):
+		at = text.index('\n') + 1 if before == '^' else len(text) if before == '$' else text.rindex('\n', 0, text.index(before)) + 1
+		text = text[:at] + '  ' + what + '\n' + text[at:]
+	return text
+
+
+def waits(name, text):
+	"""zwait(clocks) as zwaitAt(clocks, address, R800's); every wait has its address in WAITS."""
+	name = name.replace('instruction', '', 1)
+	addresses = WAITS.pop(name, [])
+	cycles = R800.pop(name, [0] * len(addresses))
+	assert len(cycles) == len(addresses), name
+	assert len(re.findall(r'\bzwait\(', text)) == len(addresses), name
+	text = re.sub(r'\bzwait\((\w+)\)', lambda m: 'zwaitAt(%s, %s, %d)' % (m[1], addresses.pop(0), cycles.pop(0)), text)
+	if name == 'JP_c_nn':
+		text = text.replace('if(c) PC = WZ;', 'if(!c) return;\n  r800Jump();\n  PC = WZ;')
+		assert 'r800Jump' in text
+	return own(name, text)
+
+
 lines = ['// Made by tools/z80gen.py from ares\'s Z80 (component/processor/z80); edit that, not this.', '']
 protos, defs = [], []
 source = open(z + 'instructions.cpp').read()
@@ -99,8 +161,9 @@ for m in re.finditer(r'^auto Z80::(\w+)\((.*?)\) -> void \{(.*?)^\}', source, re
 			refs.append(pname)
 		cparams.append(TYPES[kind] + ' ' + pname)
 	protos.append('static void %s(%s);' % (name, ', '.join(cparams) or 'void'))
-	defs.append('static void %s(%s) {%s}\n' % (name, ', '.join(cparams) or 'void', body(text, refs)))
+	defs.append('static void %s(%s) {%s}\n' % (name, ', '.join(cparams) or 'void', waits(name, body(text, refs))))
 
+assert not WAITS and not R800 and not OWN, (WAITS, R800, OWN)
 lines += protos + [''] + defs
 REGS = set('A B C D E H L _H _L I R _ AF BC DE HL _HL SP IX IY AF_ BC_ DE_ HL_ addr'.split())
 source = open(z + 'instruction.cpp').read()

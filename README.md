@@ -61,7 +61,8 @@ layout every core's options follow, in RetroArch and in the app alike.
 - `cpu/z80`: the Zilog Z80, from arqGEN, a port of ares's (`arqulators-z80`), for arqGEN's Mega Drive,
   Master System and SG-1000 and arqMDL's Model 1 I/O board: `z80.h` has its registers and `z80.inc` its
   instructions, which the emulator includes with its bus and clock defined as macros (`z80.inc` lists
-  them). `z80-ops.inc` is made from ares's source by `tools/z80gen.py`.
+  them). `z80-ops.inc` is made from ares's source by `tools/z80gen.py`. `r800.h` makes it ASCII's R800, the MSX turbo R's,
+  with that one's cycles as measured on a turbo R.
 - `cpu/v30`: the NEC V30MZ, a port of ares's (`arqulators-v30`), for arqPCKT's WonderSwans: `v30.h` has
   its registers and `v30.inc` its instructions, which the emulator includes with its bus, its widths and
   speeds, and its clock defined as macros (`v30.inc` lists them). It does as ares's does but where NEC's
