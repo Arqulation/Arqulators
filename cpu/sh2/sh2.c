@@ -3937,7 +3937,18 @@ void sh2JitPoll(struct Sh2* c, uint32_t head, uint32_t A)
 // turns are Balanced's, so the master can't get far ahead again while the slave works through what
 // it was handed: else it can write the next lot and signal again while the slave is on the last.
 // Those turns end in C (jit_solo), so the compiled code's own turns are left as they were.
+// Turbo's are one instruction of the master's each, by the interpreter, as Exact goes: a slave just
+// woken may be going round a list of work the master hasn't set up yet, safe on the console only
+// because the master takes longer to fill it in than the slave takes from reading an entry to reading
+// where the list ends. Turbo leaves out most waits for memory, so there the master needs a third of
+// the time, and any turn long enough to hold it all (some of 6 cycles did) lets the slave take the old
+// entry with the new end, and a parameter for a command.
 enum { CLOSE_TURN = 64, CLOSE_CYCLES = 2048 };
+
+static inline int32_t closeTurn(int32_t turn)
+{
+	return SH2_MODE == SH2_MODE_TURBO ? 1 : MIN(turn, CLOSE_TURN);
+}
 
 void sh2Signal(void)
 {
@@ -3952,7 +3963,7 @@ static NO_INLINE int32_t runTurns(const int32_t* next_event_ts, const int32_t tu
 	IdleDirty = 3;
 	MasterTried = false;
 	do {
-		const int32_t until = MIN(*next_event_ts, CPU[0].timestamp + (CPU[0].timestamp < CPU[0].jit_close_until ? MIN(turn, CLOSE_TURN) : turn));
+		const int32_t until = MIN(*next_event_ts, CPU[0].timestamp + (CPU[0].timestamp < CPU[0].jit_close_until ? closeTurn(turn) : turn));
 		do {
 			if (TurnIc) sh2StepIc(&CPU[0]); else sh2Step(&CPU[0]);
 			if (UNLIKELY(CPU[0].DMA_PenaltyKludgeAccum)) {
@@ -4133,7 +4144,7 @@ static NO_INLINE int32_t jitTurns(const int32_t* next_event_ts, const int32_t tu
 	MasterTried = false;
 	do {
 		const bool close = m->timestamp < m->jit_close_until;
-		m->jit_turn_until = MIN(*next_event_ts, m->timestamp + (close ? MIN(turn, CLOSE_TURN) : turn));
+		m->jit_turn_until = MIN(*next_event_ts, m->timestamp + (close ? closeTurn(turn) : turn));
 		do {
 			// (In its loop but with the slave at work, nothing can be skipped: native code.)
 			if (UNLIKELY(IdleMode[0]) && (IdleMode[0] == IDLE_DETECT || (!MasterTried && (IdleMode[1] == IDLE_ON || CPU[1].timestamp == SH2_TS_DISABLED)))) {
@@ -4156,7 +4167,9 @@ static NO_INLINE int32_t jitTurns(const int32_t* next_event_ts, const int32_t tu
 				continue;
 			}
 			m->jit_solo = IdleMode[1] != 0 || close;
-			if (!sh2JitRun(m, 0) && !haltSkip(m, m->jit_turn_until, true)) {
+			if (close && SH2_MODE == SH2_MODE_TURBO) {
+				sh2StepCpu(m);
+			} else if (!sh2JitRun(m, 0) && !haltSkip(m, m->jit_turn_until, true)) {
 				sh2StepCpu(m);
 			}
 			if (UNLIKELY(m->DMA_PenaltyKludgeAccum)) {

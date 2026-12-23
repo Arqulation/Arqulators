@@ -242,7 +242,7 @@ struct Sh2 {
 	// Balanced and Fast (the master's): where its turn ends, and the bus time held while the slave
 	// catches up on its own
 	int32_t jit_turn_until;
-	int32_t jit_close_until;  // the master's: its turns are Balanced's, and end in C, until then (sh2Signal())
+	int32_t jit_close_until;  // the master's: its turns are short ones, and end in C, until then (sh2Signal())
 	int32_t jit_bus;
 	int32_t jit_held;  // jit_bus is the master's while the slave's catch-up runs
 	int32_t jit_solo;  // the master's turns end in C (the slave in a wait loop: parked, or being checked)
