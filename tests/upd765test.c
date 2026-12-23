@@ -294,6 +294,28 @@ int main(void) {
 		f = saved;
 		upd765Loaded(&f, &d);
 	}
+
+	// A spoilt state, its head far behind the disk: what ends there takes no time, and the other drive's seek goes on
+	// at its own pace
+	open();
+	d.heads[1] = 1;
+	d.disk[1] = arqDiskOpen(image, sizeof(image));
+	COMMAND(0x03, 0xD1, 0x02);
+	static const uint8_t seekAndId[] = { 0x0F, 1, 40, 0x4A, 0 };
+	for (unsigned i = 0; i < sizeof(seekAndId); i++) {
+		upd765Write(&f, &d, seekAndId[i]);
+	}
+	while (f.wait || f.at.cell == UINT32_MAX) {
+		upd765Run(&f, &d, 1000);
+	}
+	unsigned const steps = f.drives[1].steps;
+	f.at.cell = f.at.zone = 0;
+	f.angle = ARQ_DISK_TURN - 1000000;
+	upd765Loaded(&f, &d);
+	upd765Run(&f, &d, 100000);
+	check("the ID is found", upd765Status(&f) & 0xD0, 0xD0);
+	check("still seeking", steps && steps - f.drives[1].steps <= 1, 1);
+	arqDiskClose(d.disk[1]);
 	arqDiskClose(d.disk[0]);
 	printf("%d checks, %d failed\n", checks, failures);
 	return failures != 0;
