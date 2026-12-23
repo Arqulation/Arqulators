@@ -261,6 +261,18 @@ static enum ArqTapeEvent pulse(struct ArqTapeAt* at, uint32_t length, uint32_t* 
 	return ARQ_TAPE_PULSE;
 }
 
+// Before the tape stops: the edge that ends the last pulse, when no pause did it. A loader waits for it to know the
+// last bit. True when that was a pulse still to play; a tape that has stopped is low.
+static bool lastEdge(struct ArqTapeAt* at, uint32_t* clocks, uint8_t* level) {
+	*level = at->level;
+	if (!at->level) {
+		return false;
+	}
+	*clocks = CLOCKS_PER_MS;
+	at->level = 0;
+	return true;
+}
+
 static void nextBlock(struct ArqTapeAt* at) {
 	at->block++;
 	at->stage = STAGE_START;
@@ -278,12 +290,18 @@ enum ArqTapeEvent arqTapeNext(const struct ArqTape* t, struct ArqTapeAt* at, boo
 			case ARQ_TAPE_PULSES: case ARQ_TAPE_DIRECT: at->stage = STAGE_BITS; continue;
 			case ARQ_TAPE_PAUSE:
 				if (!b->pause) {
+					if (lastEdge(at, clocks, level)) {
+						return ARQ_TAPE_PULSE;
+					}
 					nextBlock(at);
 					return ARQ_TAPE_STOP;
 				}
 				at->stage = STAGE_EDGE;
 				continue;
 			case ARQ_TAPE_STOP_48K:
+				if (is48k && lastEdge(at, clocks, level)) {
+					return ARQ_TAPE_PULSE;
+				}
 				nextBlock(at);
 				if (is48k) {
 					return ARQ_TAPE_STOP;
@@ -375,5 +393,5 @@ enum ArqTapeEvent arqTapeNext(const struct ArqTape* t, struct ArqTapeAt* at, boo
 	}
 	at->block = t->count;
 	at->stage = STAGE_START;
-	return ARQ_TAPE_END;
+	return lastEdge(at, clocks, level) ? ARQ_TAPE_PULSE : ARQ_TAPE_END;
 }

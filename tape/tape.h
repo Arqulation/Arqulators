@@ -58,8 +58,8 @@ struct ArqTapeAt {
 
 enum ArqTapeEvent {
 	ARQ_TAPE_PULSE,     // a pulse: *level for *clocks
-	ARQ_TAPE_STOP,      // the tape stops here, to go on from here
-	ARQ_TAPE_END,       // nothing left
+	ARQ_TAPE_STOP,      // the tape stops here (*level is low), to go on from here
+	ARQ_TAPE_END,       // nothing left (*level is low)
 };
 
 // A tape from an image's bytes (copied); NULL when they aren't one.
