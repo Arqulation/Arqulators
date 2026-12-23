@@ -136,7 +136,7 @@ layout every core's options follow, in RetroArch and in the app alike.
   the modes, memory slots and command timing from the chip's manuals and measurements. Drawn as the beam
   reaches it, half a dot at a time.
 - `tape`: cassette images (`arqulators-tape`), written from the TZX 1.20 specification and the MSX Technical
-  Data Book: .tap, .tzx, .cdt and .cas files as the pulses a computer's tape input hears, or a block's bytes
+  Data Book: .tap, .tzx, .cdt, .tsx and .cas files as the pulses a computer's tape input hears, or a block's bytes
   at once.
 - `vdp/tms9918`: the TMS9918A and TMS9929A video chips, from arqGEN's SG-1000, a port of ares's
   (`arqulators-tms9918`), for arqMOS's CreatiVision: drawn a dot at a time into the emulator's picture,

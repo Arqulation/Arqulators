@@ -5,9 +5,10 @@
 #define ARQULATORS_TAPE_H
 
 // Cassette images as the pulses a computer's tape input hears: .tap (the ZX Spectrum's: the bytes of each
-// block the ROM saves), .tzx (and .cdt, the Amstrad CPC's: the same file), by the TZX 1.20
-// specification, and .cas (the MSX's: the bytes after each header tone, at 1200 baud). An image is a list of blocks. A machine plays one by asking for its pulses in turn, each a
-// level and how long it lasts, or takes a standard block's bytes at once in place of its ROM's loader.
+// block the ROM saves), .tzx (and .cdt, the Amstrad CPC's, and .tsx, the MSX's: the same file) by the TZX 1.20
+// specification, and .cas (the MSX's: the bytes after each header tone, at 1200 baud). An image is a list of
+// blocks. A machine plays one by asking for its pulses in turn, each a level and how long it lasts, or takes a
+// standard block's bytes at once in place of its ROM's loader.
 //
 // Times are in clocks of 3.5 MHz, as both formats count them.
 
@@ -32,15 +33,16 @@ enum ArqTapeKind {
 	// A pilot tone, bytes and a pause, as an MSX has them: each byte is a 0, its bits from the lowest and two 1s, a 0
 	// being two pulses and a 1 four
 	ARQ_TAPE_FRAMED,
+	ARQ_TAPE_DECODED,   // pulses decoded from the file when it was opened (.tzx's CSW and generalized data)
 	ARQ_TAPE_UNKNOWN,   // plays nothing, though it should: a block this doesn't know
 };
 
 struct ArqTapeBlock {
-	uint8_t kind, id;            // id: the .tzx block's (0x10 for a .tap's)
+	uint8_t kind, id;            // id: the .tzx block's (0x10 for a .tap's); FRAMED: the kind of file it's the header of, or 0
 	uint8_t lastBits;            // the bits used of the last byte
 	uint16_t pilot, sync[2], zero, one;  // the lengths of the pulses (DIRECT: zero is a sample's)
 	uint32_t pilotPulses;
-	uint32_t at, size;           // its bytes in the file (PULSES: 16-bit lengths)
+	uint32_t at, size;           // its bytes in the file (PULSES: 16-bit lengths; DECODED: in pulses)
 	uint32_t pause;              // in milliseconds
 	int32_t number;              // LOOP: how many times; JUMP: the block to go to; LEVEL: the level
 };
@@ -50,6 +52,8 @@ struct ArqTape {
 	size_t size;
 	struct ArqTapeBlock* blocks;
 	uint32_t count;
+	uint32_t* pulses;            // the DECODED blocks': each its clocks and, in the top two bits, its level
+	uint32_t pulseCount, pulseRoom;
 };
 
 // Where a tape is, for a save state: nothing in it points outside.
