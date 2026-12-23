@@ -117,7 +117,7 @@ if(NOT TARGET ZLIB::ZLIB)
 endif()
 
 # Floppy disk images (floppy): .adf, .st and .dsk as the cells a drive's head reads.
-add_library(arqulators-floppy STATIC EXCLUDE_FROM_ALL floppy/disk.c)
+add_library(arqulators-floppy STATIC EXCLUDE_FROM_ALL floppy/disk.c floppy/upd765.c)
 target_include_directories(arqulators-floppy PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/floppy)
 target_link_libraries(arqulators-floppy PRIVATE arqulators-common)
 set_target_properties(arqulators-floppy PROPERTIES C_STANDARD 11 POSITION_INDEPENDENT_CODE ON)
