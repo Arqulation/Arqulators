@@ -134,6 +134,11 @@ target_include_directories(arqulators-libretro PUBLIC ${CMAKE_CURRENT_SOURCE_DIR
 target_link_libraries(arqulators-libretro PUBLIC arqulators-common ZLIB::ZLIB Threads::Threads m
 	PRIVATE arqulators-archive)  # (its LZMA decoder, for xdelta patches)
 set_target_properties(arqulators-libretro PROPERTIES C_STANDARD 11 POSITION_INDEPENDENT_CODE ON)
+# The composite filter's tables are worked out in floats when it starts: without fused multiply-add, which
+# ARM compilers use by default and x86-64 can't, they come out the same on every CPU.
+if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+	set_source_files_properties(libretro/composite.c PROPERTIES COMPILE_OPTIONS -ffp-contract=off)
+endif()
 # The version script that keeps a core's exports to retro_*.
 get_directory_property(ARQULATORS_PARENT PARENT_DIRECTORY)
 if(ARQULATORS_PARENT)
