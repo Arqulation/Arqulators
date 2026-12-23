@@ -40,6 +40,11 @@ target_include_directories(arqulators-v30 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/
 add_library(arqulators-nec INTERFACE)
 target_include_directories(arqulators-nec INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/cpu/nec)
 
+# The NEC uPD7810 family (cpu/upd7810), the same way: upd7810.h has its state, upd7810.inc its instructions, timers,
+# serial channel, converter and interrupts.
+add_library(arqulators-upd7810 INTERFACE)
+target_include_directories(arqulators-upd7810 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/cpu/upd7810)
+
 # The NEC V60 (cpu/v60), the same way: v60.h has its registers, v60.inc its instructions. The file that
 # includes it is built with -ffp-contract=off.
 add_library(arqulators-v60 INTERFACE)

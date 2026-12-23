@@ -13,7 +13,17 @@ add_executable(qsoundlock ../qsoundlock.c qsoundhle.cpp)
 target_link_libraries(qsoundlock arqulators-qsound)
 add_test(NAME qsound-mame COMMAND qsoundlock 1 5000000)
 
-foreach(form msm6295lock qsoundlock)
+# (the processor's class is cut out of MAME's source, so that nothing else of MAME's is needed)
+find_package(Python3 COMPONENTS Interpreter REQUIRED)
+add_custom_command(OUTPUT mamecore.hpp
+	COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/upd7810wrap.py ${ARQULATORS_MAME} ${CMAKE_CURRENT_BINARY_DIR}/mamecore.hpp
+	DEPENDS upd7810wrap.py)
+add_executable(upd7810lock ../upd7810lock.cpp ../upd7810ours.c ${CMAKE_CURRENT_BINARY_DIR}/mamecore.hpp)
+target_include_directories(upd7810lock PRIVATE ${CMAKE_CURRENT_BINARY_DIR} ..)
+target_link_libraries(upd7810lock arqulators-upd7810)
+add_test(NAME upd7810-mame COMMAND upd7810lock 1 5000000)
+
+foreach(form msm6295lock qsoundlock upd7810lock)
 	set_target_properties(${form} PROPERTIES C_STANDARD 11 CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
 	target_include_directories(${form} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${ARQULATORS_MAME}/src/devices)
 	target_compile_options(${form} PRIVATE -O2 -Wno-unused-function $<$<COMPILE_LANGUAGE:C>:-Wall -Wextra>
