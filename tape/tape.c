@@ -11,6 +11,9 @@ enum { PILOT = 2168, SYNC_1 = 667, SYNC_2 = 735, ZERO = 855, ONE = 1710, HEADER_
 enum { CLOCKS_PER_MS = ARQ_TAPE_HZ / 1000 };
 // A .tap file doesn't say how long the gaps are; the ROM's SAVE leaves about a second.
 enum { TAP_PAUSE = 1000 };
+// The MSX's, at 1200 baud: half waves of 1200 Hz and 2400, and its header tones before a file and before what's in it
+enum { MSX_ZERO = 1458, MSX_ONE = 729, MSX_LONG = 32000, MSX_SHORT = 8000, MSX_PAUSE = 1000 };
+static const uint8_t casMark[8] = {0x1F, 0xA6, 0xDE, 0xBA, 0xCC, 0x13, 0x7D, 0x74};
 enum { STAGE_START, STAGE_PILOT, STAGE_SYNC_1, STAGE_SYNC_2, STAGE_BITS, STAGE_EDGE, STAGE_PAUSE };
 
 static uint32_t le(const uint8_t* p, unsigned bytes) {
@@ -189,6 +192,35 @@ static bool readTzx(struct ArqTape* t) {
 	return arqTapePlays(t, 0) < t->count;
 }
 
+// A .cas: bytes, with a mark in place of each header tone. The mark is said to come every 8 bytes only, but isn't
+// always there.
+static bool readCas(struct ArqTape* t) {
+	uint32_t room = 0;
+	size_t at = sizeof(casMark);
+	while (at <= t->size) {
+		size_t end = at;
+		while (end < t->size && (t->size - end < sizeof(casMark) || memcmp(t->file + end, casMark, sizeof(casMark)))) {
+			end++;
+		}
+		if (end > at) {
+			struct ArqTapeBlock* const b = add(t, &room, ARQ_TAPE_FRAMED, 0);
+			if (!b) {
+				return false;
+			}
+			// A file's own header is its kind ten times over and its name
+			const uint8_t* const p = t->file + at;
+			bool const header = end - at >= 16 && (p[0] == 0xD0 || p[0] == 0xD3 || p[0] == 0xEA) && !memcmp(p, p + 1, 9);
+			b->id = header ? p[0] : 0;
+			b->pilot = MSX_ONE, b->zero = MSX_ZERO, b->one = MSX_ONE;
+			b->pilotPulses = header || t->count == 1 ? MSX_LONG : MSX_SHORT;
+			b->at = (uint32_t) at, b->size = (uint32_t) (end - at);
+			b->pause = MSX_PAUSE;
+		}
+		at = end + sizeof(casMark);
+	}
+	return t->count != 0;
+}
+
 struct ArqTape* arqTapeOpen(const uint8_t* data, size_t size) {
 	if (!data || size < 3 || size > UINT32_MAX / 2) {
 		return NULL;
@@ -200,8 +232,8 @@ struct ArqTape* arqTapeOpen(const uint8_t* data, size_t size) {
 	}
 	memcpy(t->file, data, size);
 	t->size = size;
-	bool const tzx = size > 10 && !memcmp(data, "ZXTape!\x1A", 8);
-	if (!(tzx ? readTzx(t) : readTap(t))) {
+	bool const tzx = size > 10 && !memcmp(data, "ZXTape!\x1A", 8), cas = size > 8 && !memcmp(data, casMark, 8);
+	if (!(tzx ? readTzx(t) : cas ? readCas(t) : readTap(t))) {
 		arqTapeClose(t);
 		return NULL;
 	}
@@ -223,10 +255,37 @@ void arqTapeSeek(struct ArqTapeAt* at, uint32_t block) {
 
 uint32_t arqTapePlays(const struct ArqTape* t, uint32_t block) {
 	while (block < t->count && t->blocks[block].kind != ARQ_TAPE_DATA && t->blocks[block].kind != ARQ_TAPE_PULSES &&
-		t->blocks[block].kind != ARQ_TAPE_DIRECT) {
+		t->blocks[block].kind != ARQ_TAPE_DIRECT && t->blocks[block].kind != ARQ_TAPE_FRAMED) {
 		block++;
 	}
 	return block < t->count ? block : t->count;
+}
+
+void arqTapeCue(const struct ArqTape* t, struct ArqTapeAt* at, uint32_t block, uint32_t pilotPulses) {
+	arqTapeSeek(at, block < t->count ? block : t->count);
+	if (block < t->count && t->blocks[block].kind == ARQ_TAPE_FRAMED) {
+		uint32_t const all = t->blocks[block].pilotPulses;
+		at->stage = STAGE_PILOT;
+		at->pulse = pilotPulses < all ? all - pilotPulses : 0;
+	}
+}
+
+bool arqTapeByte(const struct ArqTape* t, struct ArqTapeAt* at, uint8_t* byte) {
+	if (at->block >= t->count || t->blocks[at->block].kind != ARQ_TAPE_FRAMED) {
+		return false;
+	}
+	const struct ArqTapeBlock* const b = &t->blocks[at->block];
+	// (The start bit's first pulse may have begun)
+	if (at->stage > STAGE_BITS || at->byte >= b->size || (at->stage == STAGE_BITS && (at->bit || at->half > 1))) {
+		return false;
+	}
+	if (at->stage < STAGE_BITS) {
+		at->byte = 0;
+	}
+	at->stage = STAGE_BITS;
+	at->bit = at->half = 0;
+	*byte = t->file[b->at + at->byte++];
+	return true;
 }
 
 static bool about(unsigned value, unsigned wanted) {
@@ -246,9 +305,10 @@ void arqTapeLoaded(const struct ArqTape* t, struct ArqTapeAt* at) {
 		return;
 	}
 	const struct ArqTapeBlock* const b = &t->blocks[at->block];
+	bool const framed = b->kind == ARQ_TAPE_FRAMED;
 	at->level &= 1;
-	at->half &= 1;
-	at->bit &= 7;
+	at->half &= framed ? 3 : 1;
+	at->bit = framed ? at->bit % 11 : at->bit & 7;
 	if (at->stage > STAGE_PAUSE || at->byte > b->size || at->loopBlock >= count) {
 		arqTapeSeek(at, at->block);
 	}
@@ -287,7 +347,7 @@ enum ArqTapeEvent arqTapeNext(const struct ArqTape* t, struct ArqTapeAt* at, boo
 		case STAGE_START:
 			at->pulse = 0, at->byte = 0, at->bit = 0, at->half = 0;
 			switch (b->kind) {
-			case ARQ_TAPE_DATA: at->stage = STAGE_PILOT; continue;
+			case ARQ_TAPE_DATA: case ARQ_TAPE_FRAMED: at->stage = STAGE_PILOT; continue;
 			case ARQ_TAPE_PULSES: case ARQ_TAPE_DIRECT: at->stage = STAGE_BITS; continue;
 			case ARQ_TAPE_PAUSE:
 				if (!b->pause) {
@@ -355,6 +415,16 @@ enum ArqTapeEvent arqTapeNext(const struct ArqTape* t, struct ArqTapeAt* at, boo
 			if (b->kind == ARQ_TAPE_PULSES) {
 				uint32_t const length = le(t->file + b->at + 2 * (size_t) at->byte++, 2);
 				return pulse(at, length, clocks, level);
+			} else if (b->kind == ARQ_TAPE_FRAMED) {
+				bool const one = at->bit > 8 || (at->bit && t->file[b->at + at->byte] >> (at->bit - 1) & 1);
+				if (++at->half >= (one ? 4 : 2)) {
+					at->half = 0;
+					if (++at->bit == 11) {
+						at->bit = 0;
+						at->byte++;
+					}
+				}
+				return pulse(at, one ? b->one : b->zero, clocks, level);
 			} else {
 				unsigned const bit = t->file[b->at + at->byte] >> (7 - at->bit) & 1;
 				bool const half = b->kind == ARQ_TAPE_DATA && !at->half;
