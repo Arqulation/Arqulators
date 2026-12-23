@@ -120,6 +120,12 @@ static void emitLimit(struct A64* e, unsigned which)
 	a64_ldr_w(e, 10, RC, OFF(jit_drop));
 	a64_cmp_w(e, 10, WZR);
 	a64_csel_w(e, RLIM, 13, RLIM, A64_NE);
+	if (Lean) {
+		// (Turbo: an exception pending too, which its code looks for nowhere else but after an LDC to SR.)
+		a64_ldr_w(e, 10, RC, OFF(EPending));
+		a64_cmp_w(e, 10, WZR);
+		a64_csel_w(e, RLIM, 13, RLIM, A64_NE);
+	}
 }
 
 // The cached registers from memory, and the limit (after a memory access or the other CPU's turn).
@@ -132,8 +138,8 @@ static void emitReload(struct A64* e, unsigned which)
 		a64_movz_w(e, 9, 0x2000, 1);
 		a64_sub_w(e, RMAK, RMA, 9);
 	}
-	a64_ldr_w(e, REP, RC, OFF(EPending));
 	if (!Lean) {
+		a64_ldr_w(e, REP, RC, OFF(EPending));
 		a64_ldr_x(e, RRAM, RC, OFF(jit_ram));
 	} else {
 		a64_ldr_x(e, RMAP, RC, OFF(jit_map));
@@ -246,6 +252,10 @@ void backendStubs(void)
 		a64_and_w(e, 13, 13, 14);
 		a64_cmp_w_imm(e, 13, CCR_CE);
 		toExit[nExit++] = a64_bcond(e, A64_NE);
+	}
+	if (Lean) {
+		a64_ldr_w(e, 13, 19, OFF(EPending));
+		toExit[nExit++] = a64_cbnz_w(e, 13);
 	}
 	a64_ldr_x(e, 13, 12, offsetof(struct Entry, code));
 	toExit[nExit++] = a64_cbz_x(e, 13);
@@ -416,10 +426,14 @@ void backendStubs(void)
 	// compare (x30) with the limit again, or out.
 	for (unsigned w = 0; w < 2; w++) {
 		StubBoundary[w] = e->p;
-		a64ins* out[6];
+		a64ins* out[8];
 		unsigned nout = 0;
 		a64_ldr_w(e, 10, RC, OFF(jit_drop));
 		out[nout++] = a64_cbnz_w(e, 10);
+		if (Lean) {
+			a64_ldr_w(e, 10, RC, OFF(EPending));
+			out[nout++] = a64_cbnz_w(e, 10);
+		}
 		if (w == 0 && Turn) {
 			a64_ldr_w(e, 10, RC, OFF(DMA_PenaltyKludgeAccum));
 			a64ins* none = a64_cbz_w(e, 10);
@@ -597,7 +611,7 @@ struct State {
 };
 
 // Out-of-line pieces emitted after the block's main path.
-enum { TH_FMISS, TH_MAT, TH_EXITLAZY, TH_SLOW, TH_ICMISS, TH_ICABORT, TH_ICENTRY };
+enum { TH_FMISS, TH_MAT, TH_EXITLAZY, TH_SLOW, TH_ICMISS, TH_ICABORT, TH_ICENTRY, TH_CHECK };
 
 // Turbo: which of the SH-2's registers are where (turbo.inc).
 enum { GUESTS = 22 };
@@ -628,8 +642,9 @@ struct Thunk {
 	bool cmp;
 	// EXITLAZY: the timestamp's steps its branches leave with, still to be added.
 	uint16_t tsPend;
-	// Turbo's EXITLAZY and SLOW: the registers where they leave (RegSnaps).
+	// Turbo's EXITLAZY, SLOW and CHECK: the registers where they leave (RegSnaps).
 	uint16_t regs;
+	bool pending;  // Turbo's EXITLAZY: for an exception pending, taken at the boundary it leaves from
 };
 
 struct Ctx {
@@ -680,6 +695,13 @@ struct Ctx {
 	unsigned nsnaps;
 	uint32_t regPinned, regClock, regUsed[GUESTS];
 	bool wrote;
+	// Turbo: a write's way back from its helper (and where to), which looks at the limit itself if the
+	// next boundary comes right there; otherwise, or with checkNext, the boundary does.
+	a64ins* coldBack;
+	a64ins* coldAt;
+	bool checkNext;
+	bool missed;        // a fetch since the last boundary may have found a changed word (x29 bit 0)
+	unsigned srChecks;  // boundaries until exceptions pending are looked for after an LDC to SR
 };
 
 static struct Ctx* TsCtx;
@@ -937,6 +959,7 @@ static void callHelper(struct Ctx* x, const void* fn)
 	helperCall(x, fn);
 	if (Lean) {
 		regsLoad(&x->e, &x->regs, -1);
+		x->checkNext = true;
 	}
 }
 
@@ -1061,8 +1084,8 @@ static void emitDoIDIF(struct Ctx* x, uint32_t addr, uint16_t want, bool intPrev
 {
 	struct A64* e = &x->e;
 	x->snapWhole = !intPrevent;
-	if (Lean && x->repZero) {
-		// (Nothing pending: x29 stays 0.)
+	if (Lean) {
+		// (Turbo looks for exceptions where the limit is reached: emitLimit.)
 	} else if (intPrevent) {
 		// DoID(true): the interrupt bit cleared, and nothing pending unless another exception is.
 		imm(x, 9, ~(1u << (PEX_INT + EPENDING_PEXBITS_SHIFT)));
@@ -1098,6 +1121,7 @@ static void emitDoIDIF(struct Ctx* x, uint32_t addr, uint16_t want, bool intPrev
 	tsFlush(x);
 	t->back = e->p;
 	x->repZero = false;
+	x->missed = true;
 }
 
 // The run loop's work after this CPU's step (s: where the state is), then the checks of the next
@@ -1143,23 +1167,69 @@ static struct Thunk* exitFor(struct Ctx* x, struct Thunk* ex)
 	return t;
 }
 
+// Turbo: the limit is looked at where a block ends (not `inner`), where the slave is about to use the
+// memory, and after a write that went the long way, which may have been over the code that follows: that
+// one's helper does it on its way back. An exception pending puts the limit in the past (emitLimit), so
+// it's taken where the limit is next looked at, an instruction later, by the interpreter; but after an
+// LDC to SR, which may open the mask for one instruction only, it's looked for on its own.
+static struct Thunk* turboLoopWork(struct Ctx* x, const struct State* s, bool inner)
+{
+	struct A64* e = &x->e;
+	const bool full = !inner || x->checkNext || (x->coldBack && x->coldAt != e->p);
+	const bool sr = x->srChecks && !--x->srChecks;
+	struct Thunk* mat = NULL;
+	struct Thunk* ex = NULL;
+	if (s->lazy && (full || sr || x->coldBack || x->missed)) {
+		ex = lazyExit(x, s, &mat);
+	}
+	if (full) {
+		tsFlush(x);
+	}
+	if (full || x->coldBack) {
+		struct Thunk* const t = newThunk(x, full ? TH_SLOW : TH_CHECK);
+		t->mat = mat ? (unsigned) (mat - x->thunks) : ~0u;
+		t->back = e->p;
+		t->regs = regsKeep(x);
+		t->tsPend = x->tsPend;
+		if (full) {
+			a64_cmp_w(e, RTS, RLIM);
+			t->site = a64_bcond(e, A64_GE);
+		} else {
+			t->site = x->coldBack;
+		}
+	}
+	if (ex && !s->inSlot) {
+		if (x->missed) {
+			exitSite(exitFor(x, ex), (a64_cbnz_w)(e, RSNAP));
+		}
+		if (sr) {
+			struct Thunk* const t = newThunk(x, TH_EXITLAZY);
+			t->st = *s;
+			t->mat = ex->mat;
+			t->tsPend = x->tsPend;
+			t->regs = regsKeep(x);
+			t->pending = true;
+			(a64_ldr_w)(e, 9, RC, OFF(EPending));
+			exitSite(t, (a64_cbnz_w)(e, 9));
+		}
+		x->missed = false;
+	} else if (sr) {
+		x->srChecks = 1;
+	}
+	x->coldBack = NULL;
+	x->checkNext = false;
+	return ex;
+}
+
 static struct Thunk* emitLoopWork(struct Ctx* x, const struct State* s, bool inner)
 {
 	struct A64* e = &x->e;
 	struct Thunk* mat = NULL;
 	struct Thunk* ex = NULL;
-	const bool helped = x->helped;
-	x->helped = false;
-	if (Lean && inner && !helped) {
-		// Inside a block only the pipeline's snapshot is looked at.
-		if (s->lazy && !s->inSlot && !x->repZero) {
-			ex = lazyExit(x, s, &mat);
-			struct Thunk* const t = exitFor(x, ex);
-			exitSite(t, (a64_cbnz_w)(e, RSNAP));
-			x->repZero = x->snapWhole;
-		}
-		return ex;
+	if (Lean) {
+		return turboLoopWork(x, s, inner);
 	}
+	x->helped = false;
 	x->repZero = false;
 	if (s->lazy) {
 		ex = lazyExit(x, s, &mat);
@@ -1169,7 +1239,6 @@ static struct Thunk* emitLoopWork(struct Ctx* x, const struct State* s, bool inn
 	struct Thunk* slow = newThunk(x, TH_SLOW);
 	slow->mat = mat ? (unsigned) (mat - x->thunks) : ~0u;
 	slow->back = e->p;
-	slow->regs = Lean ? regsKeep(x) : 0;
 	a64_cmp_w(e, RTS, RLIM);
 	slow->site = a64_bcond(e, A64_GE);
 	// (In turns the bus time catches up with the master only at a turn's end.)
@@ -1213,6 +1282,9 @@ static void emitChainOrExit(struct Ctx* x, uint32_t pc, unsigned what, const str
 		}
 	}
 	if (lazy) {
+		if (Lean && x->noFetch) {
+			a64_mov_w(e, RSNAP, WZR);  // (It was one of the block's registers.)
+		}
 		writeState(x, lazy);
 	}
 	a64_mov_x_imm(e, 16, (uintptr_t) &Table[x->which][TABLE_INDEX(pc)]);
@@ -1244,6 +1316,27 @@ static void emitThunks(struct Ctx* x)
 	x->cold = x->e;
 	x->e = hot;
 	x->e.full |= x->cold.full;
+}
+
+// Turbo: to the Boundary stub from where the registers are as t has them, and back.
+static void turboBoundary(struct Ctx* x, const struct Thunk* t)
+{
+	struct A64* e = &x->e;
+	const struct Regs* const r = &RegSnaps[t->regs];
+	regsStore(e, r);
+	if (x->noFetch) {
+		a64_mov_w(e, RSNAP, WZR);  // (It was one of the block's registers.)
+	}
+	if (t->mat != ~0u) {
+		// (Its state writer is already emitted: made first, emitted first.)
+		a64_patch(a64_adr(e, 9), x->thunks[t->mat].site);
+	} else {
+		a64_mov_x(e, 9, XZR);
+	}
+	a64ins* const on = a64_adr(e, 30);
+	a64_patch(a64_b(e), StubBoundary[x->which]);
+	a64_patch(on, e->p);
+	regsLoad(e, r, -1);
 }
 
 static void emitThunksCold(struct Ctx* x)
@@ -1320,7 +1413,9 @@ static void emitThunksCold(struct Ctx* x)
 			a64_patch(t->site, e->p);
 			stat(x, ST_X_OTHER);
 			if (Lean) {
-				regsStore(e, &RegSnaps[t->regs]);
+				turboBoundary(x, t);
+				a64_patch(a64_b(e), t->back);
+				break;
 			}
 			if (t->mat != ~0u) {
 				// (Its state writer is already emitted: made first, emitted first.)
@@ -1328,17 +1423,28 @@ static void emitThunksCold(struct Ctx* x)
 			} else {
 				a64_mov_x(e, 9, XZR);
 			}
-			if (Lean && !regsNone(&RegSnaps[t->regs])) {
-				a64ins* const on = a64_adr(e, 30);
-				a64_patch(a64_b(e), StubBoundary[x->which]);
-				a64_patch(on, e->p);
-				regsLoad(e, &RegSnaps[t->regs], -1);
-				a64_patch(a64_b(e), t->back);
-				break;
-			}
 			a64_patch(a64_adr(e, 30), t->back);
 			a64_patch(a64_b(e), StubBoundary[x->which]);
 			break;
+		case TH_CHECK: {
+			// Back from a write's helper: to where the block goes on, unless the limit is reached.
+			a64_patch(t->site, e->p);
+			a64ins* const again = e->p;
+			if (t->tsPend) {
+				a64_add_w_imm(e, 9, RTS, t->tsPend);
+			}
+			a64_cmp_w(e, t->tsPend ? 9 : RTS, RLIM);
+			a64_patch(a64_bcond(e, A64_LT), t->back);
+			if (t->tsPend) {
+				a64_add_w_imm(e, RTS, RTS, t->tsPend);
+			}
+			turboBoundary(x, t);
+			if (t->tsPend) {
+				a64_sub_w_imm(e, RTS, RTS, t->tsPend);
+			}
+			a64_patch(a64_b(e), again);
+			break;
+		}
 		case TH_EXITLAZY:
 			t->back = e->p;
 			for (unsigned k = 0; k < t->nsites; k++) {
@@ -1350,6 +1456,13 @@ static void emitThunksCold(struct Ctx* x)
 			stat(x, ST_X_EVENT);
 			if (Lean) {
 				regsStore(e, &RegSnaps[t->regs]);
+				if (x->noFetch) {
+					a64_mov_w(e, RSNAP, WZR);  // (It was one of the block's registers.)
+				}
+				if (t->pending) {
+					a64_ldr_w(e, 9, RC, OFF(EPending));
+					a64_orr_w(e, RSNAP, RSNAP, 9);
+				}
 			}
 			if (x->thunks[t->mat].site) {
 				t->site = a64_adr(e, 9);
@@ -2212,7 +2325,9 @@ static void emitSlotAndOn(struct Ctx* x, uint32_t constTarget, uint16_t slotWord
 	a64_ldrb_w_reg(e, 11, 16, 10);
 	a64_lsl_w_imm(e, 11, 11, 24);
 	a64_orr_w(e, 10, 10, 11);
-	a64_orr_w(e, 10, 10, REP);
+	if (!Lean) {
+		a64_orr_w(e, 10, 10, REP);
+	}
 	st(x, 10, OFF(Pipe_ID));
 	if (constTarget != ~0u && Ic) {
 		fetchConstIc(x, constTarget + 2, false);
@@ -2261,7 +2376,7 @@ static void emitOnLazy(struct Ctx* x, uint32_t T, bool snap)
 {
 	const uint16_t wT = wordAt(T);
 	const struct State on = { true, T + 4, wT | (uint32_t) Decode[wT] << 24, wordAt(T + 2), false };
-	if (snap) {
+	if (snap && !Lean) {
 		a64_mov_w(&x->e, RSNAP, REP);
 	}
 	if (Lean) {
@@ -2284,7 +2399,9 @@ static void emitSlotLazy(struct Ctx* x, uint32_t T, uint16_t slotWord)
 		icAbort(x, T + 2, ex, false, 0);
 	}
 	// (The slot's step takes stock of the pending exceptions and fetches at T + 2 before its body.)
-	a64_mov_w(&x->e, RSNAP, REP);
+	if (!Lean) {
+		a64_mov_w(&x->e, RSNAP, REP);
+	}
 	fetchTiming(x, T + 2, false);
 	emitSlotBody(x, slotOp, slotWord, T);
 	emitOnLazy(x, T, false);
@@ -2441,9 +2558,10 @@ void* backendCompile(struct Sh2* c, unsigned which, void** fast)
 		IcEntryLen = (size_t) (e->p - x.fastEntry);
 	}
 	// (Nothing is pending where a block starts; an exit at its first step writes the snapshot.)
-	a64_mov_w(e, RSNAP, WZR);
+	// Turbo has other uses for it and x21 where the code doesn't read its instructions.
 	if (!Lean || !x.noFetch) {
-		setPage(&x);  // (Turbo has another use for it where the code doesn't read its instructions.)
+		a64_mov_w(e, RSNAP, WZR);
+		setPage(&x);
 	}
 
 	unsigned count = 0;
@@ -2621,6 +2739,7 @@ void* backendCompile(struct Sh2* c, unsigned which, void** fast)
 					if (Lean) {
 						regGone(&x, GSR);
 						regGone(&x, GT);
+						x.srChecks = 2;
 					}
 				} else {
 					st(&x, 10, ctrlOff[r]);
@@ -2717,6 +2836,8 @@ void* backendCompile(struct Sh2* c, unsigned which, void** fast)
 				a64ins* notTaken = onFalse ? a64_tbnz(e, t, 0) : a64_tbz(e, t, 0);
 				const struct Regs regs = x.regs;
 				const bool wrote = x.wrote;
+				const bool missed = x.missed;
+				const unsigned srChecks = x.srChecks;
 				if (Lean && (op == OP_BF || op == OP_BT)) {
 					const struct Poll poll = pollLoop(constTarget, A);
 					if (poll.ok) {
@@ -2770,7 +2891,9 @@ void* backendCompile(struct Sh2* c, unsigned which, void** fast)
 					a64_ldrb_w_reg(e, 11, 17, 10);
 					a64_lsl_w_imm(e, 11, 11, 24);
 					a64_orr_w(e, 10, 10, 11);
-					a64_orr_w(e, 10, 10, REP);
+					if (!Lean) {
+		a64_orr_w(e, 10, 10, REP);
+	}
 					st(&x, 10, OFF(Pipe_ID));
 					if (Ic) {
 						fetchConstIc(&x, constTarget + 2, false);
@@ -2810,6 +2933,8 @@ void* backendCompile(struct Sh2* c, unsigned which, void** fast)
 				x.maBehind = maBehind;
 				x.regs = regs;
 				x.wrote = wrote;
+				x.missed = missed;
+				x.srChecks = srChecks;
 			} else if (isPcRelOp(op)) {
 				emitPcRel(&x, op, w, A + 4);
 			} else {

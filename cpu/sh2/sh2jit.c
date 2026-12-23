@@ -1006,6 +1006,13 @@ static bool jitRun(struct Sh2* c, unsigned which, bool mayFlush)
 		noteInterp(c);
 		return false;
 	}
+#if defined(__aarch64__)
+	if (Lean && c->EPending) {
+		// (Turbo's code leaves with an exception pending: the interpreter takes it.)
+		noteInterp(c);
+		return false;
+	}
+#endif
 	struct Entry* en = lookupOrCompile(c, which, mayFlush);
 	if (!en) {
 		noteInterp(c);

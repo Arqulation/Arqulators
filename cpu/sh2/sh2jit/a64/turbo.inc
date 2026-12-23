@@ -23,9 +23,10 @@ static const uint32_t GuestOff[GUESTS] = {
 	OFF(GBR), OFF(PR), OFF(MACH), OFF(MACL), OFF(SR), 0,
 };
 
-// The registers given out, the last one only in a block that doesn't read its instructions as it runs
-// (it's their address). x0-x2, x9-x12, x15-x17 and x30 stay free for the code between.
-static const uint8_t RegPool[] = { 3, 4, 5, 6, 7, 8, 13, 14, RPAGE };
+// The registers given out, the last two only in a block that doesn't read its instructions as it runs
+// (their address, and whether one had changed). x0-x2, x9-x12, x15-x17 and x30 stay free for the code
+// between.
+static const uint8_t RegPool[] = { 3, 4, 5, 6, 7, 8, 13, 14, REP, RPAGE, RSNAP };
 
 // (R0 is the first field of struct Sh2.)
 static int guestAt(uint32_t off)
@@ -112,16 +113,6 @@ static void regsLoad(struct A64* e, const struct Regs* r, int but)
 	}
 }
 
-static bool regsNone(const struct Regs* r)
-{
-	for (unsigned g = 0; g < GUESTS; g++) {
-		if (r->host[g] >= 0) {
-			return false;
-		}
-	}
-	return true;
-}
-
 // The registers as they are now, for code out of line emitted later.
 static unsigned regsKeep(struct Ctx* x)
 {
@@ -179,7 +170,7 @@ static int hostFor(struct Ctx* x, unsigned g)
 			taken |= 1u << r->host[i];
 		}
 	}
-	const unsigned pool = sizeof(RegPool) - !x->noFetch;
+	const unsigned pool = sizeof(RegPool) - (x->noFetch ? 0 : 2);
 	for (unsigned i = 0; i < pool; i++) {
 		if (!(taken & (1u << RegPool[i]))) {
 			return r->host[g] = (int8_t) RegPool[i];
@@ -360,7 +351,7 @@ static void turboHelper(struct Ctx* x, const void* fn, const struct Regs* snap, 
 }
 
 // The same out of line, from the main path's branches in `from`, then back to where the main path goes on.
-static void turboSlow(struct Ctx* x, const void* fn, a64ins* const* from, unsigned n, const struct Regs* snap, struct Ea a, int val, int dst, unsigned sign, int keep, int but)
+static a64ins* turboSlow(struct Ctx* x, const void* fn, a64ins* const* from, unsigned n, const struct Regs* snap, struct Ea a, int val, int dst, unsigned sign, int keep, int but)
 {
 	const struct A64 hot = x->e;
 	const uint16_t tsPend = x->tsPend;
@@ -371,13 +362,21 @@ static void turboSlow(struct Ctx* x, const void* fn, a64ins* const* from, unsign
 			a64_patch(from[i], x->e.p);
 		}
 	}
+	// (The steps the main path has yet to add, for the helper's time alone.)
+	if (tsPend) {
+		a64_add_w_imm(&x->e, RTS, RTS, tsPend);
+	}
 	turboHelper(x, fn, snap, a, val, dst, sign, keep, but);
+	if (tsPend) {
+		a64_sub_w_imm(&x->e, RTS, RTS, tsPend);
+	}
 	a64ins* const back = a64_b(&x->e);
 	x->cold = x->e;
 	x->e = hot;
 	x->tsPend = tsPend;
 	x->e.full |= x->cold.full;
 	a64_patch(back, x->e.p);
+	return back;
 }
 
 // Whether a constant address is in the RAM read and written in line.
@@ -492,8 +491,6 @@ static void turboReadTo(struct Ctx* x, struct Ea a, unsigned size, bool sign, in
 	const struct Regs snap = x->regs;
 	if (a.known && turboPlain(a.at, size)) {
 		turboLoad(x, size, a.at & SH2_JIT_RAM_MASK, dst, sign);
-		x->helped = true;
-		x->repZero = false;
 		tsStep(x);
 		return;
 	}
@@ -530,6 +527,7 @@ static void turboWrite(struct Ctx* x, struct Ea a, unsigned size, int val)
 	if (a.known && !turboPlain(a.at, size)) {
 		tsFlush(x);
 		turboHelper(x, fn, &snap, a, val, -1, 0, -1, -1);
+		x->checkNext = true;
 		tsStep(x);
 		return;
 	}
@@ -563,7 +561,9 @@ static void turboWrite(struct Ctx* x, struct Ea a, unsigned size, int val)
 		a64_strb_w_reg(e, val, RRAM, 9);
 	}
 	x->wrote = true;
-	turboSlow(x, fn, from, 2, &snap, a, val, -1, 0, -1, -1);
+	x->checkNext |= x->coldBack != NULL;  // (another write in the same instruction)
+	x->coldBack = turboSlow(x, fn, from, 2, &snap, a, val, -1, 0, -1, -1);
+	x->coldAt = e->p;
 	tsStep(x);
 }
 
