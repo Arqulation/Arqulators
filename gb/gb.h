@@ -224,6 +224,9 @@ struct GBPpu {
 	uint8_t line;
 	uint8_t ly;
 	uint8_t step;
+	// How much of the line was drawn already, before a register that changes the picture was written
+	// while mode 3 drew it (0: none). It takes the byte that was padding, so states keep their layout.
+	uint8_t drawnTo;
 	uint32_t lineStart;
 	uint32_t lineEnd;
 	uint32_t drawStart;
