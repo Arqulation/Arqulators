@@ -111,7 +111,7 @@ layout every core's options follow, in RetroArch and in the app alike.
   steps one step at a time, or in runs that leave the levels of the channels heard as they are (`Skip`),
   for a machine that adds up its output a run at a time. arqMOS's Gamate has its own copy until it moves
   here.
-- `snd/scc`: Konami's SCC, the K051649 (`arqulators-scc`), for arqMSX's cartridges: five channels of 32-byte
+- `snd/scc`: Konami's SCC and SCC-I, the K051649 and K052539 (`arqulators-scc`), for arqMSX's cartridges: five channels of 32-byte
   waves. `scc.h` has its state and `scc.inc` its steps, which the emulator includes with its prefix defined.
   It gives the exact sum of its output over any stretch of its clock, so the machine picks its own sample
   rate. Checked against a clock at a time in `tests/scctest.c`.
