@@ -6,6 +6,7 @@
 // them; writes, across the index hole too; changes saved and loaded; then thousands of spoilt images and
 // changes, which must not read or write outside their memory (build with -fsanitize=address,undefined to see).
 #include "disk.h"
+#include "crc32.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -309,6 +310,169 @@ static void longSectors(void) {
 	}
 }
 
+// An .ipf of two tracks, made as the format's description has them: a track of blocks with a sector each, and one
+// of a block with weak bytes. fix puts its CRC-32s right.
+static void big(uint8_t* p, uint32_t v) {
+	for (int i = 0; i < 4; i++) {
+		p[i] = (uint8_t) (v >> (24 - 8 * i));
+	}
+}
+
+enum { IPF_BLOCKS = 3, IPF_DATA = 1200, IPF_SIZE = 12 + 96 + 2 * 80 + 2 * (28 + IPF_DATA) };
+
+static void fix(uint8_t* f) {
+	size_t at = 0;
+	while (at < IPF_SIZE) {
+		uint32_t const length = at == 0 ? 12 : at == 12 ? 96 : at < 268 ? 80 : 28;
+		big(f + at + 8, 0);
+		if (length == 28) {
+			big(f + at + 20, arqCrc32(f + at + 28, IPF_DATA));
+		}
+		big(f + at + 8, arqCrc32(f + at, length));
+		at += length + (length == 28 ? IPF_DATA : 0);
+	}
+}
+
+static uint32_t putCrc(uint8_t* p, uint32_t n, const uint8_t* from, uint32_t size) {
+	uint16_t crc = 0xCDB4;  // (after three A1s)
+	for (uint32_t i = 0; i < size; i++) {
+		crc ^= (uint16_t) (from[i] << 8);
+		for (int b = 0; b < 8; b++) {
+			crc = (uint16_t) (crc << 1 ^ (crc & 0x8000 ? 0x1021 : 0));
+		}
+	}
+	p[n] = (uint8_t) (crc >> 8), p[n + 1] = (uint8_t) crc;
+	return n + 2;
+}
+
+static uint8_t* ipfImage(uint32_t density, uint32_t start) {
+	uint8_t* const f = calloc(1, IPF_SIZE);
+	memcpy(f, "CAPS", 4), big(f + 4, 12);
+	uint8_t* p = f + 12;
+	memcpy(p, "INFO", 4), big(p + 4, 96), big(p + 12, 1), big(p + 16, 2), big(p + 40, 83), big(p + 48, 1), big(p + 60, 4), big(p + 64, 5);
+	static const uint8_t sync[] = { 0x44, 0x89, 0x44, 0x89, 0x44, 0x89 };
+	for (uint32_t t = 0; t < 2; t++) {
+		uint8_t* const im = f + 108 + 80 * t;
+		uint8_t* const d = f + 268 + (28 + IPF_DATA) * t;
+		uint8_t* const area = d + 28;
+		uint32_t const blocks = t ? 1 : IPF_BLOCKS;
+		memcpy(im, "IMGE", 4), big(im + 4, 80), big(im + 12, t), big(im + 20, t ? 2 : density), big(im + 24, 1);
+		big(im + 36, start), big(im + 52, blocks), big(im + 64, t + 1);
+		memcpy(d, "DATA", 4), big(d + 4, 28), big(d + 12, IPF_DATA), big(d + 24, t + 1);
+		uint32_t n = blocks * 32, cells = 0;
+		for (uint32_t b = 0; b < blocks; b++) {
+			uint8_t* const h = area + b * 32;
+			// The gap: 24 bytes of 4E forward, and 8 of 00 backward
+			static const uint8_t gap[] = { 0x21, 192, 0x22, 8, 0x4E, 0, 0x21, 64, 0x22, 8, 0x00, 0 };
+			uint32_t const gapCells = 40000 + b;
+			big(h + 8, n), big(h + 12, 1), big(h + 16, 1), big(h + 20, 3);
+			memcpy(area + n, gap, sizeof(gap));
+			n += sizeof(gap);
+			big(h + 28, n);
+			area[n] = 0x21, area[n + 1] = 6;
+			memcpy(area + n + 2, sync, 6);
+			n += 8;
+			uint8_t const id[5] = { 0xFE, (uint8_t) t, 0, (uint8_t) (b + 1), 0 };
+			area[n] = 0x22, area[n + 1] = 7;
+			memcpy(area + n + 2, id, 5);
+			n = putCrc(area, n + 7, id, 5);
+			area[n] = 0x23, area[n + 1] = 34;
+			memset(area + n + 2, 0x4E, 22);
+			n += 36;
+			area[n] = 0x21, area[n + 1] = 6;
+			memcpy(area + n + 2, sync, 6);
+			n += 8;
+			area[n] = 0x22, area[n + 1] = 131;
+			uint8_t* const data = area + n + 2;
+			data[0] = 0xFB;
+			for (int i = 1; i <= 128; i++) {
+				data[i] = (uint8_t) (i * 7 + (int) b);
+			}
+			n = putCrc(area, n + 131, data, 129);
+			uint32_t bytes = 3 + 7 + 34 + 3 + 131;
+			if (t) {
+				area[n++] = 0x25, area[n++] = 20;  // weak bytes
+				bytes += 20;
+			}
+			area[n++] = 0;
+			big(h, bytes * 16), big(h + 4, gapCells);
+			cells += bytes * 16 + gapCells;
+		}
+		big(im + 48, cells);
+	}
+	fix(f);
+	return f;
+}
+
+static void ipfDisk(void) {
+	for (uint32_t start = 0; start < 130000; start += 30011) {
+		for (uint32_t density = 2; density <= 9; density++) {
+			uint8_t* const image = ipfImage(density, start);
+			struct ArqDisk* const d = arqDiskOpen(image, IPF_SIZE);
+			check("an .ipf opens", d && arqDiskKind(d) == ARQ_DISK_IPF, 1);
+			check("the machines it's for", arqDiskPlatforms(d), 1 << ARQ_DISK_AMSTRAD_CPC | 1 << ARQ_DISK_SPECTRUM);
+			const struct ArqDiskTrack* const t = arqDiskTrack(d, 0, 0);
+			check("its cells", t->count, 3 * (178 * 16 + 40000) + 3);
+			int good = 0;
+			for (uint8_t b = 1; b <= 3; b++) {
+				struct Found const f = find(t, b, 128, 1);
+				good += f.idGood && f.dataGood && f.bytes[1] == (uint8_t) (14 + b - 1);
+			}
+			check("its sectors", good, 3);
+			check("cells of uneven length", t->zoneCount > 1, density > 3 && density != 5);  // (3 and 5 are for later blocks)
+			// The first sync starts where the file says, and just before it is the backward gap's 00
+			uint32_t count;
+			uint8_t* const bits = readBits(t, 1, &count);
+			uint32_t const at = start % t->count;
+			check("where it starts", cells(bits, at), 0x4489);
+			if (at >= 128) {
+				check("the gap before", cells(bits, at - 16) == 0xAAAA && cells(bits, at - 128) == 0xAAAA, 1);
+			}
+			check("the gap after", byteAt(bits, at + 178 * 16) == 0x4E || at + 178 * 16 >= count, 1);
+			free(bits);
+			check("weak bytes", arqDiskTrack(d, 1, 0)->weak != NULL && find(arqDiskTrack(d, 1, 0), 1, 128, 1).dataGood, 1);
+			arqDiskClose(d);
+			free(image);
+		}
+	}
+	uint8_t* const image = ipfImage(3, 5000);
+	uint8_t* const copy = malloc(IPF_SIZE);
+	for (int i = 0; i < 4000; i++) {
+		memcpy(copy, image, IPF_SIZE);
+		for (uint32_t n = 1 + dice() % 6; n; n--) {
+			// In the records' numbers mostly
+			uint32_t const at = dice() % 3 ? 108 + dice() % 420 : 24 + dice() % (IPF_SIZE - 24);
+			copy[at] = dice() & 1 ? (uint8_t) dice() : copy[at] ^ (uint8_t) (1 << dice() % 8);
+		}
+		if (i & 7) {
+			// (Keeping the records findable)
+			for (uint32_t t = 0; t < 2; t++) {
+				memcpy(copy + 108 + 80 * t, image + 108 + 80 * t, 8);
+				memcpy(copy + 268 + (28 + IPF_DATA) * t, image + 268 + (28 + IPF_DATA) * t, 16);
+			}
+			fix(copy);
+		}
+		struct ArqDisk* const d = arqDiskOpen(copy, i & 7 ? IPF_SIZE : dice() % IPF_SIZE);
+		for (unsigned c = 0; d && c < 3; c++) {
+			const struct ArqDiskTrack* const t = arqDiskTrack(d, c, 0);
+			struct ArqDiskAt at = { 0, 0, 1 };
+			uint32_t ends = 0;
+			for (uint32_t z = 0; z < t->zoneCount; z++) {
+				arqDiskSeek(t, &at, t->zones[z].time);
+				arqDiskNext(t, &at, &ends);
+			}
+			arqDiskSeek(t, &at, ARQ_DISK_TURN - 1);
+			arqDiskNext(t, &at, &ends);
+		}
+		if (d) {
+			arqDiskWrite(d, 0, 0, dice(), copy, 2000, 4000000);
+		}
+		arqDiskClose(d);
+	}
+	free(copy);
+	free(image);
+}
+
 static void writes(void) {
 	uint8_t* const image = noise(737280);
 	image[0x0B] = 0;
@@ -435,6 +599,7 @@ int main(void) {
 	amigaImage();
 	cpcDisk();
 	longSectors();
+	ipfDisk();
 	writes();
 	spoilt();
 	printf("%d checks, %d failures\n", checks, failures);
