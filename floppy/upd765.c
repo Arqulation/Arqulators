@@ -760,7 +760,8 @@ static uint32_t runTransfer(struct Upd765* f, const struct Upd765Drives* d, uint
 			break;
 		}
 	}
-	return at - f->angle;
+	// (a spoilt state can have the head behind the disk)
+	return at > f->angle ? at - f->angle : 0;
 }
 
 void upd765Run(struct Upd765* f, const struct Upd765Drives* d, uint32_t time) {
