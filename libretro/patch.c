@@ -12,8 +12,8 @@
 #include <unistd.h>
 #include <zlib.h>
 
-// No patched game is larger: a 32 MiB Game Boy Advance cartridge, or an 8 MiB Game Boy one, with room.
-enum { PATCHED_MOST = 64 << 20 };
+// No patched game is larger: the largest Nintendo DS card.
+enum { PATCHED_MOST = 512 << 20 };
 
 // A patch being read, and the patched game being made.
 struct Patch {
