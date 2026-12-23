@@ -10,6 +10,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <zlib.h>
 
 static int checks, failures;
 
@@ -100,6 +101,67 @@ int main(void) {
 	PLAYS("text and a block to come", false, "0:7 1:3500 ", TZX, 0x30, 2, 'h', 'i', 0x7F, 2, 0, 0, 0, 1, 2, 0x12, 7, 0, 1, 0);
 	PLAYS("nothing to play", false, "none", TZX, 0x30, 2, 'h', 'i');
 
+	// CSW: at half of 3.5 MHz a sample is two clocks; a 0 comes before a long run
+#define HALF_RATE 0xF0, 0xB3, 0x1A
+	PLAYS("CSW", false, "0:6 1:8 0:512 1:3500 ", TZX, 0x18, 17, 0, 0, 0, 0, 0, HALF_RATE, 1, 3, 0, 0, 0, 3, 4, 0, 0, 1, 0, 0);
+	PLAYS("CSW whose times add up", false, "0:79x2 0:80 1:79x2 1:80 ", TZX, 0x18, 16, 0, 0, 0, 0, 0, 0x44, 0xAC, 0, 1, 6, 0, 0, 0, 1, 1, 1, 1, 1, 1);
+	PLAYS("CSW packed in a way to come", false, "0:7 1:3500 ", TZX, 0x18, 11, 0, 0, 0, 0, 0, HALF_RATE, 3, 1, 0, 0, 0, 3, 0x12, 7, 0, 1, 0);
+	uint8_t packed[200] = { TZX, 0x18, 0, 0, 0, 0, 1, 0, HALF_RATE, 2, 100 }, runs[100];
+	memset(runs, 5, sizeof(runs));
+	uLongf room = sizeof(packed) - 25;
+	compress(packed + 25, &room, runs, sizeof(runs));
+	packed[11] = (uint8_t) (room + 10);
+	play(packed, 25 + room, false);
+	check("CSW packed with zlib", strcmp(played, "0:10x100 0:3500 "), 0);
+	PLAYS("generalized", false, "0:100x3 1:50 0:60 1:10x2 1:20x4 1:3500 ", TZX, 0x19, 41, 0, 0, 0, 0, 0, 2, 0, 0, 0, 2, 2, 3, 0, 0, 0, 2, 2,
+		0, 100, 0, 0, 0, 0, 50, 0, 60, 0, 0, 3, 0, 1, 1, 0, 0, 10, 0, 10, 0, 0, 20, 0, 20, 0, 0x60);
+	PLAYS("generalized, with given levels", false, "1:10 1:8 0:9 1:7 ", TZX, 0x19, 27, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 0, 0, 0, 1, 4,
+		0, 7, 0, 1, 8, 0, 2, 9, 0, 3, 10, 0, 0xD8);
+	PLAYS("Kansas City, the MSX's", false, "0:729x3 1:1458x2 1:729x4 1:1458x14 1:729x8 1:3500 ",
+		TZX, 0x4B, 13, 0, 0, 0, 1, 0, 0xD9, 2, 3, 0, 0xB2, 5, 0xD9, 2, 0x24, 0x54, 0x01);
+	PLAYS("Kansas City, another", false, "0:7 1:5x4 1:9x8 1:3500 ", TZX, 0x4B, 13, 0, 0, 0, 0, 0, 7, 0, 1, 0, 9, 0, 5, 0, 0x12, 0x69, 0x80);
+
+	// An MSX's: a byte is a 0, its bits from the lowest and two 1s; the mark is found anywhere
+#define MARK 0x1F, 0xA6, 0xDE, 0xBA, 0xCC, 0x13, 0x7D, 0x74
+	PLAYS("cas", false, "0:729x32000 0:1458x2 0:729x4 0:1458x14 0:729x8 0:3500 0:3496500 0:729x8000 0:1458x2 0:729x40 0:3500 0:3496500 ",
+		MARK, 0x01, MARK, 0xFF);
+	static const uint8_t files[] = { MARK, 'x', 'y', MARK, 0xD0, 0xD0, 0xD0, 0xD0, 0xD0, 0xD0, 0xD0, 0xD0, 0xD0, 0xD0, 'n', 'a', 'm', 'e', ' ', ' ',
+		MARK, 1, 2, 3 };
+	struct ArqTape* const cas = arqTapeOpen(files, sizeof(files));
+	check("cas blocks", cas->count, 3);
+	check("a file's header", cas->blocks[1].id, 0xD0);
+	check("its tone", cas->blocks[1].pilotPulses, 32000);
+	check("what's in it", cas->blocks[2].id, 0);
+	struct ArqTapeAt place;
+	uint32_t length;
+	uint8_t got = 0, side;
+	arqTapeCue(cas, &place, 2, 100);
+	int tone = 0;
+	while (tone < 1000 && arqTapeNext(cas, &place, false, &length, &side) == ARQ_TAPE_PULSE && length == 729) {
+		tone++;
+	}
+	check("a tone cut short", tone, 100);
+	arqTapeCue(cas, &place, 2, 100);
+	arqTapeNext(cas, &place, false, &length, &side);
+	for (int i = 1; i <= 2; i++) {
+		check("a byte is there", arqTapeByte(cas, &place, &got), true);
+		check("the byte", got, i);
+	}
+	// The rest as pulses: its 3 has two 1s and the two after them
+	int longs = 0, shorts = 0;
+	for (int i = 0; i < 9 * 2 + 4 * 2 - 4; i++) {
+		arqTapeNext(cas, &place, false, &length, &side);
+		longs += length == 1458, shorts += length == 729;
+		check("no byte from inside one", arqTapeByte(cas, &(struct ArqTapeAt) { .block = place.block, .byte = place.byte, .stage = place.stage, .bit = 5 }, &got), false);
+	}
+	check("its 0s", longs, 14);
+	check("its 1s", shorts, 8);
+	while (place.block == 2) {
+		arqTapeNext(cas, &place, false, &length, &side);
+	}
+	check("none past the end", arqTapeByte(cas, &place, &got), false);
+	arqTapeClose(cas);
+
 	// In the pause after a block's data, the tape is at the next block and none of it has been read
 	static const uint8_t two[] = { TZX, 0x14, 100, 0, 200, 0, 8, 2, 0, 2, 0, 0, 0x40, 0x40, 0x12, 7, 0, 1, 0 };
 	struct ArqTape* const pair = arqTapeOpen(two, sizeof(two));
@@ -119,7 +181,11 @@ int main(void) {
 		0x10, 1, 0, 2, 0, 0xFF, 1, 0x11, 9, 0, 9, 0, 9, 0, 5, 0, 6, 0, 4, 0, 8, 1, 0, 2, 0, 0, 3, 4, 0x24, 2, 0,
 		0x12, 7, 0, 3, 0, 0x25, 0x13, 2, 1, 0, 2, 0, 0x14, 9, 0, 8, 0, 3, 0, 0, 1, 0, 0, 7, 0x15, 9, 0, 1, 0, 8, 1, 0, 0, 5,
 		0x20, 0, 0, 0x21, 1, 'g', 0x22, 0x23, 1, 0, 0x2A, 0, 0, 0, 0, 0x2B, 1, 0, 0, 0, 1, 0x30, 1, 'x', 0x31, 1, 1, 'x',
-		0x32, 1, 0, 0, 0x33, 1, 0, 0, 0, 0x5A, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x12, 7, 0, 3, 0 };
+		0x32, 1, 0, 0, 0x33, 1, 0, 0, 0, 0x5A, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+		0x18, 13, 0, 0, 0, 1, 0, HALF_RATE, 1, 3, 0, 0, 0, 3, 4, 5, 0x19, 41, 0, 0, 0, 1, 0, 2, 0, 0, 0, 2, 2, 3, 0, 0, 0, 2, 2,
+		0, 100, 0, 0, 0, 0, 50, 0, 60, 0, 0, 3, 0, 1, 1, 0, 0, 10, 0, 10, 0, 0, 20, 0, 20, 0, 0x60,
+		0x4B, 13, 0, 0, 0, 1, 0, 9, 0, 3, 0, 8, 0, 4, 0, 0x24, 0x54, 1, 0x12, 7, 0, 3, 0 };
+	static const uint8_t msx[] = { MARK, 0xEA, 0xEA, 0xEA, 0xEA, 0xEA, 0xEA, 0xEA, 0xEA, 0xEA, 0xEA, 'a', 'b', 'c', 'd', 'e', 'f', MARK, 1, 2, 3, MARK, 4 };
 	unsigned opened = 0;
 	for (int round = 0; round < 20000; round++) {
 		uint8_t image[sizeof(whole)];
@@ -127,7 +193,12 @@ int main(void) {
 		for (unsigned n = dice() % 6; n > 0; n--) {
 			image[(round & 1 ? 0 : 10) + dice() % (sizeof(whole) - 10)] = (uint8_t) dice();
 		}
-		size_t const size = dice() % 3 ? sizeof(whole) : dice() % sizeof(whole);
+		size_t size = dice() % 3 ? sizeof(whole) : dice() % sizeof(whole);
+		if (round % 5 == 4) {
+			memcpy(image, msx, sizeof(msx));
+			image[8 + dice() % (sizeof(msx) - 8)] = (uint8_t) dice();
+			size = size > sizeof(msx) ? sizeof(msx) : size;
+		}
 		struct ArqTape* const t = arqTapeOpen(image, size);
 		if (!t) {
 			continue;
@@ -147,6 +218,9 @@ int main(void) {
 		for (int n = 0; n < 2000 && arqTapeNext(t, &at, false, &clocks, &level) != ARQ_TAPE_END; n++) {
 			if (level > 1) {
 				check("a level", level, 1);
+			}
+			if (!(dice() & 15)) {
+				arqTapeByte(t, &at, &level);
 			}
 		}
 		arqTapeClose(t);

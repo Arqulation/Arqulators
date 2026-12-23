@@ -124,6 +124,7 @@ endif()
 # Cassette images (tape): .tap, .tzx and .cdt as the pulses a computer's tape input hears.
 add_library(arqulators-tape STATIC EXCLUDE_FROM_ALL tape/tape.c)
 target_include_directories(arqulators-tape PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/tape)
+target_link_libraries(arqulators-tape PRIVATE ZLIB::ZLIB)
 set_target_properties(arqulators-tape PROPERTIES C_STANDARD 11 POSITION_INDEPENDENT_CODE ON)
 
 # Floppy disk images (floppy): .ipf, .adf, .st and .dsk as the cells a drive's head reads,
