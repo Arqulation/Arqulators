@@ -316,3 +316,8 @@ add_test(NAME disc-images COMMAND discfuzz ${CMAKE_CURRENT_BINARY_DIR}/discfuzz-
 # above build without C++, so arqulators-spirv is built on its own for them, while this folder builds it
 # as part of the main build.
 add_subdirectory(gfx)
+
+# The V9938 (vdp/v9938): its pictures, sprites, commands and their times, and crafted states
+add_executable(v9938test v9938test.c)
+target_link_libraries(v9938test arqulators-v9938)
+add_test(NAME v9938 COMMAND v9938test 1)
