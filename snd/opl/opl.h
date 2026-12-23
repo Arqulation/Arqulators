@@ -48,6 +48,7 @@ struct Opl {
 		uint8_t byte;           // what is being played
 		uint8_t latch, full;    // the data register, and whether the CPU has put something there that isn't played yet
 		uint8_t unread;         // the reads still to come that give nothing yet
+		uint8_t due, wait;      // the flags the CPU's last access to the memory gives, and the samples until they come
 	} adpcm;
 };
 
