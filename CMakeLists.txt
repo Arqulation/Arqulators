@@ -35,6 +35,16 @@ target_include_directories(arqulators-mcs48 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR
 add_library(arqulators-v30 INTERFACE)
 target_include_directories(arqulators-v30 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/cpu/v30)
 
+# The NEC V25 and V35 (cpu/nec), the same way: nec.h has their state, nec.inc their instructions, timers,
+# DMA and interrupts.
+add_library(arqulators-nec INTERFACE)
+target_include_directories(arqulators-nec INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/cpu/nec)
+
+# The NEC V60 (cpu/v60), the same way: v60.h has its registers, v60.inc its instructions. The file that
+# includes it is built with -ffp-contract=off.
+add_library(arqulators-v60 INTERFACE)
+target_include_directories(arqulators-v60 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/cpu/v60)
+
 # The Toshiba TLCS-900/H (cpu/tlcs900), the same way: tlcs900.h has its registers, tlcs900.inc its
 # instructions.
 add_library(arqulators-tlcs900 INTERFACE)
@@ -70,6 +80,12 @@ target_include_directories(arqulators-msm6295 INTERFACE ${CMAKE_CURRENT_SOURCE_D
 # Capcom's QSound (snd/qsound), the same way: qsound.h has its state, qsound.inc its steps.
 add_library(arqulators-qsound INTERFACE)
 target_include_directories(arqulators-qsound INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/snd/qsound)
+
+# Sega's MultiPCM (snd/multipcm): multipcm.h has its state and its functions, in a source compiled into the
+# emulator.
+add_library(arqulators-multipcm INTERFACE)
+target_include_directories(arqulators-multipcm INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/snd/multipcm)
+target_sources(arqulators-multipcm INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/snd/multipcm/multipcm.c)
 
 # General Instrument's SP0256 speech processor and SPB640 speech buffer (snd/sp0256), the same way:
 # sp0256.h has its state, sp0256.inc its steps.

@@ -6,6 +6,18 @@ snd/msm6295:
   src/devices/sound/okim6295.cpp, okim6295.h    Copyright Mirko Buffoni, Aaron Giles
   src/devices/sound/okiadpcm.cpp, okiadpcm.h    Copyright Andrew Gardner, Aaron Giles
 
+cpu/nec:
+  src/devices/cpu/nec/v25.cpp, v25.h, v25priv.ipp, v25sfr.cpp, v25instr.h, v25instr.hxx
+  src/devices/cpu/nec/necinstr.h, necinstr.hxx, necmacro.h, necea.h, necmodrm.h
+                                                Copyright Bryan McPhail, Alex W. Jackson
+
+cpu/v60:
+  src/devices/cpu/v60/                          Copyright Farfetch'd, R. Belmont
+
+snd/multipcm:
+  src/devices/sound/multipcm.cpp, multipcm.h, gew.cpp, gew.h
+                                                Copyright Miguel Angel Horna
+
 snd/qsound:
   src/devices/sound/qsoundhle.cpp, qsoundhle.h  Copyright superctr, Valley Bell
   src/devices/sound/qsound.cpp (its comments)   Copyright Vas Crabb

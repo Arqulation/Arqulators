@@ -144,6 +144,14 @@ target_compile_options(v30test PRIVATE -Wall -Wextra -Wno-unused-function -O1)
 target_link_libraries(v30test arqulators-v30)
 add_test(NAME v30-manual COMMAND v30test)
 
+# The V25 (cpu/nec) beside the V30MZ (cpu/v30), another author's, on the instructions both have: a million random
+# ones from random registers and memory (tests/necfuzz.c).
+add_executable(necfuzz necfuzz.c)
+set_target_properties(necfuzz PROPERTIES C_STANDARD 11)
+target_compile_options(necfuzz PRIVATE -Wall -Wextra -Wno-unused-function -O1)
+target_link_libraries(necfuzz arqulators-nec arqulators-v30)
+add_test(NAME nec-v30 COMMAND necfuzz 1 1000000)
+
 # The OPN (snd/opn) given random register writes between samples for a million samples: as a YM2612, what
 # arqGEN's copy gave, which it compares with ares's YM2612; as a YM3438 and as the YM2610's four FM
 # channels, what this one gave when each was made.
