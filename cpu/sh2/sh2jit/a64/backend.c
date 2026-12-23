@@ -72,6 +72,10 @@ static const void* const Helpers[] = {
 	sh2JitFetchWord,
 };
 #define NHELPERS (sizeof(Helpers) / sizeof(Helpers[0]))
+static bool isWriteHelper(const void* fn)
+{
+	return fn == (const void*) sh2JitWrite8 || fn == (const void*) sh2JitWrite16 || fn == (const void*) sh2JitWrite32;
+}
 static a64ins* StubHelper[2][NHELPERS];
 // Turbo's count and wait loop rounds (sh2JitCount, sh2JitPoll): back with the limit it had.
 static a64ins* StubRound[2][3];
@@ -722,6 +726,9 @@ void backendStubs(void)
 				}
 			}
 			stubWriteBack(e, w);
+			if (Lean && isWriteHelper(Helpers[h])) {
+				a64_str_w(e, RLIM, RC, OFF(jit_lim));  // (as it was before the write: turboWritten)
+			}
 			a64_stp_x_pre(e, 29, 30, SP, -16);
 			a64_mov_x(e, 0, RC);
 			a64_mov_x_imm(e, 16, (uintptr_t) Helpers[h]);
@@ -1187,7 +1194,7 @@ static void callHelper(struct Ctx* x, const void* fn)
 	helperCall(x, fn);
 	if (Lean) {
 		regsLoad(&x->e, &x->regs, -1);
-		x->checkNext = true;
+		x->checkNext |= isWriteHelper(fn);
 	}
 }
 
@@ -1402,26 +1409,49 @@ static struct Thunk* exitFor(struct Ctx* x, struct Thunk* ex)
 	return t;
 }
 
-// Turbo: the limit is looked at where a block ends (not `inner`), where the slave is about to use the
-// memory, and after a write that went the long way, which may have been over the code that follows: that
-// one's helper does it on its way back. An exception pending puts the limit in the past (emitLimit), so
-// it's taken where the limit is next looked at, an instruction later, by the interpreter; but after an
-// LDC to SR, which may open the mask for one instruction only, it's looked for on its own.
+// Turbo: a branch for a write that did something to the code after it: it was over compiled code, left an
+// exception pending, or brought the limit in and it's reached (tsPend: with the steps pending).
+static a64ins* turboWritten(struct A64* e, unsigned tsPend)
+{
+	int ts = RTS;
+	if (tsPend) {
+		a64_add_w_imm(e, ts = 11, RTS, tsPend);
+	}
+	a64_ldr_w(e, 9, RC, OFF(jit_drop));
+	a64_ldr_w(e, 10, RC, OFF(EPending));
+	a64_orr_w(e, 9, 9, 10);
+	a64_ldr_w(e, 10, RC, OFF(jit_lim));
+	a64_cmp_w(e, RLIM, 10);
+	a64_ccmp_w(e, RLIM, ts, 0, A64_LT);
+	a64_cset_w(e, 10, A64_LE);
+	a64_orr_w(e, 9, 9, 10);
+	return a64_cbnz_w(e, 9);
+}
+
+// Turbo: the limit is looked at where a block ends (not `inner`) and where the slave is about to use the
+// memory. An exception pending puts the limit in the past (emitLimit), so it's taken where the limit is
+// next looked at, by the interpreter; but after an LDC to SR, which may open the mask for one instruction
+// only, it's looked for on its own. After a write that went the long way only what the write itself did
+// is looked at, on its helper's way back or here (after): turboWritten. A write that takes the bus time to
+// a chip's next event, or leaves a DMA's cycles to wait for, stops there: games hang if the code goes on
+// first. Not a limit that was there already: a program that gives a chip a command and then sets its busy
+// flag, in two writes, would have every interrupt due since the block began come between the two.
 static struct Thunk* turboLoopWork(struct Ctx* x, const struct State* s, bool inner)
 {
 	struct A64* e = &x->e;
-	const bool full = !inner || x->checkNext || (x->coldBack && x->coldAt != e->p);
+	const bool full = !inner;
+	const bool after = !full && (x->checkNext || (x->coldBack && x->coldAt != e->p));
 	const bool sr = x->srChecks && !--x->srChecks;
 	struct Thunk* mat = NULL;
 	struct Thunk* ex = NULL;
-	if (s->lazy && (full || sr || x->coldBack || x->missed)) {
+	if (s->lazy && (full || after || sr || x->coldBack || x->missed)) {
 		ex = lazyExit(x, s, &mat);
 	}
-	if (full) {
+	if (full || after) {
 		tsFlush(x);
 	}
-	if (full || x->coldBack) {
-		struct Thunk* const t = newThunk(x, full ? TH_SLOW : TH_CHECK);
+	if (full || after || x->coldBack) {
+		struct Thunk* const t = newThunk(x, full || after ? TH_SLOW : TH_CHECK);
 		t->mat = mat ? (unsigned) (mat - x->thunks) : ~0u;
 		t->back = e->p;
 		t->regs = regsKeep(x);
@@ -1429,6 +1459,8 @@ static struct Thunk* turboLoopWork(struct Ctx* x, const struct State* s, bool in
 		if (full) {
 			a64_cmp_w(e, RTS, RLIM);
 			t->site = a64_bcond(e, A64_GE);
+		} else if (after) {
+			t->site = turboWritten(e, 0);
 		} else {
 			t->site = x->coldBack;
 		}
@@ -1662,14 +1694,12 @@ static void emitThunksCold(struct Ctx* x)
 			a64_patch(a64_b(e), StubBoundary[x->which]);
 			break;
 		case TH_CHECK: {
-			// Back from a write's helper: to where the block goes on, unless the limit is reached.
+			// Back from a write's helper: to where the block goes on, unless the write did something to it.
 			a64_patch(t->site, e->p);
 			a64ins* const again = e->p;
-			if (t->tsPend) {
-				a64_add_w_imm(e, 9, RTS, t->tsPend);
-			}
-			a64_cmp_w(e, t->tsPend ? 9 : RTS, RLIM);
-			a64_patch(a64_bcond(e, A64_LT), t->back);
+			a64ins* const out = turboWritten(e, t->tsPend);
+			a64_patch(a64_b(e), t->back);
+			a64_patch(out, e->p);
 			if (t->tsPend) {
 				a64_add_w_imm(e, RTS, RTS, t->tsPend);
 			}
