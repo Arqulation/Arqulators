@@ -139,7 +139,8 @@ layout every core's options follow, in RetroArch and in the app alike.
   and old frontends (`options`), soft patches beside the game (`patch`, IPS/UPS/BPS), worker
   threads (`workers`), stick calibration (`stick`), which learns how far a stick reaches all the
   way round and evens it out to a circle, files read whole or from the system folder and a game that
-  didn't load reported (`files`), and the NTSC and PAL composite and S-Video filter arqGEN and arqSNES
+  didn't load reported (`files`), an on-screen keyboard and a computer's keys on the pad (`osk`, `keys`),
+  and the NTSC and PAL composite and S-Video filter arqGEN and arqSNES
   draw with (`composite`), and what the emulators' old arm names left (`migrate`): the first time an
   emulator runs by its new name, RetroArch's armGBA options, overrides and remaps, the saves and
   states it sorted into armGBA folders, the core's own armGBA files in the system and save folders,
