@@ -153,6 +153,11 @@ if(NOT TARGET arqulators-archive)
 	target_link_libraries(arqulators-archive PUBLIC ZLIB::ZLIB)
 endif()
 
+# A game's floppy disks for a libretro core (libretro/disks.h): playlists, archives, disk control, and what's written.
+add_library(arqulators-disks STATIC EXCLUDE_FROM_ALL libretro/disks.c)
+target_link_libraries(arqulators-disks PUBLIC arqulators-floppy arqulators-libretro PRIVATE arqulators-archive)
+set_target_properties(arqulators-disks PROPERTIES C_STANDARD 11 POSITION_INDEPENDENT_CODE ON)
+
 # Link Mode Together's second console (libretro/pair.h, docs/LINK.md): the objects of OBJECTS (an object
 # library of the core and its libretro frontend, built with ARQ_PAIR_COPY defined), with Arqulators'
 # libretro pieces and archive reading, linked into one object whose names are its own but its libretro
