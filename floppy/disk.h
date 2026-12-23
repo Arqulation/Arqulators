@@ -9,7 +9,7 @@
 // Amiga's Paula which has none, reads and writes the cells; what they mean (MFM, sync marks, sectors) is the
 // controller's.
 //
-// Opens .adf (the Amiga's sectors), .st and the MSX's and PC's .dsk (sectors alone), and the Amstrad CPC's
+// Opens .ipf (the Software Preservation Society's, for any machine), .adf (the Amiga's sectors), .st and the MSX's and PC's .dsk (sectors alone), and the Amstrad CPC's
 // and Spectrum +3's .dsk, standard and extended. The kind is found from the contents, whatever the name.
 //
 // Times are in nanoseconds from the index hole on a drive turning at exactly 300 a minute, so a turn is
@@ -44,7 +44,13 @@ struct ArqDiskTrack {
 	bool changed;                // a machine has written on it
 };
 
-enum ArqDiskKind { ARQ_DISK_ADF, ARQ_DISK_SECTORS, ARQ_DISK_CPC };
+enum ArqDiskKind { ARQ_DISK_ADF, ARQ_DISK_SECTORS, ARQ_DISK_CPC, ARQ_DISK_IPF };
+
+// The machines an image says it's for, each a bit (1 << ARQ_DISK_AMIGA), by .ipf's numbers
+enum ArqDiskPlatform {
+	ARQ_DISK_AMIGA = 1, ARQ_DISK_ATARI_ST, ARQ_DISK_PC, ARQ_DISK_AMSTRAD_CPC, ARQ_DISK_SPECTRUM, ARQ_DISK_SAM_COUPE, ARQ_DISK_ARCHIMEDES,
+	ARQ_DISK_C64, ARQ_DISK_ATARI_8BIT,
+};
 
 struct ArqDisk;
 
@@ -58,6 +64,8 @@ struct ArqDiskAt {
 struct ArqDisk* arqDiskOpen(const uint8_t* data, size_t size);
 void arqDiskClose(struct ArqDisk* disk);
 enum ArqDiskKind arqDiskKind(const struct ArqDisk* disk);
+// Which machines it says it's for, 0 when it doesn't (only .ipf files say, and an .adf is the Amiga's).
+unsigned arqDiskPlatforms(const struct ArqDisk* disk);
 // How many cylinders and heads the image has (the rest are unformatted).
 unsigned arqDiskCylinders(const struct ArqDisk* disk);
 unsigned arqDiskHeads(const struct ArqDisk* disk);

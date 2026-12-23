@@ -316,7 +316,7 @@ add_test(NAME disc-images COMMAND discfuzz ${CMAKE_CURRENT_BINARY_DIR}/discfuzz-
 add_executable(disktest disktest.c)
 set_target_properties(disktest PROPERTIES C_STANDARD 11)
 target_compile_options(disktest PRIVATE -Wall -Wextra -O1)
-target_link_libraries(disktest arqulators-floppy)
+target_link_libraries(disktest arqulators-floppy arqulators-common)
 add_test(NAME floppy-images COMMAND disktest)
 
 # The uPD765 disk controller on disks made there

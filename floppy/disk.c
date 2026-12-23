@@ -4,6 +4,7 @@
 #include "disk.h"
 
 #include "crc32.h"
+#include "ipf.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -22,6 +23,7 @@ struct ArqDisk {
 	enum ArqDiskKind kind;
 	unsigned cylinders, heads, sectors;  // (sectors: ADF and SECTORS)
 	uint32_t most;                       // the most cells a written track may have
+	struct Ipf ipf;                      // IPF
 	bool extended;                       // CPC: the extended .dsk
 	struct ArqDiskTrack tracks[TRACKS];  // cells NULL until asked for
 };
@@ -473,6 +475,15 @@ static bool findSectors(struct ArqDisk* d) {
 }
 
 static bool identify(struct ArqDisk* d) {
+	if (ipfIs(d->file, d->size)) {
+		d->kind = ARQ_DISK_IPF;
+		if (!ipfOpen(&d->ipf, d->file, d->size)) {
+			return false;
+		}
+		d->cylinders = d->ipf.cylinders;
+		d->heads = d->ipf.heads;
+		return true;
+	}
 	if (d->size >= 0x200 && (!memcmp(d->file, "MV - CPC", 8) || !memcmp(d->file, "EXTENDED", 8))) {
 		d->kind = ARQ_DISK_CPC;
 		d->extended = d->file[0] == 'E';
@@ -517,6 +528,9 @@ struct ArqDisk* arqDiskOpen(const uint8_t* data, size_t size) {
 	d->crc = arqCrc32(data, size);
 	bool const high = d->kind == ARQ_DISK_ADF && d->sectors > 11;
 	d->most = high ? 2 * CELLS_WRITTEN : CELLS_WRITTEN;
+	if (d->ipf.longest + d->ipf.longest / 8 > d->most) {
+		d->most = d->ipf.longest + d->ipf.longest / 8;
+	}
 	for (unsigned i = 0; d->kind == ARQ_DISK_CPC && i < d->cylinders * d->heads; i++) {
 		uint32_t const count = trackOf(d, i / d->heads, i % d->heads)->count;
 		d->most = count + count / 8 > d->most ? count + count / 8 : d->most;
@@ -544,6 +558,7 @@ void arqDiskClose(struct ArqDisk* d) {
 }
 
 enum ArqDiskKind arqDiskKind(const struct ArqDisk* d) { return d->kind; }
+unsigned arqDiskPlatforms(const struct ArqDisk* d) { return d->kind == ARQ_DISK_ADF ? 1u << ARQ_DISK_AMIGA : d->ipf.platforms; }
 unsigned arqDiskCylinders(const struct ArqDisk* d) { return d->cylinders; }
 unsigned arqDiskHeads(const struct ArqDisk* d) { return d->heads; }
 
@@ -556,7 +571,7 @@ static struct ArqDiskTrack* trackOf(struct ArqDisk* d, unsigned cylinder, unsign
 	}
 	bool made = false;
 	if (cylinder < d->cylinders && head < d->heads) {
-		made = d->kind == ARQ_DISK_ADF ? amigaTrack(d, t, cylinder, head) : d->kind == ARQ_DISK_CPC ? cpcTrack(d, t, cylinder, head) :
+		made = d->kind == ARQ_DISK_IPF ? ipfTrack(&d->ipf, d->file, cylinder * ARQ_DISK_HEADS + head, t) : d->kind == ARQ_DISK_ADF ? amigaTrack(d, t, cylinder, head) : d->kind == ARQ_DISK_CPC ? cpcTrack(d, t, cylinder, head) :
 			sectorsTrack(d, t, cylinder, head);
 	}
 	if (!made) {
