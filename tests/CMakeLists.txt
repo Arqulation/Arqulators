@@ -319,6 +319,13 @@ target_link_libraries(discfuzz arqulators-disc)
 file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/discfuzz-files)
 add_test(NAME disc-images COMMAND discfuzz ${CMAKE_CURRENT_BINARY_DIR}/discfuzz-files)
 
+# Tape images and the pulses they play, and spoilt ones (tests/tapetest.c).
+add_executable(tapetest tapetest.c)
+set_target_properties(tapetest PROPERTIES C_STANDARD 11)
+target_compile_options(tapetest PRIVATE -Wall -Wextra -O1)
+target_link_libraries(tapetest arqulators-tape)
+add_test(NAME tape-images COMMAND tapetest)
+
 # The gfx tests run on the machine's Vulkan. They have their own folder because it enables C++. The tests
 # above build without C++, so arqulators-spirv is built on its own for them, while this folder builds it
 # as part of the main build.
