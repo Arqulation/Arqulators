@@ -131,6 +131,8 @@ int main(void) {
 	check("cas blocks", cas->count, 3);
 	check("a file's header", cas->blocks[1].id, 0xD0);
 	check("its tone", cas->blocks[1].pilotPulses, 32000);
+	check("the gap before it", cas->blocks[0].pause, 3000);
+	check("and inside it", cas->blocks[1].pause, 1000);
 	check("what's in it", cas->blocks[2].id, 0);
 	struct ArqTapeAt place;
 	uint32_t length;
