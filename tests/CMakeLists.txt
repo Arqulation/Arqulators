@@ -356,3 +356,9 @@ add_test(NAME disks COMMAND diskstest ${CMAKE_CURRENT_BINARY_DIR})
 # above build without C++, so arqulators-spirv is built on its own for them, while this folder builds it
 # as part of the main build.
 add_subdirectory(gfx)
+
+# The 6845's counts, for each make of it (tests/mc6845test.c)
+add_executable(mc6845test mc6845test.c)
+target_compile_options(mc6845test PRIVATE -Wall -Wextra)
+target_link_libraries(mc6845test arqulators-mc6845)
+add_test(NAME mc6845 COMMAND mc6845test)
