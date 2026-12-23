@@ -444,6 +444,27 @@ static void turboHelper(struct Ctx* x, const void* fn, const struct Regs* snap, 
 	}
 }
 
+// 32 bits at a by the Div stub: a branch for when it's not the division unit's, or more than it does. Its
+// registers are none of the SH-2's, so nothing is written back.
+static a64ins* turboDiv(struct Ctx* x, struct Ea a, int val, int dst)
+{
+	struct A64* const e = &x->e;
+	if (a.known) {
+		a64_mov_w_imm(e, 1, a.at);
+	} else if (a.reg != 1) {
+		a64_mov_w(e, 1, a.reg);
+	}
+	if (val >= 0 && val != 2) {
+		a64_mov_w(e, 2, val);
+	}
+	a64_patch(a64_bl(e), StubDiv[val >= 0]);
+	a64ins* const no = (a64_bcond)(e, A64_NE);
+	if (dst > 0) {
+		a64_mov_w(e, dst, 0);
+	}
+	return no;
+}
+
 // The same out of line, from the main path's branches in `from`, then back to where the main path goes on.
 static a64ins* turboSlow(struct Ctx* x, const void* fn, a64ins* const* from, unsigned n, const struct Regs* snap, struct Ea a, int val, int dst, unsigned sign, int keep, int but)
 {
@@ -460,7 +481,18 @@ static a64ins* turboSlow(struct Ctx* x, const void* fn, a64ins* const* from, uns
 	if (tsPend) {
 		a64_add_w_imm(&x->e, RTS, RTS, tsPend);
 	}
+	a64ins* done = NULL;
+	if (fn == (const void*) sh2JitRead32 || (fn == (const void*) sh2JitWrite32 && !a.known)) {
+		a64ins* const no = turboDiv(x, a, val, dst);
+		done = (a64_b)(&x->e);
+		(a64_patch)(no, x->e.p);
+		a.reg = a.known ? 0 : 1;
+		val = val >= 0 ? 2 : val;
+	}
 	turboHelper(x, fn, snap, a, val, dst, sign, keep, but);
+	if (done) {
+		(a64_patch)(done, x->e.p);
+	}
 	if (tsPend) {
 		a64_sub_w_imm(&x->e, RTS, RTS, tsPend);
 	}
@@ -588,7 +620,11 @@ static void turboReadTo(struct Ctx* x, struct Ea a, unsigned size, bool sign, in
 		tsStep(x);
 		return;
 	}
-	if (a.known) {
+	if (a.known && size == 4 && a.at >= 0xFFFFFF00 && a.at < 0xFFFFFF20) {
+		tsFlush(x);
+		a64ins* const from[1] = { turboDiv(x, a, -1, dst) };
+		turboSlow(x, fn, from, 1, &snap, a, -1, dst, 0, keep, dg);
+	} else if (a.known) {
 		// (Not one that's read in line.)
 		tsFlush(x);
 		turboHelper(x, fn, &snap, a, -1, dst, sign ? size : 0, keep, dg);
@@ -618,6 +654,14 @@ static void turboWrite(struct Ctx* x, struct Ea a, unsigned size, int val)
 	const void* const fn = turboFn(size, true, true);
 	const struct Regs snap = x->regs;
 	a64ins* from[2] = { NULL, NULL };
+	if (a.known && size == 4 && a.at >= 0xFFFFFF00 && a.at < 0xFFFFFF20) {
+		tsFlush(x);
+		from[0] = turboDiv(x, a, val, -1);
+		turboSlow(x, fn, from, 1, &snap, a, 2, -1, 0, -1, -1);
+		x->checkNext = true;
+		tsStep(x);
+		return;
+	}
 	if (a.known && !turboPlain(a.at, size)) {
 		tsFlush(x);
 		turboHelper(x, fn, &snap, a, val, -1, 0, -1, -1);

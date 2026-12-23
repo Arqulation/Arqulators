@@ -49,6 +49,7 @@ static a64ins* StubExitMem[2];
 static a64ins* StubSwitch[2];    // x9: the state writer or 0, x30: where to go on
 static a64ins* StubBoundary[2];  // a boundary's slow path: x9 the state writer or 0, x30 its compare
 static a64ins* StubResume[2];
+static a64ins* StubDiv[2];       // Turbo's: the division unit's register at w1 read into w0, or (1) written with w2
 static a64ins* StubJump[2];      // Turbo's: a jump to w2 that found no block (jumpSeen), or the limit reached
 // Ic: w1 a line's address; w0 = 0 when a way of its set holds it as memory does (sh2.h ic_way), the
 // lookup then done (the LRU bits, ic_ok, ic_k, ic_ptr); 1 otherwise.
@@ -505,6 +506,107 @@ void backendStubs(void)
 		a64_patch(a64_b(e), StubExitMem[w]);
 		a64_patch(lazy, e->p);
 		a64_patch(a64_b(e), StubExitLazy[w]);
+	}
+
+	// Div: 32 bits of the division unit (3D code's divider, a dozen accesses for each point) as sh2.c
+	// OnChipRegRead() and OnChipRegWrite() have them, the timestamp on to where the access ends. "Not
+	// equal" when it's something else, or an overflow, and nothing has been done. (x9-x12 and x15-x17.)
+	for (unsigned write = 0; write < 2; write++) {
+		a64ins* fail[8];
+		unsigned nfail = 0;
+		StubDiv[write] = e->p;
+		a64_mvn_w(e, 9, 1);
+		a64_and_w_imm(e, 9, 9, ~0x1Cu);
+		a64_cmp_w_imm(e, 9, 0xE3);  // (0xFFFFFF00 to 0xFFFFFF1C)
+		fail[nfail++] = a64_bcond(e, A64_NE);
+		a64_and_w_imm(e, 10, 1, 0x1C);
+		// When the access can start: after the CPU's last, and a division in progress.
+		a64_ldr_w(e, 11, RC, OFF(MA_until));
+		a64_add_w_imm(e, 9, RTS, 1);
+		a64_cmp_w(e, 11, 9);
+		a64_csel_w(e, 11, 11, 9, A64_GT);
+		if (!write) {
+			a64_add_w_imm(e, 11, 11, 1);
+		}
+		a64_ldr_w(e, 12, RC, OFF(divide_finish_timestamp));
+		a64_cmp_w(e, 11, 12);
+		a64_csel_w(e, 11, 11, 12, A64_GT);
+		if (!write) {
+			// DVSR and DVDNT at 0 and 4, DVDNTH and the three after it from 0x10.
+			a64_and_w_imm(e, 12, 10, 0x18);
+			a64_cmp_w_imm(e, 12, 8);
+			fail[nfail++] = a64_bcond(e, A64_EQ);
+			a64_sub_w_imm(e, 12, 10, 8);
+			a64_csel_w(e, 10, 10, 12, A64_LO);
+			a64_mov_x_imm(e, 12, OFF(DVSR));
+			a64_add_x(e, 12, RC, 12);
+			a64_ldr_w_reg(e, 0, 12, 10);
+		} else {
+			a64_ldr_w(e, 15, RC, OFF(DVSR));
+			a64_cmp_w_imm(e, 10, 4);
+			a64ins* const low = a64_bcond(e, A64_LS);
+			a64_cmp_w_imm(e, 10, 0x14);
+			a64ins* const both = a64_bcond(e, A64_EQ);
+			a64_cmp_w_imm(e, 10, 0x10);
+			fail[nfail++] = a64_bcond(e, A64_NE);
+			a64_str_w(e, 2, RC, OFF(DVDNTH));
+			a64ins* const high = a64_b(e);
+			a64_patch(low, e->p);
+			a64ins* const dividend = a64_bcond(e, A64_EQ);
+			a64_str_w(e, 2, RC, OFF(DVSR));
+			a64ins* const divisor = a64_b(e);
+			// DVDNT: 32 bits by 32.
+			a64_patch(dividend, e->p);
+			fail[nfail++] = a64_cbz_w(e, 15);
+			a64_cmn_w_imm(e, 15, 1);
+			a64ins* const plain = a64_bcond(e, A64_NE);
+			a64_mov_w_imm(e, 9, 0x80000000);
+			a64_cmp_w(e, 2, 9);
+			fail[nfail++] = a64_bcond(e, A64_EQ);
+			a64_patch(plain, e->p);
+			a64_sdiv_w(e, 9, 2, 15);
+			a64_msub_w(e, 12, 9, 15, 2);
+			a64_add_w_imm(e, 16, 11, 40);
+			a64ins* const divided = a64_b(e);
+			// DVDNTL: DVDNTH and it by 32, the quotient within 31 bits and a sign.
+			a64_patch(both, e->p);
+			fail[nfail++] = a64_cbz_w(e, 15);
+			a64_ldr_w(e, 9, RC, OFF(DVDNTH));
+			a64_mov_w(e, 10, 2);
+			a64_orr_x_lsl(e, 10, 10, 9, 32);
+			a64_sxtw(e, 15, 15);
+			a64_sdiv_x(e, 9, 10, 15);
+			a64_sxtw(e, 16, 9);
+			a64_cmp_x(e, 16, 9);
+			fail[nfail++] = a64_bcond(e, A64_NE);
+			a64_mov_w_imm(e, 16, 0x80000000);
+			a64_cmp_w(e, 9, 16);
+			fail[nfail++] = a64_bcond(e, A64_EQ);
+			a64_msub_w(e, 12, 9, 15, 2);
+			a64_add_w_imm(e, 16, RTS, 39);
+			a64_patch(divided, e->p);
+			a64_str_w(e, 16, RC, OFF(divide_finish_timestamp));
+			a64_str_w(e, 9, RC, OFF(DVDNT));
+			a64_str_w(e, 9, RC, OFF(DVDNTL));
+			a64_str_w(e, 9, RC, OFF(DVDNTL_Shadow));
+			a64_str_w(e, 12, RC, OFF(DVDNTH));
+			a64_str_w(e, 12, RC, OFF(DVDNTH_Shadow));
+			a64_patch(high, e->p);
+			a64_patch(divisor, e->p);
+			a64_ldr_w(e, 9, RC, OFF(park_ops));
+			a64_add_w_imm(e, 9, 9, 1);
+			a64_str_w(e, 9, RC, OFF(park_ops));
+		}
+		a64_str_w(e, 11, RC, OFF(MA_until));
+		a64_mov_w(e, RTS, 11);
+		a64_cmp_w(e, WZR, WZR);
+		a64_ret(e);
+		for (unsigned i = 0; i < nfail; i++) {
+			a64_patch(fail[i], e->p);
+		}
+		a64_mov_w_imm(e, 9, 1);
+		a64_cmp_w(e, 9, WZR);
+		a64_ret(e);
 	}
 
 	for (unsigned w = 0; w < 2; w++) {

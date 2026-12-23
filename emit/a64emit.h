@@ -123,6 +123,10 @@ static inline void a64_lslv_w(struct A64* e, int rd, int rn, int rm) { a64(e, 0x
 static inline void a64_lsrv_w(struct A64* e, int rd, int rn, int rm) { a64(e, 0x1AC02400 | (rm << 16) | (rn << 5) | rd); }
 static inline void a64_asrv_w(struct A64* e, int rd, int rn, int rm) { a64(e, 0x1AC02800 | (rm << 16) | (rn << 5) | rd); }
 static inline void a64_clz_w(struct A64* e, int rd, int rn) { a64(e, 0x5AC01000 | (rn << 5) | rd); }
+static inline void a64_sdiv_w(struct A64* e, int rd, int rn, int rm) { a64(e, 0x1AC00C00 | (rm << 16) | (rn << 5) | rd); }
+static inline void a64_sdiv_x(struct A64* e, int rd, int rn, int rm) { a64(e, 0x9AC00C00 | (rm << 16) | (rn << 5) | rd); }
+// ra - rn * rm
+static inline void a64_msub_w(struct A64* e, int rd, int rn, int rm, int ra) { a64(e, 0x1B008000 | (rm << 16) | (ra << 10) | (rn << 5) | rd); }
 static inline void a64_sxtw(struct A64* e, int rd, int rn) { a64(e, 0x93407C00 | (rn << 5) | rd); }
 // rd's low 32 bits from rn's, its high ones kept.
 static inline void a64_bfxil32_x(struct A64* e, int rd, int rn) { a64(e, 0xB3407C00 | (rn << 5) | rd); }
