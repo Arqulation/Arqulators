@@ -166,6 +166,10 @@ layout every core's options follow, in RetroArch and in the app alike.
 - `package/`: the build recipes for the AppImages (x86-64 and 64-bit ARM) and the Android APK. They
   read the emulator's `app.cmake`, so every emulator's builds are made the same way. `package/cores`
   builds the libretro cores for both, on Debian 11.
+- `floppy/`: floppy disk images (`arqulators-floppy`), for the home computers: .ipf, written from its published
+  description, .adf, .st, and .dsk (sectors
+  alone, or the Amstrad CPC's standard and extended) as the cells a drive's head reads, with weak cells and
+  each cell's timing. What a machine writes is kept apart from the image.
 - `gfx/`: gfx, what the renderers and the app draw with (`gfx.h`): one C interface over the GPU's API,
   as Ryubing's renderers sit on its GAL. Vulkan's backend is `gfx/vk`: devices of its own or a libretro
   frontend's (`gfx-vulkan.h`), memory from AMD's Vulkan Memory Allocator, and pipelines made once for
