@@ -280,6 +280,30 @@ static void cpcDisk(void) {
 }
 
 // A track of one 8 KB sector, and one whose 8 KB sector has another inside it
+static void manySectors(void) {
+	enum { COUNT = 40, SIZE = 0x100 + 0x200 + COUNT * 128 };
+	uint8_t* const image = noise(SIZE);
+	memset(image, 0, 0x300);
+	memcpy(image, "EXTENDED CPC DSK File\r\nDisk-Info\r\n", 34);
+	image[0x30] = 1, image[0x31] = 1, image[0x34] = 0x16;
+	uint8_t* const t = image + 0x100;
+	memcpy(t, "Track-Info\r\n", 12);
+	t[0x15] = COUNT, t[0x16] = 10;
+	for (int i = 0; i < COUNT; i++) {
+		t[0x18 + 8 * i + 2] = (uint8_t) (i + 1);
+		t[0x18 + 8 * i + 6] = 128;
+	}
+	struct ArqDisk* const d = arqDiskOpen(image, SIZE);
+	int good = 0;
+	for (int i = 0; i < COUNT; i += 13) {
+		struct Found const f = find(arqDiskTrack(d, 0, 0), (uint8_t) (i + 1), 128, 1);
+		good += f.idGood && f.dataGood && !memcmp(f.bytes, t + 0x200 + i * 128, 128);
+	}
+	check("forty sectors on a track", good, 4);
+	arqDiskClose(d);
+	free(image);
+}
+
 static void longSectors(void) {
 	enum { SIZE = 0x100 + 0x2400 };
 	for (int inside = 0; inside < 2; inside++) {
@@ -598,6 +622,7 @@ int main(void) {
 	shortImage();
 	amigaImage();
 	cpcDisk();
+	manySectors();
 	longSectors();
 	ipfDisk();
 	writes();

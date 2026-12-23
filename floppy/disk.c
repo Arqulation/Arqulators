@@ -329,14 +329,18 @@ static bool cpcTrack(struct ArqDisk* d, struct ArqDiskTrack* t, unsigned cylinde
 	if (!at || memcmp(block, "Track-Info", 10) || !block[0x15]) {
 		return false;
 	}
-	enum { MOST = (0x100 - 0x18) / 8 };
-	struct Sector s[MOST];
-	unsigned const count = block[0x15] < MOST ? block[0x15] : MOST;
-	uint32_t from = 0x100;
+	// More than 29 sectors go on past the header's 256 bytes, to a multiple of them
+	struct Sector s[255];
+	unsigned const count = block[0x15];
+	uint32_t from = (0x18 + 8 * count + 0xFF) & ~0xFFu;
+	if (from > size) {
+		return false;
+	}
 	for (unsigned i = 0; i < count; i++) {
 		const uint8_t* const e = block + 0x18 + 8 * i;
 		uint8_t const st1 = e[4], st2 = e[5];
-		uint32_t const nominal = 128u << (e[3] & 7);
+		// (The uPD765 takes a size of more than 8 as 8)
+		uint32_t const nominal = 128u << (e[3] < 8 ? e[3] : 8);
 		uint32_t stored = d->extended ? get16(e + 6) : 128u << (block[0x14] & 7);
 		stored = stored < size - from ? stored : (uint32_t) size - from;
 		s[i] = (struct Sector) {
