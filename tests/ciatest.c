@@ -292,16 +292,31 @@ static void event8520(void) {
 	static const uint8_t stops[3] = { 0, 0, 1 }, fires[3] = { 0, 1, 1 };
 	for (unsigned n = 0; n < 3; n++) {
 		ciaPower(&c, CIA_8520);
-		ciaWrite(&c, CIA_TOD2, 0);
+		ciaWrite(&c, CIA_TOD0, 5);
+		ciaTod(&c);
 		ciaWrite(&c, CIA_TOD0, 0);
 		ciaRun(&c, 4);
-		ciaRead(&c, CIA_ICR);
+		check("a low byte written does not", ciaRead(&c, CIA_ICR) >> 2 & 1, 0);
 		ciaWrite(&c, CIA_TOD0 + n, 0);
 		ciaRun(&c, 4);
 		check("a byte written looks for the alarm", ciaRead(&c, CIA_ICR) >> 2 & 1, fires[n]);
 		ciaTod(&c);
 		check("or stops the count", ciaRead(&c, CIA_TOD0), !stops[n]);
 	}
+	// At its alarm already: writing the same again is no second one
+	ciaPower(&c, CIA_8520);
+	ciaWrite(&c, CIA_CRB, 0x80);
+	ciaWrite(&c, CIA_TOD0, 1);
+	ciaWrite(&c, CIA_CRB, 0);
+	ciaWrite(&c, CIA_TOD0, 0);
+	ciaTod(&c);
+	ciaRun(&c, 4);
+	check("the clock gets to its alarm", ciaRead(&c, CIA_ICR) >> 2 & 1, 1);
+	ciaWrite(&c, CIA_CRB, 0x80);
+	ciaWrite(&c, CIA_TOD2, 0);
+	ciaWrite(&c, CIA_TOD1, 0);
+	ciaRun(&c, 4);
+	check("and once only while it stays", ciaRead(&c, CIA_ICR) >> 2 & 1, 0);
 }
 
 int main(void) {

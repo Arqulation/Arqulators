@@ -185,9 +185,12 @@ uint32_t ciaNext(const struct Cia* c) {
 // --- The clock
 
 static void alarm(struct Cia* c) {
-	if (c->tod == c->alarm) {
+	bool const match = c->tod == c->alarm;
+	// (The 8520's comes once as the clock gets there, and not again while it stays)
+	if (match && !(c->kind == CIA_8520 && c->todMatched)) {
 		interrupt(c, CIA_INT_ALARM);
 	}
+	c->todMatched = match;
 }
 
 // A BCD byte's next value, back to 0 after the last
@@ -260,7 +263,7 @@ static void todWrite(struct Cia* c, unsigned n, uint8_t data) {
 			c->todStopped = 1;
 		}
 	}
-	// (The 8520 looks for the alarm at a write to the upper bytes, the same or not, and never at the low one)
+	// (The 8520 looks for the alarm as an upper byte is written, the same or not, and leaves the low one for the next look)
 	if (c->kind == CIA_8520 ? n != 0 : *to != was) {
 		alarm(c);
 	}

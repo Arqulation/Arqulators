@@ -41,6 +41,7 @@ struct Cia {
 	uint8_t sdr, shift, shifts, full;
 	uint32_t tod, alarm, todLatch;   // binary, or hours, minutes, seconds and tenths in BCD, a byte each
 	uint8_t todStopped, todLatched, todTicks;
+	uint8_t todMatched;      // whether the clock was at its alarm when the 8520 last looked
 };
 
 void ciaPower(struct Cia* c, enum CiaKind kind);
