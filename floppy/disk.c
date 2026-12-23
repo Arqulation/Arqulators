@@ -147,6 +147,7 @@ struct Sector {
 	uint32_t size;               // the bytes of data
 	uint32_t copies, stride;     // further readings of it, which differ where it's weak
 	bool deleted, badId, badData;
+	bool noise;                  // all of its data is weak
 	bool cut;                    // its data runs on into whatever comes next on the track
 	uint32_t after;              // bytes stored past its end: the gap after it
 };
@@ -267,7 +268,7 @@ static bool ibmTrack(struct ArqDiskTrack* t, struct Sector* sectors, unsigned co
 		fill(&w, 0x00, 12);
 		mark(&w, 0x4489, s->deleted ? 0xF8 : 0xFB);
 		for (uint32_t b = 0; b < s->size; b++) {
-			uint8_t differ = 0;
+			uint8_t differ = s->noise ? 0xFF : 0;
 			for (uint32_t c = 1; c < s->copies; c++) {
 				differ |= s->data[b] ^ s->data[b + c * s->stride];
 			}
@@ -357,6 +358,17 @@ static bool cpcTrack(struct ArqDisk* d, struct ArqDiskTrack* t, unsigned cylinde
 			s[i].after = stored - nominal;
 		}
 		from += stored;
+	}
+	// Speedlock's weak sector, which many images have a single reading of: 512 bytes of noise with a wrong CRC on
+	// track 0, where most sectors are deleted ones. The game reads it twice for a difference. (Images with three readings of one
+	// differ all through it. In 287 images from the CPC and the +3, no other sector is like this.)
+	unsigned deleted = 0;
+	for (unsigned i = 0; i < count; i++) {
+		deleted += s[i].deleted;
+	}
+	for (unsigned i = 0; i < count && d->extended && !cylinder && 2 * deleted > count; i++) {
+		const uint8_t* const e = block + 0x18 + 8 * i;
+		s[i].noise = s[i].data && s[i].copies == 1 && s[i].size == 512 && e[3] == 2 && (e[4] & 0x20) && (e[5] & 0x20);
 	}
 	return ibmTrack(t, s, count, block[0x16]);
 }
