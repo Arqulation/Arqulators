@@ -1,0 +1,87 @@
+/* Copyright (c) 2026 Magnominus
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later */
+#ifndef ARQULATORS_TAPE_H
+#define ARQULATORS_TAPE_H
+
+// Cassette images as the pulses a computer's tape input hears: .tap (the ZX Spectrum's: the bytes of each
+// block the ROM saves), .tzx (and .cdt, the Amstrad CPC's: the same file), by the TZX 1.20
+// specification, and .cas (the MSX's: the bytes after each header tone, at 1200 baud). An image is a list of blocks. A machine plays one by asking for its pulses in turn, each a
+// level and how long it lasts, or takes a standard block's bytes at once in place of its ROM's loader.
+//
+// Times are in clocks of 3.5 MHz, as both formats count them.
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+enum { ARQ_TAPE_HZ = 3500000 };
+
+enum ArqTapeKind {
+	// A pilot tone, two sync pulses, bytes and a pause, any of them empty: a pure tone and pure data too
+	ARQ_TAPE_DATA,
+	ARQ_TAPE_PULSES,    // pulses of given lengths
+	ARQ_TAPE_DIRECT,    // samples of the level, a bit each
+	ARQ_TAPE_PAUSE,     // silence; the tape stops at one with no length
+	ARQ_TAPE_STOP_48K,  // the tape stops if the machine is a 48K
+	ARQ_TAPE_LEVEL,     // sets the level
+	ARQ_TAPE_JUMP,      // goes on from another block
+	ARQ_TAPE_LOOP,      // the start of blocks played several times over
+	ARQ_TAPE_LOOP_END,
+	ARQ_TAPE_NOTE,      // plays nothing: text, groups, hardware
+	// A pilot tone, bytes and a pause, as an MSX has them: each byte is a 0, its bits from the lowest and two 1s, a 0
+	// being two pulses and a 1 four
+	ARQ_TAPE_FRAMED,
+	ARQ_TAPE_UNKNOWN,   // plays nothing, though it should: a block this doesn't know
+};
+
+struct ArqTapeBlock {
+	uint8_t kind, id;            // id: the .tzx block's (0x10 for a .tap's)
+	uint8_t lastBits;            // the bits used of the last byte
+	uint16_t pilot, sync[2], zero, one;  // the lengths of the pulses (DIRECT: zero is a sample's)
+	uint32_t pilotPulses;
+	uint32_t at, size;           // its bytes in the file (PULSES: 16-bit lengths)
+	uint32_t pause;              // in milliseconds
+	int32_t number;              // LOOP: how many times; JUMP: the block to go to; LEVEL: the level
+};
+
+struct ArqTape {
+	uint8_t* file;
+	size_t size;
+	struct ArqTapeBlock* blocks;
+	uint32_t count;
+};
+
+// Where a tape is, for a save state: nothing in it points outside.
+struct ArqTapeAt {
+	uint32_t block, pulse, byte;  // byte is 0 until the block's data starts
+	uint32_t loopBlock, loopsLeft;
+	uint8_t stage, bit, half, level;
+};
+
+enum ArqTapeEvent {
+	ARQ_TAPE_PULSE,     // a pulse: *level for *clocks
+	ARQ_TAPE_STOP,      // the tape stops here (*level is low), to go on from here
+	ARQ_TAPE_END,       // nothing left (*level is low)
+};
+
+// A tape from an image's bytes (copied); NULL when they aren't one.
+struct ArqTape* arqTapeOpen(const uint8_t* data, size_t size);
+void arqTapeClose(struct ArqTape* tape);
+// At the start of a block (0 for the tape's; past the last for its end).
+void arqTapeSeek(struct ArqTapeAt* at, uint32_t block);
+// The next pulse, moving on past it.
+enum ArqTapeEvent arqTapeNext(const struct ArqTape* tape, struct ArqTapeAt* at, bool is48k, uint32_t* clocks, uint8_t* level);
+// At a FRAMED block's first byte, with so many pulses of its pilot tone before it (at most all of them).
+void arqTapeCue(const struct ArqTape* tape, struct ArqTapeAt* at, uint32_t block, uint32_t pilotPulses);
+// The byte of a FRAMED block that comes next, from its pilot tone on, taken at once: false when that's past its last,
+// in the middle of one or not in such a block.
+bool arqTapeByte(const struct ArqTape* tape, struct ArqTapeAt* at, uint8_t* byte);
+// The next block from one on that plays something, or tape->count.
+uint32_t arqTapePlays(const struct ArqTape* tape, uint32_t block);
+// Whether a block is one the Spectrum's ROM can load: whole bytes at about its speed, after a pilot tone.
+bool arqTapeStandard(const struct ArqTapeBlock* block);
+// After a save state is put back: a position the tape hasn't got becomes its end.
+void arqTapeLoaded(const struct ArqTape* tape, struct ArqTapeAt* at);
+
+#endif

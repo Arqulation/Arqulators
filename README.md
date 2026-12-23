@@ -135,6 +135,9 @@ layout every core's options follow, in RetroArch and in the app alike.
 - `vdp/v9938`: the V9938 and V9958, the MSX2's and MSX2+'s video chips (`arqulators-v9938`), for arqMSX: begun from ares's, with
   the modes, memory slots and command timing from the chip's manuals and measurements. Drawn as the beam
   reaches it, half a dot at a time.
+- `tape`: cassette images (`arqulators-tape`), written from the TZX 1.20 specification and the MSX Technical
+  Data Book: .tap, .tzx, .cdt and .cas files as the pulses a computer's tape input hears, or a block's bytes
+  at once.
 - `vdp/tms9918`: the TMS9918A and TMS9929A video chips, from arqGEN's SG-1000, a port of ares's
   (`arqulators-tms9918`), for arqMOS's CreatiVision: drawn a dot at a time into the emulator's picture,
   with 262 lines a frame or the TMS9929A's 313.
