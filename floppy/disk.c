@@ -1,0 +1,965 @@
+/* Copyright (c) 2026 Magnominus
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later */
+#include "disk.h"
+
+#include "crc32.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+// The cells in a turn of a double-density track written at 2 microseconds a cell, and one written by a PAL
+// Amiga, whose cells are 7 of its 3.546895 MHz colour clocks
+enum { CELLS = 100000, CELLS_AMIGA = 101340, CELLS_MOST = 1 << 20 };
+// The most cells on a double-density track that's been written, and the most zones and runs of weak cells
+enum { CELLS_WRITTEN = 112000, ZONES_WRITTEN = 64, WEAK_WRITTEN = 64 };
+enum { TRACKS = ARQ_DISK_CYLINDERS * ARQ_DISK_HEADS };
+
+struct ArqDisk {
+	uint8_t* file;
+	size_t size;
+	uint32_t crc;
+	enum ArqDiskKind kind;
+	unsigned cylinders, heads, sectors;  // (sectors: ADF and SECTORS)
+	uint32_t most;                       // the most cells a written track may have
+	bool extended;                       // CPC: the extended .dsk
+	struct ArqDiskTrack tracks[TRACKS];  // cells NULL until asked for
+};
+
+static struct ArqDiskZone wholeTurn[1] = { { 0, 0 } };
+static uint8_t blankCells[CELLS / 8], blankWeak[CELLS / 8];
+
+static uint32_t get16(const uint8_t* p) { return p[0] | (uint32_t) p[1] << 8; }
+static uint32_t get32(const uint8_t* p) { return get16(p) | get16(p + 2) << 16; }
+static void put32(uint8_t* p, uint32_t v) {
+	for (int i = 0; i < 4; i++) {
+		p[i] = (uint8_t) (v >> 8 * i);
+	}
+}
+
+static unsigned bitAt(const uint8_t* bits, uint32_t n) { return bits[n >> 3] >> (~n & 7) & 1; }
+static void setBit(uint8_t* bits, uint32_t n) { bits[n >> 3] |= (uint8_t) (0x80 >> (n & 7)); }
+
+// --- Building a track
+
+// The cells as they are laid down: more than there's room for are dropped
+struct Writer {
+	uint8_t* cells;
+	uint8_t* weak;  // made when first needed
+	uint32_t at, room;
+	unsigned last;  // the last data bit
+	uint16_t crc;
+};
+
+static bool writerStart(struct Writer* w, uint32_t room) {
+	*w = (struct Writer) { .cells = calloc(1, (room + 7) / 8), .room = room };
+	return w->cells;
+}
+
+static void cell(struct Writer* w, unsigned bit) {
+	if (w->at < w->room) {
+		if (bit) {
+			setBit(w->cells, w->at);
+		}
+		w->at++;
+	}
+}
+
+// A byte in MFM: before each bit a clock, 1 between two 0s. weak: its bits that read differently each time.
+static void mfmWeak(struct Writer* w, uint8_t byte, uint8_t weak) {
+	for (int i = 7; i >= 0; i--) {
+		unsigned const bit = byte >> i & 1;
+		if (weak >> i & 1) {
+			if (!w->weak) {
+				w->weak = calloc(1, (w->room + 7) / 8);
+			}
+			if (w->weak && w->at + 2 <= w->room) {
+				setBit(w->weak, w->at);
+				setBit(w->weak, w->at + 1);
+			}
+		}
+		cell(w, !bit && !w->last);
+		cell(w, bit);
+		w->last = bit;
+	}
+	// CRC-16-CCITT, as the disk controllers count it
+	w->crc ^= (uint16_t) (byte << 8);
+	for (int i = 0; i < 8; i++) {
+		w->crc = (uint16_t) (w->crc << 1 ^ (w->crc & 0x8000 ? 0x1021 : 0));
+	}
+}
+
+static void mfm(struct Writer* w, uint8_t byte) { mfmWeak(w, byte, 0); }
+
+static void fill(struct Writer* w, uint8_t byte, uint32_t times) {
+	while (times--) {
+		mfm(w, byte);
+	}
+}
+
+// Three sync marks (an A1 or C2 with a clock missing), and the address mark after them
+static void mark(struct Writer* w, uint16_t sync, uint8_t address) {
+	w->crc = 0xFFFF;
+	for (int i = 0; i < 3; i++) {
+		uint32_t const from = w->at;
+		mfm(w, sync == 0x4489 ? 0xA1 : 0xC2);
+		if (from + 16 <= w->room) {
+			for (uint32_t n = 0; n < 16; n++) {
+				if (!(sync >> (15 - n) & 1)) {
+					w->cells[(from + n) >> 3] &= (uint8_t) ~(0x80 >> ((from + n) & 7));
+				}
+			}
+		}
+	}
+	mfm(w, address);
+}
+
+// The CRC of what's gone since the mark, spoilt or not
+static void endCrc(struct Writer* w, bool bad) {
+	uint16_t const crc = (uint16_t) (w->crc ^ (bad ? 0xFFFF : 0));
+	mfm(w, (uint8_t) (crc >> 8));
+	mfm(w, (uint8_t) crc);
+}
+
+// The rest of a turn is gap; one longer than a turn has its cells closer together.
+static bool writerEnd(struct Writer* w, struct ArqDiskTrack* t, uint32_t cells, uint8_t gap) {
+	while (w->at < cells && w->at + 16 <= w->room) {
+		mfm(w, gap);
+	}
+	struct ArqDiskZone* const zones = malloc(sizeof(*zones));
+	if (!zones) {
+		free(w->cells);
+		free(w->weak);
+		return false;
+	}
+	zones[0] = wholeTurn[0];
+	*t = (struct ArqDiskTrack) { .cells = w->cells, .weak = w->weak, .count = w->at, .zoneCount = 1, .zones = zones };
+	return true;
+}
+
+// --- IBM's format: the ST's, the MSX's, the CPC's and the PC's
+
+struct Sector {
+	uint8_t id[4];               // cylinder, head, number, size
+	const uint8_t* data;         // NULL for a sector with no data field
+	uint32_t size;               // the bytes of data
+	uint32_t copies, stride;     // further readings of it, which differ where it's weak
+	bool deleted, badId, badData;
+	bool cut;                    // its data runs on into whatever comes next on the track
+	uint32_t after;              // bytes stored past its end: the gap after it
+};
+
+static uint32_t sectorCells(const struct Sector* s, uint32_t gap3) {
+	return 16 * (12 + 4 + 4 + 2 + 22 + (s->data ? 12 + 4 + s->size + (s->cut ? 0 : 2) : 0) + (s->cut ? 0 : s->after ? s->after : gap3));
+}
+
+static uint32_t trackCells(const struct Sector* sectors, unsigned count, uint32_t gap3) {
+	uint32_t cells = 0;
+	for (unsigned i = 0; i < count; i++) {
+		cells += sectorCells(&sectors[i], gap3);
+	}
+	return cells;
+}
+
+static bool isId(const uint8_t* data, const struct Sector* s) {
+	static const uint8_t mark[4] = { 0xA1, 0xA1, 0xA1, 0xFE };
+	return !memcmp(data, mark, 4) && !memcmp(data + 4, s->id, 4);
+}
+
+// Sectors of 8 KB are longer than a turn, and a controller reads one round over its own start and any other
+// sectors on the track. An image has all that was read, so on the track goes only what comes before the next
+// sector's ID, found in the data (an image may list them in another order), or else what there's room for.
+static void cutLong(struct Sector* sectors, unsigned count, uint32_t room) {
+	unsigned n = 0;
+	while (n < count && (!sectors[n].data || sectors[n].size < 4096)) {
+		n++;
+	}
+	if (n == count) {
+		return;
+	}
+	struct Sector turned[64];
+	struct Sector const s = sectors[n];
+	uint32_t keep = s.size;
+	unsigned next = 0;
+	for (uint32_t b = 12; count > 1 && count <= 64 && keep == s.size && b + 8 <= s.size; b++) {
+		for (unsigned i = 0; i < count; i++) {
+			if (i != n && isId(s.data + b, &sectors[i])) {
+				keep = b - 12;
+				next = i;
+				break;
+			}
+		}
+	}
+	if (keep < s.size) {
+		// The long one, then the others round from the one that follows it
+		unsigned at = 1;
+		for (unsigned i = 0; i < count; i++) {
+			if ((next + i) % count != n) {
+				turned[at++] = sectors[(next + i) % count];
+			}
+		}
+		turned[0] = s;
+		memcpy(sectors, turned, count * sizeof(*sectors));
+		n = 0;
+	}
+	sectors[n].size = keep;
+	sectors[n].copies = 1;
+	sectors[n].after = 0;
+	sectors[n].cut = true;
+	// (With gaps of 24 bytes at least, as formats have)
+	uint32_t const need = trackCells(sectors, count, 24);
+	if (need > room) {
+		uint32_t const over = (need - room + 15) / 16;
+		sectors[n].size = over < keep ? keep - over : 0;
+	}
+}
+
+static bool ibmTrack(struct ArqDiskTrack* t, struct Sector* sectors, unsigned count, uint32_t gap3) {
+	enum { HEADER = 16 * (80 + 12 + 4 + 50), SHORT = 16 * 10 };
+	// What's stored past a sector's end may go on through the next one's ID, which is laid down on its own
+	for (unsigned i = 0; i < count; i++) {
+		for (uint32_t b = 12; sectors[i].data && b + 8 <= sectors[i].after; b++) {
+			bool id = false;
+			for (unsigned j = 0; j < count; j++) {
+				id |= isId(sectors[i].data + sectors[i].size + b, &sectors[j]);
+			}
+			if (id) {
+				sectors[i].after = b - 12;
+			}
+		}
+	}
+	uint32_t need = trackCells(sectors, count, gap3);
+	if (need + SHORT > CELLS) {
+		cutLong(sectors, count, CELLS - SHORT);
+	}
+	while ((need = trackCells(sectors, count, gap3)) + SHORT > CELLS && gap3 > 1) {
+		gap3--;
+	}
+	bool const index = need + HEADER <= CELLS;
+	uint32_t const room = need + HEADER + CELLS + 16;
+	struct Writer w;
+	if (room > CELLS_MOST || !writerStart(&w, room)) {
+		return false;
+	}
+	if (index) {
+		fill(&w, 0x4E, 80);
+		fill(&w, 0x00, 12);
+		mark(&w, 0x5224, 0xFC);
+		fill(&w, 0x4E, 50);
+	} else {
+		fill(&w, 0x4E, SHORT / 16);  // (as formats with more sectors than usual do)
+	}
+	for (unsigned i = 0; i < count; i++) {
+		const struct Sector* const s = &sectors[i];
+		fill(&w, 0x00, 12);
+		mark(&w, 0x4489, 0xFE);
+		for (int b = 0; b < 4; b++) {
+			mfm(&w, s->id[b]);
+		}
+		endCrc(&w, s->badId);
+		fill(&w, 0x4E, 22);
+		if (!s->data) {
+			fill(&w, 0x4E, gap3);
+			continue;
+		}
+		fill(&w, 0x00, 12);
+		mark(&w, 0x4489, s->deleted ? 0xF8 : 0xFB);
+		for (uint32_t b = 0; b < s->size; b++) {
+			uint8_t differ = 0;
+			for (uint32_t c = 1; c < s->copies; c++) {
+				differ |= s->data[b] ^ s->data[b + c * s->stride];
+			}
+			mfmWeak(&w, s->data[b], differ);
+		}
+		if (s->cut) {
+			continue;
+		}
+		uint16_t const crc = w.crc;
+		endCrc(&w, s->badData);
+		// (What's stored past the end may start with the CRC itself, which is there already)
+		const uint8_t* const after = s->data + s->size;
+		bool const again = s->after >= 2 && (after[0] << 8 | after[1]) == (s->badData ? crc ^ 0xFFFF : crc);
+		for (uint32_t b = again ? 2 : 0; b < s->after; b++) {
+			mfm(&w, after[b]);
+		}
+		if (!s->after) {
+			fill(&w, 0x4E, gap3);
+		}
+	}
+	return writerEnd(&w, t, CELLS, 0x4E);
+}
+
+static bool sectorsTrack(struct ArqDisk* d, struct ArqDiskTrack* t, unsigned cylinder, unsigned head) {
+	struct Sector s[64];
+	const uint8_t* const from = d->file + (size_t) (cylinder * d->heads + head) * d->sectors * 512;
+	for (unsigned i = 0; i < d->sectors; i++) {
+		s[i] = (struct Sector) { .id = { (uint8_t) cylinder, (uint8_t) head, (uint8_t) (i + 1), 2 }, .data = from + i * 512, .size = 512, .copies = 1 };
+	}
+	return ibmTrack(t, s, d->sectors, d->sectors < 10 ? 84 : d->sectors == 10 ? 30 : 1);
+}
+
+// --- .dsk, the CPC's and Spectrum +3's
+
+// Where a track's block is in the file, or 0
+static size_t cpcBlock(const struct ArqDisk* d, unsigned track, size_t* size) {
+	size_t at = 0x100;
+	for (unsigned i = 0; i <= track; i++) {
+		if (d->extended && 0x34 + i >= 0x100) {
+			return 0;
+		}
+		*size = d->extended ? (size_t) d->file[0x34 + i] << 8 : get16(d->file + 0x32);
+		if (i < track) {
+			at += *size;
+		}
+	}
+	// (Some files are cut short, in their last track's unused end)
+	if (*size < 0x100 || at + 0x100 > d->size) {
+		return 0;
+	}
+	*size = *size < d->size - at ? *size : d->size - at;
+	return at;
+}
+
+static bool cpcTrack(struct ArqDisk* d, struct ArqDiskTrack* t, unsigned cylinder, unsigned head) {
+	size_t size = 0;
+	size_t const at = cpcBlock(d, cylinder * d->heads + head, &size);
+	const uint8_t* const block = d->file + at;
+	if (!at || memcmp(block, "Track-Info", 10) || !block[0x15]) {
+		return false;
+	}
+	enum { MOST = (0x100 - 0x18) / 8 };
+	struct Sector s[MOST];
+	unsigned const count = block[0x15] < MOST ? block[0x15] : MOST;
+	uint32_t from = 0x100;
+	for (unsigned i = 0; i < count; i++) {
+		const uint8_t* const e = block + 0x18 + 8 * i;
+		uint8_t const st1 = e[4], st2 = e[5];
+		uint32_t const nominal = 128u << (e[3] & 7);
+		uint32_t stored = d->extended ? get16(e + 6) : 128u << (block[0x14] & 7);
+		stored = stored < size - from ? stored : (uint32_t) size - from;
+		s[i] = (struct Sector) {
+			.id = { e[0], e[1], e[2], e[3] }, .data = block + from, .size = stored, .copies = 1,
+			.deleted = st2 & 0x40, .badData = st2 & 0x20, .badId = (st1 & 0x20) && !(st2 & 0x20),
+		};
+		if (!stored || st1 & 0x01 || st2 & 0x01) {
+			s[i].data = NULL;  // no data field's mark was found
+		} else if (stored > nominal && !(stored % nominal)) {
+			s[i].size = s[i].stride = nominal;
+			s[i].copies = stored / nominal;
+		} else if (stored > nominal) {
+			s[i].size = nominal;
+			s[i].after = stored - nominal;
+		}
+		from += stored;
+	}
+	return ibmTrack(t, s, count, block[0x16]);
+}
+
+// --- .adf, the Amiga's
+
+static void odd(struct Writer* w, const uint8_t* data, uint32_t size, int shift, uint32_t* sum) {
+	// Half the bits of each byte, two bytes to a byte of MFM's data bits
+	uint32_t half = 0;
+	for (uint32_t i = 0; i < size; i++) {
+		half = half << 8 | (data[i] >> shift & 0x55);
+		if (i % 4 == 3) {
+			*sum ^= half;
+			for (int b = 30; b >= 0; b -= 2) {
+				unsigned const bit = half >> b & 1;
+				cell(w, !bit && !w->last);
+				cell(w, bit);
+				w->last = bit;
+			}
+			half = 0;
+		}
+	}
+}
+
+static uint32_t halves(struct Writer* w, const uint8_t* data, uint32_t size) {
+	uint32_t sum = 0;
+	odd(w, data, size, 1, &sum);
+	odd(w, data, size, 0, &sum);
+	return sum;
+}
+
+static void checksum(struct Writer* w, uint32_t sum) {
+	uint8_t const bytes[4] = { (uint8_t) (sum >> 24), (uint8_t) (sum >> 16), (uint8_t) (sum >> 8), (uint8_t) sum };
+	halves(w, bytes, 4);
+}
+
+static uint32_t sumOf(const uint8_t* data, uint32_t size) {
+	uint32_t sum = 0;
+	for (uint32_t i = 0; i < size; i += 4) {
+		uint32_t const v = (uint32_t) data[i] << 24 | (uint32_t) data[i + 1] << 16 | (uint32_t) data[i + 2] << 8 | data[i + 3];
+		sum ^= (v >> 1 & 0x55555555) ^ (v & 0x55555555);
+	}
+	return sum;
+}
+
+static bool amigaTrack(struct ArqDisk* d, struct ArqDiskTrack* t, unsigned cylinder, unsigned head) {
+	unsigned const track = cylinder * 2 + head;
+	uint32_t const turn = d->sectors > 11 ? CELLS_AMIGA * 2 : CELLS_AMIGA;
+	struct Writer w;
+	if (!writerStart(&w, turn + 16)) {
+		return false;
+	}
+	for (unsigned s = 0; s < d->sectors; s++) {
+		const uint8_t* const data = d->file + ((size_t) track * d->sectors + s) * 512;
+		// Two zeros, two syncs, then the header (format, track, sector, sectors to the gap) and an empty label
+		uint8_t header[20] = { 0xFF, (uint8_t) track, (uint8_t) s, (uint8_t) (d->sectors - s) };
+		fill(&w, 0x00, 2);
+		for (int i = 0; i < 2; i++) {
+			for (int b = 15; b >= 0; b--) {
+				cell(&w, 0x4489 >> b & 1);
+			}
+		}
+		w.last = 1;
+		halves(&w, header, 4);
+		halves(&w, header + 4, 16);
+		checksum(&w, sumOf(header, 20));
+		checksum(&w, sumOf(data, 512));
+		halves(&w, data, 512);
+	}
+	return writerEnd(&w, t, turn, 0x00);
+}
+
+// --- The disk
+
+static bool findSectors(struct ArqDisk* d) {
+	if (d->size < 512) {
+		return false;
+	}
+	// A file cut short, whose boot sector says how much there was: the rest is as formatting left it
+	uint32_t const whole = get16(d->file + 0x13);
+	if (get16(d->file + 0x0B) == 512 && whole > d->size / 512 && whole <= 11 * 2 * ARQ_DISK_CYLINDERS) {
+		uint8_t* const file = realloc(d->file, whole * 512);
+		if (!file) {
+			return false;
+		}
+		memset(file + d->size, 0xE5, whole * 512 - d->size);
+		d->file = file;
+		d->size = whole * 512;
+	}
+	if (d->size % 512) {
+		return false;
+	}
+	uint32_t const total = (uint32_t) (d->size / 512);
+	// The boot sector's own numbers, when they agree with the size
+	uint32_t const perTrack = get16(d->file + 0x18), heads = get16(d->file + 0x1A);
+	if (get16(d->file + 0x0B) == 512 && perTrack >= 8 && perTrack <= 11 && (heads == 1 || heads == 2) &&
+		!(total % (perTrack * heads)) && total / (perTrack * heads) >= 40 && total / (perTrack * heads) <= ARQ_DISK_CYLINDERS) {
+		d->sectors = perTrack;
+		d->heads = heads;
+		d->cylinders = total / (perTrack * heads);
+		return true;
+	}
+	for (unsigned h = 2; h >= 1; h--) {
+		for (unsigned s = 8; s <= 11; s++) {
+			for (unsigned c = 80; c <= ARQ_DISK_CYLINDERS; c++) {
+				if (total == h * s * c) {
+					d->heads = h, d->sectors = s, d->cylinders = c;
+					return true;
+				}
+			}
+		}
+	}
+	for (unsigned s = 8; s <= 9; s++) {
+		if (total == 40 * s) {
+			d->heads = 1, d->sectors = s, d->cylinders = 40;
+			return true;
+		}
+	}
+	return false;
+}
+
+static bool identify(struct ArqDisk* d) {
+	if (d->size >= 0x200 && (!memcmp(d->file, "MV - CPC", 8) || !memcmp(d->file, "EXTENDED", 8))) {
+		d->kind = ARQ_DISK_CPC;
+		d->extended = d->file[0] == 'E';
+		d->cylinders = d->file[0x30] < ARQ_DISK_CYLINDERS ? d->file[0x30] : ARQ_DISK_CYLINDERS;
+		d->heads = d->file[0x31];
+		return d->cylinders && (d->heads == 1 || d->heads == 2);
+	}
+	for (unsigned sectors = 11; sectors <= 22; sectors += 11) {
+		size_t const cylinder = (size_t) sectors * 512 * 2;
+		if (!(d->size % cylinder) && d->size / cylinder >= 80 && d->size / cylinder <= ARQ_DISK_CYLINDERS) {
+			// (An 11-sector ST disk is as long: its boot sector says so)
+			if (sectors == 11 && get16(d->file + 0x0B) == 512 && get16(d->file + 0x18) == 11 && memcmp(d->file, "DOS", 3)) {
+				break;
+			}
+			d->kind = ARQ_DISK_ADF;
+			d->sectors = sectors;
+			d->heads = 2;
+			d->cylinders = (unsigned) (d->size / cylinder);
+			return true;
+		}
+	}
+	d->kind = ARQ_DISK_SECTORS;
+	return findSectors(d);
+}
+
+static struct ArqDiskTrack* trackOf(struct ArqDisk* d, unsigned cylinder, unsigned head);
+
+struct ArqDisk* arqDiskOpen(const uint8_t* data, size_t size) {
+	struct ArqDisk* const d = size && size <= 1 << 26 ? calloc(1, sizeof(*d)) : NULL;
+	if (!d) {
+		return NULL;
+	}
+	d->file = malloc(size);
+	d->size = size;
+	if (d->file) {
+		memcpy(d->file, data, size);
+	}
+	if (!d->file || !identify(d)) {
+		arqDiskClose(d);
+		return NULL;
+	}
+	d->crc = arqCrc32(data, size);
+	bool const high = d->kind == ARQ_DISK_ADF && d->sectors > 11;
+	d->most = high ? 2 * CELLS_WRITTEN : CELLS_WRITTEN;
+	for (unsigned i = 0; d->kind == ARQ_DISK_CPC && i < d->cylinders * d->heads; i++) {
+		uint32_t const count = trackOf(d, i / d->heads, i % d->heads)->count;
+		d->most = count + count / 8 > d->most ? count + count / 8 : d->most;
+	}
+	return d;
+}
+
+static void dropTrack(struct ArqDiskTrack* t) {
+	if (t->cells != blankCells) {
+		free(t->cells);
+		free(t->weak);
+		free(t->zones);
+	}
+	*t = (struct ArqDiskTrack) { 0 };
+}
+
+void arqDiskClose(struct ArqDisk* d) {
+	if (d) {
+		for (int i = 0; i < TRACKS; i++) {
+			dropTrack(&d->tracks[i]);
+		}
+		free(d->file);
+		free(d);
+	}
+}
+
+enum ArqDiskKind arqDiskKind(const struct ArqDisk* d) { return d->kind; }
+unsigned arqDiskCylinders(const struct ArqDisk* d) { return d->cylinders; }
+unsigned arqDiskHeads(const struct ArqDisk* d) { return d->heads; }
+
+static struct ArqDiskTrack* trackOf(struct ArqDisk* d, unsigned cylinder, unsigned head) {
+	cylinder = cylinder < ARQ_DISK_CYLINDERS ? cylinder : ARQ_DISK_CYLINDERS - 1;
+	head &= 1;
+	struct ArqDiskTrack* const t = &d->tracks[cylinder * ARQ_DISK_HEADS + head];
+	if (t->cells) {
+		return t;
+	}
+	bool made = false;
+	if (cylinder < d->cylinders && head < d->heads) {
+		made = d->kind == ARQ_DISK_ADF ? amigaTrack(d, t, cylinder, head) : d->kind == ARQ_DISK_CPC ? cpcTrack(d, t, cylinder, head) :
+			sectorsTrack(d, t, cylinder, head);
+	}
+	if (!made) {
+		memset(blankWeak, 0xFF, sizeof(blankWeak));
+		*t = (struct ArqDiskTrack) { .cells = blankCells, .weak = blankWeak, .count = CELLS, .zoneCount = 1, .zones = wholeTurn };
+	}
+	return t;
+}
+
+const struct ArqDiskTrack* arqDiskTrack(struct ArqDisk* d, unsigned cylinder, unsigned head) { return trackOf(d, cylinder, head); }
+
+void arqDiskSeek(const struct ArqDiskTrack* t, struct ArqDiskAt* at, uint32_t time) {
+	uint32_t zone = 0;
+	time %= ARQ_DISK_TURN;
+	while (zone + 1 < t->zoneCount && t->zones[zone + 1].time <= time) {
+		zone++;
+	}
+	bool const last = zone + 1 == t->zoneCount;
+	uint32_t const from = t->zones[zone].cell, to = last ? t->count : t->zones[zone + 1].cell;
+	uint32_t const end = last ? ARQ_DISK_TURN : t->zones[zone + 1].time;
+	uint32_t n = from + (uint32_t) ((uint64_t) (time - t->zones[zone].time) * (to - from) / (end - t->zones[zone].time));
+	// (The division above rounds down, and so does a cell's time)
+	while (n + 1 < to && arqDiskTime(t, zone, n + 1) <= time) {
+		n++;
+	}
+	at->cell = n;
+	at->zone = zone;
+}
+
+void arqDiskLoaded(const struct ArqDiskTrack* t, struct ArqDiskAt* at) {
+	uint32_t const zone = at->zone;
+	if (at->cell >= t->count || zone >= t->zoneCount || at->cell < t->zones[zone].cell ||
+		(zone + 1 < t->zoneCount && at->cell >= t->zones[zone + 1].cell)) {
+		at->cell = at->zone = 0;
+	}
+	at->random = at->random ? at->random : 1;
+}
+
+// --- Writing
+
+// A track being put together from pieces of others
+struct Pieces {
+	struct ArqDiskTrack t;
+	uint32_t room, zoneRoom;
+};
+
+static void addZone(struct Pieces* p, uint32_t time) {
+	struct ArqDiskTrack* const t = &p->t;
+	uint32_t const n = t->zoneCount;
+	if (n && (t->zones[n - 1].cell == t->count || t->zones[n - 1].time >= time)) {
+		return;  // (nothing since the last one)
+	}
+	if (n < p->zoneRoom) {
+		t->zones[t->zoneCount++] = (struct ArqDiskZone) { t->count, n ? time : 0 };
+	}
+}
+
+static void addCells(struct Pieces* p, const uint8_t* cells, const uint8_t* weak, uint32_t from, uint32_t to) {
+	for (uint32_t n = from; n < to && p->t.count < p->room; n++, p->t.count++) {
+		if (bitAt(cells, n)) {
+			setBit(p->t.cells, p->t.count);
+		}
+		if (weak && bitAt(weak, n)) {
+			setBit(p->t.weak, p->t.count);
+		}
+	}
+}
+
+// The old track's cells that start at or after one time and before another
+static uint32_t firstFrom(const struct ArqDiskTrack* t, uint32_t zone, uint32_t lo, uint32_t hi, uint32_t time) {
+	while (lo < hi) {
+		uint32_t const middle = lo + (hi - lo) / 2;
+		if (arqDiskTime(t, zone, middle) < time) {
+			lo = middle + 1;
+		} else {
+			hi = middle;
+		}
+	}
+	return lo;
+}
+
+static void addOld(struct Pieces* p, const struct ArqDiskTrack* old, uint32_t from, uint32_t to) {
+	for (uint32_t z = 0; z < old->zoneCount; z++) {
+		uint32_t const end = z + 1 < old->zoneCount ? old->zones[z + 1].cell : old->count;
+		uint32_t const lo = firstFrom(old, z, old->zones[z].cell, end, from), hi = firstFrom(old, z, lo, end, to);
+		if (lo < hi) {
+			addZone(p, arqDiskTime(old, z, lo));
+			addCells(p, old->cells, old->weak, lo, hi);
+		}
+	}
+}
+
+// Zones that say what the ones round them would, to within half a cell, are left out, so writing the same
+// place again and again doesn't pile them up.
+static void joinZones(struct ArqDiskTrack* t) {
+	uint32_t kept = 1;
+	for (uint32_t z = 1; z < t->zoneCount; z++) {
+		struct ArqDiskZone const a = t->zones[kept - 1], b = t->zones[z];
+		struct ArqDiskZone const c = z + 1 < t->zoneCount ? t->zones[z + 1] : (struct ArqDiskZone) { t->count, ARQ_DISK_TURN };
+		int64_t const even = a.time + (int64_t) (c.time - a.time) * (b.cell - a.cell) / (c.cell - a.cell);
+		int64_t const off = even > b.time ? even - b.time : b.time - even;
+		if (off * 2 >= (c.time - a.time) / (c.cell - a.cell)) {
+			t->zones[kept++] = b;
+		}
+	}
+	t->zoneCount = kept;
+	// Still too many: the shortest go to the ones before them
+	while (t->zoneCount > ZONES_WRITTEN) {
+		uint32_t least = 1;
+		for (uint32_t z = 2; z < t->zoneCount; z++) {
+			uint32_t const end = z + 1 < t->zoneCount ? t->zones[z + 1].cell : t->count;
+			least = end - t->zones[z].cell < t->zones[least + 1].cell - t->zones[least].cell ? z : least;
+		}
+		memmove(&t->zones[least], &t->zones[least + 1], (--t->zoneCount - least) * sizeof(*t->zones));
+	}
+}
+
+// The runs of weak cells, as where each starts and ends; how many there are, which may be more than most
+static uint32_t weakRuns(const struct ArqDiskTrack* t, struct ArqDiskZone* runs, uint32_t most) {
+	uint32_t count = 0;
+	for (uint32_t n = 0; t->weak && n < t->count;) {
+		if (!(n & 7) && !t->weak[n >> 3]) {
+			n += 8;
+			continue;
+		}
+		if (!bitAt(t->weak, n)) {
+			n++;
+			continue;
+		}
+		uint32_t const from = n;
+		while (n < t->count && bitAt(t->weak, n)) {
+			n += !(n & 7) && n + 8 <= t->count && t->weak[n >> 3] == 0xFF ? 8 : 1;
+		}
+		if (count++ < most) {
+			runs[count - 1] = (struct ArqDiskZone) { from, n };
+		}
+	}
+	return count;
+}
+
+// A written track's weak cells are kept as runs: more of them than are kept have the least gaps between filled.
+static void joinWeak(struct ArqDiskTrack* t) {
+	static const uint32_t gaps[] = { 1, 4, 16, 64, 256, 1024, 4096, CELLS_MOST * 2 };
+	if (!t->weak) {
+		return;
+	}
+	uint32_t runs = weakRuns(t, NULL, 0);
+	for (int g = 0; runs > WEAK_WRITTEN; g++) {
+		uint32_t last = UINT32_MAX;
+		for (uint32_t n = 0; n < t->count; n++) {
+			if (bitAt(t->weak, n)) {
+				for (uint32_t m = last + 1; last != UINT32_MAX && n - last - 1 <= gaps[g] && m < n; m++) {
+					setBit(t->weak, m);
+				}
+				last = n;
+			}
+		}
+		runs = weakRuns(t, NULL, 0);
+	}
+	if (!runs) {
+		free(t->weak);
+		t->weak = NULL;
+	}
+}
+
+bool arqDiskWrite(struct ArqDisk* d, unsigned cylinder, unsigned head, uint32_t time, const uint8_t* cells, uint32_t count, uint32_t length) {
+	if (!count || !length) {
+		return true;
+	}
+	struct ArqDiskTrack* const old = trackOf(d, cylinder, head);
+	uint32_t first = 0;
+	uint64_t start = time % ARQ_DISK_TURN;
+	if (length > ARQ_DISK_TURN) {
+		first = (uint32_t) (((uint64_t) (length - ARQ_DISK_TURN) * count + length - 1) / length);
+		start += (uint64_t) first * length / count;
+		length -= (uint32_t) ((uint64_t) first * length / count);
+		count -= first;
+		start %= ARQ_DISK_TURN;
+	}
+	if (count > CELLS_MOST) {
+		return false;
+	}
+	struct Pieces p = { .room = old->count + count, .zoneRoom = old->zoneCount + 4 };
+	p.t.cells = calloc(1, (p.room + 7) / 8);
+	p.t.weak = old->weak ? calloc(1, (p.room + 7) / 8) : NULL;
+	p.t.zones = malloc(p.zoneRoom * sizeof(*p.t.zones));
+	if (!p.t.cells || !p.t.zones || (old->weak && !p.t.weak)) {
+		free(p.t.cells);
+		free(p.t.weak);
+		free(p.t.zones);
+		return false;
+	}
+	uint64_t const end = start + length;
+	if (end <= ARQ_DISK_TURN) {
+		addOld(&p, old, 0, (uint32_t) start);
+		addZone(&p, (uint32_t) start);
+		addCells(&p, cells, NULL, first, first + count);
+		addOld(&p, old, (uint32_t) end, ARQ_DISK_TURN);
+	} else {
+		// Past the index hole: the cells after it come first
+		uint32_t before = (uint32_t) ((ARQ_DISK_TURN - start) * count / length);
+		while (before < count && start + (uint64_t) before * length / count < ARQ_DISK_TURN) {
+			before++;
+		}
+		if (before < count) {
+			addZone(&p, 0);
+			addCells(&p, cells, NULL, first + before, first + count);
+		}
+		addOld(&p, old, (uint32_t) (end - ARQ_DISK_TURN), (uint32_t) start);
+		addZone(&p, (uint32_t) start);
+		addCells(&p, cells, NULL, first, first + before);
+	}
+	if (p.t.count > d->most) {
+		dropTrack(&p.t);
+		return false;
+	}
+	joinZones(&p.t);
+	joinWeak(&p.t);
+	p.t.changed = true;
+	dropTrack(old);
+	*old = p.t;
+	return true;
+}
+
+// --- What was written, as a file or a part of a save state: "ARQDISK1", the image's CRC-32, how many bytes
+// there are and how many tracks; then each track: its number, how many cells, zones and runs of weak cells, those
+// zones (cell, time) and runs (start, end), and the cells. Every number is 32 bits, the low byte first.
+
+enum { CHANGES_HEAD = 20, CHANGES_TRACK = 16 };
+static const char changesName[8] = { 'A', 'R', 'Q', 'D', 'I', 'S', 'K', '1' };
+
+static size_t entrySize(uint32_t cells, uint32_t zones, uint32_t runs) {
+	return CHANGES_TRACK + ((size_t) zones + runs) * 8 + (size_t) (cells + 7) / 8;
+}
+
+bool arqDiskChanged(const struct ArqDisk* d) {
+	for (int i = 0; i < TRACKS; i++) {
+		if (d->tracks[i].changed) {
+			return true;
+		}
+	}
+	return false;
+}
+
+size_t arqDiskChangesSize(const struct ArqDisk* d) {
+	size_t size = CHANGES_HEAD;
+	for (int i = 0; i < TRACKS; i++) {
+		const struct ArqDiskTrack* const t = &d->tracks[i];
+		size += t->changed ? entrySize(t->count, t->zoneCount, weakRuns(t, NULL, 0)) : 0;
+	}
+	return size;
+}
+
+size_t arqDiskChangesMost(const struct ArqDisk* d, unsigned cylinders, unsigned heads) {
+	return CHANGES_HEAD + (size_t) cylinders * heads * entrySize(d->most, ZONES_WRITTEN, WEAK_WRITTEN);
+}
+
+static uint8_t* putPairs(uint8_t* p, const struct ArqDiskZone* pairs, uint32_t count) {
+	for (uint32_t i = 0; i < count; i++, p += 8) {
+		put32(p, pairs[i].cell);
+		put32(p + 4, pairs[i].time);
+	}
+	return p;
+}
+
+bool arqDiskChangesSave(const struct ArqDisk* d, uint8_t* out, size_t size) {
+	size_t const used = arqDiskChangesSize(d);
+	if (used > size) {
+		return false;
+	}
+	uint32_t tracks = 0;
+	uint8_t* p = out + CHANGES_HEAD;
+	for (int i = 0; i < TRACKS; i++) {
+		const struct ArqDiskTrack* const t = &d->tracks[i];
+		if (!t->changed) {
+			continue;
+		}
+		struct ArqDiskZone runs[WEAK_WRITTEN];
+		uint32_t const weak = weakRuns(t, runs, WEAK_WRITTEN);
+		tracks++;
+		put32(p, (uint32_t) i);
+		put32(p + 4, t->count);
+		put32(p + 8, t->zoneCount);
+		put32(p + 12, weak);
+		p = putPairs(p + CHANGES_TRACK, t->zones, t->zoneCount);
+		p = putPairs(p, runs, weak);
+		memcpy(p, t->cells, (t->count + 7) / 8);
+		p += (t->count + 7) / 8;
+	}
+	memcpy(out, changesName, 8);
+	put32(out + 8, d->crc);
+	put32(out + 12, (uint32_t) used);
+	put32(out + 16, tracks);
+	memset(out + used, 0, size - used);
+	return true;
+}
+
+// The size of one track's part of a file that may hold anything, or 0 when it's no track
+static size_t checkEntry(const struct ArqDisk* d, const uint8_t* in, size_t size) {
+	if (size < CHANGES_TRACK) {
+		return 0;
+	}
+	uint32_t const count = get32(in + 4), zones = get32(in + 8), runs = get32(in + 12);
+	if (get32(in) >= TRACKS || !count || count > d->most || !zones || zones > ZONES_WRITTEN || runs > WEAK_WRITTEN ||
+		entrySize(count, zones, runs) > size) {
+		return 0;
+	}
+	const uint8_t* p = in + CHANGES_TRACK;
+	uint32_t cell = 0, time = 0;
+	for (uint32_t z = 0; z < zones; z++, p += 8) {
+		uint32_t const c = get32(p), t = get32(p + 4);
+		if (z ? c <= cell || c >= count || t <= time || t >= ARQ_DISK_TURN : c || t) {
+			return 0;
+		}
+		cell = c, time = t;
+	}
+	uint32_t end = 0;
+	for (uint32_t r = 0; r < runs; r++, p += 8) {
+		uint32_t const from = get32(p), to = get32(p + 4);
+		// (Runs that touched would be one)
+		if ((r && from <= end) || to <= from || to > count) {
+			return 0;
+		}
+		end = to;
+	}
+	return entrySize(count, zones, runs);
+}
+
+static bool makeEntry(const uint8_t* in, struct ArqDiskTrack* t) {
+	uint32_t const count = get32(in + 4), zones = get32(in + 8), runs = get32(in + 12);
+	size_t const bytes = (count + 7) / 8;
+	*t = (struct ArqDiskTrack) { .cells = malloc(bytes), .weak = runs ? calloc(1, bytes) : NULL, .zones = malloc(zones * sizeof(*t->zones)),
+		.count = count, .zoneCount = zones, .changed = true };
+	if (!t->cells || !t->zones || (runs && !t->weak)) {
+		dropTrack(t);
+		return false;
+	}
+	const uint8_t* p = in + CHANGES_TRACK;
+	for (uint32_t z = 0; z < zones; z++, p += 8) {
+		t->zones[z] = (struct ArqDiskZone) { get32(p), get32(p + 4) };
+	}
+	for (uint32_t r = 0; r < runs; r++, p += 8) {
+		for (uint32_t n = get32(p); n < get32(p + 4); n++) {
+			setBit(t->weak, n);
+		}
+	}
+	memcpy(t->cells, p, bytes);
+	return true;
+}
+
+static bool sameEntry(const uint8_t* in, const struct ArqDiskTrack* t) {
+	uint32_t const zones = get32(in + 8), runs = get32(in + 12);
+	struct ArqDiskZone now[WEAK_WRITTEN];
+	if (!t->changed || get32(in + 4) != t->count || zones != t->zoneCount) {
+		return false;
+	}
+	const uint8_t* p = in + CHANGES_TRACK;
+	if (memcmp(p + ((size_t) zones + runs) * 8, t->cells, (t->count + 7) / 8)) {
+		return false;
+	}
+	for (uint32_t z = 0; z < zones; z++, p += 8) {
+		if (get32(p) != t->zones[z].cell || get32(p + 4) != t->zones[z].time) {
+			return false;
+		}
+	}
+	if (weakRuns(t, now, WEAK_WRITTEN) != runs) {
+		return false;
+	}
+	for (uint32_t r = 0; r < runs; r++, p += 8) {
+		if (get32(p) != now[r].cell || get32(p + 4) != now[r].time) {
+			return false;
+		}
+	}
+	return true;
+}
+
+bool arqDiskChangesLoad(struct ArqDisk* d, const uint8_t* in, size_t size) {
+	if (size < CHANGES_HEAD || memcmp(in, changesName, 8) || get32(in + 8) != d->crc || get32(in + 12) > size || get32(in + 12) < CHANGES_HEAD) {
+		return false;
+	}
+	size = get32(in + 12);
+	const uint8_t* entries[TRACKS] = { NULL };
+	size_t at = CHANGES_HEAD;
+	for (uint32_t i = get32(in + 16); i; i--) {
+		size_t const took = checkEntry(d, in + at, size - at);
+		if (!took || entries[get32(in + at)]) {
+			return false;
+		}
+		entries[get32(in + at)] = in + at;
+		at += took;
+	}
+	struct ArqDiskTrack made[TRACKS] = { { 0 } };
+	bool good = true;
+	for (int i = 0; good && i < TRACKS; i++) {
+		good = !entries[i] || sameEntry(entries[i], &d->tracks[i]) || makeEntry(entries[i], &made[i]);
+	}
+	for (int i = 0; i < TRACKS; i++) {
+		if (!good) {
+			dropTrack(&made[i]);
+		} else if (made[i].cells || (!entries[i] && d->tracks[i].changed)) {
+			dropTrack(&d->tracks[i]);  // (made from the image again when asked for, if it isn't changed any more)
+			d->tracks[i] = made[i];
+		}
+	}
+	return good;
+}
