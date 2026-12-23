@@ -63,11 +63,13 @@ static const void* const Helpers[] = {
 #define NHELPERS (sizeof(Helpers) / sizeof(Helpers[0]))
 static uint8_t* StubHelper[2][NHELPERS];
 // Turbo's count and wait loop rounds (sh2JitCount, sh2JitPoll): back with the limit it had.
-static uint8_t* StubRound[2][2];
+static uint8_t* StubRound[2][3];
 #ifdef SH2_POLL_PORTS
 #define RoundPoll sh2JitPoll
+#define RoundSpin sh2JitSpin
 #else
 #define RoundPoll sh2JitCount
+#define RoundSpin sh2JitCount
 #endif
 
 jitins* backendCodeAlloc(size_t size)
@@ -184,6 +186,80 @@ static void callC(struct Emitter* e, const void* fn)
 
 // The registers C keeps, saved by EnterStub.
 static const int Saved[6] = { RBX, RBP, R12, R13, R14, R15 };
+
+// Turbo: the start of a read's stub, for reads that touch neither the bus nor anything else: the machine's
+// ROM with the cache on (sh2config.h SH2_JIT_ROM) and a cache's data array (area 6), done here
+// with the cycle MemRead() takes, back to the caller; any other goes on.
+static void emitPlainReads(struct Emitter* e, unsigned size)
+{
+	uint8_t* toSlow[5];
+	unsigned n = 0;
+	if (size > 1) {
+		xTestI(e, 4, R(RSI), size - 1);
+		toSlow[n++] = xJcc(e, CC_NE, NULL);
+	}
+	xMovRR(e, 4, RAX, RSI);
+#ifdef SH2_JIT_ROM
+	xShiftI(e, X_SHR, 4, R(RAX), 25);
+	xAluI(e, X_CMP, 4, R(RAX), SH2_JIT_ROM >> 25);
+	uint8_t* const notRom = xJcc(e, CC_NE, NULL);
+	xMovzx(e, RAX, 1, CPU_AT(CCR));
+	xTestI(e, 4, R(RAX), CCR_CE);
+	toSlow[n++] = xJcc(e, CC_E, NULL);
+	xMovRR(e, 4, RAX, RSI);
+	xAluI(e, X_AND, 4, R(RAX), 0x1FFFFFF);
+	xMovI64(e, RCX, (uintptr_t) &SH2_JIT_ROM_SIZE);
+	xLoad(e, 4, RCX, M(RCX, 0));
+	xAluRR(e, X_CMP, 4, R(RAX), RCX);
+	toSlow[n++] = xJcc(e, CC_AE, NULL);
+	xMovRR(e, 4, RAX, RSI);
+	xShiftI(e, X_SHR, 4, R(RAX), SH7095_EXT_MAP_GRAN_BITS);
+	xMovI64(e, RCX, (uintptr_t) SH7095_FastMap);
+	xLoad(e, 8, RCX, MI(RCX, RAX, 8, 0));
+	xMovRR(e, 4, RAX, RSI);
+	if (size == 1) {
+		xAluI(e, X_XOR, 4, R(RAX), 1);
+	}
+	if (size == 4) {
+		xLoad(e, 4, RAX, MI(RCX, RAX, 1, 0));
+		xShiftI(e, X_ROR, 4, R(RAX), 16);
+	} else {
+		xMovzx(e, RAX, size, MI(RCX, RAX, 1, 0));
+	}
+	xLea(e, 4, RTS, M(RTS, 1));
+	xRet(e);
+	patchHere(e, notRom);
+	xMovRR(e, 4, RAX, RSI);
+#endif
+	xShiftI(e, X_SHR, 4, R(RAX), 29);
+	xAluI(e, X_CMP, 4, R(RAX), 6);
+	toSlow[n++] = xJcc(e, CC_NE, NULL);
+	// (sh2.c lineIndex: entry A >> 4 & 63, way A >> 10 & 3, the bytes in host-order 32-bit words)
+	xMovRR(e, 4, RAX, RSI);
+	xAluI(e, X_AND, 4, R(RAX), 0x3F0);
+	xLea(e, 4, RAX, MI(RAX, RAX, 4, 0));
+	xMovRR(e, 4, RCX, RSI);
+	xShiftI(e, X_SHR, 4, R(RCX), 6);
+	xAluI(e, X_AND, 4, R(RCX), 0x30);
+	xAluRR(e, X_ADD, 4, R(RAX), RCX);
+	xMovRR(e, 4, RCX, RSI);
+	xAluI(e, X_AND, 4, R(RCX), 0xF);
+	if (size < 4) {
+		xAluI(e, X_XOR, 4, R(RCX), size == 1 ? 3 : 2);
+	}
+	xAluRR(e, X_ADD, 4, R(RAX), RCX);
+	const int32_t data = (int32_t) (OFF(Cache) + offsetof(struct Sh2CacheEntry, Data));
+	if (size == 4) {
+		xLoad(e, 4, RAX, MI(RC, RAX, 1, data));
+	} else {
+		xMovzx(e, RAX, size, MI(RC, RAX, 1, data));
+	}
+	xLea(e, 4, RTS, M(RTS, 1));
+	xRet(e);
+	for (unsigned i = 0; i < n; i++) {
+		patchHere(e, toSlow[i]);
+	}
+}
 
 void backendStubs(void)
 {
@@ -504,16 +580,23 @@ void backendStubs(void)
 	}
 
 	for (unsigned w = 0; w < 2; w++) {
-		for (unsigned h = 0; h < 2; h++) {
+		for (unsigned h = 0; h < 3; h++) {
 			StubRound[w][h] = e->p;
 			emitWriteBack(e, w);
 			xMovRR(e, 8, RDI, RC);
-			callC(e, h ? (const void*) RoundPoll : (const void*) sh2JitCount);
+			callC(e, h == 2 ? (const void*) RoundSpin : h ? (const void*) RoundPoll : (const void*) sh2JitCount);
 			emitReloadRegs(e);
 			xRet(e);
 		}
 		for (unsigned h = 0; h < NHELPERS; h++) {
 			StubHelper[w][h] = e->p;
+			if (Lean) {
+				const void* const fn = Helpers[h];
+				const unsigned size = fn == (const void*) sh2JitRead8 ? 1 : fn == (const void*) sh2JitRead16 || fn == (const void*) sh2JitRead16I ? 2 : fn == (const void*) sh2JitRead32 || fn == (const void*) sh2JitRead32I ? 4 : 0;
+				if (size) {
+					emitPlainReads(e, size);
+				}
+			}
 			emitWriteBack(e, w);
 			xMovRR(e, 8, RDI, RC);
 			callC(e, Helpers[h]);
@@ -921,6 +1004,18 @@ static void fetchConstIc(struct Ctx* x, uint32_t addr, bool forceFill)
 
 // DoIDIF() inside the block: the snapshot of EPending, the fetch at addr checked against the
 // compiled word (a different word: Pipe_IF written, r15 bit 0 set, the boundary leaves).
+// DoID(true)'s pending exceptions into a register: the interrupt bit cleared, and nothing pending unless
+// another exception is.
+static void emitPendingNoInt(struct Ctx* x, int reg)
+{
+	struct Emitter* e = &x->e;
+	xMovRR(e, 4, reg, REP);
+	xAluI(e, X_AND, 4, R(reg), (int32_t) ~(1u << (PEX_INT + EPENDING_PEXBITS_SHIFT)));
+	imm(x, RAX, 0);
+	xTestI(e, 4, R(reg), 0xFFu << EPENDING_PEXBITS_SHIFT);
+	xCmov(e, CC_E, 4, reg, R(RAX));
+}
+
 static void emitDoIDIF(struct Ctx* x, uint32_t addr, uint16_t want, bool intPrevent)
 {
 	struct Emitter* e = &x->e;
@@ -928,12 +1023,7 @@ static void emitDoIDIF(struct Ctx* x, uint32_t addr, uint16_t want, bool intPrev
 	if (Lean && x->repZero) {
 		// (Nothing pending: r15 stays 0.)
 	} else if (intPrevent) {
-		// DoID(true): the interrupt bit cleared, and nothing pending unless another exception is.
-		xMovRR(e, 4, RSNAP, REP);
-		xAluI(e, X_AND, 4, R(RSNAP), (int32_t) ~(1u << (PEX_INT + EPENDING_PEXBITS_SHIFT)));
-		imm(x, RAX, 0);
-		xTestI(e, 4, R(RSNAP), 0xFFu << EPENDING_PEXBITS_SHIFT);
-		xCmov(e, CC_E, 4, RSNAP, R(RAX));
+		emitPendingNoInt(x, RSNAP);
 	} else {
 		xMovRR(e, 4, RSNAP, REP);
 	}
@@ -1874,9 +1964,92 @@ static void emitPcRel(struct Ctx* x, unsigned op, uint16_t w, uint32_t pc)
 }
 
 // A delay slot's instruction, with PC as it is there (the target + 2).
+// The body of an STS, LDS, STC or LDC, or of one through memory.
+static void emitSysBody(struct Ctx* x, unsigned op, uint16_t w)
+{
+	struct Emitter* e = &x->e;
+	const unsigned n = (w >> 8) & 0xF;
+	const unsigned r = (w >> 4) & 3;
+	static const uint32_t sysOff[3] = { OFF(MACH), OFF(MACL), OFF(PR) };
+	static const uint32_t ctrlOff[3] = { OFF(SR), OFF(GBR), OFF(VBR) };
+	switch (op) {
+	case OP_STS:
+		if (r < 2) {
+			emitMacWait(x, true);
+		}
+		ld(x, RAX, sysOff[r]);
+		st(x, RAX, OFF_R(n));
+		break;
+	case OP_LDS:
+		if (r < 2) {
+			emitMacWait(x, true);
+		}
+		ld(x, RAX, OFF_R(n));
+		st(x, RAX, sysOff[r]);
+		break;
+	case OP_STC:
+		ld(x, RAX, ctrlOff[r]);
+		st(x, RAX, OFF_R(n));
+		break;
+	case OP_LDC:
+		if (r == 0) {
+			ld(x, RSI, OFF_R(n));
+			callHelper(x, (const void*) sh2JitLdcSr);
+		} else {
+			ld(x, RAX, OFF_R(n));
+			st(x, RAX, ctrlOff[r]);
+		}
+		break;
+	case OP_STS_L:
+		ld(x, RSI, OFF_R(n));
+		xLea(e, 4, RSI, M(RSI, -4));
+		st(x, RSI, OFF_R(n));
+		if (r < 2) {
+			emitMacWait(x, false);
+		}
+		ld(x, RDX, sysOff[r]);
+		emitWrite(x, 4);
+		break;
+	case OP_LDS_L:
+		ld(x, RSI, OFF_R(n));
+		xLea(e, 4, RAX, M(RSI, 4));
+		st(x, RAX, OFF_R(n));
+		emitRead(x, 4);
+		st(x, RAX, sysOff[r]);
+		if (r < 2) {
+			emitMacWait(x, false);
+		}
+		break;
+	case OP_STC_L:
+		ld(x, RSI, OFF_R(n));
+		xLea(e, 4, RSI, M(RSI, -4));
+		st(x, RSI, OFF_R(n));
+		ld(x, RDX, ctrlOff[r]);
+		emitWrite(x, 4);
+		tsStep(x);
+		break;
+	case OP_LDC_L:
+		ld(x, RSI, OFF_R(n));
+		xLea(e, 4, RAX, M(RSI, 4));
+		st(x, RAX, OFF_R(n));
+		tsStep(x);
+		callHelper(x, (const void*) sh2JitRead32);
+		if (r == 0) {
+			xMovRR(e, 4, RSI, RAX);
+			callHelper(x, (const void*) sh2JitLdcSr);
+		} else {
+			st(x, RAX, ctrlOff[r]);
+		}
+		tsStep(x);
+		break;
+	}
+}
+
 static void emitSlotBody(struct Ctx* x, unsigned slotOp, uint16_t slotWord, uint32_t target)
 {
-	if (isPcRelOp(slotOp)) {
+	if (isIntDisOp(slotOp)) {
+		emitSysBody(x, slotOp, slotWord);
+	} else if (isPcRelOp(slotOp)) {
 		emitPcRel(x, slotOp, slotWord, target != ~0u ? target + 2 : ~0u);
 	} else {
 		emitSimpleBody(x, slotOp, slotWord);
@@ -2012,15 +2185,18 @@ static void fetchDynamicIc(struct Ctx* x, bool forceFill)
 }
 
 // Pipe_ID from Pipe_IF's word (its op, and what's pending) into memory.
-static void pipeIdFromIF(struct Ctx* x)
+static void pipeIdFromIF(struct Ctx* x, bool intPrevent)
 {
 	struct Emitter* e = &x->e;
+	if (intPrevent) {
+		emitPendingNoInt(x, RSNAP);
+	}
 	ld(x, RAX, OFF(Pipe_IF));
 	xMovI64(e, RDX, (uintptr_t) Decode);
 	xMovzx(e, RDX, 1, MI(RDX, RAX, 1, 0));
 	xShiftI(e, X_SHL, 4, R(RDX), 24);
 	xAluRR(e, X_OR, 4, R(RAX), RDX);
-	xAluRR(e, X_OR, 4, R(RAX), REP);
+	xAluRR(e, X_OR, 4, R(RAX), intPrevent ? RSNAP : REP);
 	st(x, RAX, OFF(Pipe_ID));
 }
 
@@ -2034,8 +2210,13 @@ static void emitSlotAndOn(struct Ctx* x, uint32_t constTarget, uint16_t slotWord
 	const struct State mem = { false, 0, 0, 0, false };
 	emitLoopWork(x, &mem, leanBoundary(x, slotOp));
 	stat(x, ST_INSTR);
-	// DoIDIF(false) from the target's word: Pipe_ID, then the fetch at PC.
-	pipeIdFromIF(x);
+	// DoIDIF() from the target's word: Pipe_ID, then the fetch at PC (after the body where it holds
+	// interrupts off for the next instruction).
+	const bool after = isIntDisOp(slotOp);
+	if (after) {
+		emitSlotBody(x, slotOp, slotWord, constTarget);
+	}
+	pipeIdFromIF(x, after);
 	if (constTarget != ~0u && Ic) {
 		fetchConstIc(x, constTarget + 2, false);
 	} else if (constTarget != ~0u) {
@@ -2046,7 +2227,9 @@ static void emitSlotAndOn(struct Ctx* x, uint32_t constTarget, uint16_t slotWord
 		fetchDynamic(x, false);
 	}
 	st(x, RCX, OFF(Pipe_IF));
-	emitSlotBody(x, slotOp, slotWord, constTarget);
+	if (!after) {
+		emitSlotBody(x, slotOp, slotWord, constTarget);
+	}
 	xAluI(e, X_ADD, 4, CPU_AT(PC), 2);
 	emitLoopWork(x, &mem, false);
 	if (constTarget != ~0u) {
@@ -2093,14 +2276,22 @@ static void emitSlotLazy(struct Ctx* x, uint32_t T, uint16_t slotWord)
 	if (Ic && !((T + 2) & 2)) {
 		icAbort(x, T + 2, ex, false, 0);
 	}
-	// (The slot's step takes stock of the pending exceptions and fetches at T + 2 before its body.)
-	xMovRR(&x->e, 4, RSNAP, REP);
-	fetchTiming(x, T + 2, false);
-	emitSlotBody(x, slotOp, slotWord, T);
+	if (isIntDisOp(slotOp)) {
+		// (These do both after it, with interrupts held off for the instruction at T.)
+		emitSlotBody(x, slotOp, slotWord, T);
+		emitPendingNoInt(x, RSNAP);
+		fetchTiming(x, T + 2, false);
+	} else {
+		// (The slot's step takes stock of the pending exceptions and fetches at T + 2 before its body.)
+		xMovRR(&x->e, 4, RSNAP, REP);
+		fetchTiming(x, T + 2, false);
+		emitSlotBody(x, slotOp, slotWord, T);
+	}
 	emitOnLazy(x, T, false);
 }
 
-// The poll's word in the RAM or sh2config.h SH2_POLL_RAM2's 1 MiB (cached or cache-through): the timestamp to the limit.
+// The poll's word in the RAM or sh2config.h SH2_POLL_RAM2's 1 MiB (cached or cache-through), or in one of
+// its ports (SH2_POLL_PORTS): the timestamp to the limit.
 static void emitPollSkip(struct Ctx* x, const struct Poll* p)
 {
 	struct Emitter* e = &x->e;
@@ -2109,7 +2300,14 @@ static void emitPollSkip(struct Ctx* x, const struct Poll* p)
 		xLea(e, 4, RAX, M(RAX, (int32_t) p->disp));
 	}
 	xMovRR(e, 4, RCX, RAX);
+#ifdef SH2_POLL_PORTS
+	xShiftI(e, X_SHR, 4, R(RCX), 4);
+	xAluI(e, X_CMP, 4, R(RCX), (int32_t) (SH2_POLL_PORTS >> 4));
+	uint8_t* const port = xJcc(e, CC_E, NULL);
+	xShiftI(e, X_SHR, 4, R(RCX), 25);
+#else
 	xShiftI(e, X_SHR, 4, R(RCX), 29);
+#endif
 	xAluI(e, X_CMP, 4, R(RCX), 1);
 	uint8_t* const area = xJcc(e, CC_A, NULL);
 	xShiftI(e, X_SHR, 4, R(RAX), 20);
@@ -2122,6 +2320,9 @@ static void emitPollSkip(struct Ctx* x, const struct Poll* p)
 	patchHere(e, high);
 #else
 	uint8_t* const low = xJcc(e, CC_B, NULL);
+#endif
+#ifdef SH2_POLL_PORTS
+	patchHere(e, port);
 #endif
 	xAluRR(e, X_CMP, 4, R(RTS), RLIM);
 	xCmov(e, CC_L, 4, RTS, R(RLIM));
@@ -2151,6 +2352,13 @@ static void emitCountRound(struct Ctx* x, uint32_t head, unsigned n)
 }
 
 #ifdef SH2_POLL_PORTS
+// Turbo: a wait loop of any shape, at its branch back to head: sh2JitSpin.
+static void emitSpin(struct Ctx* x, uint32_t head)
+{
+	xMovI(&x->e, RSI, head);
+	roundCall(x, 2);
+}
+
 // A wait loop's round: sh2JitPoll with its head and the address it read, if one of the ports
 // (timedOnly: the timed ones alone, Turbo's emitPollSkip having taken the rest).
 static void emitPollRound(struct Ctx* x, const struct Poll* p, uint32_t head, bool timedOnly)
@@ -2249,7 +2457,7 @@ void* backendCompile(struct Sh2* c, unsigned which, void** fast)
 		const unsigned op = Decode[w];
 		const unsigned n = (w >> 8) & 0xF;
 		const unsigned m = (w >> 4) & 0xF;
-		const bool slotOk = isSimpleOp(Decode[w1]) || isPcRelOp(Decode[w1]);
+		const bool slotOk = isSimpleOp(Decode[w1]) || isPcRelOp(Decode[w1]) || isSlotSysOp(w1);
 		bool ok = isSimpleOp(op) || isIntDisOp(op) || isMulLOp(op) || op == OP_MOV_W_PCREL_REG || op == OP_MOV_L_PCREL_REG || op == OP_MOVA_PCREL_REG0;
 		uint32_t constTarget = ~0u;
 		if (op == OP_BF || op == OP_BT || op == OP_BF_S || op == OP_BT_S) {
@@ -2293,6 +2501,11 @@ void* backendCompile(struct Sh2* c, unsigned which, void** fast)
 			if (!Ic && op == OP_BRA && constTarget == A && w1 == 0x0009) {
 				emitCountRound(&x, A, 16);
 			}
+#ifdef SH2_POLL_PORTS
+			if (Lean && op == OP_BRA && spinLoop(constTarget, A)) {
+				emitSpin(&x, constTarget);
+			}
+#endif
 			// BEGIN_OP_DLYIDIF; UCDelayBranch(target). A target known only at run time that's odd or
 			// at 0x80000000 and up (an address error, the cache's arrays), or in a CPU's own code
 			// (sh2.h SH2_FETCH_OWN), is left to the interpreter.
@@ -2366,80 +2579,7 @@ void* backendCompile(struct Sh2* c, unsigned which, void** fast)
 
 		if (isIntDisOp(op)) {
 			// BEGIN_OP_DLYIDIF; the body; DoIDIF(true).
-			const unsigned r = (w >> 4) & 3;
-			static const uint32_t sysOff[3] = { OFF(MACH), OFF(MACL), OFF(PR) };
-			static const uint32_t ctrlOff[3] = { OFF(SR), OFF(GBR), OFF(VBR) };
-			switch (op) {
-			case OP_STS:
-				if (r < 2) {
-					emitMacWait(&x, true);
-				}
-				ld(&x, RAX, sysOff[r]);
-				st(&x, RAX, OFF_R(n));
-				break;
-			case OP_LDS:
-				if (r < 2) {
-					emitMacWait(&x, true);
-				}
-				ld(&x, RAX, OFF_R(n));
-				st(&x, RAX, sysOff[r]);
-				break;
-			case OP_STC:
-				ld(&x, RAX, ctrlOff[r]);
-				st(&x, RAX, OFF_R(n));
-				break;
-			case OP_LDC:
-				if (r == 0) {
-					ld(&x, RSI, OFF_R(n));
-					callHelper(&x, (const void*) sh2JitLdcSr);
-				} else {
-					ld(&x, RAX, OFF_R(n));
-					st(&x, RAX, ctrlOff[r]);
-				}
-				break;
-			case OP_STS_L:
-				ld(&x, RSI, OFF_R(n));
-				xLea(e, 4, RSI, M(RSI, -4));
-				st(&x, RSI, OFF_R(n));
-				if (r < 2) {
-					emitMacWait(&x, false);
-				}
-				ld(&x, RDX, sysOff[r]);
-				emitWrite(&x, 4);
-				break;
-			case OP_LDS_L:
-				ld(&x, RSI, OFF_R(n));
-				xLea(e, 4, RAX, M(RSI, 4));
-				st(&x, RAX, OFF_R(n));
-				callHelper(&x, (const void*) sh2JitRead32);
-				st(&x, RAX, sysOff[r]);
-				if (r < 2) {
-					emitMacWait(&x, false);
-				}
-				break;
-			case OP_STC_L:
-				ld(&x, RSI, OFF_R(n));
-				xLea(e, 4, RSI, M(RSI, -4));
-				st(&x, RSI, OFF_R(n));
-				ld(&x, RDX, ctrlOff[r]);
-				emitWrite(&x, 4);
-				tsStep(&x);
-				break;
-			case OP_LDC_L:
-				ld(&x, RSI, OFF_R(n));
-				xLea(e, 4, RAX, M(RSI, 4));
-				st(&x, RAX, OFF_R(n));
-				tsStep(&x);
-				callHelper(&x, (const void*) sh2JitRead32);
-				if (r == 0) {
-					xMovRR(e, 4, RSI, RAX);
-					callHelper(&x, (const void*) sh2JitLdcSr);
-				} else {
-					st(&x, RAX, ctrlOff[r]);
-				}
-				tsStep(&x);
-				break;
-			}
+			emitSysBody(&x, op, w);
 			emitDoIDIF(&x, A + 4, w2, true);
 		} else if (isMulLOp(op)) {
 			// BEGIN_OP_DLYIDIF: timestamp++, the multiplier's timing, DoIDIF(false), the product.
@@ -2484,7 +2624,7 @@ void* backendCompile(struct Sh2* c, unsigned which, void** fast)
 				xTestI(e, 4, CPU_AT(SR), 1);
 				uint8_t* const notTaken = xJcc(e, onFalse ? CC_NE : CC_E, NULL);
 				if (Lean && (op == OP_BF || op == OP_BT)) {
-					const struct Poll poll = pollLoop(constTarget, A);
+					const struct Poll poll = pollSkipLoop(constTarget, A);
 					if (poll.ok) {
 						emitPollSkip(&x, &poll);
 					}
@@ -2498,8 +2638,11 @@ void* backendCompile(struct Sh2* c, unsigned which, void** fast)
 				if (!Ic && (op == OP_BF || op == OP_BT)) {
 					const struct Poll poll = pollRoundShape(constTarget, A);
 					if (poll.ok) {
-						emitPollRound(&x, &poll, constTarget, Lean && pollLoop(constTarget, A).ok);
+						emitPollRound(&x, &poll, constTarget, Lean && pollSkipLoop(constTarget, A).ok);
 					}
+				}
+				if (Lean && !((op == OP_BF || op == OP_BT) && pollRoundShape(constTarget, A).ok) && spinLoop(constTarget, A)) {
+					emitSpin(&x, constTarget);
 				}
 #endif
 				unsigned countReg;
@@ -2530,7 +2673,7 @@ void* backendCompile(struct Sh2* c, unsigned which, void** fast)
 						loadWordAt(&x, constTarget);
 					}
 					st(&x, RCX, OFF(Pipe_IF));
-					pipeIdFromIF(&x);
+					pipeIdFromIF(&x, false);
 					if (Ic) {
 						fetchConstIc(&x, constTarget + 2, false);
 					} else {

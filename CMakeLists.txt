@@ -122,6 +122,11 @@ target_include_directories(arqulators-floppy PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/
 target_link_libraries(arqulators-floppy PRIVATE arqulators-common)
 set_target_properties(arqulators-floppy PROPERTIES C_STANDARD 11 POSITION_INDEPENDENT_CODE ON)
 
+# The 6526 and 8520 (io/cia)
+add_library(arqulators-cia STATIC EXCLUDE_FROM_ALL io/cia/cia.c)
+target_include_directories(arqulators-cia PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/io/cia)
+set_target_properties(arqulators-cia PROPERTIES C_STANDARD 11 POSITION_INDEPENDENT_CODE ON)
+
 # Pieces a libretro core shares: options, soft patches, worker threads, stick calibration, reading
 # files and reporting a game that didn't load (files), the NTSC and PAL composite filter, copying
 # what the emulators' old arm names left to the new ones (migrate), and Link Mode's cable and second
