@@ -87,6 +87,35 @@ def body(text, refs):
 	return text
 
 
+# The address on the bus during each instruction's internal cycles, in the order it waits, for a machine whose
+# memory delays the CPU by it (Z80_INTERNAL in z80.inc): the last one the bus had, which is IR's (the refresh)
+# after an opcode fetch and the operand's, (PC - 1), or the data's after a read or a write. By the 48K
+# Spectrum's documented delays (worldofspectrum.org/faq/reference/48kreference.htm), which leave out IR's.
+IR, OPERAND = 'z80.ir.word', 'PC - 1'
+WAITS = {
+	'ADC_hl_rr': [IR, IR], 'ADD_hl_rr': [IR, IR], 'SBC_hl_rr': [IR, IR],
+	'BIT_o_irr_r': ['(*addr)'], 'CALL_c_nn': [OPERAND],
+	'CPD': ['_HL + 1'], 'CPDR': ['_HL + 1'], 'CPI': ['_HL - 1'], 'CPIR': ['_HL - 1'],
+	'DEC_irr': ['addr'], 'INC_irr': ['addr'], 'DEC_rr': [IR], 'INC_rr': [IR],
+	'DJNZ_e': [IR, OPERAND], 'JR_c_e': [OPERAND], 'EX_irr_rr': ['(*x) + 1', '(*x)'],
+	'IND': [IR], 'INI': [IR], 'OUTD': [IR], 'OUTI': [IR],
+	'INDR': ['_HL + 1'], 'INIR': ['_HL - 1'], 'OTDR': ['BC'], 'OTIR': ['BC'],
+	'LD_irr_n': [OPERAND], 'LD_r_r1': [IR], 'LD_r_r2': [IR], 'LD_sp_rr': [IR],
+	'LDD': ['DE + 1'], 'LDDR': ['DE + 1'], 'LDI': ['DE - 1'], 'LDIR': ['DE - 1'],
+	'PUSH_rr': [IR], 'RET_c': [IR], 'RST_o': [IR], 'RLD': ['HL'], 'RRD': ['HL'],
+}
+for op in 'RES_o RL RLC RR RRC SET_o SLA SLL SRA SRL'.split():
+	WAITS[op + '_irr_r'] = ['(*addr)']
+
+
+def waits(name, text):
+	"""zwait(clocks) as zwaitAt(clocks, address); every wait has its address in WAITS."""
+	addresses = WAITS.pop(name.replace('instruction', '', 1), [])
+	assert len(re.findall(r'\bzwait\(', text)) == len(addresses), name
+	text = re.sub(r'\bzwait\((\w+)\)', lambda m: 'zwaitAt(%s, %s)' % (m[1], addresses.pop(0)), text)
+	return text
+
+
 lines = ['// Made by tools/z80gen.py from ares\'s Z80 (component/processor/z80); edit that, not this.', '']
 protos, defs = [], []
 source = open(z + 'instructions.cpp').read()
@@ -99,8 +128,9 @@ for m in re.finditer(r'^auto Z80::(\w+)\((.*?)\) -> void \{(.*?)^\}', source, re
 			refs.append(pname)
 		cparams.append(TYPES[kind] + ' ' + pname)
 	protos.append('static void %s(%s);' % (name, ', '.join(cparams) or 'void'))
-	defs.append('static void %s(%s) {%s}\n' % (name, ', '.join(cparams) or 'void', body(text, refs)))
+	defs.append('static void %s(%s) {%s}\n' % (name, ', '.join(cparams) or 'void', waits(name, body(text, refs))))
 
+assert not WAITS, WAITS
 lines += protos + [''] + defs
 REGS = set('A B C D E H L _H _L I R _ AF BC DE HL _HL SP IX IY AF_ BC_ DE_ HL_ addr'.split())
 source = open(z + 'instruction.cpp').read()
