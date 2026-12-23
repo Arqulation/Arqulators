@@ -64,6 +64,8 @@ struct ArqDiskAt {
 struct ArqDisk* arqDiskOpen(const uint8_t* data, size_t size);
 void arqDiskClose(struct ArqDisk* disk);
 enum ArqDiskKind arqDiskKind(const struct ArqDisk* disk);
+// The CRC-32 of the image as it came, to know a disk by.
+uint32_t arqDiskCrc(const struct ArqDisk* disk);
 // Which machines it says it's for, 0 when it doesn't (only .ipf files say, and an .adf is the Amiga's).
 unsigned arqDiskPlatforms(const struct ArqDisk* disk);
 // How many cylinders and heads the image has (the rest are unformatted).

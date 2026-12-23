@@ -651,6 +651,7 @@ void arqDiskClose(struct ArqDisk* d) {
 }
 
 enum ArqDiskKind arqDiskKind(const struct ArqDisk* d) { return d->kind; }
+uint32_t arqDiskCrc(const struct ArqDisk* d) { return d->crc; }
 unsigned arqDiskPlatforms(const struct ArqDisk* d) { return d->kind == ARQ_DISK_ADF ? 1u << ARQ_DISK_AMIGA : d->ipf.platforms; }
 unsigned arqDiskCylinders(const struct ArqDisk* d) { return d->cylinders; }
 unsigned arqDiskHeads(const struct ArqDisk* d) { return d->heads; }
