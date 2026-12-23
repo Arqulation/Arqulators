@@ -789,6 +789,12 @@ bool isPcRelOp(unsigned op)
 	return op == OP_MOV_W_PCREL_REG || op == OP_MOV_L_PCREL_REG || op == OP_MOVA_PCREL_REG0;
 }
 
+bool isSlotSysOp(uint16_t w)
+{
+	const unsigned op = Decode[w];
+	return !Ic && (op == OP_STS || op == OP_LDS || op == OP_STS_L || op == OP_LDS_L || op == OP_STC) && ((w >> 4) & 3) != 3;
+}
+
 uint32_t braTarget(uint32_t A, uint16_t w)
 {
 	return (A + 4) + ((uint32_t) ((int32_t) ((uint32_t) w << 20) >> 20) << 1);
@@ -919,6 +925,75 @@ struct Poll pollRoundShape(uint32_t T, uint32_t B)
 	return p;
 }
 #endif
+
+#ifdef SH2_POLL_PORTS
+// Whether every round of a loop pollRoundShape took does the same while the word it reads stays: no
+// instruction reads a register that the loop writes, but for what the same round wrote before.
+static bool pollRepeats(uint32_t T, uint32_t B)
+{
+	uint32_t written = 0;
+	for (unsigned pass = 0; pass < 2; pass++) {
+		uint32_t fresh = 0;
+		for (uint32_t A = T; A < B; A += 2) {
+			const uint16_t w = wordAt(A);
+			const uint32_t rn = 1u << ((w >> 8) & 0xF), rm = 1u << ((w >> 4) & 0xF);
+			uint32_t reads = 0, writes = 0;
+			switch (w >> 12) {
+			case 0x2:  // tst, and, xor, or Rm,Rn
+				reads = rn | rm;
+				writes = (w & 3) ? rn : 0;
+				break;
+			case 0x3:  // cmp Rm,Rn
+				reads = rn | rm;
+				break;
+			case 0x4:  // cmp/pz, cmp/pl Rn
+				reads = rn;
+				break;
+			case 0x5:  // mov.l @(disp,Rm),Rn
+			case 0x6:  // mov.x @Rm,Rn, mov, swap, extu, exts
+				reads = rm;
+				writes = rn;
+				break;
+			case 0x8:  // mov.x @(disp,Rm),R0, cmp/eq #imm,R0
+				reads = (w & 0x0F00) == 0x0800 ? 1 : rm;
+				writes = (w & 0x0F00) == 0x0800 ? 0 : 1;
+				break;
+			case 0x9:  // mov.w @(disp,PC),Rn
+			case 0xD:  // mov.l @(disp,PC),Rn
+			case 0xE:  // mov #imm,Rn
+				writes = rn;
+				break;
+			case 0xC:  // mov.x @(disp,GBR),R0; tst, and, xor, or #imm,R0
+				reads = (w & 0x0800) ? 1 : 0;
+				writes = !(w & 0x0800) || (w & 0x0300) ? 1 : 0;
+				break;
+			case 0x0:  // nop
+				break;
+			default:
+				return false;
+			}
+			if (pass && (reads & written & ~fresh)) {
+				return false;
+			}
+			fresh |= writes;
+		}
+		written = fresh;
+	}
+	return true;
+}
+#endif
+
+struct Poll pollSkipLoop(uint32_t T, uint32_t B)
+{
+	struct Poll p = pollLoop(T, B);
+#ifdef SH2_POLL_PORTS
+	if (!p.ok) {
+		p = pollRoundShape(T, B);
+		p.ok = p.ok && pollRepeats(T, B);
+	}
+#endif
+	return p;
+}
 
 static void noteInterp(const struct Sh2* c)
 {
