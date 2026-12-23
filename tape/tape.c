@@ -275,6 +275,7 @@ static bool lastEdge(struct ArqTapeAt* at, uint32_t* clocks, uint8_t* level) {
 
 static void nextBlock(struct ArqTapeAt* at) {
 	at->block++;
+	at->byte = 0;
 	at->stage = STAGE_START;
 }
 
