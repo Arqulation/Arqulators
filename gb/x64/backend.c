@@ -230,7 +230,7 @@ static void emitDispatchPc(struct Jit* jit, struct Emitter* e) {
 // the access may have changed the time compiled code counts up to. The return address is kept for
 // anything that asks for the PC.
 static void emitSlowPath(struct Jit* jit, struct Emitter* e, int kind) {
-	static void (*const slow[4])(struct GB*, uint32_t) = { gbJitSlowRead, gbJitSlowWrite, gbJitSlowPush, gbJitSlowPop };
+	static void (*const slow[6])(struct GB*, uint32_t) = { gbJitSlowRead, gbJitSlowWrite, gbJitSlowPush, gbJitSlowPop, gbJitSlowReadStep, gbJitSlowStep };
 	xLoad(e, 8, R10, M(RSP, 0));
 	xStore(e, 8, M(R_GB, OFF(siteReturn)), R10);
 	if (kind == MEM_PUSH) {
@@ -242,7 +242,7 @@ static void emitSlowPath(struct Jit* jit, struct Emitter* e, int kind) {
 	callAbs(e, slow[kind]);
 	xAluI(e, X_ADD, 8, R(RSP), 8);
 	xCall(e, jit->reloadRoutine);
-	if (kind == MEM_READ) {
+	if (kind == MEM_READ || kind == MEM_READ_STEP) {
 		xLea(e, 8, RSI, M(R_GB, OFF(jitByte)));
 	} else if (kind == MEM_POP) {
 		xMovzx(e, RSI, 2, M(R_GB, OFF(jitWord)));
@@ -259,6 +259,7 @@ static uint8_t* emitMemRoutine(struct Jit* jit, struct Emitter* e, int kind) {
 	int slowCount = 0;
 	switch (kind) {
 	case MEM_READ:
+	case MEM_READ_STEP:
 	case MEM_WRITE: {
 		bool const write = kind == MEM_WRITE;
 		xMovRR(e, 4, RDI, RSI);
@@ -427,6 +428,9 @@ bool gbBackendInit(struct Jit* jit) {
 		jit->slowRoutines[kind] = e.p;
 		emitSlowPath(jit, &e, kind);
 	}
+	jit->memRoutines[MEM_READ_STEP] = emitMemRoutine(jit, &e, MEM_READ_STEP);
+	jit->memRoutines[MEM_STEP] = e.p;
+	emitSlowPath(jit, &e, MEM_STEP);
 	uint8_t* end = e.p;
 	jit->statRoutine = e.p;
 	emitPpuRead(jit, &e, 0x41);
@@ -896,7 +900,7 @@ static void emitBody(struct Compiler* c, const struct Inst* in) {
 	case 0x3A: // LD A,(HL+) and LD A,(HL-)
 		pendAdd(c, 1);
 		pairAddress(c, 2);
-		emitRead(c, in);
+		callMem(c, in, c->jit->memRoutines[gbColor(c->gb) ? MEM_READ : MEM_READ_STEP]);
 		b8(e, 0x8A, guest8[7], M(RSI, 0));
 		xAluI(e, op == 0x2A ? X_ADD : X_SUB, 2, R(RDX), 1);
 		pendAdd(c, 1);
@@ -909,7 +913,28 @@ static void emitBody(struct Compiler* c, const struct Inst* in) {
 	case 0x1B:
 	case 0x2B:
 	case 0x3B: // DEC rr
-		pendAdd(c, 2);
+		if (gbColor(c->gb)) {
+			pendAdd(c, 2);
+		} else {
+			// The original Game Boy's OAM bug, for a register in FE00-FEFF: an M-cycle in, as the
+			// interpreter's stepped, with the dots counted so far added only around the call.
+			pendAdd(c, 1);
+			xMovRR(e, 4, RSI, pairReg[op >> 4]);
+			xShiftI(e, X_SHR, 4, R(RSI), 8);
+			xAluI(e, X_CMP, 4, R(RSI), 0xFE);
+			uint8_t* skip = xJcc(e, CC_NE, NULL);
+			xMovRR(e, 4, RSI, pairReg[op >> 4]);
+			if (c->pending) {
+				xLea(e, 4, R_CYC, M(R_CYC, c->pending));
+			}
+			xCall(e, c->jit->memRoutines[MEM_STEP]);
+			gbJitRecordSite(c->jit, c->e.p, in->address + in->length);
+			if (c->pending) {
+				xLea(e, 4, R_CYC, M(R_CYC, -c->pending));
+			}
+			patchHere(e, skip);
+			pendAdd(c, 1);
+		}
 		xAluI(e, op & 8 ? X_SUB : X_ADD, 2, R(pairReg[op >> 4]), 1);
 		c->hostFlags = 0;
 		break;
@@ -1265,7 +1290,7 @@ static void emitBody(struct Compiler* c, const struct Inst* in) {
 			b8(e, 0x8A, guest8[7], M(RSI, 0));
 		} else if (hramAccess(in)) {
 			xLoad(e, 1, RAX, M(R_GB, OFF(hram) + in->imm - 0x80));
-		} else if ((in->imm == 0x41 || in->imm == 0x44) && c->jit->gb->cart.mapper != GB_MEGADUCK) {
+		} else if ((in->imm == 0x41 || in->imm == 0x44) && c->gb->cart.mapper != GB_MEGADUCK) {
 			callMem(c, in, in->imm == 0x41 ? c->jit->statRoutine : c->jit->lyRoutine);
 			b8(e, 0x8A, guest8[7], M(RSI, 0));
 		} else {

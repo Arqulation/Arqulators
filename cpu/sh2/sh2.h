@@ -18,6 +18,12 @@
 #define SH2_FETCH_MAP(c, A) SH7095_FastMap[(A) >> SH7095_EXT_MAP_GRAN_BITS]
 #endif
 
+// An instruction V fetched at A from the cache's data array, as the CPU executes it: a machine whose
+// CPU decrypts its program as it fetches has its own in sh2config.h (the interpreter's only).
+#ifndef SH2_FETCH_ARRAY
+#define SH2_FETCH_ARRAY(c, A, V) (V)
+#endif
+
 // A machine may have 16 bytes of ports that only a write changes, at SH2_POLL_PORTS (cache-through):
 // in Fast, a wait loop on one goes round only as often as it must (sh2JitPoll). So may a work RAM that
 // only the CPUs write while a slice runs (their DMA between slices), where A & SH2_POLL_RAM_MASK is

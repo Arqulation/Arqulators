@@ -3,7 +3,8 @@
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
 // chipstatefuzz seed rounds: save states for the shared sound and video chips (the AY-3-8910, the
-// SN76489, the TMS9918, the OPN, the OPLL and the SP0256), as a frontend or a netplay host could hand them over.
+// SN76489, the TMS9918, the OPN, the OPLL, the OPM, the MSM6295, QSound and the SP0256), as a frontend or
+// a netplay host could hand them over.
 // Each round runs a chip from power-on with random register writes (the SP0256 random addresses and
 // decles, speaking from random bytes) and checks that its Loaded changes nothing in the state it saved;
 // then fills the chip's state with random bytes, lets Loaded bring it into range, and runs the chip on,
@@ -11,8 +12,12 @@
 // its output's steps. Built with the address and undefined behaviour sanitizers, a read past a table or
 // a shift out of range stops it.
 #include "ay8910.h"
+#include "msm6295.h"
 #include "opll.h"
+#include "opm.h"
 #include "opn.h"
+#include "qsound.h"
+#include "qsoundplay.h"
 #include "sn76489.h"
 #include "sp0256.h"
 #include "tms9918.h"
@@ -38,6 +43,9 @@
 #define OPLL_VOICES 6
 #include "opll.inc"
 
+#define OPM_NAME(x) fuzzOpm##x
+#include "opm.inc"
+
 // The TMS9918 drawing into 192 lines and a spare row for the lines not shown
 struct Vdp {
 	struct Tms9918 vdp;
@@ -52,6 +60,22 @@ struct Vdp {
 #define TMS9918_IRQ(m, level) ((void) (m), (void) (level))
 #define TMS9918_FRAME(m) ((void) (m))
 #include "tms9918.inc"
+
+// The MSM6295 on a sample ROM of random bytes
+struct Samples {
+	uint8_t rom[0x40000];
+};
+#define MSM6295_NAME(x) fuzzOki##x
+#define MSM6295_BUS struct Samples
+#define MSM6295_ROM(m, s, a) ((m)->rom[(a)])
+#include "msm6295.inc"
+
+// QSound on the ROMs qsoundplay.h makes, of any values at all
+#define QSOUND_NAME(x) fuzzQs##x
+#define QSOUND_BUS void
+#define QSOUND_ROM(m, s, a) (qsoundRom[(a) & 0xFFFFF])
+#define QSOUND_DSP_ROM(m, s, a) (qsoundDsp[a])
+#include "qsound.inc"
 
 // The SP0256 with the SPB640, its speech memory random bytes
 struct Speech {
@@ -235,6 +259,85 @@ static void opllRound(unsigned round) {
 	}
 }
 
+// In runs of up to 100 samples, with the timers and the CSM mode
+static void opmRound(unsigned round) {
+	static struct Opm y;
+	int16_t out[2 * 101];
+	fuzzOpmPower(&y);
+	for (int i = 0; i < 4000; i++) {
+		if (i == 2000) {
+			struct Opm saved = y;
+			fuzzOpmLoaded(&y);
+			check(!memcmp(&saved, &y, sizeof y), "OPM", "Loaded changed a state the chip saved", round);
+			randomBytes(&y, sizeof y);
+			CHECKED(fuzzOpmLoaded(&y));
+		}
+		uint32_t const r = next();
+		if (i < 2000 || r % 8 == 0) {
+			fuzzOpmAddress(&y, (uint8_t) (r % 3 ? r >> 8 : r >> 8 & 0x1f));
+			fuzzOpmWrite(&y, (uint8_t) next());
+		}
+		uint32_t const clocks = next() % 6400, due = fuzzOpmDue(&y, clocks), ahead = fuzzOpmStatus(&y, clocks);
+		check(fuzzOpmNextTimer(&y) > 0, "OPM", "a timer with no time left", round);
+		check(due <= 100 && fuzzOpmRun(&y, clocks, out) == due, "OPM", "not the samples it said", round);
+		check(ahead == fuzzOpmStatus(&y, 0), "OPM", "not the status it said", round);
+	}
+}
+
+static void okiRound(unsigned round) {
+	static struct Samples m;
+	static struct Msm6295 s;
+	int32_t out[128];
+	randomBytes(m.rom, sizeof m.rom);
+	fuzzOkiPower(&s, round & 1);
+	for (int i = 0; i < 2000; i++) {
+		if (i == 1000) {
+			struct Msm6295 saved = s;
+			fuzzOkiLoaded(&s);
+			check(!memcmp(&saved, &s, sizeof s), "MSM6295", "Loaded changed a state the chip saved", round);
+			randomBytes(&s, sizeof s);
+			CHECKED(fuzzOkiLoaded(&s));
+		}
+		if (next() % 4 == 0) {
+			fuzzOkiWrite(&m, &s, (uint8_t) (next() >> 4));
+		}
+		unsigned const n = 1 + next() % 128;
+		fuzzOkiRun(&m, &s, out, n);
+		for (unsigned k = 0; k < n; k++) {
+			check(out[k] >= -4 * 2048 && out[k] <= 4 * 2047, "MSM6295", "a sample past the output's range", round);
+		}
+		unsigned const divider = fuzzOkiDivider(&s);
+		check(fuzzOkiRead(&s) >= 0xF0 && (divider == 132 || divider == 165), "MSM6295", "a status or a rate it can't have", round);
+	}
+}
+
+static void qsRound(unsigned round) {
+	static struct Qsound s;
+	int16_t out[2 * 128];
+	playRandom = next();
+	makeQsoundRoms(true);
+	fuzzQsPower(&s);
+	for (int i = 0; i < 1000; i++) {
+		if (i == 500) {
+			struct Qsound saved = s;
+			fuzzQsLoaded(&s);
+			check(!memcmp(&saved, &s, sizeof s), "QSound", "Loaded changed a state the chip saved", round);
+			randomBytes(&s, sizeof s);
+			// (Most states are the program's start, which sets everything: rather one that plays)
+			s.state = next() % 8 ? next() % 2 ? QSOUND_NORMAL1 : QSOUND_NORMAL2 : s.state;
+			CHECKED(fuzzQsLoaded(&s));
+		}
+		struct QsoundCommand c[8];
+		unsigned const commands = qsoundCommands(c, true);
+		for (unsigned n = 0; n < commands; n++) {
+			fuzzQsRegister(&s, c[n].address, c[n].data);
+		}
+		unsigned const n = 1 + next() % 128;
+		fuzzQsRun(NULL, &s, out, n);
+		check(fuzzQsRead(&s) == 0 || fuzzQsRead(&s) == 0x80, "QSound", "a ready flag it can't have", round);
+	}
+}
+
 // Now and then an address, a decle or a reset of the FIFO and the chip
 static void spWrite(struct Sp0256* s) {
 	uint32_t const r = next();
@@ -295,7 +398,7 @@ int main(int argc, char** argv) {
 	}
 	fuzzRandom = strtoull(argv[1], NULL, 10);
 	unsigned const rounds = (unsigned) strtoul(argv[2], NULL, 10);
-	// (CHIPSTATE_ONLY=ay, sn, vdp, opn, opll or sp: just that chip)
+	// (CHIPSTATE_ONLY=ay, sn, vdp, opn, opll, opm, oki, qs or sp: just that chip)
 	char const* const only = getenv("CHIPSTATE_ONLY");
 	for (unsigned round = 0; round < rounds; round++) {
 		if (!only || !strcmp(only, "ay")) {
@@ -312,6 +415,15 @@ int main(int argc, char** argv) {
 		}
 		if (!only || !strcmp(only, "opll")) {
 			opllRound(round);
+		}
+		if (!only || !strcmp(only, "opm")) {
+			opmRound(round);
+		}
+		if (!only || !strcmp(only, "oki")) {
+			okiRound(round);
+		}
+		if (!only || !strcmp(only, "qs")) {
+			qsRound(round);
 		}
 		if (!only || !strcmp(only, "sp")) {
 			spRound(round);

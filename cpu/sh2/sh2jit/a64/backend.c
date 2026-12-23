@@ -74,11 +74,13 @@ static const void* const Helpers[] = {
 #define NHELPERS (sizeof(Helpers) / sizeof(Helpers[0]))
 static a64ins* StubHelper[2][NHELPERS];
 // Turbo's count and wait loop rounds (sh2JitCount, sh2JitPoll): back with the limit it had.
-static a64ins* StubRound[2][2];
+static a64ins* StubRound[2][3];
 #ifdef SH2_POLL_PORTS
 #define RoundPoll sh2JitPoll
+#define RoundSpin sh2JitSpin
 #else
 #define RoundPoll sh2JitCount
+#define RoundSpin sh2JitCount
 #endif
 // Turbo's: the RAM (x26) and its code map (x27, the others' MA_until; jit_map: every word marked while
 // the CPU's DMA runs). Its blocks keep SH-2 registers in x3-x8, x13, x14 and x21 (turbo.inc).
@@ -160,6 +162,76 @@ static void stubWriteBack(struct A64* e, unsigned which)
 	a64_str_w(e, RTS, RC, OFF(timestamp));
 	if (which == 0) {
 		a64_str_w(e, RMEM, RMEMP, 0);
+	}
+}
+
+// Turbo: the start of a read's stub, for reads that touch neither the bus nor anything else: the machine's
+// ROM with the cache on (sh2config.h SH2_JIT_ROM) and a cache's data array (area 6), done here
+// with the cycle MemRead() takes, back to the caller; any other goes on.
+static void emitPlainReads(struct A64* e, unsigned size)
+{
+	a64ins* toSlow[5];
+	unsigned n = 0;
+	if (size > 1) {
+		a64_mov_w_imm(e, 9, size - 1);
+		a64_tst_w(e, 1, 9);
+		toSlow[n++] = a64_bcond(e, A64_NE);
+	}
+#ifdef SH2_JIT_ROM
+	a64_lsr_w_imm(e, 9, 1, 25);
+	a64_cmp_w_imm(e, 9, SH2_JIT_ROM >> 25);
+	a64ins* const notRom = a64_bcond(e, A64_NE);
+	a64_mov_x_imm(e, 10, OFF(CCR));
+	a64_ldrb_w_reg(e, 10, RC, 10);
+	a64_mov_x_imm(e, 16, (uintptr_t) &SH2_JIT_ROM_SIZE);
+	a64_ldr_w(e, 11, 16, 0);
+	a64_ubfm_w(e, 9, 1, 0, 24);
+	toSlow[n++] = a64_tbz(e, 10, 0);
+	a64_cmp_w(e, 9, 11);
+	toSlow[n++] = a64_bcond(e, A64_HS);
+	a64_mov_x_imm(e, 16, (uintptr_t) SH7095_FastMap);
+	a64_lsr_w_imm(e, 9, 1, SH7095_EXT_MAP_GRAN_BITS);
+	a64_ldr_x_reg_lsl3(e, 16, 16, 9);
+	if (size == 1) {
+		a64_eor_w_imm(e, 9, 1, 1);
+		a64_ldrb_w_reg(e, 0, 16, 9);
+	} else if (size == 2) {
+		a64_ldrh_w_reg(e, 0, 16, 1);
+	} else {
+		a64_ldr_w_reg(e, 0, 16, 1);
+		a64_ror_w_imm(e, 0, 0, 16);
+	}
+	a64_add_w_imm(e, RTS, RTS, 1);
+	a64_ret(e);
+	a64_patch(notRom, e->p);
+#endif
+	a64_lsr_w_imm(e, 9, 1, 29);
+	a64_cmp_w_imm(e, 9, 6);
+	toSlow[n++] = a64_bcond(e, A64_NE);
+	// (sh2.c lineIndex: entry A >> 4 & 63, way A >> 10 & 3, the bytes in host-order 32-bit words)
+	a64_ubfm_w(e, 9, 1, 4, 9);
+	a64_add_x_lsl(e, 16, RC, 9, 6);
+	a64_add_x_lsl(e, 16, 16, 9, 4);
+	a64_ubfm_w(e, 9, 1, 10, 11);
+	a64_add_x_lsl(e, 16, 16, 9, 4);
+	a64_mov_x_imm(e, 10, OFF(Cache) + offsetof(struct Sh2CacheEntry, Data));
+	a64_add_x(e, 16, 16, 10);
+	a64_ubfm_w(e, 9, 1, 0, 3);
+	if (size == 1) {
+		a64_mov_w_imm(e, 10, 3);
+		a64_eor_w(e, 9, 9, 10);
+		a64_ldrb_w_reg(e, 0, 16, 9);
+	} else if (size == 2) {
+		a64_mov_w_imm(e, 10, 2);
+		a64_eor_w(e, 9, 9, 10);
+		a64_ldrh_w_reg(e, 0, 16, 9);
+	} else {
+		a64_ldr_w_reg(e, 0, 16, 9);
+	}
+	a64_add_w_imm(e, RTS, RTS, 1);
+	a64_ret(e);
+	for (unsigned i = 0; i < n; i++) {
+		a64_patch(toSlow[i], e->p);
 	}
 }
 
@@ -628,12 +700,12 @@ void backendStubs(void)
 	}
 
 	for (unsigned w = 0; w < 2; w++) {
-		for (unsigned h = 0; h < 2; h++) {
+		for (unsigned h = 0; h < 3; h++) {
 			StubRound[w][h] = e->p;
 			stubWriteBack(e, w);
 			a64_stp_x_pre(e, 29, 30, SP, -16);
 			a64_mov_x(e, 0, RC);
-			a64_mov_x_imm(e, 16, h ? (uintptr_t) RoundPoll : (uintptr_t) sh2JitCount);
+			a64_mov_x_imm(e, 16, h == 2 ? (uintptr_t) RoundSpin : h ? (uintptr_t) RoundPoll : (uintptr_t) sh2JitCount);
 			a64_call_c(e, 16);
 			a64_ldr_w(e, RTS, RC, OFF(timestamp));
 			a64_ldr_w(e, RMEM, RMEMP, 0);
@@ -642,6 +714,13 @@ void backendStubs(void)
 		}
 		for (unsigned h = 0; h < NHELPERS; h++) {
 			StubHelper[w][h] = e->p;
+			if (Lean) {
+				const void* const fn = Helpers[h];
+				const unsigned size = fn == (const void*) sh2JitRead8 ? 1 : fn == (const void*) sh2JitRead16 || fn == (const void*) sh2JitRead16I ? 2 : fn == (const void*) sh2JitRead32 || fn == (const void*) sh2JitRead32I ? 4 : 0;
+				if (size) {
+					emitPlainReads(e, size);
+				}
+			}
 			stubWriteBack(e, w);
 			a64_stp_x_pre(e, 29, 30, SP, -16);
 			a64_mov_x(e, 0, RC);
@@ -1229,6 +1308,18 @@ static void fetchConstIc(struct Ctx* x, uint32_t addr, bool forceFill)
 
 // DoIDIF() inside the block: the snapshot of EPending, the fetch at addr checked against the
 // compiled word (a different word: Pipe_IF written, x29 bit 0 set, the boundary leaves).
+// DoID(true)'s pending exceptions into a register: the interrupt bit cleared, and nothing pending unless
+// another exception is.
+static void emitPendingNoInt(struct Ctx* x, int reg)
+{
+	struct A64* e = &x->e;
+	imm(x, 9, ~(1u << (PEX_INT + EPENDING_PEXBITS_SHIFT)));
+	a64_and_w(e, reg, REP, 9);
+	imm(x, 9, 0xFFu << EPENDING_PEXBITS_SHIFT);
+	a64_tst_w(e, reg, 9);
+	a64_csel_w(e, reg, reg, WZR, A64_NE);
+}
+
 static void emitDoIDIF(struct Ctx* x, uint32_t addr, uint16_t want, bool intPrevent)
 {
 	struct A64* e = &x->e;
@@ -1236,12 +1327,7 @@ static void emitDoIDIF(struct Ctx* x, uint32_t addr, uint16_t want, bool intPrev
 	if (Lean) {
 		// (Turbo looks for exceptions where the limit is reached: emitLimit.)
 	} else if (intPrevent) {
-		// DoID(true): the interrupt bit cleared, and nothing pending unless another exception is.
-		imm(x, 9, ~(1u << (PEX_INT + EPENDING_PEXBITS_SHIFT)));
-		a64_and_w(e, RSNAP, REP, 9);
-		imm(x, 9, 0xFFu << EPENDING_PEXBITS_SHIFT);
-		a64_tst_w(e, RSNAP, 9);
-		a64_csel_w(e, RSNAP, RSNAP, WZR, A64_NE);
+		emitPendingNoInt(x, RSNAP);
 	} else {
 		a64_mov_w(e, RSNAP, REP);
 	}
@@ -2335,10 +2421,112 @@ static void emitPcRel(struct Ctx* x, unsigned op, uint16_t w, uint32_t pc)
 }
 
 // A delay slot's instruction, with PC as it is there (the target + 2).
+// The body of an STS, LDS, STC or LDC, or of one through memory.
+static void emitSysBody(struct Ctx* x, unsigned op, uint16_t w)
+{
+	struct A64* e = &x->e;
+	const unsigned n = (w >> 8) & 0xF;
+	const unsigned r = (w >> 4) & 3;
+	static const uint32_t sysOff[3] = { OFF(MACH), OFF(MACL), OFF(PR) };
+	static const uint32_t ctrlOff[3] = { OFF(SR), OFF(GBR), OFF(VBR) };
+	switch (op) {
+	case OP_STS:
+		if (r < 2) {
+			emitMacWait(x, true);
+		}
+		ld(x, 10, sysOff[r]);
+		st(x, 10, OFF_R(n));
+		break;
+	case OP_LDS:
+		if (r < 2) {
+			emitMacWait(x, true);
+		}
+		ld(x, 10, OFF_R(n));
+		st(x, 10, sysOff[r]);
+		break;
+	case OP_STC:
+		ld(x, 10, ctrlOff[r]);
+		st(x, 10, OFF_R(n));
+		break;
+	case OP_LDC:
+		ld(x, 10, OFF_R(n));
+		if (r == 0) {
+			a64_mov_w(e, 1, 10);
+			callHelper(x, (const void*) sh2JitLdcSr);
+			if (Lean) {
+				regGone(x, GSR);
+				regGone(x, GT);
+				x->srChecks = 2;
+			}
+		} else {
+			st(x, 10, ctrlOff[r]);
+		}
+		break;
+	case OP_STS_L:
+		ld(x, 1, OFF_R(n));
+		a64_sub_w_imm(e, 1, 1, 4);
+		st(x, 1, OFF_R(n));
+		if (r < 2) {
+			emitMacWait(x, false);
+		}
+		ld(x, 2, sysOff[r]);
+		emitWrite(x, 4);
+		break;
+	case OP_LDS_L:
+		if (Lean) {
+			// (As a MOV.L @Rn+ into it.)
+			struct Ea at = eaReg(x, n, 0);
+			if (at.known) {
+				regSet(x, n, at.at + 4);
+			} else {
+				a64_mov_w(e, 1, at.reg);
+				at.reg = 1;
+				const int h = regChange(x, n);
+				a64_add_w_imm(e, h, h, 4);
+			}
+			turboRead(x, at, 4, false, r == 0 ? GMACH : r == 1 ? GMACL : GPR, true);
+			break;
+		}
+		ld(x, 1, OFF_R(n));
+		a64_add_w_imm(e, 10, 1, 4);
+		st(x, 10, OFF_R(n));
+		emitRead(x, 4);
+		st(x, 0, sysOff[r]);
+		if (r < 2) {
+			emitMacWait(x, false);
+		}
+		break;
+	case OP_STC_L:
+		ld(x, 1, OFF_R(n));
+		a64_sub_w_imm(e, 1, 1, 4);
+		st(x, 1, OFF_R(n));
+		ld(x, 2, ctrlOff[r]);
+		emitWrite(x, 4);
+		tsStep(x);
+		break;
+	case OP_LDC_L:
+		ld(x, 1, OFF_R(n));
+		a64_add_w_imm(e, 10, 1, 4);
+		st(x, 10, OFF_R(n));
+		tsStep(x);
+		callHelper(x, (const void*) sh2JitRead32);
+		if (r == 0) {
+			a64_mov_w(e, 1, 0);
+			callHelper(x, (const void*) sh2JitLdcSr);
+		} else {
+			st(x, 0, ctrlOff[r]);
+		}
+		tsStep(x);
+		break;
+	}
+}
+
 static void emitSlotBody(struct Ctx* x, unsigned slotOp, uint16_t slotWord, uint32_t target)
 {
 	x->regPinned = 0;
-	if (isPcRelOp(slotOp)) {
+	if (isIntDisOp(slotOp)) {
+		emitSysBody(x, slotOp, slotWord);
+	} else if (isPcRelOp(slotOp)) {
 		emitPcRel(x, slotOp, slotWord, target != ~0u ? target + 2 : ~0u);
 	} else {
 		emitSimpleBody(x, slotOp, slotWord);
@@ -2468,14 +2656,23 @@ static void emitSlotAndOn(struct Ctx* x, uint32_t constTarget, uint16_t slotWord
 	const struct State mem = { false, 0, 0, 0, false };
 	emitLoopWork(x, &mem, leanBoundary(x, slotOp));
 	stat(x, ST_INSTR);
-	// DoIDIF(false) from the target's word: Pipe_ID, then the fetch at PC.
+	// DoIDIF() from the target's word: Pipe_ID, then the fetch at PC (after the body where it holds
+	// interrupts off for the next instruction).
+	const bool after = isIntDisOp(slotOp);
+	int pending = REP;
+	if (after) {
+		emitSlotBody(x, slotOp, slotWord, constTarget);
+		if (!Lean) {
+			emitPendingNoInt(x, pending = RSNAP);
+		}
+	}
 	ld(x, 10, OFF(Pipe_IF));
 	a64_mov_x_imm(e, 16, (uintptr_t) Decode);
 	a64_ldrb_w_reg(e, 11, 16, 10);
 	a64_lsl_w_imm(e, 11, 11, 24);
 	a64_orr_w(e, 10, 10, 11);
 	if (!Lean) {
-		a64_orr_w(e, 10, 10, REP);
+		a64_orr_w(e, 10, 10, pending);
 	}
 	st(x, 10, OFF(Pipe_ID));
 	if (constTarget != ~0u && Ic) {
@@ -2490,7 +2687,9 @@ static void emitSlotAndOn(struct Ctx* x, uint32_t constTarget, uint16_t slotWord
 		fetchDynamic(x, to, false);
 	}
 	st(x, 15, OFF(Pipe_IF));
-	emitSlotBody(x, slotOp, slotWord, constTarget);
+	if (!after) {
+		emitSlotBody(x, slotOp, slotWord, constTarget);
+	}
 	ld(x, 9, OFF(PC));
 	a64_add_w_imm(e, 9, 9, 2);
 	st(x, 9, OFF(PC));
@@ -2591,17 +2790,27 @@ static void emitSlotLazy(struct Ctx* x, uint32_t T, uint16_t slotWord)
 	if (Ic && !((T + 2) & 2)) {
 		icAbort(x, T + 2, ex, false, 0);
 	}
-	// (The slot's step takes stock of the pending exceptions and fetches at T + 2 before its body.)
-	if (!Lean) {
-		a64_mov_w(&x->e, RSNAP, REP);
+	if (isIntDisOp(slotOp)) {
+		// (These do both after it, with interrupts held off for the instruction at T.)
+		emitSlotBody(x, slotOp, slotWord, T);
+		if (!Lean) {
+			emitPendingNoInt(x, RSNAP);
+		}
+		fetchTiming(x, T + 2, false);
+	} else {
+		// (The slot's step takes stock of the pending exceptions and fetches at T + 2 before its body.)
+		if (!Lean) {
+			a64_mov_w(&x->e, RSNAP, REP);
+		}
+		fetchTiming(x, T + 2, false);
+		emitSlotBody(x, slotOp, slotWord, T);
 	}
-	fetchTiming(x, T + 2, false);
-	emitSlotBody(x, slotOp, slotWord, T);
 	emitOnLazy(x, T, false);
 }
 
 
-// The poll's word in the RAM or sh2config.h SH2_POLL_RAM2's 1 MiB (cached or cache-through): the timestamp to the limit.
+// The poll's word in the RAM or sh2config.h SH2_POLL_RAM2's 1 MiB (cached or cache-through), or in one of
+// its ports (SH2_POLL_PORTS): the timestamp to the limit.
 static void emitPollSkip(struct Ctx* x, const struct Poll* p)
 {
 	struct A64* e = &x->e;
@@ -2609,6 +2818,12 @@ static void emitPollSkip(struct Ctx* x, const struct Poll* p)
 	if (p->disp) {
 		a64_add_w_imm(e, 9, 9, p->disp);
 	}
+#ifdef SH2_POLL_PORTS
+	a64_lsr_w_imm(e, 10, 9, 4);
+	a64_mov_w_imm(e, 11, SH2_POLL_PORTS >> 4);
+	a64_cmp_w(e, 10, 11);
+	a64ins* const port = a64_bcond(e, A64_EQ);
+#endif
 	a64_lsr_w_imm(e, 10, 9, 29);
 	a64_cmp_w_imm(e, 10, 1);
 	a64ins* const area = a64_bcond(e, A64_HI);
@@ -2621,6 +2836,9 @@ static void emitPollSkip(struct Ctx* x, const struct Poll* p)
 	a64_patch(high, e->p);
 #else
 	a64ins* const low = a64_bcond(e, A64_LO);
+#endif
+#ifdef SH2_POLL_PORTS
+	a64_patch(port, e->p);
 #endif
 	tsFlush(x);
 	a64_cmp_w(e, RTS, RLIM);
@@ -2658,6 +2876,13 @@ static void emitCountRound(struct Ctx* x, uint32_t head, unsigned n)
 }
 
 #ifdef SH2_POLL_PORTS
+// Turbo: a wait loop of any shape, at its branch back to head: sh2JitSpin.
+static void emitSpin(struct Ctx* x, uint32_t head)
+{
+	a64_mov_w_imm(&x->e, 1, head);
+	roundCall(x, 2);
+}
+
 // A wait loop's round: sh2JitPoll with its head and the address it read, if one of the ports
 // (timedOnly: the timed ones alone, Turbo's emitPollSkip having taken the rest).
 static void emitPollRound(struct Ctx* x, const struct Poll* p, uint32_t head, bool timedOnly)
@@ -2854,7 +3079,7 @@ static void* compileBlock(struct Sh2* c, unsigned which, void** fast, const stru
 		const unsigned op = Decode[w];
 		const unsigned n = (w >> 8) & 0xF;
 		const unsigned m = (w >> 4) & 0xF;
-		const bool slotOk = isSimpleOp(Decode[w1]) || isPcRelOp(Decode[w1]);
+		const bool slotOk = isSimpleOp(Decode[w1]) || isPcRelOp(Decode[w1]) || isSlotSysOp(w1);
 		bool ok = isSimpleOp(op) || isIntDisOp(op) || isMulLOp(op) || op == OP_MOV_W_PCREL_REG || op == OP_MOV_L_PCREL_REG || op == OP_MOVA_PCREL_REG0;
 		uint32_t constTarget = ~0u;
 		if (op == OP_BF || op == OP_BT || op == OP_BF_S || op == OP_BT_S) {
@@ -2901,6 +3126,11 @@ static void* compileBlock(struct Sh2* c, unsigned which, void** fast, const stru
 			if (!Ic && op == OP_BRA && constTarget == A && w1 == 0x0009) {
 				emitCountRound(&x, A, 16);
 			}
+#ifdef SH2_POLL_PORTS
+			if (Lean && op == OP_BRA && spinLoop(constTarget, A)) {
+				emitSpin(&x, constTarget);
+			}
+#endif
 			// BEGIN_OP_DLYIDIF; UCDelayBranch(target). A target known only at run time that's odd or
 			// at 0x80000000 and up (an address error, the cache's arrays), or in a CPU's own code
 			// (sh2.h SH2_FETCH_OWN), is left to the interpreter.
@@ -2957,7 +3187,9 @@ static void* compileBlock(struct Sh2* c, unsigned which, void** fast, const stru
 				}
 			}
 			if (jump && constTarget == ~0u) {
-				if (op != OP_RTS) {
+				// (An RTS goes where PR says before its delay slot, which often loads the caller's PR.)
+				const bool kept = op != OP_RTS || ((Decode[w1] == OP_LDS || Decode[w1] == OP_LDS_L) && ((w1 >> 4) & 0xF) == 2);
+				if (kept) {
 					st(&x, to, OFF(jit_ictmp));
 				}
 				// (The instruction's cycle, and the two fetches at the target.)
@@ -2966,7 +3198,7 @@ static void* compileBlock(struct Sh2* c, unsigned which, void** fast, const stru
 				}
 				stat(&x, ST_INSTR);
 				emitSlotBody(&x, Decode[w1], w1, ~0u);
-				ld(&x, to, op == OP_RTS ? OFF(PR) : OFF(jit_ictmp));
+				ld(&x, to, kept ? OFF(jit_ictmp) : OFF(PR));
 				turboDead(&x);
 				turboJump(&x);
 				count += 2;
@@ -3033,85 +3265,7 @@ static void* compileBlock(struct Sh2* c, unsigned which, void** fast, const stru
 
 		if (isIntDisOp(op)) {
 			// BEGIN_OP_DLYIDIF; the body; DoIDIF(true).
-			const unsigned r = (w >> 4) & 3;
-			static const uint32_t sysOff[3] = { OFF(MACH), OFF(MACL), OFF(PR) };
-			static const uint32_t ctrlOff[3] = { OFF(SR), OFF(GBR), OFF(VBR) };
-			switch (op) {
-			case OP_STS:
-				if (r < 2) {
-					emitMacWait(&x, true);
-				}
-				ld(&x, 10, sysOff[r]);
-				st(&x, 10, OFF_R(n));
-				break;
-			case OP_LDS:
-				if (r < 2) {
-					emitMacWait(&x, true);
-				}
-				ld(&x, 10, OFF_R(n));
-				st(&x, 10, sysOff[r]);
-				break;
-			case OP_STC:
-				ld(&x, 10, ctrlOff[r]);
-				st(&x, 10, OFF_R(n));
-				break;
-			case OP_LDC:
-				ld(&x, 10, OFF_R(n));
-				if (r == 0) {
-					a64_mov_w(e, 1, 10);
-					callHelper(&x, (const void*) sh2JitLdcSr);
-					if (Lean) {
-						regGone(&x, GSR);
-						regGone(&x, GT);
-						x.srChecks = 2;
-					}
-				} else {
-					st(&x, 10, ctrlOff[r]);
-				}
-				break;
-			case OP_STS_L:
-				ld(&x, 1, OFF_R(n));
-				a64_sub_w_imm(e, 1, 1, 4);
-				st(&x, 1, OFF_R(n));
-				if (r < 2) {
-					emitMacWait(&x, false);
-				}
-				ld(&x, 2, sysOff[r]);
-				emitWrite(&x, 4);
-				break;
-			case OP_LDS_L:
-				ld(&x, 1, OFF_R(n));
-				a64_add_w_imm(e, 10, 1, 4);
-				st(&x, 10, OFF_R(n));
-				callHelper(&x, (const void*) sh2JitRead32);
-				st(&x, 0, sysOff[r]);
-				if (r < 2) {
-					emitMacWait(&x, false);
-				}
-				break;
-			case OP_STC_L:
-				ld(&x, 1, OFF_R(n));
-				a64_sub_w_imm(e, 1, 1, 4);
-				st(&x, 1, OFF_R(n));
-				ld(&x, 2, ctrlOff[r]);
-				emitWrite(&x, 4);
-				tsStep(&x);
-				break;
-			case OP_LDC_L:
-				ld(&x, 1, OFF_R(n));
-				a64_add_w_imm(e, 10, 1, 4);
-				st(&x, 10, OFF_R(n));
-				tsStep(&x);
-				callHelper(&x, (const void*) sh2JitRead32);
-				if (r == 0) {
-					a64_mov_w(e, 1, 0);
-					callHelper(&x, (const void*) sh2JitLdcSr);
-				} else {
-					st(&x, 0, ctrlOff[r]);
-				}
-				tsStep(&x);
-				break;
-			}
+			emitSysBody(&x, op, w);
 			emitDoIDIF(&x, A + 4, w2, true);
 		} else if (isMulLOp(op)) {
 			// BEGIN_OP_DLYIDIF: timestamp++, the multiplier's timing, DoIDIF(false), the product.
@@ -3165,7 +3319,7 @@ static void* compileBlock(struct Sh2* c, unsigned which, void** fast, const stru
 				const bool missed = x.missed;
 				const unsigned srChecks = x.srChecks;
 				if (Lean && (op == OP_BF || op == OP_BT)) {
-					const struct Poll poll = pollLoop(constTarget, A);
+					const struct Poll poll = pollSkipLoop(constTarget, A);
 					if (poll.ok) {
 						emitPollSkip(&x, &poll);
 					}
@@ -3179,8 +3333,11 @@ static void* compileBlock(struct Sh2* c, unsigned which, void** fast, const stru
 				if (!Ic && (op == OP_BF || op == OP_BT)) {
 					const struct Poll poll = pollRoundShape(constTarget, A);
 					if (poll.ok) {
-						emitPollRound(&x, &poll, constTarget, Lean && pollLoop(constTarget, A).ok);
+						emitPollRound(&x, &poll, constTarget, Lean && pollSkipLoop(constTarget, A).ok);
 					}
+				}
+				if (Lean && !((op == OP_BF || op == OP_BT) && pollRoundShape(constTarget, A).ok) && spinLoop(constTarget, A)) {
+					emitSpin(&x, constTarget);
 				}
 #endif
 				unsigned countReg;

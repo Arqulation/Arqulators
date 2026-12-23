@@ -152,6 +152,9 @@ bool isRegisterOp(unsigned op);
 bool isIntDisOp(unsigned op);
 bool isMulLOp(unsigned op);
 bool isPcRelOp(unsigned op);
+// Those compiled in a delay slot besides the simple and PC-relative ones: STS, LDS and STC, and STS.L and
+// LDS.L (rts with lds.l @r15+,pr in its slot ends most of a compiler's functions).
+bool isSlotSysOp(uint16_t w);
 // BRA's and BSR's target from the instruction at A.
 uint32_t braTarget(uint32_t A, uint16_t w);
 // Turbo: a loop that only reads one word and tests it, then branches back to its start (from T to
@@ -172,7 +175,14 @@ bool countLoopShape(uint32_t T, uint32_t B, bool slot, unsigned* n);
 // Fast: a wait loop (from T to its branch back at B) of one load, the constants and register ops
 // around it and nothing else, for sh2JitPoll; base and disp as above.
 struct Poll pollRoundShape(uint32_t T, uint32_t B);
+// Turbo: whether the branch back to T may close a wait loop of any shape (several blocks, delay slots,
+// addresses loaded each round), for sh2JitSpin: some way round it from T writes no memory, and no way
+// round reads a register the loop writes before writing it.
+bool spinLoop(uint32_t T, uint32_t B);
 #endif
+// Turbo's loops whose time goes on to the limit: pollLoop's, and with ports those of pollRoundShape whose
+// rounds each start from nothing the last one left.
+struct Poll pollSkipLoop(uint32_t T, uint32_t B);
 
 // The backend's part.
 // Into compiled code: EnterStub(c, code).

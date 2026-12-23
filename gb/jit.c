@@ -1095,11 +1095,34 @@ void gbJitSlowWrite(struct GB* gb, uint32_t address) {
 	afterAccess(gb);
 }
 
+// MEM_READ_STEP's: a read the OAM bug takes for a read and a write at once.
+void gbJitSlowReadStep(struct GB* gb, uint32_t address) {
+	gb->oamStepRead = true;
+	gbJitSlowRead(gb, address);
+	gb->oamStepRead = false;
+}
+
+// MEM_STEP's: INC rr or DEC rr from FE00-FEFF, an M-cycle after the instruction started, as the
+// interpreter's stepped.
+void gbJitSlowStep(struct GB* gb, uint32_t address) {
+	gb->siteValid = true;
+	if (!gbColor(gb)) {
+		gbOamBug(gb, address, GB_OAM_WRITE);
+	}
+	afterAccess(gb);
+}
+
 // A push that isn't wholly to memory the CPU writes straight: the high byte, then the low byte an
-// M-cycle later.
+// M-cycle later. On the original Game Boy, SP in OAM is stepped first, in the M-cycle before (the
+// interpreter's stepped).
 void gbJitSlowPush(struct GB* gb, uint32_t value) {
 	struct GBCpu* cpu = &gb->cpu;
 	gb->siteValid = true;
+	if ((cpu->sp >> 8) == 0xFE && !gbColor(gb)) {
+		gb->now -= gb->mcycle;
+		gbOamBug(gb, cpu->sp, GB_OAM_WRITE);
+		gb->now += gb->mcycle;
+	}
 	writeNow(gb, --cpu->sp, value >> 8);
 	gb->now += gb->mcycle;
 	writeNow(gb, --cpu->sp, value);
@@ -1112,7 +1135,9 @@ void gbJitSlowPop(struct GB* gb, uint32_t unused) {
 	(void) unused;
 	struct GBCpu* cpu = &gb->cpu;
 	gb->siteValid = true;
+	gb->oamStepRead = true;
 	uint8_t lo = readNow(gb, cpu->sp++);
+	gb->oamStepRead = false;
 	gb->now += gb->mcycle;
 	gb->jitWord = lo | readNow(gb, cpu->sp++) << 8;
 	gb->now -= gb->mcycle;

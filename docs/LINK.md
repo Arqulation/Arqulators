@@ -45,7 +45,9 @@ lookahead of 256.)
 ## Separate's timings
 
 - **Standard**: each console runs at its own pace and takes what came when it next looks. What comes
-  together comes in as far apart as it was sent, so a burst isn't lost to overruns.
+  together comes in as far apart as it was sent, so a burst isn't lost to overruns. A console whose
+  port sends whenever it likes (the Gamate's) gives the longest gap that's kept,
+  `arqCableSeparateLongestGap`, or one thing late on the network makes all after it late.
 - **Exact**, arqGBA's: whoever last put something on the cable leads, and says how far it has got every
   16 lookaheads; the other follows just behind, taking what it sends at the very tick it arrives. When
   the follower sends, the lead passes to it, and the old leader moves its link clock back to meet what
