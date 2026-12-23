@@ -55,6 +55,10 @@ target_include_directories(arqulators-opn INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/
 add_library(arqulators-opll INTERFACE)
 target_include_directories(arqulators-opll INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/snd/opll)
 
+# The OPL (snd/opl), the YM3526 and the Y8950, the same way: opl.h has its state, opl.inc its steps.
+add_library(arqulators-opl INTERFACE)
+target_include_directories(arqulators-opl INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/snd/opl)
+
 # The OPM (snd/opm), the YM2151, the same way: opm.h has its state, opm.inc its steps.
 add_library(arqulators-opm INTERFACE)
 target_include_directories(arqulators-opm INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/snd/opm)
