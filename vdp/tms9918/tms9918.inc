@@ -16,6 +16,10 @@
 //   TMS9918_IRQ(m, level)  the interrupt output now (1 asserted), told each time it may have changed
 //   TMS9918_FRAME(m)       the last displayed line ended (the frame's interrupt has just been raised)
 //   TMS9918_SYNC(m)        (optional) brings the VDP up to the CPU before a port is read or written
+//   TMS9918_ACCESS(m)      (optional) the machine's struct Tms9918Access: then accesses to the video RAM and the
+//                          status register take the time they do in the chip, with what goes wrong when the CPU
+//                          doesn't wait for them. With it:
+//   TMS9918_AHEAD(m)       the clocks the VDP has got ahead of the CPU, after TMS9918_SYNC
 // and gets:
 //   TMS9918_NAME(Step)(m)    runs the VDP's next stage (a dot, the rest of a line or a line's start or
 //                            end) and gives the clocks it took (two a dot, 684 a line; 0 for a start or
@@ -216,6 +220,11 @@ static inline uint32_t TMS9918_NAME(Step)(TMS9918_BUS* m) {
 	struct Tms9918* v = &TMS9918_STATE(m);
 	switch (v->stage) {
 	case 0:
+#ifdef TMS9918_ACCESS
+		if (TMS9918_ACCESS(m).age && !--TMS9918_ACCESS(m).age) {
+			TMS9918_ACCESS(m).kind = 0;
+		}
+#endif
 		TMS9918_NAME(DacSetup)(m, v->io.vcounter);
 		if (v->io.vcounter < 192) {
 			TMS9918_NAME(SpriteSetup)(v, v->io.vcounter);
@@ -244,6 +253,10 @@ static inline uint32_t TMS9918_NAME(Step)(TMS9918_BUS* m) {
 		}
 		if (v->io.vcounter == 192) {
 			v->irqFrame.pending = 1;
+#ifdef TMS9918_ACCESS
+			v->irqFrame.pending = !TMS9918_ACCESS(m).lost;
+			TMS9918_ACCESS(m).lost = 0;
+#endif
 			TMS9918_NAME(Poll)(m);
 			TMS9918_FRAME(m);
 		}
@@ -259,10 +272,65 @@ static inline uint32_t TMS9918_NAME(Quiet)(TMS9918_BUS* m) {
 
 // The ports.
 
+#ifdef TMS9918_ACCESS
+// The CPU gets at the video RAM in memory cycles that the display leaves it. In graphics 1 and 2 with the display on
+// there are 19 of a line's 171: one in each 16 of the 128 the characters are fetched in (what the sprites' vertical
+// positions leave, by the data manual's 2.1.5), and 11 around the sprites'. The other modes have so many, one in each
+// 3 or 4, and the lines not displayed all of them, that no program on a Z80 is too soon.
+//
+// What a too fast one does was measured on Toshiba's HX-21 (TMS9928A) and HX-10D (TMS9918A) by openMSX's people, and
+// is in their doc/internal/tms99x8-too-fast-writes, as are the times here: an access is seen to 28 (a write) or 37 (a
+// read) of these after it's asked for, at the earliest. The places of the 11 are what fits their counts and VATT's of
+// a Casio PV-7 (70, 90 and 93% of writes 12, 19 and 22 T-states apart arrive).
+static int32_t TMS9918_NAME(Now)(TMS9918_BUS* m) {
+	const struct Tms9918* const v = &TMS9918_STATE(m);
+	int32_t const at = v->stage == 0 ? 0 : v->stage == 1 ? (int32_t) v->x * 2 : v->stage == 2 ? 512 : 684;
+	int32_t const now = (v->io.vcounter * 684 + at - (int32_t) TMS9918_AHEAD(m)) * 2, frame = v->lines * 1368;
+	return now < 0 ? now + frame : now;
+}
+
+static int32_t TMS9918_NAME(Slot)(TMS9918_BUS* m, int32_t time) {
+	static const int16_t slots[] = { 90, 218, 346, 474, 602, 730, 858, 978, 986, 1106, 1114, 1122, 1130, 1138, 1226, 1234, 1242, 1250, 1330, 1458 };
+	const struct Tms9918* const v = &TMS9918_STATE(m);
+	int32_t const line = time / 1368, at = time % 1368;
+	if (!v->dac.io.displayEnable || (v->io.videoMode & 3) || line >= 192) {
+		return time;
+	}
+	int i = 0;
+	while (slots[i] < at) {
+		i++;
+	}
+	return line * 1368 + slots[i];
+}
+
+// The time since the last access was done (before now), or until it is (after it, below 0)
+static int32_t TMS9918_NAME(Since)(TMS9918_BUS* m, int32_t now) {
+	int32_t const frame = TMS9918_STATE(m).lines * 1368, since = now - TMS9918_ACCESS(m).done;
+	return since > frame / 2 ? since - frame : since < -frame / 2 ? since + frame : since;
+}
+
+static void TMS9918_NAME(Accessed)(TMS9918_BUS* m, uint8_t kind, uint32_t address, int32_t done) {
+	struct Tms9918Access* const a = &TMS9918_ACCESS(m);
+	int32_t const frame = TMS9918_STATE(m).lines * 1368;
+	a->kind = kind;
+	a->address = (uint16_t) (address & 0x3fff);
+	a->done = done >= frame ? done - frame : done;
+	a->age = 3;
+}
+#endif
+
 static uint8_t TMS9918_NAME(Status)(TMS9918_BUS* m) {
 	TMS9918_SYNC(m);
 	struct Tms9918* v = &TMS9918_STATE(m);
 	v->io.controlLatch = 0;
+#ifdef TMS9918_ACCESS
+	// The flags are cleared a little after they're read: 3 clocks (measured on the HX-10D; 5 on a TMS9928A), and a
+	// frame's that is set between is never seen
+	int32_t const left = (int32_t) TMS9918_NAME(Quiet)(m) + (int32_t) TMS9918_AHEAD(m);
+	if (left > 0 && left <= 3) {
+		TMS9918_ACCESS(m).lost = 1;
+	}
+#endif
 	uint8_t data = (uint8_t) (v->sprite.io.overflowIndex | v->sprite.io.collision << 5 | v->sprite.io.overflow << 6 | v->irqFrame.pending << 7);
 	v->sprite.io.overflowIndex = 31;
 	v->sprite.io.collision = 0;
@@ -282,6 +350,23 @@ static uint8_t TMS9918_NAME(DataRead)(TMS9918_BUS* m) {
 	TMS9918_SYNC(m);
 	struct Tms9918* v = &TMS9918_STATE(m);
 	v->io.controlLatch = 0;
+#ifdef TMS9918_ACCESS
+	struct Tms9918Access* const a = &TMS9918_ACCESS(m);
+	int32_t const now = TMS9918_NAME(Now)(m), since = a->kind == 2 ? TMS9918_NAME(Since)(m, now) : 0;
+	if (since < 0 && ((a->address + 1) & 0x3fff) == (v->io.controlValue & 0x3fff)) {
+		// The last byte is still to come: the one before it is had again. The new fetch takes the waiting one's place,
+		// or, just before that is done, moves it on to the next address
+		if (since >= -20) {
+			a->address = (uint16_t) TMS9918_NAME(NextAddress)(v);
+			v->io.vramLatch = TMS9918_NAME(VramRead)(v, a->address);
+		} else {
+			TMS9918_NAME(Accessed)(m, 2, a->address, TMS9918_NAME(Slot)(m, now + 37));
+		}
+		return a->latch;
+	}
+	a->latch = v->io.vramLatch;
+	TMS9918_NAME(Accessed)(m, 2, v->io.controlValue, TMS9918_NAME(Slot)(m, now + 37));
+#endif
 	uint32_t address = TMS9918_NAME(NextAddress)(v);
 	uint8_t data = v->io.vramLatch;
 	v->io.vramLatch = TMS9918_NAME(VramRead)(v, address);
@@ -292,6 +377,21 @@ static void TMS9918_NAME(DataWrite)(TMS9918_BUS* m, uint8_t data) {
 	TMS9918_SYNC(m);
 	struct Tms9918* v = &TMS9918_STATE(m);
 	v->io.controlLatch = 0;
+#ifdef TMS9918_ACCESS
+	struct Tms9918Access* const a = &TMS9918_ACCESS(m);
+	int32_t const now = TMS9918_NAME(Now)(m), since = a->kind == 1 ? TMS9918_NAME(Since)(m, now) : 7;
+	if (since < 7 && ((a->address + 1) & 0x3fff) == (v->io.controlValue & 0x3fff)) {
+		// The last byte still waits, or has only just been written: this one goes in its place. If it waited, both are
+		// done with that, and the address goes on for both
+		v->vram[a->address] = data;
+		if (since < 0) {
+			TMS9918_NAME(NextAddress)(v);
+			a->kind = 0;
+			return;
+		}
+	}
+	TMS9918_NAME(Accessed)(m, 1, v->io.controlValue, TMS9918_NAME(Slot)(m, now + 28));
+#endif
 	v->vram[TMS9918_NAME(NextAddress)(v)] = data;
 }
 
@@ -369,6 +469,13 @@ static inline void TMS9918_NAME(Loaded)(TMS9918_BUS* m) {
 	if (v->stage == 1 && v->x == 256) {
 		v->stage = 2;
 	}
+#ifdef TMS9918_ACCESS
+	struct Tms9918Access* const a = &TMS9918_ACCESS(m);
+	a->done = a->done < 0 || a->done >= v->lines * 1368 ? 0 : a->done;
+	a->address &= 0x3fff;
+	a->kind = (uint8_t) (a->kind < 3 && a->age ? a->kind : 0);
+	a->lost = a->lost != 0;
+#endif
 	v->background.color &= 15;
 	v->sprite.color &= 15;
 	v->dac.io.colorBackground &= 15;
@@ -393,6 +500,9 @@ static void TMS9918_NAME(Power)(TMS9918_BUS* m) {
 	memset(&v->irqFrame, 0, sizeof(v->irqFrame));
 	memset(&v->io, 0, sizeof(v->io));
 	v->io.vramMode = 1;
+#ifdef TMS9918_ACCESS
+	memset(&TMS9918_ACCESS(m), 0, sizeof(struct Tms9918Access));
+#endif
 	if (v->lines != TMS9918_LINES_PAL) {
 		v->lines = TMS9918_LINES_NTSC;
 	}
