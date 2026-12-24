@@ -492,7 +492,7 @@ static bool z80Irq(u8 extbus) {
 		// fall through
 	case 0:
 		WZ = extbus;
-		zwaitAt(6, PC, 1);
+		zwaitAt(6, PC, 2);
 		instructionCode((u8) WZ);
 		break;
 	case 2: {
