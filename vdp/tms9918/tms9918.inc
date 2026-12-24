@@ -279,9 +279,10 @@ static inline uint32_t TMS9918_NAME(Quiet)(TMS9918_BUS* m) {
 // 3 or 4, and the lines not displayed all of them, that no program on a Z80 is too soon.
 //
 // What a too fast one does was measured on Toshiba's HX-21 (TMS9928A) and HX-10D (TMS9918A) by openMSX's people, and
-// is in their doc/internal/tms99x8-too-fast-writes, as are the times here: an access is seen to 28 (a write) or 37 (a
-// read) of these after it's asked for, at the earliest. The places of the 11 are what fits their counts and VATT's of
-// a Casio PV-7 (70, 90 and 93% of writes 12, 19 and 22 T-states apart arrive).
+// is in their doc/internal/tms99x8-too-fast-writes, as are the times here: an access is seen to 28 of these after
+// it's asked for, at the earliest. (They have reads 9 later than their own; 28 gives the counts of wrong bytes there.)
+// The places of the 11 are what fits those counts and VATT's of a Casio PV-7 (69, 90 and 93% of writes 12, 19 and 22
+// T-states apart arrive).
 static int32_t TMS9918_NAME(Now)(TMS9918_BUS* m) {
 	const struct Tms9918* const v = &TMS9918_STATE(m);
 	int32_t const at = v->stage == 0 ? 0 : v->stage == 1 ? (int32_t) v->x * 2 : v->stage == 2 ? 512 : 684;
@@ -360,12 +361,12 @@ static uint8_t TMS9918_NAME(DataRead)(TMS9918_BUS* m) {
 			a->address = (uint16_t) TMS9918_NAME(NextAddress)(v);
 			v->io.vramLatch = TMS9918_NAME(VramRead)(v, a->address);
 		} else {
-			TMS9918_NAME(Accessed)(m, 2, a->address, TMS9918_NAME(Slot)(m, now + 37));
+			TMS9918_NAME(Accessed)(m, 2, a->address, TMS9918_NAME(Slot)(m, now + 28));
 		}
 		return a->latch;
 	}
 	a->latch = v->io.vramLatch;
-	TMS9918_NAME(Accessed)(m, 2, v->io.controlValue, TMS9918_NAME(Slot)(m, now + 37));
+	TMS9918_NAME(Accessed)(m, 2, v->io.controlValue, TMS9918_NAME(Slot)(m, now + 28));
 #endif
 	uint32_t address = TMS9918_NAME(NextAddress)(v);
 	uint8_t data = v->io.vramLatch;
