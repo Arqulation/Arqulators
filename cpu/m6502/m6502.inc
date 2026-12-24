@@ -7,6 +7,10 @@
 //   M6502_BUS           the type passed through to the bus (the console)
 //   M6502_RD(m, a)      a read cycle at a, giving the byte
 //   M6502_WR(m, a, v)   a write cycle
+//   M6502_OPCODE(m, a)  (optional) the read cycle that gets an instruction's first byte: for a board that
+//                       encrypts it
+//   M6502_VECTOR(m, a)  (optional) the read cycles that get a vector, at FFFA to FFFF: for a board that keeps
+//                       them elsewhere, or has to know when an interrupt is taken
 //   M6502_CMOS          0 for the NMOS chip with its undocumented opcodes; 1 for a 65C02 without
 //                       the bit instructions (the 65SC02, Synertek's); 2 with them (Rockwell's);
 //                       3 with WAI and STP too (WDC's)
@@ -21,6 +25,12 @@
 #ifndef M6502_CMOS
 #define M6502_CMOS 0
 #endif
+#ifndef M6502_OPCODE
+#define M6502_OPCODE(m, a) M6502_RD(m, a)
+#endif
+#ifndef M6502_VECTOR
+#define M6502_VECTOR(m, a) M6502_RD(m, a)
+#endif
 
 #define RD(a) M6502_NAME(Read)(m, c, (uint16_t) (a))
 #define WR(a, v) M6502_NAME(Write)(m, c, (uint16_t) (a), (uint8_t) (v))
@@ -33,6 +43,18 @@ static inline void M6502_NAME(Sample)(struct M6502* c) {
 
 static inline uint8_t M6502_NAME(Read)(M6502_BUS* m, struct M6502* c, uint16_t a) {
 	uint8_t v = M6502_RD(m, a);
+	M6502_NAME(Sample)(c);
+	return v;
+}
+
+static inline uint8_t M6502_NAME(Fetch)(M6502_BUS* m, struct M6502* c, uint16_t a) {
+	uint8_t v = M6502_OPCODE(m, a);
+	M6502_NAME(Sample)(c);
+	return v;
+}
+
+static inline uint8_t M6502_NAME(Vector)(M6502_BUS* m, struct M6502* c, uint16_t a) {
+	uint8_t v = M6502_VECTOR(m, a);
 	M6502_NAME(Sample)(c);
 	return v;
 }
@@ -76,8 +98,8 @@ static void M6502_NAME(Interrupt)(M6502_BUS* m, struct M6502* c, bool brk) {
 #if M6502_CMOS
 	c->p &= ~FLAG_D;
 #endif
-	uint16_t lo = RD(vector);
-	c->pc = lo | RD(vector + 1) << 8;
+	uint16_t lo = M6502_NAME(Vector)(m, c, vector);
+	c->pc = lo | M6502_NAME(Vector)(m, c, vector + 1) << 8;
 	// The handler's first instruction always runs
 	c->intPrev = false;
 }
@@ -114,8 +136,8 @@ static inline void M6502_NAME(Reset)(M6502_BUS* m, struct M6502* c) {
 #if M6502_CMOS
 	c->p &= ~FLAG_D;
 #endif
-	uint16_t lo = RD(0xFFFC);
-	c->pc = lo | RD(0xFFFD) << 8;
+	uint16_t lo = M6502_NAME(Vector)(m, c, 0xFFFC);
+	c->pc = lo | M6502_NAME(Vector)(m, c, 0xFFFD) << 8;
 	c->intPrev = c->intNow = false;
 }
 
@@ -449,7 +471,7 @@ static void M6502_NAME(Step)(M6502_BUS* m, struct M6502* c) {
 	uint16_t ea;
 	uint16_t tmp;
 	(void) tmp;
-	uint8_t opcode = RD(c->pc++);
+	uint8_t opcode = M6502_NAME(Fetch)(m, c, c->pc++);
 	switch (opcode) {
 	ALU(0x00, OP_ORA)
 	ALU(0x20, OP_AND)
