@@ -26,7 +26,7 @@
 #include "libco.h"
 #include <stdlib.h>
 
-struct Sh2 CPU[2];
+_Alignas(64) struct Sh2 CPU[2];  // (at a cache line each, wherever the linker puts them)
 uintptr_t SH7095_FastMap[1u << (32 - SH7095_EXT_MAP_GRAN_BITS)];
 int32_t SH7095_mem_timestamp;
 uint32_t SH7095_BusLock;
@@ -4136,7 +4136,8 @@ static NO_INLINE void syncSlave(void)
 }
 #endif
 
-static NO_INLINE int32_t jitTurns(const int32_t* next_event_ts, const int32_t turn)
+// (Made twice, so the other modes' turns have none of Turbo's checks.)
+static inline __attribute__((always_inline)) int32_t jitTurnsMode(const int32_t* next_event_ts, const int32_t turn, const bool turbo)
 {
 	struct Sh2* const m = &CPU[0];
 	int32_t eff_ts;
@@ -4144,7 +4145,7 @@ static NO_INLINE int32_t jitTurns(const int32_t* next_event_ts, const int32_t tu
 	MasterTried = false;
 	do {
 		const bool close = m->timestamp < m->jit_close_until;
-		m->jit_turn_until = MIN(*next_event_ts, m->timestamp + (close ? closeTurn(turn) : turn));
+		m->jit_turn_until = MIN(*next_event_ts, m->timestamp + (close ? (turbo ? 1 : MIN(turn, CLOSE_TURN)) : turn));
 		do {
 			// (In its loop but with the slave at work, nothing can be skipped: native code.)
 			if (UNLIKELY(IdleMode[0]) && (IdleMode[0] == IDLE_DETECT || (!MasterTried && (IdleMode[1] == IDLE_ON || CPU[1].timestamp == SH2_TS_DISABLED)))) {
@@ -4167,9 +4168,9 @@ static NO_INLINE int32_t jitTurns(const int32_t* next_event_ts, const int32_t tu
 				continue;
 			}
 			m->jit_solo = IdleMode[1] != 0 || close;
-			if (close && SH2_MODE == SH2_MODE_TURBO) {
+			if (turbo && close) {
 				sh2StepCpu(m);
-			} else if (!sh2JitRun(m, 0) && !haltSkip(m, m->jit_turn_until, true)) {
+			} else if (!(turbo ? sh2JitRunTurbo(m, 0) : sh2JitRun(m, 0)) && !haltSkip(m, m->jit_turn_until, true)) {
 				sh2StepCpu(m);
 			}
 			if (UNLIKELY(m->DMA_PenaltyKludgeAccum)) {
@@ -4196,7 +4197,7 @@ static NO_INLINE int32_t jitTurns(const int32_t* next_event_ts, const int32_t tu
 					if (UNLIKELY(((CPU[1].Pipe_ID >> 24) | 0x80) == 0xFF) && SH2_STORMS && sh2SlaveStorm(m->timestamp)) {
 						break;
 					}
-					if (!sh2JitRun(&CPU[1], 1) && !haltSkip(&CPU[1], m->timestamp, false)) {
+					if (!(turbo ? sh2JitRunTurbo(&CPU[1], 1) : sh2JitRun(&CPU[1], 1)) && !haltSkip(&CPU[1], m->timestamp, false)) {
 						sh2StepCpu(&CPU[1]);
 					}
 				}
@@ -4213,6 +4214,16 @@ static NO_INLINE int32_t jitTurns(const int32_t* next_event_ts, const int32_t tu
 	return eff_ts;
 }
 
+static NO_INLINE int32_t jitTurns(const int32_t* next_event_ts, const int32_t turn)
+{
+	return jitTurnsMode(next_event_ts, turn, false);
+}
+
+static NO_INLINE int32_t jitTurnsTurbo(const int32_t* next_event_ts, const int32_t turn)
+{
+	return jitTurnsMode(next_event_ts, turn, true);
+}
+
 // The run loop's inner part (sat.c RunLoop, after Mednafen's) with both CPUs' steps inlined: the
 // master a step, the slave until it catches up, until the bus time reaches the next event.
 int32_t sh2RunSlice(const int32_t* next_event_ts)
@@ -4221,7 +4232,7 @@ int32_t sh2RunSlice(const int32_t* next_event_ts)
 	Sync = SH2_MODE == SH2_MODE_EXACT;
 	TurnIc = SH2_MODE == SH2_MODE_BALANCED;
 	if (!Sync) {
-		return sh2JitOn ? jitTurns(next_event_ts, SH2_TURN()) : runTurns(next_event_ts, SH2_TURN());
+		return sh2JitOn ? (SH2_MODE == SH2_MODE_TURBO ? jitTurnsTurbo : jitTurns)(next_event_ts, SH2_TURN()) : runTurns(next_event_ts, SH2_TURN());
 	}
 	// Exact (Mednafen's loop with instruction-cache emulation): a master step, then the slave up to
 	// it; inside the step the slave catches up before each of the master's bus accesses (exactRun).

@@ -1482,7 +1482,7 @@ static __attribute__((cold, noinline)) void turboPending(struct Sh2* c)
 }
 #endif
 
-static bool jitRun(struct Sh2* c, unsigned which, bool mayFlush)
+static inline __attribute__((always_inline)) bool jitRun(struct Sh2* c, unsigned which, bool mayFlush, const bool turbo)
 {
 	if (UNLIKELY(c->timestamp >= c->FRT_WDT_NextTS)) {
 		noteInterp(c);
@@ -1495,7 +1495,7 @@ static bool jitRun(struct Sh2* c, unsigned which, bool mayFlush)
 		return false;
 	}
 #if defined(__aarch64__)
-	if (UNLIKELY(Lean) && c->EPending) {
+	if (turbo && UNLIKELY(c->EPending)) {
 		turboPending(c);
 		return false;
 	}
@@ -1528,12 +1528,17 @@ static bool jitRun(struct Sh2* c, unsigned which, bool mayFlush)
 
 bool sh2JitRun(struct Sh2* c, unsigned which)
 {
-	return jitRun(c, which, true);
+	return jitRun(c, which, true, false);
+}
+
+bool sh2JitRunTurbo(struct Sh2* c, unsigned which)
+{
+	return jitRun(c, which, true, true);
 }
 
 bool sh2JitRunNested(struct Sh2* c, unsigned which)
 {
-	return jitRun(c, which, false);
+	return Lean ? jitRun(c, which, false, true) : jitRun(c, which, false, false);
 }
 
 // A CPU switched out in native code (its catch-up or turn to go on with, jit_resume): its state
@@ -1562,6 +1567,12 @@ void sh2JitEnable(bool on)
 }
 
 bool sh2JitRun(struct Sh2* c, unsigned which)
+{
+	(void) c, (void) which;
+	return false;
+}
+
+bool sh2JitRunTurbo(struct Sh2* c, unsigned which)
 {
 	(void) c, (void) which;
 	return false;
