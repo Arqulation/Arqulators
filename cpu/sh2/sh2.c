@@ -306,6 +306,15 @@ static void DMA_CheckEnterBurstHack(struct Sh2* c)
 
 // ---- Bus state controller and the external bus
 
+// Area 3 has a synchronous DRAM, whose cycles are counted here, and the bus stands idle for a cycle between accesses to different areas and
+// between a read and a write, but where sh2config.h says otherwise. (Its SH2_BUS_CS3 then counts what else there is in area 3.)
+#ifndef SH2_RAM_SYNCHRONOUS
+#define SH2_RAM_SYNCHRONOUS(c) true
+#endif
+#ifndef SH2_BUS_IDLES
+#define SH2_BUS_IDLES true
+#endif
+
 static INLINE void busCs(struct Sh2* c, uint32_t A, uint32_t* DB, unsigned size, bool write, bool burstHax, int32_t* dmaHax)
 {
 	if (A < 0x02000000) {
@@ -321,7 +330,7 @@ static INLINE void BSC_BusWrite(struct Sh2* c, uint32_t A, uint32_t V, unsigned 
 {
 	IdleDirty = 3;
 	uint32_t DB = SH7095_DB;
-	if (!BurstHax) {
+	if (!BurstHax && SH2_BUS_IDLES) {
 		SH7095_mem_timestamp += (SH7095_mem_timestamp == c->BSC.last_mem_time) & c->BSC.last_mem_type;
 	}
 	if (A < 0x02000000) {
@@ -343,7 +352,7 @@ static INLINE void BSC_BusWrite(struct Sh2* c, uint32_t A, uint32_t V, unsigned 
 		const uint32_t mask = (0xFFFFFFFFu >> ((4 - size) * 8)) << shift;
 		DB = (DB & ~mask) | (V << shift);
 		SH2_BUS_CS3(c, A, &DB, size, true, BurstHax, SH2DMAHax);
-		if (!BurstHax) {
+		if (!BurstHax && SH2_RAM_SYNCHRONOUS(c)) {
 			if (!SH2DMAHax) {
 				if (SH7095_mem_timestamp < c->BSC.sdram_finish_time) {
 					SH7095_mem_timestamp = c->BSC.sdram_finish_time;
@@ -374,7 +383,7 @@ static INLINE uint32_t BSC_BusRead(struct Sh2* c, uint32_t A, unsigned size, boo
 	uint32_t DB = SH7095_DB;
 	uint32_t ret;
 	const uint32_t typeMask = size == 4 ? 0xFFFFFFFF : size == 2 ? 0xFFFF : 0xFF;
-	if (!BurstHax) {
+	if (!BurstHax && SH2_BUS_IDLES) {
 		SH7095_mem_timestamp += (SH7095_mem_timestamp == c->BSC.last_mem_time) & (bool) ((c->BSC.last_mem_addr ^ A) & 0x06000000);
 	}
 	if (A < 0x02000000) {
@@ -390,7 +399,7 @@ static INLINE uint32_t BSC_BusRead(struct Sh2* c, uint32_t A, unsigned size, boo
 	} else if (A >= 0x06000000) {
 		SH2_BUS_CS3(c, A, &DB, size, false, BurstHax, SH2DMAHax);
 		ret = (DB >> (((A & 3) ^ (4 - size)) << 3)) & typeMask;
-		if (!BurstHax) {
+		if (!BurstHax && SH2_RAM_SYNCHRONOUS(c)) {
 			if (!SH2DMAHax) {
 				if (SH7095_mem_timestamp < c->BSC.sdram_finish_time) {
 					SH7095_mem_timestamp = c->BSC.sdram_finish_time;
