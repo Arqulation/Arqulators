@@ -1330,6 +1330,7 @@ void gbPpuChecked(struct GB* gb) {
 	if (!stepPlaced(gb, ppu->nextAt - ppu->lineStart, length)) {
 		ppu->step = STEP_LINE_END;
 		ppu->nextAt = ppu->lineEnd;
+		ppu->drawnTo = 0;
 	}
 	if (!gbNearNow(gb, ppu->nextAt)) {
 		uint32_t by = gb->now - ppu->nextAt;
