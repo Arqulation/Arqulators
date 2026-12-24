@@ -14,7 +14,7 @@
 #include "disk.h"
 #include "libretro.h"
 
-enum { DISKS_MOST = 32 };
+enum { DISKS_MOST = 32, DISKS_MORE_MOST = 3 };
 
 struct DisksGame {
 	const char* extensions;     // the images' in an archive, as "dsk|di1"
@@ -29,6 +29,10 @@ struct DisksGame {
 	size_t blankSize;
 	// The game isn't on a disk: the blank one alone, for it to save on
 	bool blankAlone;
+	// For a machine with more drives, how many after the first and what puts a disk in one (from 1), or takes it
+	// out. The second has the game's second disk in it and so on, but for the one that's in the first.
+	unsigned more;
+	void (*insertMore)(unsigned drive, struct ArqDisk* disk);
 };
 
 // Whether a path is a playlist or has one of the extensions, an archive's file being the one after #.
@@ -38,6 +42,8 @@ bool disksIs(const char* path, const char* extensions);
 bool disksOpen(retro_environment_t environment, retro_log_printf_t log, const struct retro_game_info* game, const struct DisksGame* how);
 // Keeps what was written, and closes them.
 void disksClose(void);
+// Changes how many drives there are after the first.
+void disksDrives(unsigned more);
 // How many there are of the game's, without the blank one: 0 when none are open.
 unsigned disksCount(void);
 // Every frame, with whether the drive is turning: what was written is kept when it stops.
