@@ -32,6 +32,22 @@
 #define NOTCH 0.68389f
 #define PI 3.14159265f
 
+// The sine of every angle the filter takes, in steps of 10 degrees: the carrier is at multiples of 30, and
+// the notch at whole thirds of a sample, 10 degrees each. Constants rather than sinf and cosf, whose last
+// bit differs between C libraries and CPUs, so the tables come out the same on every machine. (The file is
+// also built without fused multiply-add, for the same reason: see CMakeLists.txt.)
+static const float sine36[36] = {
+	0.0f, 0.173648178f, 0.342020143f, 0.5f, 0.64278761f, 0.766044443f, 0.866025404f, 0.939692621f, 0.984807753f,
+	1.0f, 0.984807753f, 0.939692621f, 0.866025404f, 0.766044443f, 0.64278761f, 0.5f, 0.342020143f, 0.173648178f,
+	0.0f, -0.173648178f, -0.342020143f, -0.5f, -0.64278761f, -0.766044443f, -0.866025404f, -0.939692621f, -0.984807753f,
+	-1.0f, -0.984807753f, -0.939692621f, -0.866025404f, -0.766044443f, -0.64278761f, -0.5f, -0.342020143f, -0.173648178f,
+};
+
+// The sine of `tens` times 10 degrees
+static float sineOf(int tens) {
+	return sine36[((tens % 36) + 36) % 36];
+}
+
 // A column's pixel, or the left or right half of a hires pair
 enum { WHOLE, LEFT, RIGHT, PARTS };
 // The values of red (5 bits), green (6) and blue (5) in a row
@@ -65,11 +81,15 @@ static void decode(int channel, int part, int phase, bool pal, bool flipped, boo
 	float b = pal ? 0.877f * (rgb[0] - y0) : 0.2115f * rgb[0] - 0.5227f * rgb[1] + 0.3112f * rgb[2];
 	float flip = flipped ? -1.0f : 1.0f;
 	for (int j = 0; j < TAPS; j++) {
-		float center = (j - BEFORE + 0.5f) * samples / 3;
+		// The output pixel's center, in thirds of a sample (a whole number) and in samples
+		int center3 = (2 * (j - BEFORE) + 1) * samples / 2;
+		float center = (float) center3 / 3;
 		float y = 0, i = 0, q = 0;
 		for (int k = first; k < first + count; k++) {
-			float angle = PI * ((phase + k) % 12) / 6;
-			float c = pal ? a * sinf(angle) + flip * b * cosf(angle) : a * cosf(angle) + b * sinf(angle);
+			// The carrier's angle: (phase + k) twelfths of a cycle, 30 degrees each
+			int tens = (phase + k) % 12 * 3;
+			float sine = sineOf(tens), cosine = sineOf(tens + 9);
+			float c = pal ? a * sine + flip * b * cosine : a * cosine + b * sine;
 			float s = y0 + c;
 			float distance = fabsf(k + 0.5f - center);
 			if (!svideo) {
@@ -77,16 +97,17 @@ static void decode(int channel, int part, int phase, bool pal, bool flipped, boo
 				// the carrier band rebuilt from two cycles around (the notch), scaled to what the
 				// smoothing leaves of the carrier so a flat color cancels. Each sample holds its level
 				// for its whole length, so the filter is summed across it.
-				float from = fmaxf(k - center, -12), to = fminf(k + 1 - center, 12);
-				float band = to > from ? NOTCH * (sinf(PI * to / 6) - sinf(PI * from / 6)) / (12 * PI / 6) : 0;
+				// (from and to in thirds of a sample: sin(PI x / 6) of a third is 10 degrees)
+				int from = 3 * k - center3 > -36 ? 3 * k - center3 : -36, to = 3 * k + 3 - center3 < 36 ? 3 * k + 3 - center3 : 36;
+				float band = to > from ? NOTCH * (sineOf(to) - sineOf(from)) / (12 * PI / 6) : 0;
 				y += s * (triangleArea(k + 1 - center) - triangleArea(k - center) - band);
 			} else if (distance < 3) {
 				y += y0 / 6;
 			}
 			if (distance < 12) {
 				float carrier = svideo ? c : s;
-				i += carrier * cosf(angle) / 12;
-				q += carrier * sinf(angle) / 12;
+				i += carrier * cosine / 12;
+				q += carrier * sine / 12;
 			}
 		}
 		float out[3];
