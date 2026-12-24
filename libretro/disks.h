@@ -1,0 +1,52 @@
+/* Copyright (c) 2026 Magnominus
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later */
+#ifndef ARQULATORS_DISKS_H
+#define ARQULATORS_DISKS_H
+
+// A game's floppy disks for a libretro core: the image it's given, or every one of an .m3u playlist's or an
+// archive's, or the others beside a "(Disk 1)" or "Side A"; the frontend's disk control to change them; and what the
+// machine writes on them (floppy/disk.h keeps it apart from the images), in the save states and in a file of
+// the save folder, <game>.disks. A core with a drive calls these and has the disk put in by insert.
+//
+// The library is arqulators-disks.
+
+#include "disk.h"
+#include "libretro.h"
+
+enum { DISKS_MOST = 32 };
+
+struct DisksGame {
+	const char* extensions;     // the images' in an archive, as "dsk|di1"
+	unsigned cylinders, heads;  // the drive's
+	// The drive has one head, and the player turns the disk over: an image with both sides formatted is two
+	// choices, "side A" and "side B"
+	bool turns;
+	// Puts a disk in the drive, or takes it out (NULL); and with turns, which side is to the head (else 0)
+	void (*insert)(struct ArqDisk* disk, unsigned side);
+	// A formatted disk with nothing on it, offered after the game's for it to save on; NULL for none
+	const uint8_t* blank;
+	size_t blankSize;
+	// The game isn't on a disk: the blank one alone, for it to save on
+	bool blankAlone;
+};
+
+// Whether a path is a playlist or has one of the extensions, an archive's file being the one after #.
+bool disksIs(const char* path, const char* extensions);
+// Opens the game's disks, brings back what was written on them, puts the first in, and offers disk control.
+// False when there's no disk in it.
+bool disksOpen(retro_environment_t environment, retro_log_printf_t log, const struct retro_game_info* game, const struct DisksGame* how);
+// Keeps what was written, and closes them.
+void disksClose(void);
+// How many there are of the game's, without the blank one: 0 when none are open.
+unsigned disksCount(void);
+// Every frame, with whether the drive is turning: what was written is kept when it stops.
+void disksFrame(bool turning);
+
+// Their part of a save state: the disk that's in, and what's written on all of them. The size stays the same
+// from open to close. Load it before the machine's own part, which has a place on the disk.
+size_t disksStateSize(void);
+bool disksSave(void* out);
+bool disksLoad(const void* in, size_t size);
+
+#endif

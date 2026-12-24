@@ -1,0 +1,571 @@
+/* Copyright (c) 2026 Magnominus
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later */
+#include "disks.h"
+
+#include "files.h"
+
+#include <compat/strl.h>
+#include <file/archive_file.h>
+#include <file/file_path.h>
+#include <lists/string_list.h>
+#include <stdlib.h>
+#include <string.h>
+#include <zlib.h>
+
+enum { PATH = 4096, HEAD = 16 };
+
+// What can be chosen: two of them may be the sides of one disk
+struct Image {
+	struct ArqDisk* disk;
+	unsigned side;
+	char path[PATH];
+	char label[256];
+};
+
+static retro_environment_t environ_cb;
+static retro_log_printf_t log_cb;
+static struct DisksGame how;
+static struct Image images[DISKS_MOST];
+static unsigned count, ofGame, inserted;
+static bool out, turned;
+static size_t room;
+static char changesPath[PATH];
+static uint32_t keptCrc;
+
+static const char stateMagic[] = "ARQDISKS";
+
+static void put32(uint8_t* p, uint32_t v) {
+	for (int i = 0; i < 4; i++) {
+		p[i] = (uint8_t) (v >> 8 * i);
+	}
+}
+
+static uint32_t get32(const uint8_t* p) {
+	return p[0] | (uint32_t) p[1] << 8 | (uint32_t) p[2] << 16 | (uint32_t) p[3] << 24;
+}
+
+// Whether a choice is the first of its disk's, which stands for it where each disk counts once
+static bool owns(unsigned index) {
+	for (unsigned i = 0; i < index; i++) {
+		if (images[i].disk == images[index].disk) {
+			return false;
+		}
+	}
+	return images[index].disk != NULL;
+}
+
+// --- Finding them
+
+static bool hasOne(const char* path, const char* extensions) {
+	while (*extensions) {
+		size_t const n = strcspn(extensions, "|");
+		char one[16];
+		snprintf(one, sizeof(one), "%.*s", (int) n, extensions);
+		if (arqHasExtension(path, one)) {
+			return true;
+		}
+		extensions += n + (extensions[n] != 0);
+	}
+	return false;
+}
+
+bool disksIs(const char* path, const char* extensions) {
+	return path && (arqHasExtension(path, "m3u") || hasOne(path, extensions));
+}
+
+static bool formatted(struct ArqDisk* disk, unsigned head) {
+	for (unsigned c = 0; head < arqDiskHeads(disk) && c < arqDiskCylinders(disk); c++) {
+		const struct ArqDiskTrack* const t = arqDiskTrack(disk, c, head);
+		for (uint32_t i = 0; i < t->count / 8; i++) {
+			if (!t->weak || t->weak[i] != 0xFF) {
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
+static bool addImage(const uint8_t* data, size_t size, const char* path, const char* label) {
+	struct ArqDisk* const disk = data && count < DISKS_MOST ? arqDiskOpen(data, size) : NULL;
+	if (!disk) {
+		return false;
+	}
+	struct Image* const image = &images[count++];
+	image->disk = disk;
+	snprintf(image->path, sizeof(image->path), "%s", path);
+	const char* const hash = strchr(path, '#');
+	snprintf(image->label, sizeof(image->label), "%s", label ? label : path_basename(hash ? hash + 1 : path));
+	char* const dot = label ? NULL : strrchr(image->label, '.');
+	if (dot) {
+		*dot = 0;
+	}
+	if (how.turns && count < DISKS_MOST && formatted(disk, 1)) {
+		struct Image* const other = &images[count++];
+		*other = *image;
+		other->side = 1;
+		size_t const end = strlen(image->label), most = sizeof(image->label) - 10;
+		strcpy(image->label + (end < most ? end : most), " - side A");
+		strcpy(other->label + (end < most ? end : most), " - side B");
+	}
+	return true;
+}
+
+static int byName(const void* a, const void* b) {
+	return strcmp(((const struct string_list_elem*) a)->data, ((const struct string_list_elem*) b)->data);
+}
+
+// A file, or every disk in an archive (or just the one after #); how many were added
+static unsigned addFile(const char* path, const char* label, bool every) {
+	unsigned const before = count;
+	const char* const hash = strchr(path, '#');
+	char archive[PATH];
+	snprintf(archive, sizeof(archive), "%.*s", hash ? (int) (hash - path) : (int) strlen(path), path);
+	if (!path_is_compressed_file(archive)) {
+		size_t size = 0;
+		uint8_t* const data = arqReadFile(path, &size);
+		addImage(data, size, path, label);
+		free(data);
+		return count - before;
+	}
+	struct string_list* const list = file_archive_get_file_list(archive, how.extensions);
+	if (list && list->size) {
+		qsort(list->elems, list->size, sizeof(*list->elems), byName);
+	}
+	for (size_t i = 0; list && i < list->size && (every || count == before); i++) {
+		if (hash && !every && strcmp(hash + 1, list->elems[i].data)) {
+			continue;
+		}
+		char inner[PATH + 512];
+		snprintf(inner, sizeof(inner), "%s#%s", archive, list->elems[i].data);
+		void* data = NULL;
+		int64_t size = 0;
+		if (strlen(inner) < PATH && file_archive_compressed_read(inner, &data, NULL, &size) && size > 0) {
+			addImage(data, (size_t) size, inner, label);
+		}
+		free(data);
+	}
+	if (list) {
+		string_list_free(list);
+	}
+	return count - before;
+}
+
+// An .m3u: a file a line, from the playlist's own folder, with a name for it after a | if it has one
+static void addPlaylist(const char* path) {
+	size_t size = 0;
+	char* const text = (char*) arqReadFile(path, &size);
+	char* line = text;
+	while (line && *line) {
+		size_t const n = strcspn(line, "\r\n");
+		char* const next = line + n + (line[n] != 0);
+		line[n] = 0;
+		line += !strncmp(line, "\xEF\xBB\xBF", 3) ? 3 : 0;
+		if (*line && *line != '#') {
+			char* const bar = strchr(line, '|');
+			if (bar) {
+				*bar = 0;
+			}
+			char whole[PATH];
+			size_t const folder = path_is_absolute(line) ? 0 : (size_t) (path_basename(path) - path);
+			int const length = snprintf(whole, sizeof(whole), "%.*s%s", (int) folder, path, line);
+			if (length <= 0 || length >= PATH || !addFile(whole, bar && bar[1] ? bar + 1 : NULL, false)) {
+				if (log_cb) {
+					log_cb(RETRO_LOG_WARN, "the playlist's %s isn't a disk\n", line);
+				}
+			}
+		}
+		line = next;
+	}
+	free(text);
+}
+
+// Where the number or letter after a word is in a file's name, when it's the first: "(Disk 1", "Side A"
+static const char* firstAfter(const char* name, const char* const* words) {
+	for (; *words; words++) {
+		const char* const found = strstr(name, *words);
+		const char* const number = found ? found + strlen(*words) : NULL;
+		if (number && (*number == '1' || *number == 'A' || *number == 'a') && !(number[1] >= '0' && number[1] <= '9') &&
+			!(number[1] >= 'a' && number[1] <= 'z')) {
+			return number;
+		}
+	}
+	return NULL;
+}
+
+// The others of a set, beside a file whose name says it's the first disk, or the first side, or both
+static void addOthers(const char* path) {
+	static const char* const disks[] = { "(Disk ", "(disk ", "(Disc ", "(DISK ", NULL };
+	static const char* const sides[] = { "Side ", "side ", "SIDE ", NULL };
+	const char* const disk = firstAfter(path_basename(path), disks);
+	const char* const side = firstAfter(path_basename(path), sides);
+	for (int n = 0; n < (disk ? 9 : 1); n++) {
+		bool any = !n;
+		for (int s = n ? 0 : 1; s < (side ? 2 : 1); s++) {
+			char other[PATH];
+			snprintf(other, sizeof(other), "%s", path);
+			if (disk) {
+				other[disk - path] = (char) (*disk + n);
+			}
+			if (side) {
+				other[side - path] = (char) (*side + s);
+			}
+			any |= addFile(other, NULL, false) != 0;
+		}
+		if (!any) {
+			break;
+		}
+	}
+}
+
+// --- The state, and the file of what was written
+
+static size_t usedSize(void) {
+	size_t used = HEAD;
+	for (unsigned i = 0; i < count; i++) {
+		used += 4 + (owns(i) ? arqDiskChangesSize(images[i].disk) : 0);
+	}
+	return used;
+}
+
+size_t disksStateSize(void) {
+	return count ? room : 0;
+}
+
+static bool save(uint8_t* p, size_t size) {
+	size_t const used = usedSize();
+	if (used > size) {
+		return false;
+	}
+	memcpy(p, stateMagic, 8);
+	put32(p + 8, inserted | (out ? 0x80000000u : 0));
+	put32(p + 12, count);
+	uint8_t* at = p + HEAD;
+	for (unsigned i = 0; i < count; i++) {
+		size_t const one = owns(i) ? arqDiskChangesSize(images[i].disk) : 0;
+		put32(at, (uint32_t) one);
+		if (one && !arqDiskChangesSave(images[i].disk, at + 4, one)) {
+			return false;
+		}
+		at += 4 + one;
+	}
+	memset(at, 0, size - used);
+	return true;
+}
+
+bool disksSave(void* to) {
+	return !count || save(to, room);
+}
+
+static bool putBack(const uint8_t* p, size_t size) {
+	size_t at = HEAD;
+	for (unsigned i = 0; i < count; i++) {
+		size_t const one = size - at >= 4 ? get32(p + at) : SIZE_MAX;
+		if (one > size - at - 4 || (owns(i) ? !arqDiskChangesLoad(images[i].disk, p + at + 4, one) : one != 0)) {
+			return false;
+		}
+		at += 4 + one;
+	}
+	return true;
+}
+
+static void insertNow(void) {
+	bool const in = !out && inserted < count;
+	how.insert(in ? images[inserted].disk : NULL, in ? images[inserted].side : 0);
+}
+
+bool disksLoad(const void* from, size_t size) {
+	if (!count) {
+		return true;
+	}
+	const uint8_t* const p = from;
+	if (size < HEAD || memcmp(p, stateMagic, 8) || get32(p + 12) != count) {
+		return false;
+	}
+	// One that turns out spoilt part of the way leaves them as they were
+	size_t const used = usedSize();
+	uint8_t* const before = malloc(used);
+	if (!before || !save(before, used)) {
+		free(before);
+		return false;
+	}
+	bool const good = putBack(p, size);
+	if (good) {
+		out = get32(p + 8) >> 31;
+		inserted = get32(p + 8) & 0x7FFFFFFF;
+		inserted = inserted <= count ? inserted : 0;
+		insertNow();
+	} else {
+		putBack(before, used);
+	}
+	free(before);
+	return good;
+}
+
+static bool anyChanged(void) {
+	for (unsigned i = 0; i < count; i++) {
+		if (images[i].disk && arqDiskChanged(images[i].disk)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+static void keep(void) {
+	if (!changesPath[0] || (!keptCrc && !anyChanged())) {
+		return;
+	}
+	size_t const used = usedSize();
+	uint8_t* const p = malloc(used);
+	if (p && save(p, used)) {
+		put32(p + 8, 0);
+		uint32_t const crc = (uint32_t) crc32(0, p, (uInt) used) | 1;
+		char part[PATH + 8];
+		snprintf(part, sizeof(part), "%s.part", changesPath);
+		FILE* const f = crc != keptCrc ? fopen(part, "wb") : NULL;
+		if (f) {
+			bool good = fwrite(p, 1, used, f) == used;
+			good = !fclose(f) && good;
+#ifdef _WIN32
+			remove(changesPath);
+#endif
+			if (good && !rename(part, changesPath)) {
+				keptCrc = crc;
+			} else {
+				remove(part);
+			}
+		}
+		if (crc != keptCrc && log_cb) {
+			log_cb(RETRO_LOG_WARN, "what was written on the disks couldn't be kept in %s\n", changesPath);
+		}
+	}
+	free(p);
+}
+
+// Each disk takes back its own, by its image: a playlist with more of them than before keeps what there was
+static void bringBack(void) {
+	size_t size = 0;
+	uint8_t* const p = changesPath[0] ? arqReadFile(changesPath, &size) : NULL;
+	if (p && size >= HEAD && !memcmp(p, stateMagic, 8)) {
+		size_t at = HEAD;
+		for (uint32_t i = get32(p + 12); i && size - at >= 4; i--) {
+			size_t const one = get32(p + at);
+			if (one > size - at - 4) {
+				break;
+			}
+			for (unsigned n = 0; one && n < count; n++) {
+				if (owns(n) && !arqDiskChanged(images[n].disk) && arqDiskChangesLoad(images[n].disk, p + at + 4, one)) {
+					break;
+				}
+			}
+			at += 4 + one;
+		}
+		keptCrc = (uint32_t) crc32(0, p, (uInt) size) | 1;
+	}
+	free(p);
+}
+
+void disksFrame(bool turning) {
+	if (turned && !turning) {
+		keep();
+	}
+	turned = turning;
+}
+
+// --- Disk control
+
+static bool setEject(bool ejected) {
+	out = ejected;
+	insertNow();
+	return true;
+}
+
+static bool getEject(void) {
+	return out;
+}
+
+static unsigned getIndex(void) {
+	return inserted;
+}
+
+static bool setIndex(unsigned index) {
+	inserted = index < count ? index : count;
+	insertNow();
+	return true;
+}
+
+static unsigned getCount(void) {
+	return count;
+}
+
+static void dropImage(unsigned index) {
+	struct ArqDisk* const disk = images[index].disk;
+	memset(&images[index], 0, sizeof(images[index]));
+	if (disk && index == inserted) {
+		how.insert(NULL, 0);
+	}
+	for (unsigned i = 0; i < count; i++) {
+		if (images[i].disk == disk) {
+			return;  // its other side is still there to choose
+		}
+	}
+	arqDiskClose(disk);
+}
+
+static bool replace(unsigned index, const struct retro_game_info* info) {
+	if (index >= count) {
+		return false;
+	}
+	keep();
+	if (!info) {
+		dropImage(index);
+		memmove(&images[index], &images[index + 1], (count - index - 1) * sizeof(*images));
+		memset(&images[--count], 0, sizeof(*images));
+		inserted -= inserted > index;
+		insertNow();
+		return true;
+	}
+	// The new one is opened after the last, and then put in its place
+	unsigned const last = count;
+	if (last == DISKS_MOST) {
+		return false;
+	}
+	bool const added = info->path && info->path[0] ? addFile(info->path, NULL, false) : addImage(info->data, info->size, "", "Disk");
+	if (!added) {
+		return false;
+	}
+	// (Of an archive's several, or a disk's two sides, the first takes the place and the rest stay at the end)
+	unsigned const all = count;
+	count = last;
+	dropImage(index);
+	images[index] = images[last];
+	memmove(&images[last], &images[last + 1], (all - last - 1) * sizeof(*images));
+	memset(&images[all - 1], 0, sizeof(*images));
+	count = all - 1;
+	insertNow();
+	return true;
+}
+
+static bool add(void) {
+	if (count == DISKS_MOST) {
+		return false;
+	}
+	memset(&images[count++], 0, sizeof(*images));
+	return true;
+}
+
+static bool setInitial(unsigned index, const char* path) {
+	// (It's asked for before the disks are open, and the game's first disk is what starts it)
+	(void) index, (void) path;
+	return true;
+}
+
+static bool getPath(unsigned index, char* path, size_t length) {
+	if (index >= count || !images[index].path[0] || !length) {
+		return false;
+	}
+	strlcpy(path, images[index].path, length);
+	return true;
+}
+
+static bool getLabel(unsigned index, char* label, size_t length) {
+	if (index >= count || !images[index].label[0] || !length) {
+		return false;
+	}
+	strlcpy(label, images[index].label, length);
+	return true;
+}
+
+static void offer(void) {
+	static struct retro_disk_control_ext_callback ext = { setEject, getEject, getIndex, setIndex, getCount, replace, add, setInitial, getPath, getLabel };
+	static struct retro_disk_control_callback basic = { setEject, getEject, getIndex, setIndex, getCount, replace, add };
+	unsigned version = 0;
+	if (environ_cb(RETRO_ENVIRONMENT_GET_DISK_CONTROL_INTERFACE_VERSION, &version) && version >= 1) {
+		environ_cb(RETRO_ENVIRONMENT_SET_DISK_CONTROL_EXT_INTERFACE, &ext);
+	} else {
+		environ_cb(RETRO_ENVIRONMENT_SET_DISK_CONTROL_INTERFACE, &basic);
+	}
+}
+
+// --- Opening and closing
+
+bool disksOpen(retro_environment_t environment, retro_log_printf_t log, const struct retro_game_info* game, const struct DisksGame* with) {
+	disksClose();
+	environ_cb = environment;
+	log_cb = log;
+	how = *with;
+	const char* const path = game->path ? game->path : "";
+	const char* const hash = strchr(path, '#');
+	char first[PATH] = "";
+	if (how.blankAlone) {
+		addImage(how.blank, how.blankSize, "", "Blank disk to save on");
+		how.blank = NULL;
+	} else if (arqHasExtension(path, "m3u")) {
+		addPlaylist(path);
+	} else if (path[0] && addFile(path, NULL, true)) {
+		// The one the frontend picked in an archive is put in first
+		for (unsigned i = 0; hash && i < count; i++) {
+			const char* const inner = strchr(images[i].path, '#');
+			inserted = inner && !strcmp(inner, hash) ? i : inserted;
+		}
+		if (count == 1 || (count == 2 && !owns(1))) {
+			snprintf(first, sizeof(first), "%.*s", hash ? (int) (hash - path) : (int) strlen(path), path);
+			addOthers(first);
+		}
+	} else if (game->data && game->size) {
+		addImage(game->data, game->size, path, NULL);
+	}
+	if (!count) {
+		return false;
+	}
+	ofGame = how.blankAlone ? 0 : count;
+	if (how.blank) {
+		addImage(how.blank, how.blankSize, "", "Blank disk to save on");
+	}
+	// Room in a state for everything on one disk written over, or as much on several
+	for (unsigned i = 0; i < count; i++) {
+		size_t const most = !owns(i) ? 0 : arqDiskChangesMost(images[i].disk, how.cylinders, how.turns ? 2 : how.heads);
+		room = most > room ? most : room;
+	}
+	room += HEAD + DISKS_MOST * 64;
+	const char* folder = NULL;
+	changesPath[0] = 0;
+	if (path[0] && environ_cb(RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY, &folder) && folder && *folder) {
+		char name[PATH];
+		snprintf(name, sizeof(name), "%.*s", hash ? (int) (hash - path) : (int) strlen(path), path);
+		char* const base = (char*) path_basename(name);
+		char* const dot = strrchr(base, '.');
+		if (dot) {
+			*dot = 0;
+		}
+		int const length = snprintf(changesPath, sizeof(changesPath), "%s/%s.disks", folder, base);
+		changesPath[0] = length > 0 && length < PATH ? changesPath[0] : 0;
+	}
+	bringBack();
+	insertNow();
+	offer();
+	return true;
+}
+
+void disksClose(void) {
+	if (!count) {
+		return;
+	}
+	keep();
+	how.insert(NULL, 0);
+	for (unsigned i = count; i--;) {
+		if (owns(i)) {
+			arqDiskClose(images[i].disk);
+		}
+	}
+	memset(images, 0, sizeof(images));
+	count = ofGame = inserted = 0;
+	out = turned = false;
+	room = 0;
+	keptCrc = 0;
+	changesPath[0] = 0;
+}
+
+unsigned disksCount(void) {
+	return ofGame;
+}

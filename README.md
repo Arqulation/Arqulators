@@ -61,7 +61,8 @@ layout every core's options follow, in RetroArch and in the app alike.
 - `cpu/z80`: the Zilog Z80, from arqGEN, a port of ares's (`arqulators-z80`), for arqGEN's Mega Drive,
   Master System and SG-1000 and arqMDL's Model 1 I/O board: `z80.h` has its registers and `z80.inc` its
   instructions, which the emulator includes with its bus and clock defined as macros (`z80.inc` lists
-  them). `z80-ops.inc` is made from ares's source by `tools/z80gen.py`.
+  them). `z80-ops.inc` is made from ares's source by `tools/z80gen.py`. `r800.h` makes it ASCII's R800, the MSX turbo R's,
+  with that one's cycles as measured on a turbo R.
 - `cpu/v30`: the NEC V30MZ, a port of ares's (`arqulators-v30`), for arqPCKT's WonderSwans: `v30.h` has
   its registers and `v30.inc` its instructions, which the emulator includes with its bus, its widths and
   speeds, and its clock defined as macros (`v30.inc` lists them). It does as ares's does but where NEC's
@@ -84,6 +85,10 @@ layout every core's options follow, in RetroArch and in the app alike.
   the 9-bit output from ares's YM2413, and both corrected where Yamaha's manual or measurements of the
   chip differ (`opll.inc` lists where, and what is still open). Checked against the manual's tables in
   `tests/oplltest.c`.
+- `snd/opl`: Yamaha's OPL (`arqulators-opl`), for the MSX-AUDIO cartridges of arqMSX: the Y8950, with its ADPCM,
+  timers and memory, or without those as a YM3526. `opl.h` has its state and `opl.inc` its steps, which the
+  emulator includes with its prefix and its memory defined. Written from Yamaha's manual, and what others measured
+  where that differs (`opl.inc` lists where). Checked against the manual's tables in `tests/opltest.c`.
 - `snd/opm`: Yamaha's OPM, the YM2151, with the YM3012 DAC it plays through (`arqulators-opm`), a C port of
   Aaron Giles' ymfm (BSD-3-Clause), for arcade boards: `opm.h` has its state and `opm.inc` its steps, which
   the emulator includes with its prefix defined, and hooks for the IRQ line and the CT pins if it wants
@@ -111,6 +116,10 @@ layout every core's options follow, in RetroArch and in the app alike.
   steps one step at a time, or in runs that leave the levels of the channels heard as they are (`Skip`),
   for a machine that adds up its output a run at a time. arqMOS's Gamate has its own copy until it moves
   here.
+- `snd/scc`: Konami's SCC and SCC-I, the K051649 and K052539 (`arqulators-scc`), for arqMSX's cartridges: five channels of 32-byte
+  waves. `scc.h` has its state and `scc.inc` its steps, which the emulator includes with its prefix defined.
+  It gives the exact sum of its output over any stretch of its clock, so the machine picks its own sample
+  rate. Checked against a clock at a time in `tests/scctest.c`.
 - `snd/sp0256`: General Instrument's SP0256 speech processor (`arqulators-sp0256`), for arqCLSC's
   Intellivoice (the SP0256-012) and the Odyssey2's The Voice: `sp0256.h` has its state and `sp0256.inc`
   its steps, which the emulator includes with its speech memory defined as a macro (`sp0256.inc` lists
@@ -123,6 +132,12 @@ layout every core's options follow, in RetroArch and in the app alike.
   arqSAT, a C port of Mednafen's (GPL-2.0-or-later), for arqMDL's Model 2 boards: one sample at a time,
   with hooks for its interrupts and the bytes its MIDI port sends. arqSAT keeps its own copy, tied to its
   68000's timing and threads, until this one is measured as fast there.
+- `vdp/v9938`: the V9938 and V9958, the MSX2's and MSX2+'s video chips (`arqulators-v9938`), for arqMSX: begun from ares's, with
+  the modes, memory slots and command timing from the chip's manuals and measurements. Drawn as the beam
+  reaches it, half a dot at a time.
+- `tape`: cassette images (`arqulators-tape`), written from the TZX 1.20 specification and the MSX Technical
+  Data Book: .tap, .tzx, .cdt, .tsx and .cas files as the pulses a computer's tape input hears, or a block's bytes
+  at once.
 - `vdp/tms9918`: the TMS9918A and TMS9929A video chips, from arqGEN's SG-1000, a port of ares's
   (`arqulators-tms9918`), for arqMOS's CreatiVision: drawn a dot at a time into the emulator's picture,
   with 262 lines a frame or the TMS9929A's 313.
@@ -139,7 +154,8 @@ layout every core's options follow, in RetroArch and in the app alike.
   and old frontends (`options`), soft patches beside the game (`patch`, IPS/UPS/BPS), worker
   threads (`workers`), stick calibration (`stick`), which learns how far a stick reaches all the
   way round and evens it out to a circle, files read whole or from the system folder and a game that
-  didn't load reported (`files`), and the NTSC and PAL composite and S-Video filter arqGEN and arqSNES
+  didn't load reported (`files`), an on-screen keyboard and a computer's keys on the pad (`osk`, `keys`),
+  and the NTSC and PAL composite and S-Video filter arqGEN and arqSNES
   draw with (`composite`), and what the emulators' old arm names left (`migrate`): the first time an
   emulator runs by its new name, RetroArch's armGBA options, overrides and remaps, the saves and
   states it sorted into armGBA folders, the core's own armGBA files in the system and save folders,
@@ -167,9 +183,11 @@ layout every core's options follow, in RetroArch and in the app alike.
   read the emulator's `app.cmake`, so every emulator's builds are made the same way. `package/cores`
   builds the libretro cores for both, on Debian 11.
 - `floppy/`: floppy disk images (`arqulators-floppy`), for any core with a disk drive: .ipf (written from its
-  published description), .adf, .st, and .dsk (sectors alone, or the Amstrad CPC's standard and extended) as the
+  published description), .adf, .st, .dmk, and .dsk (sectors alone, or the Amstrad CPC's standard and extended) as the
   cells a drive's head reads, with weak cells and each cell's timing. `disk.h` opens them all by their contents.
   What a machine writes is kept apart from the image.
+  `wd179x.h` is Western Digital's controllers (FD1793, WD2793, WD1770, WD1772, WD1773), which read and write them.
+  `libretro/disks.h` gives a core playlists, disk control and the file of what was written.
 - `gfx/`: gfx, what the renderers and the app draw with (`gfx.h`): one C interface over the GPU's API,
   as Ryubing's renderers sit on its GAL. Vulkan's backend is `gfx/vk`: devices of its own or a libretro
   frontend's (`gfx-vulkan.h`), memory from AMD's Vulkan Memory Allocator, and pipelines made once for

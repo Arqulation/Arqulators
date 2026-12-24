@@ -1,0 +1,233 @@
+/* Copyright (c) 2026 Magnominus
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later */
+
+// tapetest: tape images (tape/) made here and the pulses they must give, by the TZX specification and the
+// Spectrum ROM's timings; then thousands of spoilt images and positions, which must neither read past the
+// file (build with -fsanitize=address,undefined to see) nor play for ever.
+#include "tape.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <zlib.h>
+
+static int checks, failures;
+
+static void check(const char* what, long long got, long long want) {
+	checks++;
+	if (got != want) {
+		printf("%s: %lld, not %lld\n", what, got, want);
+		failures++;
+	}
+}
+
+// What an image plays: its pulses as "level:clocks" (several alike as "xN", alternating), S where it stops.
+static char played[4096];
+
+static void play(const uint8_t* data, size_t size, bool is48k) {
+	struct ArqTape* const t = arqTapeOpen(data, size);
+	played[0] = '\0';
+	if (!t) {
+		strcpy(played, "none");
+		return;
+	}
+	struct ArqTapeAt at;
+	arqTapeSeek(&at, 0);
+	uint32_t clocks = 0, last = 0, times = 0;
+	uint8_t level = 0, first = 0, before = 0;
+	size_t n = 0;
+	for (;;) {
+		enum ArqTapeEvent const e = arqTapeNext(t, &at, is48k, &clocks, &level);
+		if (times && (e != ARQ_TAPE_PULSE || clocks != last || level == before)) {
+			n += (size_t) snprintf(played + n, sizeof(played) - n, times > 1 ? "%u:%ux%u " : "%u:%u ", first, last, times);
+			times = 0;
+		}
+		if (e == ARQ_TAPE_END) {
+			break;
+		}
+		if (e == ARQ_TAPE_STOP) {
+			n += (size_t) snprintf(played + n, sizeof(played) - n, "S ");
+			continue;
+		}
+		first = times ? first : level;
+		before = level;
+		last = clocks;
+		times++;
+	}
+	arqTapeClose(t);
+}
+
+#define PLAYS(what, is48k, want, ...) do { \
+	static const uint8_t image[] = { __VA_ARGS__ }; \
+	play(image, sizeof(image), is48k); \
+	checks++; \
+	if (strcmp(played, want)) { \
+		printf("%s: %s, not %s\n", what, played, want); \
+		failures++; \
+	} \
+} while (0)
+#define TZX 'Z', 'X', 'T', 'a', 'p', 'e', '!', 0x1A, 1, 20
+
+static uint32_t seed = 1;
+
+static uint32_t dice(void) {
+	seed ^= seed << 13;
+	seed ^= seed >> 17;
+	seed ^= seed << 5;
+	return seed;
+}
+
+int main(void) {
+	// A header block (its first byte below 0x80) has the long pilot, a data block the short one
+	PLAYS("tap", false, "0:2168x8063 1:667 0:735 1:855x16 1:3500 0:3496500 0:2168x3223 1:667 0:735 1:1710x4 1:855x12 1:3500 0:3496500 ",
+		1, 0, 0x00, 1, 0, 0xC0);
+	PLAYS("tap cut short", false, "0:2168x3223 1:667 0:735 1:1710x16 1:3500 0:3496500 0:2168x3223 1:667 0:735 1:1710x16 1:3500 0:3496500 ",
+		1, 0, 0xFF, 9, 0, 0xFF);
+	PLAYS("tap whose first block is cut short", false, "none", 9, 0, 0xFF);
+	PLAYS("standard", false, "0:2168x3223 1:667 0:735 1:1710x16 1:3500 ", TZX, 0x10, 0, 0, 1, 0, 0xFF);
+	PLAYS("turbo, 2 bits of its last byte", false, "0:1000x3 1:500 0:600 1:200x2 1:300x2 1:3500 ",
+		TZX, 0x11, 0xE8, 3, 0xF4, 1, 0x58, 2, 200, 0, 0x2C, 1, 3, 0, 2, 1, 0, 1, 0, 0, 0x40);
+	PLAYS("tone", false, "0:7x3 1:3500 ", TZX, 0x12, 7, 0, 3, 0);
+	PLAYS("pulses", false, "0:1 1:2 0:515 1:3500 ", TZX, 0x13, 3, 1, 0, 2, 0, 3, 2);
+	PLAYS("pure data and its pause", false, "0:100x2 0:200x2 0:3500 0:3500 ", TZX, 0x14, 100, 0, 200, 0, 2, 2, 0, 1, 0, 0, 0x40);
+	PLAYS("direct", false, "1:9 1:9x2 ", TZX, 0x15, 9, 0, 0, 0, 3, 1, 0, 0, 0xC0);
+	PLAYS("loop", false, "0:7x3 1:3500 ", TZX, 0x24, 3, 0, 0x12, 7, 0, 1, 0, 0x25);
+	PLAYS("jump over a tone", false, "0:7 1:9 ", TZX, 0x12, 7, 0, 1, 0, 0x23, 2, 0, 0x12, 8, 0, 1, 0, 0x12, 9, 0, 1, 0);
+	PLAYS("stop", false, "0:7 1:3500 S 0:7 1:3500 ", TZX, 0x12, 7, 0, 1, 0, 0x20, 0, 0, 0x12, 7, 0, 1, 0);
+	PLAYS("stop if 48K, on one", true, "0:7 1:3500 S 0:7 1:3500 ", TZX, 0x12, 7, 0, 1, 0, 0x2A, 0, 0, 0, 0, 0x12, 7, 0, 1, 0);
+	PLAYS("stop if 48K, on another", false, "0:7x2 ", TZX, 0x12, 7, 0, 1, 0, 0x2A, 0, 0, 0, 0, 0x12, 7, 0, 1, 0);
+	PLAYS("level", false, "1:7 ", TZX, 0x2B, 1, 0, 0, 0, 1, 0x12, 7, 0, 1, 0);
+	PLAYS("text and a block to come", false, "0:7 1:3500 ", TZX, 0x30, 2, 'h', 'i', 0x7F, 2, 0, 0, 0, 1, 2, 0x12, 7, 0, 1, 0);
+	PLAYS("nothing to play", false, "none", TZX, 0x30, 2, 'h', 'i');
+
+	// CSW: at half of 3.5 MHz a sample is two clocks; a 0 comes before a long run
+#define HALF_RATE 0xF0, 0xB3, 0x1A
+	PLAYS("CSW", false, "0:6 1:8 0:512 1:3500 ", TZX, 0x18, 17, 0, 0, 0, 0, 0, HALF_RATE, 1, 3, 0, 0, 0, 3, 4, 0, 0, 1, 0, 0);
+	PLAYS("CSW whose times add up", false, "0:79x2 0:80 1:79x2 1:80 ", TZX, 0x18, 16, 0, 0, 0, 0, 0, 0x44, 0xAC, 0, 1, 6, 0, 0, 0, 1, 1, 1, 1, 1, 1);
+	PLAYS("CSW packed in a way to come", false, "0:7 1:3500 ", TZX, 0x18, 11, 0, 0, 0, 0, 0, HALF_RATE, 3, 1, 0, 0, 0, 3, 0x12, 7, 0, 1, 0);
+	uint8_t packed[200] = { TZX, 0x18, 0, 0, 0, 0, 1, 0, HALF_RATE, 2, 100 }, runs[100];
+	memset(runs, 5, sizeof(runs));
+	uLongf room = sizeof(packed) - 25;
+	compress(packed + 25, &room, runs, sizeof(runs));
+	packed[11] = (uint8_t) (room + 10);
+	play(packed, 25 + room, false);
+	check("CSW packed with zlib", strcmp(played, "0:10x100 0:3500 "), 0);
+	PLAYS("generalized", false, "0:100x3 1:50 0:60 1:10x2 1:20x4 1:3500 ", TZX, 0x19, 41, 0, 0, 0, 0, 0, 2, 0, 0, 0, 2, 2, 3, 0, 0, 0, 2, 2,
+		0, 100, 0, 0, 0, 0, 50, 0, 60, 0, 0, 3, 0, 1, 1, 0, 0, 10, 0, 10, 0, 0, 20, 0, 20, 0, 0x60);
+	PLAYS("generalized, with given levels", false, "1:10 1:8 0:9 1:7 ", TZX, 0x19, 27, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 0, 0, 0, 1, 4,
+		0, 7, 0, 1, 8, 0, 2, 9, 0, 3, 10, 0, 0xD8);
+	PLAYS("Kansas City, the MSX's", false, "0:729x3 1:1458x2 1:729x4 1:1458x14 1:729x8 1:3500 ",
+		TZX, 0x4B, 13, 0, 0, 0, 1, 0, 0xD9, 2, 3, 0, 0xB2, 5, 0xD9, 2, 0x24, 0x54, 0x01);
+	PLAYS("Kansas City, another", false, "0:7 1:5x4 1:9x8 1:3500 ", TZX, 0x4B, 13, 0, 0, 0, 0, 0, 7, 0, 1, 0, 9, 0, 5, 0, 0x12, 0x69, 0x80);
+
+	// An MSX's: a byte is a 0, its bits from the lowest and two 1s; the mark is found anywhere
+#define MARK 0x1F, 0xA6, 0xDE, 0xBA, 0xCC, 0x13, 0x7D, 0x74
+	PLAYS("cas", false, "0:729x32000 0:1458x2 0:729x4 0:1458x14 0:729x8 0:3500 0:3496500 0:729x8000 0:1458x2 0:729x40 0:3500 0:3496500 ",
+		MARK, 0x01, MARK, 0xFF);
+	static const uint8_t files[] = { MARK, 'x', 'y', MARK, 0xD0, 0xD0, 0xD0, 0xD0, 0xD0, 0xD0, 0xD0, 0xD0, 0xD0, 0xD0, 'n', 'a', 'm', 'e', ' ', ' ',
+		MARK, 1, 2, 3 };
+	struct ArqTape* const cas = arqTapeOpen(files, sizeof(files));
+	check("cas blocks", cas->count, 3);
+	check("a file's header", cas->blocks[1].id, 0xD0);
+	check("its tone", cas->blocks[1].pilotPulses, 32000);
+	check("the gap before it", cas->blocks[0].pause, 3000);
+	check("and inside it", cas->blocks[1].pause, 1000);
+	check("what's in it", cas->blocks[2].id, 0);
+	struct ArqTapeAt place;
+	uint32_t length;
+	uint8_t got = 0, side;
+	arqTapeCue(cas, &place, 2, 100);
+	int tone = 0;
+	while (tone < 1000 && arqTapeNext(cas, &place, false, &length, &side) == ARQ_TAPE_PULSE && length == 729) {
+		tone++;
+	}
+	check("a tone cut short", tone, 100);
+	arqTapeCue(cas, &place, 2, 100);
+	arqTapeNext(cas, &place, false, &length, &side);
+	for (int i = 1; i <= 2; i++) {
+		check("a byte is there", arqTapeByte(cas, &place, &got), true);
+		check("the byte", got, i);
+	}
+	// The rest as pulses: its 3 has two 1s and the two after them
+	int longs = 0, shorts = 0;
+	for (int i = 0; i < 9 * 2 + 4 * 2 - 4; i++) {
+		arqTapeNext(cas, &place, false, &length, &side);
+		longs += length == 1458, shorts += length == 729;
+		check("no byte from inside one", arqTapeByte(cas, &(struct ArqTapeAt) { .block = place.block, .byte = place.byte, .stage = place.stage, .bit = 5 }, &got), false);
+	}
+	check("its 0s", longs, 14);
+	check("its 1s", shorts, 8);
+	while (place.block == 2) {
+		arqTapeNext(cas, &place, false, &length, &side);
+	}
+	check("none past the end", arqTapeByte(cas, &place, &got), false);
+	arqTapeClose(cas);
+
+	// In the pause after a block's data, the tape is at the next block and none of it has been read
+	static const uint8_t two[] = { TZX, 0x14, 100, 0, 200, 0, 8, 2, 0, 2, 0, 0, 0x40, 0x40, 0x12, 7, 0, 1, 0 };
+	struct ArqTape* const pair = arqTapeOpen(two, sizeof(two));
+	struct ArqTapeAt after;
+	arqTapeSeek(&after, 0);
+	uint32_t clocks;
+	uint8_t low;
+	for (int i = 0; i < 34; i++) {
+		arqTapeNext(pair, &after, false, &clocks, &low);
+	}
+	check("the block in a pause", after.block, 1);
+	check("its bytes read", after.byte, 0);
+	arqTapeClose(pair);
+
+	// Spoilt images: an image of every block, some of its bytes changed and its end cut off
+	static const uint8_t whole[] = { TZX,
+		0x10, 1, 0, 2, 0, 0xFF, 1, 0x11, 9, 0, 9, 0, 9, 0, 5, 0, 6, 0, 4, 0, 8, 1, 0, 2, 0, 0, 3, 4, 0x24, 2, 0,
+		0x12, 7, 0, 3, 0, 0x25, 0x13, 2, 1, 0, 2, 0, 0x14, 9, 0, 8, 0, 3, 0, 0, 1, 0, 0, 7, 0x15, 9, 0, 1, 0, 8, 1, 0, 0, 5,
+		0x20, 0, 0, 0x21, 1, 'g', 0x22, 0x23, 1, 0, 0x2A, 0, 0, 0, 0, 0x2B, 1, 0, 0, 0, 1, 0x30, 1, 'x', 0x31, 1, 1, 'x',
+		0x32, 1, 0, 0, 0x33, 1, 0, 0, 0, 0x5A, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+		0x18, 13, 0, 0, 0, 1, 0, HALF_RATE, 1, 3, 0, 0, 0, 3, 4, 5, 0x19, 41, 0, 0, 0, 1, 0, 2, 0, 0, 0, 2, 2, 3, 0, 0, 0, 2, 2,
+		0, 100, 0, 0, 0, 0, 50, 0, 60, 0, 0, 3, 0, 1, 1, 0, 0, 10, 0, 10, 0, 0, 20, 0, 20, 0, 0x60,
+		0x4B, 13, 0, 0, 0, 1, 0, 9, 0, 3, 0, 8, 0, 4, 0, 0x24, 0x54, 1, 0x12, 7, 0, 3, 0 };
+	static const uint8_t msx[] = { MARK, 0xEA, 0xEA, 0xEA, 0xEA, 0xEA, 0xEA, 0xEA, 0xEA, 0xEA, 0xEA, 'a', 'b', 'c', 'd', 'e', 'f', MARK, 1, 2, 3, MARK, 4 };
+	unsigned opened = 0;
+	for (int round = 0; round < 20000; round++) {
+		uint8_t image[sizeof(whole)];
+		memcpy(image, whole, sizeof(whole));
+		for (unsigned n = dice() % 6; n > 0; n--) {
+			image[(round & 1 ? 0 : 10) + dice() % (sizeof(whole) - 10)] = (uint8_t) dice();
+		}
+		size_t size = dice() % 3 ? sizeof(whole) : dice() % sizeof(whole);
+		if (round % 5 == 4) {
+			memcpy(image, msx, sizeof(msx));
+			image[8 + dice() % (sizeof(msx) - 8)] = (uint8_t) dice();
+			size = size > sizeof(msx) ? sizeof(msx) : size;
+		}
+		struct ArqTape* const t = arqTapeOpen(image, size);
+		if (!t) {
+			continue;
+		}
+		opened++;
+		struct ArqTapeAt at;
+		arqTapeSeek(&at, 0);
+		if (dice() & 1) {
+			for (size_t i = 0; i < sizeof(at); i++) {
+				((uint8_t*) &at)[i] = dice() & 1 ? 0 : (uint8_t) dice();
+			}
+			at.block %= t->count + 1;
+			arqTapeLoaded(t, &at);
+		}
+		uint32_t clocks;
+		uint8_t level;
+		for (int n = 0; n < 2000 && arqTapeNext(t, &at, false, &clocks, &level) != ARQ_TAPE_END; n++) {
+			if (level > 1) {
+				check("a level", level, 1);
+			}
+			if (!(dice() & 15)) {
+				arqTapeByte(t, &at, &level);
+			}
+		}
+		arqTapeClose(t);
+	}
+	check("some spoilt images open", opened > 5000, 1);
+	printf("%d checks, %d failed\n", checks, failures);
+	return failures != 0;
+}
