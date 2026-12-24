@@ -11,6 +11,7 @@
 #define ARQULATORS_NEC_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 // Which of them an include of nec.inc makes: NEC_KIND
