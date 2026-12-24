@@ -280,7 +280,7 @@ static inline uint32_t TMS9918_NAME(Quiet)(TMS9918_BUS* m) {
 //
 // What a too fast one does was measured on Toshiba's HX-21 (TMS9928A) and HX-10D (TMS9918A) by openMSX's people, and
 // is in their doc/internal/tms99x8-too-fast-writes, as are the times here: an access is seen to 28 of these after
-// it's asked for, at the earliest. (They have reads 9 later than their own; 28 gives the counts of wrong bytes there.)
+// it's asked for, at the earliest. (They have reads 9 later than their own, which 28 is here, by the counts of wrong bytes.)
 // The places of the 11 are what fits those counts and VATT's of a Casio PV-7 (69, 90 and 93% of writes 12, 19 and 22
 // T-states apart arrive).
 static int32_t TMS9918_NAME(Now)(TMS9918_BUS* m) {
@@ -357,7 +357,7 @@ static uint8_t TMS9918_NAME(DataRead)(TMS9918_BUS* m) {
 	if (since < 0 && ((a->address + 1) & 0x3fff) == (v->io.controlValue & 0x3fff)) {
 		// The last byte is still to come: the one before it is had again. The new fetch takes the waiting one's place,
 		// or, just before that is done, moves it on to the next address
-		if (since >= -20) {
+		if (since >= -11) {
 			a->address = (uint16_t) TMS9918_NAME(NextAddress)(v);
 			v->io.vramLatch = TMS9918_NAME(VramRead)(v, a->address);
 		} else {
