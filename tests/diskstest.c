@@ -57,7 +57,7 @@ static bool start(const char* file) {
 	char path[4096];
 	name(path, file);
 	struct retro_game_info const game = { .path = path };
-	struct DisksGame const how = { "dsk|di1", 82, 2, false, insert, image, sizeof(image), false };
+	struct DisksGame const how = { "dsk|di1", 82, 2, false, insert, image, sizeof(image), false, NULL };
 	return disksOpen(environment, NULL, &game, &how);
 }
 
@@ -133,7 +133,7 @@ int main(int argc, char** argv) {
 	CHECK(!start("missing.dsk"));
 
 	// A drive with one head: both sides to choose from, one disk; and a file for each side
-	struct DisksGame const turned = { "dsk", 82, 1, true, insert, NULL, 0, false };
+	struct DisksGame const turned = { "dsk", 82, 1, true, insert, NULL, 0, false, NULL };
 	name(path, files[2]);
 	CHECK(disksOpen(environment, NULL, &other, &turned) && disksCount() == 2 && control.get_num_images() == 2 && facing == 0);
 	CHECK(control.get_image_label(1, label, sizeof(label)) && !strcmp(label, "t (Disk 3 of 3) - side B"));
@@ -159,7 +159,7 @@ int main(int argc, char** argv) {
 		drop(sides[i]);
 	}
 	name(path, "game.rom");
-	struct DisksGame const alone = { "dsk", 82, 2, false, insert, image, sizeof(image), true };
+	struct DisksGame const alone = { "dsk", 82, 2, false, insert, image, sizeof(image), true, NULL };
 	CHECK(disksOpen(environment, NULL, &other, &alone) && !disksCount() && control.get_num_images() == 1 && in);
 	writeCell(now);
 	disksClose();
