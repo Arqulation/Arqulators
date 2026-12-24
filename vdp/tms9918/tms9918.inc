@@ -27,6 +27,8 @@
 //   TMS9918_NAME(Step)(m)    runs the VDP's next stage (a dot, the rest of a line or a line's start or
 //                            end) and gives the clocks it took (two a dot, 684 a line; 0 for a start or
 //                            end): the machine runs it until it is ahead of the CPU.
+//   TMS9918_NAME(Dots)(m, clocks)  from stage 1, the dots Step would run until these clocks (1 or more) are over,
+//                            drawn together, for speed, and the clocks they took: a machine may run them so.
 //   TMS9918_NAME(Quiet)(m)   the clocks until the next thing anything but the picture could see, the
 //                            frame's interrupt: a machine may leave the VDP behind until then, unless
 //                            its ports are used.
@@ -40,6 +42,7 @@
 #define TMS9918_SYNC(m) ((void) 0)
 #endif
 
+#include <stdbool.h>
 #include <string.h>
 
 #define TMS9918_BIT(x, n) ((unsigned) ((x) >> (n)) & 1u)
@@ -265,6 +268,81 @@ static inline uint32_t TMS9918_NAME(Step)(TMS9918_BUS* m) {
 		}
 		return 0;
 	}
+}
+
+// As many of a line's dots as the next clocks hold (from stage 1), drawn together: what Step would do for each, with a
+// character's bytes read once. Returns the clocks they take.
+static inline uint32_t TMS9918_NAME(Dots)(TMS9918_BUS* m, uint32_t clocks) {
+	struct Tms9918* v = &TMS9918_STATE(m);
+	uint32_t const from = v->x, voffset = v->io.vcounter, left = 256 - from, wanted = (clocks + 1) / 2;
+	uint32_t const count = wanted < left ? wanted : left, end = from + count;
+	uint8_t back[256], front[256];
+	if (!count) {
+		return 0;
+	}
+	if (v->io.videoMode & 1) {
+		for (uint32_t x = from; x < end; ++x) {
+			TMS9918_NAME(BackgroundRun)(v, x, voffset);
+			back[x] = v->background.color;
+		}
+	} else {
+		// A character at a time: its dots, as bits, and their two colors
+		uint32_t const nameAddress = (voffset >> 3) << 5 | (uint32_t) v->background.io.nameTableAddress << 10;
+		uint32_t const patterns = v->background.io.patternTableAddress, colors = v->background.io.colorTableAddress;
+		uint8_t dot = 0;
+		for (uint32_t x = from; x < end;) {
+			uint32_t const pattern = TMS9918_NAME(VramRead)(v, nameAddress | x >> 3);
+			uint32_t const next = (x | 7) + 1 < end ? (x | 7) + 1 : end;
+			uint8_t bits = 0, color = 0;
+			if (v->io.videoMode == 0) {
+				bits = TMS9918_NAME(VramRead)(v, (voffset & 7) | pattern << 3 | patterns << 11);
+				color = TMS9918_NAME(VramRead)(v, pattern >> 3 | colors << 6);
+			} else if (v->io.videoMode == 2) {
+				bits = 0xf0;
+				color = TMS9918_NAME(VramRead)(v, (voffset >> 2 & 7) | pattern << 3 | patterns << 11);
+			} else if (v->io.videoMode == 4) {
+				uint32_t const address = (voffset & 7) | pattern << 3 | (voffset >> 6) << 11;
+				bits = TMS9918_NAME(VramRead)(v, (address & ((patterns & 3u) << 11 | 0x7ff)) | TMS9918_BIT(patterns, 2) << 13);
+				color = TMS9918_NAME(VramRead)(v, (address & ((colors & 0x7fu) << 6 | 0x3f)) | TMS9918_BIT(colors, 7) << 13);
+			}
+			for (; x < next; ++x) {
+				back[x] = dot = bits >> (~x & 7) & 1 ? color >> 4 : color & 15;
+			}
+		}
+		v->background.color = dot;
+	}
+	// The sprites, only where one of the line's reaches
+	int32_t first = 256, last = -1;
+	int32_t const reach = ((8 << v->sprite.io.zoom << v->sprite.io.size) - 1) & 31;
+	for (int n = 0; n < 4 && v->io.videoMode != 1; ++n) {
+		if (v->sprite.objects[n].y != 0xd0) {
+			int32_t const x = v->sprite.objects[n].x;
+			first = x < first ? x : first;
+			last = x + reach > last ? x + reach : last;
+		}
+	}
+	uint32_t const begin = first > (int32_t) from ? (uint32_t) first : from, stop = last + 1 < (int32_t) end ? (uint32_t) (last + 1) : end;
+	bool const sprites = first <= last && begin < stop && last >= (int32_t) from;
+	if (sprites) {
+		memset(front + from, 0, count);
+		for (uint32_t x = begin; x < stop; ++x) {
+			TMS9918_NAME(SpriteRun)(v, x, voffset);
+			front[x] = v->sprite.color;
+		}
+	}
+	v->sprite.color = sprites ? front[end - 1] : 0;
+	TMS9918_DOT* const row = TMS9918_PICTURE(m) + v->dac.output;
+	uint8_t const backdrop = v->dac.io.colorBackground;
+	bool const shown = v->dac.io.displayEnable;
+	for (uint32_t x = from; x < end; ++x) {
+		uint8_t const behind = back[x] ? back[x] : backdrop;
+		row[(x + TMS9918_LEFT) % TMS9918_DOTS] = (TMS9918_DOT) (!shown ? backdrop : sprites && front[x] ? front[x] : behind);
+	}
+	v->x = end;
+	if (end == 256) {
+		v->stage = 2;
+	}
+	return count * 2;
 }
 
 static inline uint32_t TMS9918_NAME(Quiet)(TMS9918_BUS* m) {

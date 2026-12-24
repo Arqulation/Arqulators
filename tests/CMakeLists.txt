@@ -230,6 +230,11 @@ if(ARQULATORS_YMFM)
 endif()
 
 # Konami's SCC (snd/scc): run in stretches against a clock at a time
+# The TMS9918's dots drawn together, against its steps, on random screens (tests/tms9918test.c)
+add_executable(tms9918test tms9918test.c)
+target_link_libraries(tms9918test arqulators-tms9918)
+add_test(NAME tms9918 COMMAND tms9918test 1 400)
+
 add_executable(scctest scctest.c)
 target_link_libraries(scctest arqulators-scc)
 add_test(NAME scc COMMAND scctest 1 20000)
