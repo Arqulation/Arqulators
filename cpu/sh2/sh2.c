@@ -2573,12 +2573,12 @@ typedef int64_t int64;
 		timestamp++; \
 		MemRead32_I(VBR + ((vecnum) << 2), new_PC); \
 		timestamp++; \
-		if (SH2_MODE == SH2_MODE_TURBO) { \
+		if (SH2_STORMS) { \
 			c->storm_rte = stormHandler(c, new_PC); \
 		} \
 	}
 
-// Turbo: whether the code at A is RTE; NOP.
+// SH2_STORMS: whether the code at A is RTE; NOP.
 static bool stormHandler(const struct Sh2* c, uint32_t A)
 {
 	const uintptr_t m = SH2_FETCH_MAP(c, A);
@@ -4070,7 +4070,7 @@ bool sh2HaltSkip(struct Sh2* c, int32_t until)
 	return haltSkip(c, until, false);
 }
 
-// Turbo: a slave that takes an interrupt whose handler is RTE; NOP, at the same place each time,
+// SH2_STORMS: a slave that takes an interrupt whose handler is RTE; NOP, at the same place each time,
 // goes nowhere until the interrupt's level drops, which it sees only at its next catch-up: it moves on
 // to the master's time (or its timer's next event) at once. Its stack already holds what each round
 // writes there; the bus timings of the rounds are left out.
@@ -4115,7 +4115,7 @@ static NO_INLINE void syncSlave(void)
 	const int32_t bus = SH7095_mem_timestamp;
 	SH7095_mem_timestamp = s->timestamp;
 	while (s->timestamp < m->timestamp) {
-		if (UNLIKELY(((s->Pipe_ID >> 24) | 0x80) == 0xFF) && SH2_MODE == SH2_MODE_TURBO && sh2SlaveStorm(m->timestamp)) {
+		if (UNLIKELY(((s->Pipe_ID >> 24) | 0x80) == 0xFF) && SH2_STORMS && sh2SlaveStorm(m->timestamp)) {
 			break;
 		}
 		if (!sh2JitRunNested(s, 1) && !haltSkip(s, m->timestamp, false)) {
@@ -4182,7 +4182,7 @@ static NO_INLINE int32_t jitTurns(const int32_t* next_event_ts, const int32_t tu
 			}
 			if (LIKELY(!IdleMode[1])) {
 				while (LIKELY(m->timestamp > CPU[1].timestamp)) {
-					if (UNLIKELY(((CPU[1].Pipe_ID >> 24) | 0x80) == 0xFF) && SH2_MODE == SH2_MODE_TURBO && sh2SlaveStorm(m->timestamp)) {
+					if (UNLIKELY(((CPU[1].Pipe_ID >> 24) | 0x80) == 0xFF) && SH2_STORMS && sh2SlaveStorm(m->timestamp)) {
 						break;
 					}
 					if (!sh2JitRun(&CPU[1], 1) && !haltSkip(&CPU[1], m->timestamp, false)) {

@@ -29,6 +29,9 @@ struct GfxGlOptions {
 	// The folder where linked programs are kept between runs, as the driver gives them back for this GPU
 	// and driver. NULL or "" for none.
 	const char* cacheDirectory;
+	// Keep clip space's depth from 0 to 1 where the context can (GfxCaps' depthZeroToOne). It's set for
+	// each pass and put back after it, so a frontend's own drawing isn't changed.
+	bool zeroToOne;
 };
 
 GfxDevice* gfxGlCreate(const struct GfxGlOptions* options, char* error, size_t errorSize);

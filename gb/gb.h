@@ -232,8 +232,9 @@ struct GBPpu {
 	uint32_t drawStart;
 	uint32_t nextAt;
 	uint16_t mode3Length;
-	// The objects on the line, found at mode 3's start, in OAM order: at most ten.
-	uint8_t objectCount;
+	// The objects on the line, found at mode 3's start, in OAM order: at most ten. With their count, in
+	// bits it left over, the line's fine scroll: SCX's low bits, which it takes only as it starts.
+	uint8_t objectCount : 4, fineScroll : 3;
 	uint8_t objects[10];
 	uint8_t lcdc, stat, scy, scx, lyc, bgp, obp0, obp1, wy, wx, dma;
 	// The mode STAT shows, and the one its interrupt line goes by (-1: none), which differ for a dot

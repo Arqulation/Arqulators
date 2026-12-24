@@ -14,7 +14,7 @@ need. The rest stays in the emulator.
 | --- | --- |
 | A chip that more than one emulator has (a CPU, a sound chip): `cpu/<chip>`, `snd/<chip>`, and the Game Boy as a whole in `gb/` | The machine: its memory map, buses, timing between chips, video, the frontend glue |
 | What every core needs beside its emulator: libretro helpers (`libretro/`), the app (`app/`), packaging (`package/`) | The core's options, controls and anything only it offers |
-| File formats: discs and archives (`disc/`), hashes (`common/`) | The game databases and the board or mapper code that reads them |
+| File formats: discs and archives (`disc/`), floppy disks (`floppy/`), hashes (`common/`) | The game databases and the board or mapper code that reads them |
 | Code generators for recompilers (`emit/`) and the GPU layer (`gfx/`) | The recompilers' and renderers' own code, unless a shared core brings them |
 | Third-party code an emulator builds with (`deps/`) | Nothing third-party that Arqulators already has |
 
