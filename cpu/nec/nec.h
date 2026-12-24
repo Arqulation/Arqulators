@@ -4,8 +4,8 @@
  * SPDX-License-Identifier: BSD-3-Clause AND GPL-2.0-or-later
  * Ported from MAME 0.289's devices/cpu/nec (BSD-3-Clause); see LICENSES/BSD-3-Clause-MAME.txt. */
 
-// The state of an NEC V25 or V35, 8086 family processors with their registers in RAM of their own and timers, ports, DMA and an
-// interrupt controller on the chip: its instructions are nec.inc's.
+// The state of one of NEC's V series, 8086 family processors: the V20, V30 and V33, and the V25 and V35, which have their registers in
+// RAM of their own and timers, ports, DMA and an interrupt controller on the chip. Their instructions are nec.inc's.
 
 #ifndef ARQULATORS_NEC_H
 #define ARQULATORS_NEC_H
@@ -14,12 +14,19 @@
 #include <stddef.h>
 #include <stdint.h>
 
+// Which of them an include of nec.inc makes: NEC_KIND
+#define NEC_V20 20
+#define NEC_V25 25
+#define NEC_V30 30
+#define NEC_V33 33
+#define NEC_V35 35
+
 enum { NEC_TIMERS = 4 };
 
 struct Nec {               // no pointers: a save state is a copy of it
 	int64_t clock;         // the clocks (the chip's own, before its divider) since the machine last took any away
 	int64_t at[NEC_TIMERS], period[NEC_TIMERS];  // when each timer asks, INT64_MAX for never, and how long until it does again (0: not)
-	uint16_t ram[128];     // eight banks of sixteen words, the registers of the bank in use among them
+	uint16_t ram[128];     // eight banks of sixteen words, the registers of the bank in use among them (the V20, V30 and V33 have the first alone)
 	uint16_t ip, before, again;   // before: where this instruction starts; again: where a repeated one goes on
 	uint16_t repeat;       // a repeated instruction that isn't finished: its opcode, segment and kind; 0 for none
 	uint32_t base;         // of its segment prefix

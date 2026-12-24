@@ -15,6 +15,8 @@
 //   M6809_FIRQ(m)            nonzero while FIRQ is asserted (low)
 //   M6809_OPCODE(m, a)       (optional) memory's byte at a, read as an instruction's first: for a board that
 //                             watches LIC, the pin that tells of those, to unscramble them. Else M6809_READ
+//   M6809_OPCODE2(m, a)      (optional) the same for the byte after a page 2 or 3 prefix, which LIC doesn't tell
+//                             of, but which a 6809 with a cipher inside unscrambles too. Else M6809_READ
 // and gets M6809_NAME(Step)(m, c), which runs one instruction, takes an interrupt or waits, and gives the
 // E cycles it took; M6809_NAME(Nmi)(c), to call on NMI's falling edge; M6809_NAME(Reset)(m, c), which
 // fetches the reset vector; and M6809_NAME(Loaded)(c), to call after a save state is put back into c (a
@@ -37,6 +39,9 @@
 #ifndef M6809_OPCODE
 #define M6809_OPCODE(m, a) M6809_READ(m, a)
 #endif
+#ifndef M6809_OPCODE2
+#define M6809_OPCODE2(m, a) M6809_READ(m, a)
+#endif
 
 // The byte at the program counter, which then counts on
 static inline uint8_t M6809_NAME(Fetch)(M6809_BUS* m, struct M6809* c) {
@@ -49,6 +54,12 @@ static inline uint8_t M6809_NAME(FetchOpcode)(M6809_BUS* m, struct M6809* c) {
 	uint16_t const a = c->pc;
 	c->pc = (uint16_t) (a + 1);
 	return (uint8_t) M6809_OPCODE(m, a);
+}
+
+static inline uint8_t M6809_NAME(FetchOpcode2)(M6809_BUS* m, struct M6809* c) {
+	uint16_t const a = c->pc;
+	c->pc = (uint16_t) (a + 1);
+	return (uint8_t) M6809_OPCODE2(m, a);
 }
 
 static inline uint16_t M6809_NAME(Fetch16)(M6809_BUS* m, struct M6809* c) {
@@ -806,9 +817,9 @@ static inline int M6809_NAME(Execute)(M6809_BUS* m, struct M6809* c, unsigned op
 		c->b = M6809_NAME(Xclr8)(c);
 		return 2;
 	case 0x10:
-		return M6809_NAME(Page2)(m, c, M6809_NAME(Fetch)(m, c));
+		return M6809_NAME(Page2)(m, c, M6809_NAME(FetchOpcode2)(m, c));
 	case 0x11:
-		return M6809_NAME(Page3)(m, c, M6809_NAME(Fetch)(m, c));
+		return M6809_NAME(Page3)(m, c, M6809_NAME(FetchOpcode2)(m, c));
 	case 0x12: // NOP
 	case 0x1B: // undocumented
 		return 2;
@@ -1012,7 +1023,7 @@ static __attribute__((noinline, cold)) int M6809_NAME(Special)(M6809_BUS* m, str
 	case M6809_PAGE2: case M6809_PAGE3: {
 		bool const page2 = c->state == M6809_PAGE2;
 		c->state = M6809_RUN;
-		unsigned const op = M6809_NAME(Fetch)(m, c);
+		unsigned const op = M6809_NAME(FetchOpcode2)(m, c);
 		int const r = page2 ? M6809_NAME(Page2)(m, c, op) : M6809_NAME(Page3)(m, c, op);
 		return r >= 0 ? r - 1 : r; // the prefix's cycle went with the Step before
 	}
