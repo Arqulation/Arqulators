@@ -15,6 +15,8 @@
 //   NEC_PORT_IN(n), NEC_PORT_OUT(n, data)  the chip's ports 0 to 2, and 3 for PT
 //   NEC_DMA_IN(channel), NEC_DMA_OUT(channel, data)
 //   NEC_OPCODES                      256 bytes: what each opcode stands for in secure mode (V25S and V35S)
+//   NEC_LOUD                         an lvalue that its NEC_READ, NEC_WRITE, NEC_IN, NEC_OUT, NEC_PORT_IN and NEC_PORT_OUT set to 1 for everything
+//                                    but reading what stays as it is while the chip runs. The rounds of a loop that only waits are skipped then.
 // and gets necPower(), necRun(until) (to a time in clocks, or a bit further), necFrame(clocks) (which takes clocks away from its
 // time), necNmi(line), necInterrupt(n, line) (INTP0 to INTP2) and necLoaded(), for after a state is put back. INT, whose vector
 // comes from outside, isn't wired in any machine yet.
@@ -1537,9 +1539,51 @@ static void necTook(void) {
 	necCycles = necSpent = 0;
 }
 
+#ifdef NEC_LOUD
+// Once a round of a short loop has left the whole chip as it was, without a write and without reading anything that may change, all further ones up
+// to the next timer or the end of the run do too.
+static struct {
+	struct Nec chip;       // at the loop's start, a round ago
+	bool whole;            // chip is of this loop
+} necTurn;
+
+static void necTurnEnds(void) {
+	size_t const clock = sizeof(nec.clock);
+	_Static_assert(offsetof(struct Nec, clock) == 0, "the clock comes first");
+	if (NEC_LOUD || necTurn.chip.ip != nec.ip || ((nec.dmaMode[0] | nec.dmaMode[1]) & 0x0C)) {
+		necTurn.chip.ip = nec.ip, necTurn.whole = false;
+	} else if (necTurn.whole && !memcmp((const char*) &necTurn.chip + clock, (const char*) &nec + clock, sizeof(nec) - clock)) {
+		int64_t const length = nec.clock - necTurn.chip.clock;
+		int64_t until = necUntil;
+		for (unsigned i = 0; i < NEC_TIMERS; i++) {
+			until = nec.at[i] < until ? nec.at[i] : until;
+		}
+		nec.clock += until > nec.clock ? (until - 1 - nec.clock) / length * length : 0;
+		necTurn.whole = false;
+	} else {
+		memcpy(&necTurn.chip, &nec, sizeof(nec));
+		necTurn.whole = true;
+	}
+	NEC_LOUD = 0;
+}
+#endif
+
+static inline void necTurns(void) {
+	#ifdef NEC_LOUD
+	enum { NEAR = 64 };
+	if ((uint16_t) (nec.before - nec.ip) < NEAR) {
+		necTook();
+		necTurnEnds();
+	}
+	#endif
+}
+
 static void necRun(int64_t until) {
 	necUntil = until;
 	necCycles = necSpent = 0;
+	#ifdef NEC_LOUD
+	NEC_LOUD = 1;  // (what others have written since the last run is new)
+	#endif
 	while (nec.clock < until) {
 		necTimers();
 		if (nec.halted) {
@@ -1575,6 +1619,7 @@ static void necRun(int64_t until) {
 			necOp(necFetchOpcode());
 		}
 		necPrefetch();
+		necTurns();
 		necTook();
 		if (((nec.dmaMode[0] | nec.dmaMode[1]) & 0x0C) && ((nec.dmaMode[0] & 0x0C) == 0x0C || (nec.dmaMode[1] & 0x0C) == 0x0C)) {
 			unsigned const other = !nec.dmaLast;

@@ -11,6 +11,7 @@
 #define ARQULATORS_NEC_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 enum { NEC_TIMERS = 4 };
