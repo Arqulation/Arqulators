@@ -3676,7 +3676,8 @@ static NO_INLINE void masterIdle(const int32_t next_event_ts)
 		if (IdleMode[0] == IDLE_DETECT) {
 			I->minPC = MIN(I->minPC, c->PC);
 			I->maxPC = MAX(I->maxPC, c->PC);
-			if (!--I->budget) {
+			// (Turbo: at once when it can't be a loop any more, as idleArrive() would find; each step is slow.)
+			if (!--I->budget || (SH2_MODE == SH2_MODE_TURBO && (c->park_ops != I->ops || c->PC - (I->head - IDLE_WINDOW / 2) >= IDLE_WINDOW))) {
 				idleFail(0);
 			}
 		}
@@ -4148,6 +4149,18 @@ static NO_INLINE void syncSlave(void)
 }
 #endif
 
+// Turbo's close turn: the master's instructions one after the other, with no look for a loop to skip.
+static NO_INLINE void closeSteps(struct Sh2* m, const int32_t* next_event_ts)
+{
+	do {
+		sh2Step(m);
+		if (UNLIKELY(m->DMA_PenaltyKludgeAccum)) {
+			m->timestamp += m->DMA_PenaltyKludgeAccum;
+			m->DMA_PenaltyKludgeAccum = 0;
+		}
+	} while (m->timestamp < m->jit_turn_until && SH7095_mem_timestamp < *next_event_ts);
+}
+
 // (Made twice, so the other modes' turns have none of Turbo's checks.)
 static inline __attribute__((always_inline)) int32_t jitTurnsMode(const int32_t* next_event_ts, const int32_t turn, const bool turbo)
 {
@@ -4182,8 +4195,10 @@ static inline __attribute__((always_inline)) int32_t jitTurnsMode(const int32_t*
 			}
 			m->jit_solo = IdleMode[1] != 0 || close;
 			if (turbo && close) {
-				sh2StepCpu(m);
-			} else if (!(turbo ? sh2JitRunTurbo(m, 0) : sh2JitRun(m, 0)) && !haltSkip(m, m->jit_turn_until, true)) {
+				closeSteps(m, next_event_ts);
+				break;
+			}
+			if (!(turbo ? sh2JitRunTurbo(m, 0) : sh2JitRun(m, 0)) && !haltSkip(m, m->jit_turn_until, true)) {
 				sh2StepCpu(m);
 			}
 			if (UNLIKELY(m->DMA_PenaltyKludgeAccum)) {
