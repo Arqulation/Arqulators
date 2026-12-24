@@ -145,6 +145,7 @@ static void events(void) {
 	check("which lets go", ciaRead(&c, CIA_TOD0), 1);
 	check("no alarm yet", c.irq, 0);
 	ciaTod(&c);
+	ciaRun(&c, 5);
 	check("the alarm", ciaRead(&c, CIA_ICR), 0x84);
 	c.tod = 0xFFFFFF;
 	ciaTod(&c);
@@ -300,9 +301,10 @@ static void event8520(void) {
 			ciaWrite(&c, CIA_TOD2, (uint8_t) (v >> 16));
 			ciaWrite(&c, CIA_TOD0, (uint8_t) v);
 		}
+		ciaRun(&c, 5);
 		ciaRead(&c, CIA_ICR);
 		ciaTod(&c);
-		ciaRun(&c, 4);
+		ciaRun(&c, 5);
 		check("an alarm as a carry goes up", ciaRead(&c, CIA_ICR) >> 2 & 1, carries[i].fires);
 		check("and the count after it", ciaRead(&c, CIA_TOD2) << 16 | ciaRead(&c, CIA_TOD1) << 8 | ciaRead(&c, CIA_TOD0),
 			(carries[i].count + 1) & 0xFFFFFF);
@@ -313,10 +315,10 @@ static void event8520(void) {
 		ciaWrite(&c, CIA_TOD0, 5);
 		ciaTod(&c);
 		ciaWrite(&c, CIA_TOD0, 0);
-		ciaRun(&c, 4);
+		ciaRun(&c, 5);
 		check("a low byte written does not", ciaRead(&c, CIA_ICR) >> 2 & 1, 0);
 		ciaWrite(&c, CIA_TOD0 + n, 0);
-		ciaRun(&c, 4);
+		ciaRun(&c, 1);
 		check("a byte written looks for the alarm", ciaRead(&c, CIA_ICR) >> 2 & 1, fires[n]);
 		ciaTod(&c);
 		check("or stops the count", ciaRead(&c, CIA_TOD0), !stops[n]);
@@ -329,11 +331,13 @@ static void event8520(void) {
 	ciaWrite(&c, CIA_TOD0, 0);
 	ciaTod(&c);
 	ciaRun(&c, 4);
+	check("an alarm takes five cycles", ciaRead(&c, CIA_ICR) >> 2 & 1, 0);
+	ciaRun(&c, 1);
 	check("the clock gets to its alarm", ciaRead(&c, CIA_ICR) >> 2 & 1, 1);
 	ciaWrite(&c, CIA_CRB, 0x80);
 	ciaWrite(&c, CIA_TOD2, 0);
 	ciaWrite(&c, CIA_TOD1, 0);
-	ciaRun(&c, 4);
+	ciaRun(&c, 5);
 	check("and once only while it stays", ciaRead(&c, CIA_ICR) >> 2 & 1, 0);
 }
 
