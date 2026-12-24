@@ -174,9 +174,14 @@ static GLuint compile(struct GglDev* d, struct GglProg* p, GLenum kind, const st
 	const char* source = sourceOf(d, g);
 	const char* body = strchr(source, '\n');
 	body = body ? body + 1 : source;
-	const GLchar* parts[3] = { version, defines, body };
+	// With clip control the depth goes as it is, so the line SPIRV-Cross moves it to GL's range with is
+	// left out.
+	static const char adjust[] = "gl_Position.z = 2.0 * gl_Position.z - gl_Position.w;";
+	const char* at = kind == GL_VERTEX_SHADER && d->base.caps.depthZeroToOne ? strstr(body, adjust) : NULL;
+	const GLchar* parts[4] = { version, defines, body, at ? at + sizeof adjust - 1 : "" };
+	GLint const lengths[4] = { -1, -1, at ? (GLint) (at - body) : -1, -1 };
 	GLuint const shader = d->gl.CreateShader(kind);
-	d->gl.ShaderSource(shader, 3, parts, NULL);
+	d->gl.ShaderSource(shader, 4, parts, lengths);
 	d->gl.CompileShader(shader);
 	GLint ok = 1;
 	if (check) {
@@ -407,6 +412,7 @@ static struct GglLinked* start(struct GglDev* d, struct GglProg* p, const uint32
 	key = hash(key, (const char*) d->gl.GetString(GL_VERSION));
 	key = hash(key, version);
 	key = hash(key, defines);
+	key = hash(key, d->base.caps.depthZeroToOne ? "zero to one" : "");
 	for (int i = 0; i < count; ++i) {
 		key = hash(key, sourceOf(d, p->glsl[i]));
 	}
@@ -753,6 +759,9 @@ void gglBeginPass(GfxDevice* device, const struct GfxPass* pass) {
 		d->gl.FramebufferFetchBarrierEXT();
 	}
 	d->gl.Enable(GL_SCISSOR_TEST);
+	if (d->base.caps.depthZeroToOne) {
+		d->gl.ClipControl(GL_LOWER_LEFT, GL_ZERO_TO_ONE);
+	}
 	d->appliedValid = false;
 	d->viewport[0] = d->viewport[1] = d->scissor[0] = d->scissor[1] = 0;
 	d->viewport[2] = d->scissor[2] = d->passWidth;
@@ -786,6 +795,9 @@ void gglEndPass(GfxDevice* device) {
 	}
 	// The framebuffer is kept for later passes, which start with all their draw buffers.
 	drawBuffersOff(d, 0);
+	if (d->base.caps.depthZeroToOne) {
+		d->gl.ClipControl(GL_LOWER_LEFT, GL_NEGATIVE_ONE_TO_ONE);
+	}
 	d->passOpen = false, d->passPart = false;
 	d->gl.BindFramebuffer(GL_FRAMEBUFFER, 0);
 }
@@ -821,7 +833,6 @@ void gglBlendColor(GfxDevice* device, const float color[4]) {
 void gglStencilReference(GfxDevice* device, int reference) {
 	struct GglDev* d = GGL(device);
 	d->stencilReference = reference;
-	d->appliedValid = false;
 }
 
 void gglDepthBias(GfxDevice* device, float constant, float slope) {
@@ -919,59 +930,85 @@ static const GLenum blendOps[] = { GL_FUNC_ADD, GL_FUNC_SUBTRACT, GL_FUNC_REVERS
 static const GLenum stencilOps[] = { GL_KEEP, GL_ZERO, GL_REPLACE, GL_INCR, GL_DECR, GL_INVERT, GL_INCR_WRAP, GL_DECR_WRAP };
 static const GLenum topologies[] = { GL_TRIANGLES, GL_TRIANGLE_STRIP, GL_TRIANGLE_FAN, GL_LINES, GL_LINE_STRIP, GL_POINTS };
 
-// Sets the fixed state from the state and the pass. Depth and stencil are only on when the pass has
-// targets for them.
+static void toggle(struct GglDev* d, GLenum what, bool on) {
+	if (on) {
+		d->gl.Enable(what);
+	} else {
+		d->gl.Disable(what);
+	}
+}
+
+// Sets the fixed state from the state and the pass: what differs from the last state applied, or all of
+// it when that isn't what GL has. Depth and stencil are only on when the pass has targets for them (the
+// same ones for all of a pass, which starts with nothing applied).
 static void applyState(struct GglDev* d) {
-	struct GfxState const* s = &d->state;
+	struct GfxState const *s = &d->state, *was = &d->applied;
+	bool const all = !d->appliedValid;
 	struct GglTex* depthTarget = GGL_TEX(d->pass.depth.texture);
 	bool const depth = depthTarget && s->depthTest;
-	bool const stencil = depthTarget && gfxFormatHasStencil(depthTarget->format) && s->stencil;
-	if (s->cull == GFX_CULL_NONE) {
-		d->gl.Disable(GL_CULL_FACE);
-	} else {
-		d->gl.Enable(GL_CULL_FACE);
-		d->gl.CullFace(s->cull == GFX_CULL_FRONT ? GL_FRONT : GL_BACK);
+	bool const canStencil = depthTarget && gfxFormatHasStencil(depthTarget->format);
+	if (all || s->cull != was->cull) {
+		toggle(d, GL_CULL_FACE, s->cull != GFX_CULL_NONE);
+		if (s->cull != GFX_CULL_NONE) {
+			d->gl.CullFace(s->cull == GFX_CULL_FRONT ? GL_FRONT : GL_BACK);
+		}
 	}
 	// Reversed in a flipped pass, because flipping reverses the triangles' winding too.
-	d->gl.FrontFace(s->clockwise != d->passFlip ? GL_CW : GL_CCW);
-	if (depth) {
-		d->gl.Enable(GL_DEPTH_TEST);
-		d->gl.DepthFunc(GL_NEVER + s->depthCompare);
-	} else {
-		d->gl.Disable(GL_DEPTH_TEST);
+	if (all || s->clockwise != was->clockwise) {
+		d->gl.FrontFace(s->clockwise != d->passFlip ? GL_CW : GL_CCW);
 	}
-	d->gl.DepthMask(depth && s->depthWrite);
-	if (s->depthBias) {
-		d->gl.Enable(GL_POLYGON_OFFSET_FILL);
-	} else {
-		d->gl.Disable(GL_POLYGON_OFFSET_FILL);
+	if (all || s->depthTest != was->depthTest || s->depthCompare != was->depthCompare || s->depthWrite != was->depthWrite) {
+		if (all || s->depthTest != was->depthTest) {
+			toggle(d, GL_DEPTH_TEST, depth);
+		}
+		if (depth) {
+			d->gl.DepthFunc(GL_NEVER + s->depthCompare);
+		}
+		d->gl.DepthMask(depth && s->depthWrite);
+	}
+	if (all || s->depthBias != was->depthBias) {
+		toggle(d, GL_POLYGON_OFFSET_FILL, s->depthBias);
+	}
+	if (all || s->blend != was->blend) {
+		toggle(d, GL_BLEND, s->blend);
 	}
 	if (s->blend) {
-		d->gl.Enable(GL_BLEND);
-		d->gl.BlendFuncSeparate(blendFactors[s->colorSrc], blendFactors[s->colorDst], blendFactors[s->alphaSrc], blendFactors[s->alphaDst]);
-		d->gl.BlendEquationSeparate(blendOps[s->colorOp], blendOps[s->alphaOp]);
-	} else {
-		d->gl.Disable(GL_BLEND);
-	}
-	GLboolean const r = !(s->noWrite & GFX_NO_RED), g = !(s->noWrite & GFX_NO_GREEN), b = !(s->noWrite & GFX_NO_BLUE), a = !(s->noWrite & GFX_NO_ALPHA);
-	if (d->gl.ColorMaski) {
-		for (int c = 0; c < GFX_TARGETS_MAX; ++c) {
-			bool const on = d->pass.colors[c].texture && !((s->noTargets >> c) & 1);
-			if (d->pass.colors[c].texture) {
-				d->gl.ColorMaski((GLuint) c, on && r, on && g, on && b, on && a);
-			}
+		// (they aren't sent while blending is off, so the state from before that isn't what GL has)
+		if (all || !was->blend || s->colorSrc != was->colorSrc || s->colorDst != was->colorDst || s->alphaSrc != was->alphaSrc || s->alphaDst != was->alphaDst) {
+			d->gl.BlendFuncSeparate(blendFactors[s->colorSrc], blendFactors[s->colorDst], blendFactors[s->alphaSrc], blendFactors[s->alphaDst]);
 		}
-	} else {
-		d->gl.ColorMask(r, g, b, a);
-		drawBuffersOff(d, s->noTargets & ((1u << GFX_TARGETS_MAX) - 1));
+		if (all || !was->blend || s->colorOp != was->colorOp || s->alphaOp != was->alphaOp) {
+			d->gl.BlendEquationSeparate(blendOps[s->colorOp], blendOps[s->alphaOp]);
+		}
 	}
-	if (stencil) {
-		d->gl.Enable(GL_STENCIL_TEST);
-		d->gl.StencilFunc(GL_NEVER + s->stencilCompare, d->stencilReference, s->stencilRead);
-		d->gl.StencilOp(stencilOps[s->stencilFail], stencilOps[s->stencilDepthFail], stencilOps[s->stencilPass]);
-		d->gl.StencilMask(s->stencilWrite);
-	} else {
-		d->gl.Disable(GL_STENCIL_TEST);
+	if (all || s->noWrite != was->noWrite || s->noTargets != was->noTargets) {
+		GLboolean const r = !(s->noWrite & GFX_NO_RED), g = !(s->noWrite & GFX_NO_GREEN), b = !(s->noWrite & GFX_NO_BLUE), a = !(s->noWrite & GFX_NO_ALPHA);
+		if (d->gl.ColorMaski) {
+			for (int c = 0; c < GFX_TARGETS_MAX; ++c) {
+				bool const on = d->pass.colors[c].texture && !((s->noTargets >> c) & 1);
+				if (d->pass.colors[c].texture) {
+					d->gl.ColorMaski((GLuint) c, on && r, on && g, on && b, on && a);
+				}
+			}
+		} else {
+			d->gl.ColorMask(r, g, b, a);
+			drawBuffersOff(d, s->noTargets & ((1u << GFX_TARGETS_MAX) - 1));
+		}
+	}
+	if (all || s->stencil != was->stencil) {
+		toggle(d, GL_STENCIL_TEST, canStencil && s->stencil);
+	}
+	if (canStencil && s->stencil) {
+		if (all || !was->stencil || s->stencilCompare != was->stencilCompare || s->stencilRead != was->stencilRead || d->stencilReference != d->appliedReference) {
+			d->gl.StencilFunc(GL_NEVER + s->stencilCompare, d->stencilReference, s->stencilRead);
+			d->appliedReference = d->stencilReference;
+		}
+		if (all || !was->stencil || s->stencilFail != was->stencilFail || s->stencilDepthFail != was->stencilDepthFail || s->stencilPass != was->stencilPass) {
+			d->gl.StencilOp(stencilOps[s->stencilFail], stencilOps[s->stencilDepthFail], stencilOps[s->stencilPass]);
+		}
+		if (all || !was->stencil || s->stencilWrite != was->stencilWrite) {
+			d->gl.StencilMask(s->stencilWrite);
+		}
 	}
 }
 
@@ -1228,7 +1265,7 @@ static bool ready(struct GglDev* d, bool compute) {
 			break;
 		}
 	}
-	if (!compute && (!d->appliedValid || memcmp(&d->applied, &d->state, sizeof d->state))) {
+	if (!compute && (!d->appliedValid || (d->state.stencil && d->stencilReference != d->appliedReference) || memcmp(&d->applied, &d->state, sizeof d->state))) {
 		applyState(d);
 		d->applied = d->state;
 		d->appliedValid = true;
