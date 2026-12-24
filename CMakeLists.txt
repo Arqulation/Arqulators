@@ -26,6 +26,10 @@ target_include_directories(arqulators-z80 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/
 add_library(arqulators-m6502 INTERFACE)
 target_include_directories(arqulators-m6502 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/cpu/m6502)
 
+# Motorola's 6809 (cpu/m6809), the same way: m6809.h has its registers, m6809.inc its instructions.
+add_library(arqulators-m6809 INTERFACE)
+target_include_directories(arqulators-m6809 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/cpu/m6809)
+
 # Intel's MCS-48 (cpu/mcs48), the 8048 family, the same way: mcs48.h has its registers, mcs48.inc its
 # instructions.
 add_library(arqulators-mcs48 INTERFACE)

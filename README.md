@@ -53,6 +53,11 @@ layout every core's options follow, in RetroArch and in the app alike.
   SingleStepTests in arqATR. `m6502.h` has its registers and `m6502.inc` its instructions, which the
   emulator includes with its bus defined as macros, as the NMOS chip with its undocumented opcodes or
   one of three 65C02s.
+- `cpu/m6809`: Motorola's 6809 and 6809E, from arqCLSC's Vectrex (`arqulators-m6809`), for arqCADE's boards
+  (arqCLSC has its own copy until it moves here), written from Motorola's manuals: `m6809.h` has its
+  registers and `m6809.inc` its instructions, which the emulator includes with its bus and its interrupt
+  lines defined as macros (`m6809.inc` lists them). Checked against the manuals' tables in
+  `tests/m6809test.c`.
 - `cpu/mcs48`: Intel's MCS-48 family, the 8048 and its kin (`arqulators-mcs48`), written from Intel's
   manuals for arqCLSC's Odyssey2 and Videopac: `mcs48.h` has its registers and `mcs48.inc` its
   instructions, which the emulator includes with its program memory, ports, BUS, test pins, INT and

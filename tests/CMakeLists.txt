@@ -55,6 +55,13 @@ set_tests_properties(m68020 PROPERTIES PASS_REGULAR_EXPRESSION
 	"1000000 pc=c4cfae50 sr=2419 d0=298d371f d1=dced4bae d2=436d6a45 d3=dcf69f39 d4=cf26d3f6 d5=e4c3f8ea d6=76265f3e d7=89f408e4 a0=396250c6 a1=7dfc703d a2=fc00af14 a3=56823753 a4=bfe41f7c a5=48f757d1 a6=2e21ebfc a7=b6d59524 sp=6c74d0b6,b6d5952c,9217e3f4 vbr=00000000 stop=0 halt=0 clock=13627916 hash=994f076ab8ec43a9")
 add_test(NAME m68020-manual COMMAND m68020test)
 
+# The 6809 (cpu/m6809) against what Motorola's manuals say of its instructions, their clocks and its interrupts.
+add_executable(m6809test m6809test.c)
+set_target_properties(m6809test PROPERTIES C_STANDARD 11)
+target_compile_options(m6809test PRIVATE -Wall -Wextra -O1)
+target_link_libraries(m6809test arqulators-m6809)
+add_test(NAME m6809 COMMAND m6809test)
+
 # The Z80 (cpu/z80) the same way, for a million instructions with interrupts among them. arqGEN's copy
 # (which it compares with ares's Z80) waits out a HALT a T state at a time with R still; this one runs
 # NOPs there, as Zilog's manual has it, so its clock and R differ and the rest is the same: arqGEN's
