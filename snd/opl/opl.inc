@@ -7,6 +7,7 @@
 //   OPL_MEMORY(y)        (the Y8950 only; without it the chip is a YM3526) its ADPCM's memory
 //   OPL_MEMORY_SIZE      its size in bytes, a power of two up to 256 KB
 //   OPL_IO(y)            (optional) what its four I/O pins read
+//   OPL_WAVES            (optional) the chip is a YM3812: registers E0 to F5 choose each slot's wave once bit 5 of 01 is set
 // and gets OPL_NAME(Power)(y), OPL_NAME(Address)(y, address), OPL_NAME(Write)(y, data) and OPL_NAME(Read)(y) (the
 // register last addressed), OPL_NAME(Status)(y), OPL_NAME(Irq)(y), OPL_NAME(Clock)(y): one sample, which the chip
 // makes every 72 of its input clock's cycles, 16 bits as its DAC has them; OPL_NAME(Quiet)(y): how many samples can
@@ -27,6 +28,8 @@
 //   - The CPU's access to the memory takes a while: in the manual's 3-7 the flags are reset after each byte, and
 //     what's then waited for is that byte's flag. It doesn't say how long; here it's the second sample after.
 //   - Nothing is connected to the ADC: what's recorded is silence.
+//   - The YM3812's three other waves are the sine's upper half alone, both its halves upwards, and the rising quarter of
+//     each, as its data sheet draws them. What they leave out is silent, as Nuked OPL3 has it.
 
 #include <math.h>
 #include <stdbool.h>
@@ -119,6 +122,9 @@ static void OPL_NAME(Refresh)(OPL_Y, unsigned voice) {
 		uint8_t const flags = r[0x20], release = r[0x80] & 15;
 		s->tremolo = flags >> 7;
 		s->vibrato = flags >> 6 & 1;
+#ifdef OPL_WAVES
+		s->wave = y->regs[0x01] & 0x20 ? r[0xe0] & 3 : 0;
+#endif
 		s->feedback = n ? 0 : y->regs[0xc0 + voice] >> 1 & 7;
 		s->sustain = r[0x80] >> 4 == 15 ? 31 : r[0x80] >> 4;
 		s->scaling = (uint8_t) (flags & 0x10 ? split : split >> 2);
@@ -395,6 +401,13 @@ static void OPL_NAME(Write)(OPL_Y, uint8_t data) {
 				OPL_NAME(Refresh)(y, voice);
 			}
 		}
+#ifdef OPL_WAVES
+		if (address == 0x01 && ((data ^ was) & 0x20)) {
+			for (unsigned voice = 0; voice < 9; voice++) {
+				OPL_NAME(Refresh)(y, voice);
+			}
+		}
+#endif
 #ifdef OPL_MEMORY
 		if (address == 0x07) {
 			OPL_NAME(Control)(y, was);
@@ -405,6 +418,9 @@ static void OPL_NAME(Write)(OPL_Y, uint8_t data) {
 		}
 #endif
 		break;
+#ifdef OPL_WAVES
+	case 0xe: case 0xf:
+#endif
 	case 0x2: case 0x3: case 0x4: case 0x5: case 0x6: case 0x7: case 0x8: case 0x9: {
 		unsigned const place = address & 0x1f;
 		if (place < 0x16 && (place & 7) < 6) {
@@ -466,6 +482,12 @@ static inline int OPL_NAME(Wave)(const struct OplSlot* s, unsigned index, unsign
 	if (s->envelope >= 504 || attenuation >= 511) {
 		return 0;
 	}
+#ifdef OPL_WAVES
+	if ((s->wave == 1 && (index & 0x200)) || (s->wave == 3 && (index & 0x100))) {
+		return 0;
+	}
+	index &= s->wave > 1 ? 0x1ff : 0x3ff;
+#endif
 	unsigned const sine = oplSine[index & 1023], sum = (sine & 0x7fff) + (attenuation << 3);
 	return (oplPower[sum & 255] >> (sum >> 8)) ^ -(int) (sine >> 15);
 }
@@ -669,3 +691,4 @@ static void OPL_NAME(Power)(OPL_Y) {
 #undef OPL_MEMORY
 #undef OPL_MEMORY_SIZE
 #undef OPL_IO
+#undef OPL_WAVES

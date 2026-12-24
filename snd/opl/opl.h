@@ -6,8 +6,9 @@
 
 #include <stdint.h>
 
-// Yamaha's OPL: the YM3526, and the Y8950 of the MSX-AUDIO cartridges, which is one with ADPCM. Its state; its
-// steps are in opl.inc, which each machine includes with its prefix and the chip chosen.
+// Yamaha's OPL: the YM3526; the Y8950 of the MSX-AUDIO cartridges, which is one with ADPCM; and the YM3812, the OPL2,
+// which is one with four waves to choose from. Its state; its steps are in opl.inc, which each machine includes with its
+// prefix and the chip chosen.
 
 struct OplSlot {
 	uint32_t phase;         // 10.9 bits fixed point
@@ -22,7 +23,8 @@ struct OplSlot {
 	uint8_t scaling;              // what the key adds to four times the rate
 	uint8_t high, low;            // the state's rate with that: its upper four bits and its lower two
 	uint8_t sustain;              // the sustain level, 0 to 31, 3 dB each
-	uint8_t tremolo, vibrato, feedback, spare;
+	uint8_t tremolo, vibrato, feedback;
+	uint8_t wave;                 // the YM3812's: 0 to 3
 };
 
 struct Opl {
