@@ -747,6 +747,11 @@ void gglBeginPass(GfxDevice* device, const struct GfxPass* pass) {
 			d->gl.ClearBufferfv(GL_DEPTH, 0, pass->depth.clear);
 		}
 	}
+	// Mesa's freedreno keeps order between draws that fetch, but in its tiles lets the first of them start
+	// before the draws ahead of it that don't fetch have written the target (seen on an Adreno 650).
+	if (pass->fetch && d->gl.FramebufferFetchBarrierEXT) {
+		d->gl.FramebufferFetchBarrierEXT();
+	}
 	d->gl.Enable(GL_SCISSOR_TEST);
 	d->appliedValid = false;
 	d->viewport[0] = d->viewport[1] = d->scissor[0] = d->scissor[1] = 0;
