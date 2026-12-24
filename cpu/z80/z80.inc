@@ -492,7 +492,7 @@ static bool z80Irq(u8 extbus) {
 		// fall through
 	case 0:
 		WZ = extbus;
-		zwaitAt(6, PC, 2);
+		zwaitAt(6, PC, 1);
 		instructionCode((u8) WZ);
 		break;
 	case 2: {
@@ -500,7 +500,7 @@ static bool z80Irq(u8 extbus) {
 		u16 address = (u16) (I << 8 | extbus);
 		WZL = zread((u16) (address + 0));
 		WZH = zread((u16) (address + 1));
-		zwaitAt(7, PC, 2);
+		zwaitAt(7, PC, 11);
 		zpush(PC);
 		PC = WZ;
 		break;

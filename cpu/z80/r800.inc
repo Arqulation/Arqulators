@@ -4,6 +4,10 @@
 
 // The R800's bus and cycles, and its own instructions: a part of z80.inc (r800.h)
 
+#ifndef R800_REFRESHES
+#define R800_REFRESHES(pc) R800_REFRESHING
+#endif
+
 enum { R800_NONE = 0, R800_FETCH = 0x100, R800_READ = 0x200, R800_WRITE = 0x300 };
 
 static inline void r800Wait(u32 cycles) {
@@ -46,7 +50,7 @@ static void r800Refresh(void) {
 	if (r800.refresh <= 0 && !EI) {
 		r800.refresh = (i16) (r800.refresh + R800_REFRESH);
 		R = (u8) ((R & 0x80) | ((R + 1) & 0x7f));
-		r800Wait(R800_REFRESHING);
+		r800Wait(R800_REFRESHES(PC));
 	}
 }
 

@@ -19,6 +19,9 @@
 //   TMS9918_ACCESS(m)      (optional) the machine's struct Tms9918Access: then accesses to the video RAM and the
 //                          status register take the time they do in the chip, with what goes wrong when the CPU
 //                          doesn't wait for them. With it:
+//   TMS9918_TOO_FAST(m)    whether what's written or read too soon goes wrong. Programs that do it were often only
+//                          tried on a chip that keeps up (Toshiba's T6950 does from 25 T-states on, a V9938 long
+//                          before), and look damaged on this one
 //   TMS9918_AHEAD(m)       the clocks the VDP has got ahead of the CPU, after TMS9918_SYNC
 // and gets:
 //   TMS9918_NAME(Step)(m)    runs the VDP's next stage (a dot, the rest of a line or a line's start or
@@ -353,7 +356,7 @@ static uint8_t TMS9918_NAME(DataRead)(TMS9918_BUS* m) {
 	v->io.controlLatch = 0;
 #ifdef TMS9918_ACCESS
 	struct Tms9918Access* const a = &TMS9918_ACCESS(m);
-	int32_t const now = TMS9918_NAME(Now)(m), since = a->kind == 2 ? TMS9918_NAME(Since)(m, now) : 0;
+	int32_t const now = TMS9918_NAME(Now)(m), since = a->kind == 2 && TMS9918_TOO_FAST(m) ? TMS9918_NAME(Since)(m, now) : 0;
 	if (since < 0 && ((a->address + 1) & 0x3fff) == (v->io.controlValue & 0x3fff)) {
 		// The last byte is still to come: the one before it is had again. The new fetch takes the waiting one's place,
 		// or, just before that is done, moves it on to the next address
@@ -380,7 +383,7 @@ static void TMS9918_NAME(DataWrite)(TMS9918_BUS* m, uint8_t data) {
 	v->io.controlLatch = 0;
 #ifdef TMS9918_ACCESS
 	struct Tms9918Access* const a = &TMS9918_ACCESS(m);
-	int32_t const now = TMS9918_NAME(Now)(m), since = a->kind == 1 ? TMS9918_NAME(Since)(m, now) : 7;
+	int32_t const now = TMS9918_NAME(Now)(m), since = a->kind == 1 && TMS9918_TOO_FAST(m) ? TMS9918_NAME(Since)(m, now) : 7;
 	if (since < 7 && ((a->address + 1) & 0x3fff) == (v->io.controlValue & 0x3fff)) {
 		// The last byte still waits, or has only just been written: this one goes in its place. If it waited, both are
 		// done with that, and the address goes on for both
