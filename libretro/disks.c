@@ -29,6 +29,7 @@ static struct DisksGame how;
 static struct Image images[DISKS_MOST];
 static unsigned count, ofGame, inserted;
 static bool out, turned;
+static struct ArqDisk* beside[DISKS_MORE_MOST];   // what's in the drives after the first
 static size_t room;
 static char changesPath[PATH];
 static uint32_t keptCrc;
@@ -278,9 +279,40 @@ static bool putBack(const uint8_t* p, size_t size) {
 	return true;
 }
 
+static void putBeside(unsigned drive, struct ArqDisk* disk) {
+	if (beside[drive] != disk) {
+		beside[drive] = disk;
+		how.insertMore(drive + 1, disk);
+	}
+}
+
 static void insertNow(void) {
 	bool const in = !out && inserted < count;
-	how.insert(in ? images[inserted].disk : NULL, in ? images[inserted].side : 0);
+	struct ArqDisk* const first = in ? images[inserted].disk : NULL;
+	// (Out of the others before it's in the first, and into them after it has left)
+	for (unsigned d = 0; d < DISKS_MORE_MOST; d++) {
+		if (beside[d] && beside[d] == first) {
+			putBeside(d, NULL);
+		}
+	}
+	how.insert(first, in ? images[inserted].side : 0);
+	unsigned disks = 0;
+	struct ArqDisk* now[DISKS_MORE_MOST] = { NULL };
+	for (unsigned i = 0; i < count; i++) {
+		if (owns(i) && disks++ && disks <= how.more + 1 && images[i].disk != first) {
+			now[disks - 2] = images[i].disk;
+		}
+	}
+	for (unsigned d = 0; d < DISKS_MORE_MOST; d++) {
+		putBeside(d, now[d]);
+	}
+}
+
+void disksDrives(unsigned more) {
+	how.more = !how.insertMore ? 0 : more < DISKS_MORE_MOST ? more : DISKS_MORE_MOST;
+	if (count) {
+		insertNow();
+	}
 }
 
 bool disksLoad(const void* from, size_t size) {
@@ -418,6 +450,11 @@ static void dropImage(unsigned index) {
 			return;  // its other side is still there to choose
 		}
 	}
+	for (unsigned d = 0; disk && d < DISKS_MORE_MOST; d++) {
+		if (beside[d] == disk) {
+			putBeside(d, NULL);
+		}
+	}
 	how.kind->close(disk);
 }
 
@@ -508,6 +545,7 @@ bool disksOpen(retro_environment_t environment, retro_log_printf_t log, const st
 	} else {
 		how.turns = false;
 	}
+	disksDrives(how.more);
 	const char* const path = game->path ? game->path : "";
 	const char* const hash = strchr(path, '#');
 	char first[PATH] = "";
@@ -567,6 +605,9 @@ void disksClose(void) {
 	}
 	keep();
 	how.insert(NULL, 0);
+	for (unsigned d = 0; d < DISKS_MORE_MOST; d++) {
+		putBeside(d, NULL);
+	}
 	for (unsigned i = count; i--;) {
 		if (owns(i)) {
 			how.kind->close(images[i].disk);
