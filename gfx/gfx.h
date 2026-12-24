@@ -99,6 +99,10 @@ struct GfxCaps {
 	bool smallMath;
 	// The GPU draws into GFX_FORMAT_DEPTH32F_STENCIL.
 	bool depth32fStencil;
+	// Clip space's depth goes from 0 to 1 and reaches the depth buffer as it is, so a float one keeps the
+	// smallest depths exactly. Always on Vulkan, and on GL with GfxGlOptions' zeroToOne where the context
+	// has clip control. Otherwise GL halves it and moves it up by a half on the way.
+	bool depthZeroToOne;
 	// Programs can do atomic operations on 64-bit integers in storage buffers (uint64_t with
 	// GL_EXT_shader_atomic_int64: shaderInt64 and shaderBufferInt64Atomics). Vulkan only.
 	bool atomics64;

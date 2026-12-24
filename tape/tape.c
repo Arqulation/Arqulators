@@ -12,8 +12,10 @@ enum { PILOT = 2168, SYNC_1 = 667, SYNC_2 = 735, ZERO = 855, ONE = 1710, HEADER_
 enum { CLOCKS_PER_MS = ARQ_TAPE_HZ / 1000 };
 // A .tap file doesn't say how long the gaps are; the ROM's SAVE leaves about a second.
 enum { TAP_PAUSE = 1000 };
-// The MSX's, at 1200 baud: half waves of 1200 Hz and 2400, and its header tones before a file and before what's in it
-enum { MSX_ZERO = 1458, MSX_ONE = 729, MSX_LONG = 32000, MSX_SHORT = 8000, MSX_PAUSE = 1000 };
+// The MSX's, at 1200 baud: half waves of 1200 Hz and 2400, and its header tones before a file and before what's in it.
+// A .cas doesn't say how long the gaps were. Between files it's longer, as whoever recorded them left it: a program that
+// waits 8 seconds with the motor on before it loads the next finds that one's tone still there
+enum { MSX_ZERO = 1458, MSX_ONE = 729, MSX_LONG = 32000, MSX_SHORT = 8000, MSX_PAUSE = 1000, MSX_FILE_PAUSE = 3000 };
 static const uint8_t casMark[8] = {0x1F, 0xA6, 0xDE, 0xBA, 0xCC, 0x13, 0x7D, 0x74};
 enum { STAGE_START, STAGE_PILOT, STAGE_SYNC_1, STAGE_SYNC_2, STAGE_BITS, STAGE_EDGE, STAGE_PAUSE };
 
@@ -389,6 +391,9 @@ static bool readCas(struct ArqTape* t) {
 			b->pilotPulses = b->id || t->count == 1 ? MSX_LONG : MSX_SHORT;
 			b->at = (uint32_t) at, b->size = (uint32_t) (end - at);
 			b->pause = MSX_PAUSE;
+			if (b->id && t->count > 1) {
+				b[-1].pause = MSX_FILE_PAUSE;
+			}
 		}
 		at = end + sizeof(casMark);
 	}

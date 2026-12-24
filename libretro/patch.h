@@ -5,8 +5,8 @@
 #ifndef ARQULATORS_PATCH_H
 #define ARQULATORS_PATCH_H
 
-// Soft patches, as RetroArch applies them: a game's IPS, UPS or BPS patch beside it, named as the
-// game is, with .ips, .ups or .bps in place of its extension ("Game.zip#Game.z64" takes the
+// Soft patches, as RetroArch applies them: a game's IPS, UPS, BPS or xdelta patch beside it, named as
+// the game is, with .ips, .ups, .bps or .xdelta in place of its extension ("Game.zip#Game.z64" takes the
 // archive's name, "Game.bps"), applied to the game as it is read; the file stays as it is. Patches
 // numbered on from 1, "Game.ips1", "Game.bps2" and so on, follow it in turn.
 

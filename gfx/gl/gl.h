@@ -93,6 +93,7 @@ enum {
 	GL_READ_WRITE = 0x88BA, GL_IMPLEMENTATION_COLOR_READ_TYPE = 0x8B9A, GL_IMPLEMENTATION_COLOR_READ_FORMAT = 0x8B9B,
 	GL_DEBUG_OUTPUT = 0x92E0, GL_DEBUG_OUTPUT_SYNCHRONOUS = 0x8242, GL_DEBUG_TYPE_ERROR = 0x824C, GL_DEBUG_TYPE_PERFORMANCE = 0x8250,
 	GL_DEBUG_SEVERITY_NOTIFICATION = 0x826B,
+	GL_LOWER_LEFT = 0x8CA1, GL_NEGATIVE_ONE_TO_ONE = 0x935E, GL_ZERO_TO_ONE = 0x935F,
 };
 #define GL_INVALID_INDEX 0xFFFFFFFFu
 #define GL_TIMEOUT_IGNORED 0xFFFFFFFFFFFFFFFFull
@@ -196,13 +197,16 @@ enum {
 // framebuffer invalidation (GL 4.3), both also in GLES 3.0, base vertex (GLES 3.2, GL 3.2), persistent
 // mapping (GL 4.4, EXT_buffer_storage), KHR_debug, program binaries (GL 4.1, also in GLES 3.0), timer
 // queries (GL 3.3, or EXT_disjoint_timer_query on GLES with names ending in EXT),
-// KHR_parallel_shader_compile and a color mask for each target (GL 3.0 and GLES 3.2, or
-// OES_draw_buffers_indexed or EXT_draw_buffers_indexed with their suffix).
+// KHR_parallel_shader_compile, EXT_shader_framebuffer_fetch_non_coherent's barrier and a color mask for
+// each target (GL 3.0 and GLES 3.2, or OES_draw_buffers_indexed or EXT_draw_buffers_indexed with their
+// suffix).
 #define GGL_OPTIONAL(X)                                                                                                        \
 	X(void, ColorMaski, (GLuint buffer, GLboolean r, GLboolean g, GLboolean b, GLboolean a))                                   \
 	X(void, MaxShaderCompilerThreadsKHR, (GLuint count))                                                                       \
+	X(void, ClipControl, (GLenum origin, GLenum depth))                                                                        \
 	X(void, DispatchCompute, (GLuint x, GLuint y, GLuint z))                                                                   \
 	X(void, MemoryBarrier, (GLbitfield barriers))                                                                              \
+	X(void, FramebufferFetchBarrierEXT, (void))                                                                                \
 	X(void, BindImageTexture, (GLuint unit, GLuint texture, GLint level, GLboolean layered, GLint layer, GLenum access, GLenum format)) \
 	X(void, TexStorage2D, (GLenum target, GLsizei levels, GLenum format, GLsizei width, GLsizei height))                      \
 	X(void, InvalidateFramebuffer, (GLenum target, GLsizei count, const GLenum* attachments))                                 \
@@ -500,6 +504,7 @@ struct GglDev {
 	// or copy changes the masks or scissor. Also the program GL is using, and where the push constants are
 	// in the stream once they've been sent.
 	struct GfxState applied;
+	int appliedReference;
 	bool appliedValid;
 	GLuint usedProgram;
 	GfxRef pushRef;

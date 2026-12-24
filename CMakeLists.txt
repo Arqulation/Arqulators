@@ -44,6 +44,8 @@ target_include_directories(arqulators-tlcs900 INTERFACE ${CMAKE_CURRENT_SOURCE_D
 # one's .h has its state, its .inc its steps.
 add_library(arqulators-sn76489 INTERFACE)
 target_include_directories(arqulators-sn76489 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/snd/sn76489)
+add_library(arqulators-v9938 INTERFACE)
+target_include_directories(arqulators-v9938 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/vdp/v9938)
 add_library(arqulators-tms9918 INTERFACE)
 target_include_directories(arqulators-tms9918 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/vdp/tms9918)
 
@@ -54,6 +56,10 @@ target_include_directories(arqulators-opn INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/
 # The OPLL (snd/opll), the YM2413 and the VRC7's, the same way: opll.h has its state, opll.inc its steps.
 add_library(arqulators-opll INTERFACE)
 target_include_directories(arqulators-opll INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/snd/opll)
+
+# The OPL (snd/opl), the YM3526 and the Y8950, the same way: opl.h has its state, opl.inc its steps.
+add_library(arqulators-opl INTERFACE)
+target_include_directories(arqulators-opl INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/snd/opl)
 
 # The OPM (snd/opm), the YM2151, the same way: opm.h has its state, opm.inc its steps.
 add_library(arqulators-opm INTERFACE)
@@ -75,6 +81,10 @@ target_include_directories(arqulators-msm6295 INTERFACE ${CMAKE_CURRENT_SOURCE_D
 # Capcom's QSound (snd/qsound), the same way: qsound.h has its state, qsound.inc its steps.
 add_library(arqulators-qsound INTERFACE)
 target_include_directories(arqulators-qsound INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/snd/qsound)
+
+# Konami's SCC (snd/scc), the K051649, the same way: scc.h has its state, scc.inc its steps.
+add_library(arqulators-scc INTERFACE)
+target_include_directories(arqulators-scc INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/snd/scc)
 
 # General Instrument's SP0256 speech processor and SPB640 speech buffer (snd/sp0256), the same way:
 # sp0256.h has its state, sp0256.inc its steps.
@@ -121,18 +131,18 @@ if(NOT TARGET ZLIB::ZLIB)
 	endif()
 endif()
 
+# Floppy disk images (floppy): .ipf, .adf, .st and .dsk as the cells a drive's head reads; Western Digital's
+# controllers (wd179x.h) and NEC's uPD765 (upd765.h), which read them.
+add_library(arqulators-floppy STATIC EXCLUDE_FROM_ALL floppy/disk.c floppy/ipf.c floppy/wd179x.c floppy/upd765.c)
+target_include_directories(arqulators-floppy PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/floppy)
+target_link_libraries(arqulators-floppy PRIVATE arqulators-common)
+set_target_properties(arqulators-floppy PROPERTIES C_STANDARD 11 POSITION_INDEPENDENT_CODE ON)
+
 # Cassette images (tape): .tap, .tzx and .cdt as the pulses a computer's tape input hears.
 add_library(arqulators-tape STATIC EXCLUDE_FROM_ALL tape/tape.c)
 target_include_directories(arqulators-tape PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/tape)
 target_link_libraries(arqulators-tape PRIVATE ZLIB::ZLIB)
 set_target_properties(arqulators-tape PROPERTIES C_STANDARD 11 POSITION_INDEPENDENT_CODE ON)
-
-# Floppy disk images (floppy): .ipf, .adf, .st and .dsk as the cells a drive's head reads,
-# and on them the uPD765 disk controller and Western Digital's (wd179x.h).
-add_library(arqulators-floppy STATIC EXCLUDE_FROM_ALL floppy/disk.c floppy/ipf.c floppy/upd765.c floppy/wd179x.c)
-target_include_directories(arqulators-floppy PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/floppy)
-target_link_libraries(arqulators-floppy PRIVATE arqulators-common)
-set_target_properties(arqulators-floppy PROPERTIES C_STANDARD 11 POSITION_INDEPENDENT_CODE ON)
 
 # Pieces a libretro core shares: options, soft patches, worker threads, stick calibration, reading
 # files and reporting a game that didn't load (files), an on-screen keyboard (osk) and a computer's keys
@@ -142,10 +152,16 @@ set_target_properties(arqulators-floppy PROPERTIES C_STANDARD 11 POSITION_INDEPE
 find_package(Threads REQUIRED)
 add_library(arqulators-libretro STATIC libretro/options.c libretro/patch.c libretro/workers.c libretro/stick.c
 	libretro/files.c libretro/osk.c libretro/keys.c libretro/composite.c libretro/migrate.c libretro/linkmode.c
-	libretro/linksession.c libretro/pair.c)
+	libretro/linksession.c libretro/pair.c libretro/xdelta.c)
 target_include_directories(arqulators-libretro PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/libretro)
-target_link_libraries(arqulators-libretro PUBLIC arqulators-common ZLIB::ZLIB Threads::Threads m)
+target_link_libraries(arqulators-libretro PUBLIC arqulators-common ZLIB::ZLIB Threads::Threads m
+	PRIVATE arqulators-archive)  # (its LZMA decoder, for xdelta patches)
 set_target_properties(arqulators-libretro PROPERTIES C_STANDARD 11 POSITION_INDEPENDENT_CODE ON)
+# The composite filter's tables are worked out in floats when it starts: without fused multiply-add, which
+# ARM compilers use by default and x86-64 can't, they come out the same on every CPU.
+if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+	set_source_files_properties(libretro/composite.c PROPERTIES COMPILE_OPTIONS -ffp-contract=off)
+endif()
 # The version script that keeps a core's exports to retro_*.
 get_directory_property(ARQULATORS_PARENT PARENT_DIRECTORY)
 if(ARQULATORS_PARENT)

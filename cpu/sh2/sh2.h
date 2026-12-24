@@ -11,6 +11,12 @@
 #include "sh2base.h"
 #include "sh2config.h"
 
+// Whether the slave's interrupt storms are skipped (sh2.c sh2SlaveStorm), which leaves out their bus
+// timings: Turbo, unless a machine says otherwise.
+#ifndef SH2_STORMS
+#define SH2_STORMS (SH2_MODE == SH2_MODE_TURBO)
+#endif
+
 // The fast map's page for an instruction fetch at A without the cache: a machine whose CPUs see
 // different code somewhere has its own in sh2config.h, and SH2_FETCH_OWN, the address bits none of
 // which are set where it does.
