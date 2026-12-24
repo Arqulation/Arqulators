@@ -16,6 +16,8 @@
 //                          reads low whatever drives it
 //   MCS48_OUT(m, p, v)     port p's latch written (1, 2, or 0 for the BUS)
 //   MCS48_T0(m), MCS48_T1(m)  the test inputs' levels, 0 or 1
+//   MCS48_T1_CLOCKED(m), MCS48_T1_AT(m, n)  only for a machine that can have a clock at T1 whose level changes from
+//                          one machine cycle to the next: whether it has, and the level in the instruction's cycle n
 //   MCS48_INT(m)           the INT pin's level: 0 asks for an interrupt
 //   MCS48_EXPANDER(m, op, p, v)  an 8243's transfer through P2's low four bits: op 0 reads port p (4-7)
 //                          and gives its four bits, 1 writes v to it, 2 ORs it with v, 3 ANDs it
@@ -27,7 +29,8 @@
 // one unchanged).
 //
 // The timer counts in Step, after each instruction's cycles; T1 is looked at once an instruction for
-// the event counter (which the manual allows to count at most once every three cycles). Interrupts are
+// the event counter (which the manual allows to count at most once every three cycles), a clocked one in
+// each of its cycles as in the chip. Interrupts are
 // taken between instructions, from INT as it stands when Step begins and from a timer request two
 // machine cycles old (see the note at the end).
 
@@ -550,6 +553,18 @@ static inline int MCS48_NAME(Step)(MCS48_BUS* m, struct Mcs48* c) {
 			MCS48_NAME(Count)(c, c->prescaler);
 		}
 	}
+#ifdef MCS48_T1_CLOCKED
+	if (MCS48_T1_CLOCKED(m)) {
+		for (int i = 0; i < cycles; i++) {
+			bool const level = MCS48_T1_AT(m, i) != 0;
+			if (c->timerMode == MCS48_COUNTER && c->t1 && !level) {
+				MCS48_NAME(Count)(c, (unsigned) (cycles - 1 - i));
+			}
+			c->t1 = level;
+		}
+		return cycles;
+	}
+#endif
 	bool const t1 = MCS48_T1(m) != 0;
 	if (c->timerMode == MCS48_COUNTER && c->t1 && !t1) {
 		MCS48_NAME(Count)(c, 0);
