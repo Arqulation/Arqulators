@@ -516,15 +516,16 @@ void ARM(decodeThumb)(struct Inst* in, uint32_t address, uint16_t opcode) {
 #endif
 		}
 		return;
-	// STMIA and LDMIA.
+	// STMIA and LDMIA. A base that is loaded keeps what was loaded, wherever it is in the list: on an ARMv5
+	// too, whose ARM instruction differs.
 	case 0x18:
 	case 0x19:
 		in->kind = I_BLOCK;
 		in->load = opcode & 0x0800;
 		in->rn = r8;
 		in->up = true;
-		in->writeback = true;
 		in->list = opcode & 0xFF;
+		in->writeback = !in->load || !(in->list >> r8 & 1);
 		return;
 	// Conditional branches, and SWI where the condition field is all ones.
 	case 0x1A:
