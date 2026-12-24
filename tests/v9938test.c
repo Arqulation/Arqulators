@@ -487,6 +487,28 @@ static void ports(void) {
 		tRun(&o, quiet);
 	}
 	CHECK(v->y == 100 && v->clock == V9938_DISPLAY_END && (tStatus(&o) & 1) && !o.irq);
+	// A flag set just after its register is read is lost with its interrupt: by a V9938 for 28 clocks, and by a V9958
+	// for 20 (the frame's) and 25 (the line's)
+	for (int kind = 0; kind < 4; kind++) {
+		for (int before = 1; before < 40; before++) {
+			bool const line = kind & 1;
+			power(V9938_G4);
+			v->v9958 = kind >> 1;
+			set(1, line ? 0x40 : 0x60), set(0, line ? 0x16 : 6), set(19, 100), set(15, line);
+			frame();
+			tStatus(&o);
+			for (int quiet = tQuiet(&o); quiet > before || (line && v->y != 100) || (!line && v->y != 191 && v->y != 211); quiet = tQuiet(&o)) {
+				tRun(&o, quiet > before ? quiet - before : quiet);
+				if (quiet <= before) {
+					tStatus(&o);
+				}
+			}
+			tStatus(&o);
+			tRun(&o, before);
+			CHECK(o.irq == (before > (!v->v9958 ? 28 : line ? 25 : 20)));
+		}
+	}
+	v->v9958 = 0;
 	// Quiet never lets an interrupt past
 	for (int i = 0; i < 2000; i++) {
 		set(0, 6 | (rnd() & 1) << 4), set(1, 0x40 | (rnd() & 1) << 5), set(19, (int) rnd() & 0xFF), set(9, (int) rnd() & 0x82);

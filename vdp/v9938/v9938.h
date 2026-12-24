@@ -58,6 +58,7 @@ struct V9938 {
 	uint16_t y;                                 // from the first displayed line, or V9938_NOT_SHOWN before it
 	uint8_t display, field, stage;
 	uint8_t frameFlag, lineFlag, overflow, collision, lastSprite;
+	uint16_t frameUntil, lineUntil;             // the clocks of the line until which a read of its register clears each flag
 	uint16_t collisionX, collisionY;
 	uint8_t blinkOn, blinkLeft;
 

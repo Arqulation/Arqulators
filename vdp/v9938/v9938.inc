@@ -787,7 +787,7 @@ static void V9938_NAME(BeginLine)(V9938_BUS* m) {
 	}
 	if (v->display && v->y == V9938_NAME(Height)(v)) {
 		v->display = 0;
-		v->frameFlag = 1;
+		v->frameFlag = v->frameUntil < V9938_BORDER;
 		V9938_NAME(Poll)(m);
 	}
 	v->adjust = (int8_t) ((int8_t) (v->reg[18] << 4) >> 4);
@@ -845,13 +845,14 @@ static void V9938_NAME(Run)(V9938_BUS* m, int32_t clocks) {
 		} else if (v->stage == 1) {
 			v->stage = 2;
 			if (v->y != V9938_NOT_SHOWN && v->y < 256 && ((v->y + v->reg[23]) & 0xFF) == v->reg[19]) {
-				v->lineFlag = 1;
+				v->lineFlag = v->lineUntil < V9938_DISPLAY_END;
 				V9938_NAME(Poll)(m);
 			} else if (!(v->reg[0] & 0x10)) {
 				v->lineFlag = 0;  // (without its interrupt the flag is only for its line)
 			}
 		} else {
 			target -= line;
+			v->frameUntil = v->lineUntil = 0;
 			V9938_NAME(EndLine)(m);
 		}
 	}
@@ -941,11 +942,16 @@ static uint8_t V9938_NAME(Status)(V9938_BUS* m) {
 	case 0:
 		data = (uint8_t) (v->frameFlag << 7 | v->overflow << 6 | v->collision << 5 | v->lastSprite);
 		v->frameFlag = v->overflow = v->collision = 0;
+		// (The flags are cleared a little after they're read, and one that is set between is never seen, nor its
+		// interrupt: these times and the line's were measured on two V9958s and a V9938, by openMSX's people, in
+		// their doc/internal/vdp-status-race)
+		v->frameUntil = (uint16_t) (v->clock + (v->v9958 ? 20 : 28));
 		V9938_NAME(Poll)(m);
 		return data;
 	case 1:
 		data = (uint8_t) (v->lineFlag | (v->v9958 ? 2 << 1 : 0));  // (its identification number is 0, a V9958's 2)
 		v->lineFlag = 0;
+		v->lineUntil = (uint16_t) (v->clock + (v->v9958 ? 25 : 28));
 		V9938_NAME(Poll)(m);
 		return data;
 	case 2: {
