@@ -14,7 +14,12 @@ static std::unique_ptr<Side> side;
 
 template<typename D> struct SideNec : Side {
 	D d{ machine_config(), "", nullptr, 0 };
+	uint16_t pages[64];  // of a V33 after BRKXA, which cpu/nec leaves out: each in its place, so that it can go on to the end of the slice
 	explicit SideNec(bool wide) {
+		for (unsigned i = 0; i < 64; i++) {
+			pages[i] = uint16_t(i);
+		}
+		d.m_v33_transtable.to = pages;
 		d.spaces[AS_PROGRAM].width = d.spaces[AS_IO].width = wide ? 16 : 8;
 		d.spaces[AS_IO].kind = AS_IO;
 		d.device_start();

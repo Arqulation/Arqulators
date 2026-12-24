@@ -23,6 +23,7 @@ struct Seen {               // what both sides are compared by
 	uint8_t bank, inService, vector, ramOn, divider;
 	uint8_t priority[5];
 	int64_t next[4];        // how long until each timer asks, -1 for never
+	uint16_t counters[4];   // TM0, MD0, TM1, MD1
 };
 enum { LINE_INT, LINE_NMI, LINE_P0, LINE_P1, LINE_P2 };
 void theirsPower(int kind, const uint8_t* opcodes);

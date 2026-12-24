@@ -106,7 +106,7 @@ struct address_space {
 	int kind = AS_PROGRAM, width = 8;
 	address_map map;
 	int data_width() const { return width; }
-	int addr_width() const { return 20; }
+	int addr_width() const { return width; }  // (v25.cpp's DMA asks for this where it means the data's: so a V25's word takes 8 clocks, not 4)
 	template<typename T> void cache(T& t) { t.of = this; }
 	template<typename T> void specific(T& t) { t.of = this; }
 	u8 read_byte(offs_t a) {

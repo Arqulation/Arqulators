@@ -36,6 +36,7 @@ template<typename D> struct SideV25 : Side {
 		s.priority[0] = d.m_priority_inttu, s.priority[1] = d.m_priority_intd, s.priority[2] = d.m_priority_intp;
 		s.priority[3] = d.m_priority_ints0, s.priority[4] = d.m_priority_ints1;
 		for (int i = 0; i < 4; i++) s.next[i] = d.m_timers[i]->at == attotime::never.clocks ? -1 : d.m_timers[i]->at - d.clocks;
+		s.counters[0] = d.m_TM0, s.counters[1] = d.m_MD0, s.counters[2] = d.m_TM1, s.counters[3] = d.m_MD1;
 	}
 	void set(const Seen& s) override {  // (the timers run on)
 		memcpy(d.m_internal_ram.to, s.ram, sizeof(s.ram));

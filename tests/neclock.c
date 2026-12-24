@@ -100,6 +100,7 @@ static void see(struct Seen* s) {
 		memcpy(s->priority, core.priority, sizeof(s->priority));
 		for (unsigned i = 0; i < 4; i++) {
 			s->next[i] = core.at[i] == INT64_MAX ? -1 : core.at[i] - core.clock;
+			s->counters[i] = (i & 1 ? core.modulo : core.count)[i >> 1];
 		}
 	}
 }
@@ -171,6 +172,9 @@ static unsigned differs(const struct Seen* s, uint8_t op, uint8_t m, uint8_t thi
 	unsigned const how = m >> 3 & 7;
 	if (ON_CHIP && s->pending & s->enabled & ~3u) {  // (one of the chip's own interrupts comes first)
 		return ALL;
+	}
+	if (NEC_KIND == NEC_V35 && core.dma >= 0 && (core.dmaMode[core.dma & 1] & 0x10) && (core.dmaMode[core.dma & 1] & 0x60)) {
+		return ALL;  // (words between memory and I/O: cpu/nec asks for their two bytes one after the other, MAME for both at once)
 	}
 	switch (op) {
 	case 0x0F:
@@ -283,7 +287,7 @@ int main(int argc, char** argv) {
 		printf("not the same after power\n"), show("ours", &a, 0, 0), show("MAME's", &b, 0, 1);
 		return 1;
 	}
-	long failures = 0, steps = 0, each[256] = { 0 };
+	long failures = 0, steps = 0, halves = 0, each[256] = { 0 };
 	for (long n = 0; n < cases && failures < 20; n++) {
 		bool const slices = (n & 3) == 3, trace = getenv("TRACE") || n == only;
 		salt = draw();
@@ -365,8 +369,14 @@ int main(int argc, char** argv) {
 				whole.before = before, whole.ours = a, whole.theirs = b, whole.clocks = core.clock - start, whole.took = took;
 				continue;
 			}
-			if ((may != SAME && !good) || (doubt && may == FLAGS && !same(&a, &b, SAME))) {
+			// (Nor is a slice judged that had such an instruction in it: a limit of CHKIND's or an address of CALL's in a register, say, takes
+			// its other half from wherever the last operand was, and the slice itself has moved that)
+			if ((may != SAME && !good) || (doubt && (may == ALL || (may == FLAGS && !same(&a, &b, SAME))))) {
 				again = true;
+				break;
+			}
+			if (memcmp(a.counters, b.counters, sizeof(a.counters))) {  // (half a counter written, which the chip doesn't do: MAME clears the rest)
+				halves++, again = true;
 				break;
 			}
 			// (An instruction that writes how long a cycle is, or where the chip's registers are: the rest of its clocks and accesses)
@@ -375,7 +385,8 @@ int main(int argc, char** argv) {
 				break;
 			}
 			if (doubt && good) {
-				doubt -= (int) took;
+				// (that a repeated instruction is stopped after each time costs clocks which the slice didn't have)
+				doubt -= (int) took - (before.repeat && !same(&before, &whole.before, SAME) ? NEC_RESUMED : 0);
 				if (doubt <= 0) {
 					printf("DIFFERENT slice of %d cycles, case %ld\n", (int) whole.took, n);
 					count[0] = count[1] = 0;
@@ -415,6 +426,6 @@ int main(int argc, char** argv) {
 	for (unsigned i = 0; i < 256; i++) {
 		seen += each[i] != 0;
 	}
-	printf("%ld instructions, %u opcodes, %ld failures\n", steps, seen, failures);
+	printf("%ld instructions, %u opcodes, %ld failures, %ld cases left at half a counter\n", steps, seen, failures, halves);
 	return failures != 0;
 }
