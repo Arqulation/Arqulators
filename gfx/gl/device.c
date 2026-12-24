@@ -175,6 +175,13 @@ GfxDevice* gfxGlCreate(const struct GfxGlOptions* options, char* error, size_t e
 	d->base.caps.gl = true;
 	// GLES 3.0 and GL 3.0 both have GL_DEPTH32F_STENCIL8.
 	d->base.caps.depth32fStencil = true;
+	// Clip control, where it's wanted.
+	if (d->es) {
+		d->gl.ClipControl = gglHas(d, "GL_EXT_clip_control") ? (void (*)(GLenum, GLenum)) options->getProcAddress("glClipControlEXT") : NULL;
+	} else if (d->version < 45 && !gglHas(d, "GL_ARB_clip_control")) {
+		d->gl.ClipControl = NULL;
+	}
+	d->base.caps.depthZeroToOne = options->zeroToOne && d->gl.ClipControl;
 	d->gl.GetIntegerv(GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT, &d->uniformAlign);
 	d->storageAlign = 16;
 	if (d->compute) {
