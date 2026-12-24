@@ -196,13 +196,15 @@ enum {
 // framebuffer invalidation (GL 4.3), both also in GLES 3.0, base vertex (GLES 3.2, GL 3.2), persistent
 // mapping (GL 4.4, EXT_buffer_storage), KHR_debug, program binaries (GL 4.1, also in GLES 3.0), timer
 // queries (GL 3.3, or EXT_disjoint_timer_query on GLES with names ending in EXT),
-// KHR_parallel_shader_compile and a color mask for each target (GL 3.0 and GLES 3.2, or
-// OES_draw_buffers_indexed or EXT_draw_buffers_indexed with their suffix).
+// KHR_parallel_shader_compile, EXT_shader_framebuffer_fetch_non_coherent's barrier and a color mask for
+// each target (GL 3.0 and GLES 3.2, or OES_draw_buffers_indexed or EXT_draw_buffers_indexed with their
+// suffix).
 #define GGL_OPTIONAL(X)                                                                                                        \
 	X(void, ColorMaski, (GLuint buffer, GLboolean r, GLboolean g, GLboolean b, GLboolean a))                                   \
 	X(void, MaxShaderCompilerThreadsKHR, (GLuint count))                                                                       \
 	X(void, DispatchCompute, (GLuint x, GLuint y, GLuint z))                                                                   \
 	X(void, MemoryBarrier, (GLbitfield barriers))                                                                              \
+	X(void, FramebufferFetchBarrierEXT, (void))                                                                                \
 	X(void, BindImageTexture, (GLuint unit, GLuint texture, GLint level, GLboolean layered, GLint layer, GLenum access, GLenum format)) \
 	X(void, TexStorage2D, (GLenum target, GLsizei levels, GLenum format, GLsizei width, GLsizei height))                      \
 	X(void, InvalidateFramebuffer, (GLenum target, GLsizei count, const GLenum* attachments))                                 \

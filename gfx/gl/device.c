@@ -169,6 +169,9 @@ GfxDevice* gfxGlCreate(const struct GfxGlOptions* options, char* error, size_t e
 	}
 	// Framebuffer fetch, the coherent kind that needs no barrier between draws.
 	d->base.caps.framebufferFetch = gglHas(d, "GL_EXT_shader_framebuffer_fetch");
+	if (!gglHas(d, "GL_EXT_shader_framebuffer_fetch_non_coherent")) {
+		d->gl.FramebufferFetchBarrierEXT = NULL;
+	}
 	d->base.caps.gl = true;
 	// GLES 3.0 and GL 3.0 both have GL_DEPTH32F_STENCIL8.
 	d->base.caps.depth32fStencil = true;

@@ -161,7 +161,7 @@ int SlaveCatchUp(void)
 			sh2StepCpu(s);
 			continue;
 		}
-		if (UNLIKELY(Lean) && ((s->Pipe_ID >> 24) | 0x80) == 0xFF && sh2SlaveStorm(CPU[0].timestamp)) {
+		if (UNLIKELY(((s->Pipe_ID >> 24) | 0x80) == 0xFF) && SH2_STORMS && sh2SlaveStorm(CPU[0].timestamp)) {
 			break;
 		}
 		if (s->timestamp < s->FRT_WDT_NextTS && lookupOrCompile(s, 1, false)) {
