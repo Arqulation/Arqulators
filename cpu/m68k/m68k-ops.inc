@@ -847,6 +847,15 @@ static inline __attribute__((always_inline)) void instructionMOVE_EE(u32 Size, s
   if(to->mode == AddressRegisterIndirectWithPreDecrement) {
     m_prefetch();
     m_write(Size, 0, to, data);
+  } else if(to->mode == AbsoluteLongIndirect && from->mode > AddressRegisterDirect && from->mode != Immediate) {
+    // From memory, the write comes before the address's last word is replaced, so what it writes just ahead is run
+    // (vAmigaTS's prefetch6 on an A500)
+    u32 hi = m_prefetch();
+    to->address = hi << 16 | m_prefetched();
+    to->valid = true;
+    m_write(Size, 0, to, data);
+    m_refill();
+    m_prefetch();
   } else {
     m_write(Size, 0, to, data);
     m_prefetch();

@@ -329,6 +329,16 @@ ALWAYS u16 m_prefetched(void) {
 	return m68k.r.ir;
 }
 
+// The word that m_prefetched left for later.
+ALWAYS void m_refill(void) {
+	m_wait(4);
+#ifdef M68K_FETCH
+	m68k.r.irc = M68K_FETCH((m68k.r.pc - 2) & 0xfffffe);
+#else
+	m68k.r.irc = m_bus(1, 1, (m68k.r.pc - 2) & ~1u);
+#endif
+}
+
 ALWAYS u32 m_extension(u32 Size) {
 	if (Size == Long) {
 		u32 hi = m_prefetch();

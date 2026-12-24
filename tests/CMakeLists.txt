@@ -29,8 +29,10 @@ add_test(NAME migrate COMMAND migrate-test)
 # hash of every read, write and clock on the way. It is built both ways and must give the one result: with
 # its instructions all inlined into one function (which takes the compiler about 1.2 GB at -O1 and more
 # above it), and with M68K_SPLIT, each case a function of its own (about 0.6 GB).
+# (With MOVE's fetches after its write from memory to a long address, as an A500 has it, the hash is another: it was
+# 250f25f1babb621f, with the same registers and clock.)
 set(M68K_RESULT
-	"1000000 pc=022c9b8a sr=2300 sp=5a88dfb6 irc=de6f ir=431f stop=0 d0=84004594 d1=0000006a d2=b4679512 d3=05a5f474 d4=002e69ff d5=43b9e595 d6=7efcd961 d7=3e715c46 a0=11a75932 a1=5a888446 a2=9dfc5fe2 a3=5a88c9cf a4=00000e66 a5=59bcf809 a6=054000cd a7=0610d0a4 clock=25172964 hash=250f25f1babb621f")
+	"1000000 pc=022c9b8a sr=2300 sp=5a88dfb6 irc=de6f ir=431f stop=0 d0=84004594 d1=0000006a d2=b4679512 d3=05a5f474 d4=002e69ff d5=43b9e595 d6=7efcd961 d7=3e715c46 a0=11a75932 a1=5a888446 a2=9dfc5fe2 a3=5a88c9cf a4=00000e66 a5=59bcf809 a6=054000cd a7=0610d0a4 clock=25172964 hash=945fc46a5b979da7")
 foreach(form m68kfuzz m68kfuzz-split)
 	add_executable(${form} m68kfuzz.c)
 	set_target_properties(${form} PROPERTIES C_STANDARD 11)
