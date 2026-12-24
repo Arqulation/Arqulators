@@ -19,6 +19,11 @@
 //   M68K_FETCH(address)                      a word of the program from its bus, where that isn't M68K_READ
 //   M68K_IACK(level)                         the clock moved on by its interrupt acknowledge cycle (without
 //                                            it, 14 clocks: ares's, for the Mega Drive's autovectors)
+//   M68K_FRAME(vector)                       an exception is about to push the program counter and the status
+//                                            register: an MC68010 pushes a word with the vector's offset before
+//                                            them (m_push)
+//   M68K_VECTORS                             where the exceptions' vectors begin, for an MC68010's vector base
+//                                            register (without it, 0)
 //   M68K_ADDRESS_ERROR()                     (with M68K_FAULTS before m68k.h) makes a word or long access or
 //                                            an instruction at an odd address an address error, as the
 //                                            processor does. Called at the access, after its M68K_WAIT, it
@@ -658,6 +663,10 @@ ALWAYS u32 m_SUB(u32 Size, int extend, u32 source, u32 target) {
 
 // m68000.cpp
 
+#ifndef M68K_VECTORS
+#define M68K_VECTORS 0
+#endif
+
 static void m_exception(u32 exception, u32 vector, u32 priority) {
 	m68k.r.stop = false;
 	// register setup (+6 cycles)
@@ -669,6 +678,9 @@ static void m_exception(u32 exception, u32 vector, u32 priority) {
 	}
 	m68k.r.s = 1;
 	m68k.r.t = 0;
+#ifdef M68K_FRAME
+	M68K_FRAME(vector);
+#endif
 	// push pc low (+4 cycles)
 	m_push(Word, pc & 0x0000ffff);
 	if (exception == Exception_Interrupt) {
@@ -684,7 +696,7 @@ static void m_exception(u32 exception, u32 vector, u32 priority) {
 	// push pc high and sr (+8 cycles)
 	m_push(Long, sr << 16 | pc >> 16);
 	// read the vector address (+8 cycles)
-	m68k.r.pc = m_readMem(Long, 0, 0, vector << 2);
+	m68k.r.pc = m_readMem(Long, 0, 0, M68K_VECTORS + (vector << 2));
 	// prefetch (+8 cycles), with two dead cycles for an interrupt
 	m_prefetch();
 	if (exception == Exception_Interrupt) {
@@ -739,7 +751,7 @@ static void m_fault(void) {
 	m_push(Word, m68k.r.ird);
 	m_push(Long, m68k.r.faultAddress);
 	m_push(Word, (m68k.r.ird & ~0x1fu) | m68k.r.faultStatus);
-	m68k.r.pc = m_readMem(Long, 0, 0, Vector_AddressError << 2);
+	m68k.r.pc = m_readMem(Long, 0, 0, M68K_VECTORS + (Vector_AddressError << 2));
 	m_prefetch();
 	m_prefetch();
 	m68k.r.faulting = false;
