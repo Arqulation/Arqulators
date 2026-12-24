@@ -314,6 +314,10 @@ static void DMA_CheckEnterBurstHack(struct Sh2* c)
 #ifndef SH2_BUS_IDLES
 #define SH2_BUS_IDLES true
 #endif
+// Area 0 has a bus of 16 bits, but where sh2config.h says that all of its 32 are there. (SH2_BUS_CS12 then has its accesses, too.)
+#ifndef SH2_CS0_WIDE
+#define SH2_CS0_WIDE false
+#endif
 
 static INLINE void busCs(struct Sh2* c, uint32_t A, uint32_t* DB, unsigned size, bool write, bool burstHax, int32_t* dmaHax)
 {
@@ -333,7 +337,7 @@ static INLINE void BSC_BusWrite(struct Sh2* c, uint32_t A, uint32_t V, unsigned 
 	if (!BurstHax && SH2_BUS_IDLES) {
 		SH7095_mem_timestamp += (SH7095_mem_timestamp == c->BSC.last_mem_time) & c->BSC.last_mem_type;
 	}
-	if (A < 0x02000000) {
+	if (A < 0x02000000 && !SH2_CS0_WIDE) {
 		// CS0, configured as 16-bit
 		if (size == 4) {
 			DB = (DB & 0xFFFF0000) | (V >> 16);
@@ -386,7 +390,7 @@ static INLINE uint32_t BSC_BusRead(struct Sh2* c, uint32_t A, unsigned size, boo
 	if (!BurstHax && SH2_BUS_IDLES) {
 		SH7095_mem_timestamp += (SH7095_mem_timestamp == c->BSC.last_mem_time) & (bool) ((c->BSC.last_mem_addr ^ A) & 0x06000000);
 	}
-	if (A < 0x02000000) {
+	if (A < 0x02000000 && !SH2_CS0_WIDE) {
 		if (size == 4) {
 			SH2_BUS_CS0(c, A, &DB, 2, false, BurstHax, SH2DMAHax);
 			ret = DB << 16;
