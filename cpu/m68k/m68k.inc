@@ -17,6 +17,9 @@
 //   M68K_LOCKABLE                            whether TAS can write (its bus lock works)
 // and may define:
 //   M68K_FETCH(address)                      a word of the program from its bus, where that isn't M68K_READ
+//   M68K_LOOKS(clocks)                       the instruction looks at the interrupt level as an access beginning
+//                                            in so many clocks would, whatever it fetches after (else: as its
+//                                            last fetch does)
 //   M68K_IACK(level)                         the clock moved on by its interrupt acknowledge cycle (without
 //                                            it, 14 clocks: ares's, for the Mega Drive's autovectors)
 //   M68K_ADDRESS_ERROR()                     (with M68K_FAULTS before m68k.h) makes a word or long access or
@@ -202,6 +205,17 @@ ALWAYS void m_busWrite(bool upper, bool lower, u32 address, u32 data) {
 	M68K_WRITE(upper, lower, (address & 0xffffff), ((u16) data));
 }
 
+// Where an instruction looks at the interrupt level, when that isn't as its last fetch begins: as an access beginning
+// this many clocks from now would, or as the second word of the long it is about to write does.
+#ifdef M68K_LOOKS
+static bool m_between;
+#define m_looks(clocks) M68K_LOOKS(clocks)
+#define m_looksBetween() (m_between = true)
+#else
+#define m_looks(clocks) ((void) 0)
+#define m_looksBetween() ((void) 0)
+#endif
+
 #ifdef M68K_ADDRESS_ERROR
 static u32 m_startPc;     // pc as the instruction started
 static bool m_excepting;  // another exception is being processed
@@ -255,6 +269,9 @@ static __attribute__((noinline, cold)) void m_addressError(u32 address, bool rea
 	m68k.r.fault = true;
 	m68k.r.faultAddress = address;
 	m68k.r.faultStatus = (u16) (read << 4 | !instruction << 3 | m68k.r.s << 2 | (program ? 2 : 1));
+#ifdef M68K_LOOKS
+	m_between = false;
+#endif
 	M68K_ADDRESS_ERROR();
 	__builtin_unreachable();
 }
@@ -297,6 +314,12 @@ ALWAYS void m_writeMem(u32 Size, int order, u32 address, u32 data) {
 		m_busWrite(1, 1, address & ~1u, data);
 	} else if (!order) {
 		m_busWrite(1, 1, (address + 0) & ~1u, data >> 16);
+#ifdef M68K_LOOKS
+		if (m_between) {
+			m_between = false;
+			m_looks(0);
+		}
+#endif
 		m_wait(4);
 		m_busWrite(1, 1, (address + 2) & ~1u, data >> 0);
 	} else {

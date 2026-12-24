@@ -120,6 +120,7 @@ static inline __attribute__((always_inline)) void instructionEXT_D(u32 Size, str
 
 static inline __attribute__((always_inline)) void instructionABCD_EE(struct M68kEa* from, struct M68kEa* with) {
   auto source = m_read(Byte, 0, 0, from);
+  if(with->mode == AddressRegisterIndirectWithPreDecrement) m_looks(0);
   auto target = m_read(Byte, Hold, Fast, with);
   auto result = source + target + m68k.r.x;
   bool c = false;
@@ -215,10 +216,12 @@ static inline __attribute__((always_inline)) void instructionADDQ_IA(u32 Size, u
 
 static inline __attribute__((always_inline)) void instructionADDX_EE(u32 Size, struct M68kEa* from, struct M68kEa* with) {
   auto source = m_read(Size, 0, 0, from);
+  if(Size != Long && with->mode == AddressRegisterIndirectWithPreDecrement) m_looks(0);
   auto target = m_read(Size, Hold, Fast, with);
   auto result = m_ADD(Size, Extend, source, target);
   if(Size == Long) {
     if(with->mode == AddressRegisterIndirectWithPreDecrement) {
+      m_looks(0);
       m_write(Word, 0, with, result >>  0);
       m_prefetch();
       m_write(Word, 0, with, result >>  16);
@@ -477,6 +480,7 @@ static inline __attribute__((always_inline)) void instructionCHK_DE(struct M68kD
     return m_exception(Exception_BoundsCheck, Vector_BoundsCheck, 0);
   }
 
+  m_looks(2);
   m_prefetch();
 }
 
@@ -521,6 +525,7 @@ static inline __attribute__((always_inline)) void instructionCMPI_E(u32 Size, st
 
 static inline __attribute__((always_inline)) void instructionCMPM_EE(u32 Size, struct M68kEa* from, struct M68kEa* with) {
   auto source = m_read(Size, 0, 0, from);
+  m_looks(0);
   auto target = m_read(Size, 0, 0, with);
   m_CMP(Size, source, target);
   m_prefetch();
@@ -577,6 +582,7 @@ static inline __attribute__((always_inline)) void instructionDIVS_ED(struct M68k
     m68k.r.z = 0;
     m68k.r.n = 1;
     m_idle(12);
+    m_looks(2);
     m_prefetch();
     return;
   }
@@ -619,6 +625,7 @@ static inline __attribute__((always_inline)) void instructionDIVS_ED(struct M68k
     m68k.r.z = 0;
     m68k.r.n = 1;
     m_idle(ticks);
+    m_looks(2);
     m_prefetch();
     return;
   }
@@ -628,6 +635,7 @@ static inline __attribute__((always_inline)) void instructionDIVS_ED(struct M68k
 
   m_idle(ticks);
   m_write(Long, 0, with, dividend | quotient);
+  m_looks(2);
   m_prefetch();
 }
 
@@ -646,6 +654,7 @@ static inline __attribute__((always_inline)) void instructionDIVU_ED(struct M68k
     m68k.r.z = 0;
     m68k.r.n = 1;
     m_idle(6);
+    m_looks(2);
     m_prefetch();
     return;
   }
@@ -670,6 +679,7 @@ static inline __attribute__((always_inline)) void instructionDIVU_ED(struct M68k
 
   m_idle(ticks+6);
   m_write(Long, 0, with, dividend | quotient);
+  m_looks(2);
   m_prefetch();
 }
 
@@ -857,6 +867,14 @@ static inline __attribute__((always_inline)) void instructionMOVE_EE(u32 Size, s
     m_refill();
     m_prefetch();
   } else {
+    // Where interrupts are looked at, as an A500's 68000 was seen to (vAmigaTS's CPU/IPL)
+    const bool memory = from->mode > AddressRegisterDirect && from->mode != Immediate;
+    if(to->mode == AddressRegisterIndirectWithPostIncrement && Size != Long) {
+      m_looks(0);
+    } else if(Size == Long && (to->mode == AddressRegisterIndirectWithPostIncrement || (!memory && (to->mode ==
+      AddressRegisterIndirect || to->mode == AddressRegisterIndirectWithDisplacement || to->mode == AddressRegisterIndirectWithIndex)))) {
+      m_looksBetween();
+    }
     m_write(Size, 0, to, data);
     m_prefetch();
   }
@@ -1283,6 +1301,7 @@ static inline __attribute__((always_inline)) void instructionRTS(void) {
 
 static inline __attribute__((always_inline)) void instructionSBCD_EE(struct M68kEa* from, struct M68kEa* with) {
   auto source = m_read(Byte, 0, 0, from);
+  if(with->mode == AddressRegisterIndirectWithPreDecrement) m_looks(0);
   auto target = m_read(Byte, Hold, Fast, with);
   auto result = target - source - m68k.r.x;
   bool c = false;
@@ -1402,10 +1421,12 @@ static inline __attribute__((always_inline)) void instructionSUBQ_IA(u32 Size, u
 
 static inline __attribute__((always_inline)) void instructionSUBX_EE(u32 Size, struct M68kEa* from, struct M68kEa* with) {
   auto source = m_read(Size, 0, 0, from);
+  if(Size != Long && with->mode == AddressRegisterIndirectWithPreDecrement) m_looks(0);
   auto target = m_read(Size, Hold, Fast, with);
   auto result = m_SUB(Size, Extend, source, target);
   if(Size == Long) {
     if(with->mode == AddressRegisterIndirectWithPreDecrement) {
+      m_looks(0);
       m_write(Word, 0, with, result >>  0);
       m_prefetch();
       m_write(Word, 0, with, result >>  16);
