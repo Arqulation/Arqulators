@@ -14,6 +14,8 @@ enum { START = 1, PB_ON = 2, TOGGLE = 4, ONE_SHOT = 8, LOAD = 16, A_CNT = 0x20, 
 enum { WAY_COUNT = 1, WAY_NEAR = 2, WAY_FAR = 4, WAY_ENTER = 8, WAY_ALL = 15 };
 enum { LOAD_NOW = 1, LOAD_SOON = 2 };
 enum { SERIAL_DELAY = 4 };   // the cycles from a byte's last pulse until it's in the register, and asks
+enum { ALARM_DELAY = 5 };    // and from the 8520's count until the alarm it has got to asks: vAmigaTS's
+                              // todirqA1 and todirqB1. A register written asks at once (0alarm)
 
 static uint32_t todMask(const struct Cia* c, unsigned n) {
 	static const uint8_t clock[] = { 0x0F, 0x7F, 0x7F, 0x9F };
@@ -139,6 +141,9 @@ static void step(struct Cia* c) {
 		c->sdr = c->cra & A_OUTPUT ? c->sdr : c->shift;
 		interrupt(c, CIA_INT_SERIAL);
 	}
+	if (c->alarmSoon && !--c->alarmSoon) {
+		interrupt(c, CIA_INT_ALARM);
+	}
 	bool const under = timerStep(&c->a, &c->cra, clockedA(c));
 	if (under) {
 		interrupt(c, CIA_INT_TA);
@@ -168,7 +173,7 @@ static uint32_t quiet(const struct CiaTimer* t, uint8_t control, bool clocked) {
 void ciaRun(struct Cia* c, uint32_t cycles) {
 	while (cycles) {
 		uint32_t const a = quiet(&c->a, c->cra, clockedA(c)), b = quiet(&c->b, c->crb, clockedB(c));
-		uint32_t n = c->irqSoon || c->serialSoon ? 0 : a < b ? a : b;
+		uint32_t n = c->irqSoon || c->serialSoon || c->alarmSoon ? 0 : a < b ? a : b;
 		if (!n) {
 			step(c);
 			cycles--;
@@ -183,17 +188,21 @@ void ciaRun(struct Cia* c, uint32_t cycles) {
 
 uint32_t ciaNext(const struct Cia* c) {
 	uint32_t const a = quiet(&c->a, c->cra, clockedA(c)), b = quiet(&c->b, c->crb, clockedB(c));
-	uint32_t const n = c->irqSoon || c->serialSoon ? 0 : a < b ? a : b;
+	uint32_t const n = c->irqSoon || c->serialSoon || c->alarmSoon ? 0 : a < b ? a : b;
 	return n == UINT32_MAX ? n : n + 1;
 }
 
 // --- The clock
 
-static void alarm(struct Cia* c) {
+static void alarm(struct Cia* c, uint8_t delay) {
 	bool const match = c->tod == c->alarm;
 	// (The 8520's comes once as the clock gets there, and not again while it stays)
 	if (match && !(c->kind == CIA_8520 && c->todMatched)) {
-		interrupt(c, CIA_INT_ALARM);
+		if (delay) {
+			c->alarmSoon = delay;
+		} else {
+			interrupt(c, CIA_INT_ALARM);
+		}
 	}
 	c->todMatched = match;
 }
@@ -215,10 +224,10 @@ void ciaTod(struct Cia* c) {
 		// The carry into the upper half comes late, and the alarm sees the count without it
 		bool const carry = (c->tod & 0xFFF) == 0xFFF;
 		c->tod = (c->tod & 0xFFF000) | ((c->tod + 1) & 0xFFF);
-		alarm(c);
+		alarm(c, ALARM_DELAY);
 		if (carry) {
 			c->tod = (c->tod + 0x1000) & 0xFFFFFF;
-			alarm(c);
+			alarm(c, ALARM_DELAY);
 		}
 		return;
 	}
@@ -233,7 +242,7 @@ void ciaTod(struct Cia* c) {
 		pm ^= hour == 0x11 ? 0x80 : 0;
 		c->tod = (c->tod & 0xFFFFFF) | (uint32_t) (after | pm) << 24;
 	}
-	alarm(c);
+	alarm(c, 0);
 }
 
 static uint8_t todRead(struct Cia* c, unsigned n) {
@@ -270,7 +279,7 @@ static void todWrite(struct Cia* c, unsigned n, uint8_t data) {
 	}
 	// (The 8520 looks for the alarm as an upper byte is written, the same or not, and leaves the low one for the next look)
 	if (c->kind == CIA_8520 ? n != 0 : *to != was) {
-		alarm(c);
+		alarm(c, 0);
 	}
 }
 
