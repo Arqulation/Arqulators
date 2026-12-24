@@ -587,7 +587,7 @@ void backendStubs(void)
 	// Div: 32 bits of the division unit (3D code's divider, a dozen accesses for each point) as sh2.c
 	// OnChipRegRead() and OnChipRegWrite() have them, the timestamp on to where the access ends. "Not
 	// equal" when it's something else, or an overflow, and nothing has been done. (x9-x12 and x15-x17.)
-	for (unsigned write = 0; write < 2; write++) {
+	for (unsigned write = 0; Lean && write < 2; write++) {
 		a64ins* fail[8];
 		unsigned nfail = 0;
 		StubDiv[write] = e->p;
@@ -685,7 +685,7 @@ void backendStubs(void)
 		a64_ret(e);
 	}
 
-	for (unsigned w = 0; w < 2; w++) {
+	for (unsigned w = 0; Lean && w < 2; w++) {
 		StubJump[w] = e->p;
 		stubWriteBack(e, w);
 		a64_mov_x(e, 0, RC);

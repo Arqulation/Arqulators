@@ -1466,6 +1466,22 @@ struct Entry* lookupOrCompile(struct Sh2* c, unsigned which, bool mayFlush)
 }
 
 // (mayFlush: false while other native code is running, under a helper's call.)
+#if defined(__aarch64__)
+// Turbo's code leaves with an exception pending: the interpreter takes it, before the instruction the
+// code would go on with. One later, a loop that starts by reading a flag its interrupt handler sets, and
+// clears it further on, would always have read it just before the handler. Not in a delay slot, nor after
+// an instruction that keeps interrupts off for the next. (Out of line: Fast's way in is jitRun.)
+static __attribute__((cold, noinline)) void turboPending(struct Sh2* c)
+{
+	const uint32_t last = c->PC - 6;
+	WordCpu = c;
+	if (c->Pipe_ID >> 24 == Decode[(uint16_t) c->Pipe_ID] && !(compilableAddr(last) && isIntDisOp(Decode[wordAt(last)]))) {
+		c->Pipe_ID |= c->EPending;
+	}
+	noteInterp(c);
+}
+#endif
+
 static bool jitRun(struct Sh2* c, unsigned which, bool mayFlush)
 {
 	if (UNLIKELY(c->timestamp >= c->FRT_WDT_NextTS)) {
@@ -1479,17 +1495,8 @@ static bool jitRun(struct Sh2* c, unsigned which, bool mayFlush)
 		return false;
 	}
 #if defined(__aarch64__)
-	if (Lean && c->EPending) {
-		// (Turbo's code leaves with an exception pending: the interpreter takes it, before the instruction
-		// the code would go on with. One later, a loop that starts by reading a flag its interrupt handler
-		// sets, and clears it further on, would always have read it just before the handler. Not in a delay
-		// slot, nor after an instruction that keeps interrupts off for the next.)
-		const uint32_t last = c->PC - 6;
-		WordCpu = c;
-		if (c->Pipe_ID >> 24 == Decode[(uint16_t) c->Pipe_ID] && !(compilableAddr(last) && isIntDisOp(Decode[wordAt(last)]))) {
-			c->Pipe_ID |= c->EPending;
-		}
-		noteInterp(c);
+	if (UNLIKELY(Lean) && c->EPending) {
+		turboPending(c);
 		return false;
 	}
 #endif
