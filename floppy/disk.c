@@ -790,27 +790,21 @@ static bool fmTrack(struct ArqDiskTrack* t, const struct Sector* sectors, unsign
 	return writerEnd(&w, t, 0, 0);
 }
 
-// Whether a DFS catalogue is there: two sectors with a title, up to 31 files and the disk's size
-static unsigned dfsSectors(const uint8_t* p) {
+// Whether a DFS catalogue is there: two sectors with up to 31 files, each of them on the disk, and the disk's size,
+// which is returned. Titles and names may hold anything. An image of most sectors may have more than the disk it
+// says it is.
+static unsigned dfsSectors(const uint8_t* p, size_t most) {
 	unsigned const files = p[0x105] >> 3, sectors = (p[0x106] & 3u) << 8 | p[0x107];
-	if (p[0x105] & 7 || p[0x106] & 0xCC || files > 31 || sectors < 2 || (!files && sectors != 400 && sectors != 800)) {
+	// (The other computers' disks of these sizes have 512 at byte 11, the bytes of a sector)
+	bool const other = !p[11] && p[12] == 2;
+	if (other || p[0x106] & 0xCC || sectors < 2 || (!files && sectors != 400 && sectors != 800)) {
 		return 0;
 	}
-	for (unsigned i = 0; i < 12; i++) {
-		if (p[i < 8 ? i : 0x100 + i - 8] & 0x80) {
-			return 0;
-		}
-	}
+	size_t const end = sectors > most ? sectors : most;
 	for (unsigned i = 1; i <= files; i++) {
-		const uint8_t* const name = p + 8 * i;
 		const uint8_t* const where = p + 0x100 + 8 * i;
-		for (unsigned c = 0; c < 8; c++) {
-			if ((name[c] & 0x7F) < 0x20 || (name[c] & 0x7F) == 0x7F) {
-				return 0;
-			}
-		}
-		unsigned const start = (where[6] & 3u) << 8 | where[7];
-		if (start < 2 || start > sectors) {
+		unsigned const start = (where[6] & 3u) << 8 | where[7], length = (where[6] >> 4 & 3u) << 16 | where[5] << 8 | where[4];
+		if (start < 2 || start + (length + 255) / 256 > end) {
 			return 0;
 		}
 	}
@@ -819,12 +813,12 @@ static unsigned dfsSectors(const uint8_t* p) {
 
 static bool dfsIs(struct ArqDisk* d) {
 	enum { TRACK = 2560 };
-	unsigned const sectors = d->size >= 0x200 && d->size <= 2 * 80 * TRACK && !(d->size & 0xFF) ? dfsSectors(d->file) : 0;
+	unsigned const sectors = d->size >= 0x200 && d->size <= 2 * 80 * TRACK && !(d->size & 0xFF) ? dfsSectors(d->file, d->size / 256) : 0;
 	if (!sectors) {
 		return false;
 	}
 	// Two sides have their tracks by turns, so the second side's catalogue is where the first's second track would be
-	d->heads = d->size >= TRACK + 0x200 && dfsSectors(d->file + TRACK) ? 2 : 1;
+	d->heads = d->size >= TRACK + 0x200 && dfsSectors(d->file + TRACK, d->size / 512) ? 2 : 1;
 	unsigned const held = (unsigned) ((d->size + TRACK * d->heads - 1) / (TRACK * d->heads)), said = (sectors + 9) / 10;
 	d->cylinders = held > said ? held : said;
 	d->cylinders = d->cylinders <= 40 ? 40 : d->cylinders <= 80 ? 80 : ARQ_DISK_CYLINDERS;

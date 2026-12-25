@@ -590,12 +590,13 @@ static __attribute__((cold, unused)) void M6522_NAME(Power)(struct M6522* v) {
 // stays as it was
 static __attribute__((cold, unused)) void M6522_NAME(Loaded)(struct M6522* v) {
 	uint8_t* const bits[] = {
-		&v->t1Load, &v->t2Load, &v->t1Armed, &v->t2Armed, &v->pb7, &v->ca1, &v->ca2, &v->cb1, &v->cb2,
+		&v->t2Load, &v->t1Armed, &v->t2Armed, &v->pb7, &v->ca1, &v->ca2, &v->cb1, &v->cb2,
 		&v->ca2Hs, &v->cb2Hs, &v->ca2Pulse, &v->cb2Pulse, &v->cb1Out, &v->srOut,
 	};
 	for (unsigned i = 0; i < sizeof(bits) / sizeof(bits[0]); i++) {
 		*bits[i] &= 1;
 	}
+	v->t1Load = v->t1Load < 3 ? v->t1Load : 0;
 	if (v->srEdges > 16) {
 		v->srEdges = 0;
 	}

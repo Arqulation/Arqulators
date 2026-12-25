@@ -395,6 +395,9 @@ add_test(NAME tapes COMMAND tapestest ${CMAKE_CURRENT_BINARY_DIR})
 add_executable(upd765test upd765test.c)
 target_link_libraries(upd765test arqulators-floppy)
 add_test(NAME upd765 COMMAND upd765test)
+add_executable(i8271test i8271test.c)
+target_link_libraries(i8271test arqulators-floppy)
+add_test(NAME i8271 COMMAND i8271test)
 
 # Tape images and the pulses they play, and spoilt ones (tests/tapetest.c).
 add_executable(tapetest tapetest.c)

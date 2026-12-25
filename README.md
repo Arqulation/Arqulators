@@ -193,10 +193,10 @@ layout every core's options follow, in RetroArch and in the app alike.
   read the emulator's `app.cmake`, so every emulator's builds are made the same way. `package/cores`
   builds the libretro cores for both, on Debian 11.
 - `floppy/`: floppy disk images (`arqulators-floppy`), for any core with a disk drive: .ipf (written from its
-  published description), .adf, .st, .dmk, the Spectrum's .trd and .scl, and .dsk (sectors alone, or the Amstrad CPC's standard and extended) as the
+  published description), .adf, .st, .dmk, the Spectrum's .trd and .scl, Acorn's .ssd, .dsd and .fsd, and .dsk (sectors alone, or the Amstrad CPC's standard and extended) as the
   cells a drive's head reads, with weak cells and each cell's timing. `disk.h` opens them all by their contents.
   What a machine writes is kept apart from the image.
-  `upd765.h` is NEC's uPD765 controller and `wd179x.h` Western Digital's (FD1793, WD2793, WD1770, WD1772, WD1773),
+  `i8271.h` is Intel's 8271 controller, `upd765.h` NEC's uPD765 and `wd179x.h` Western Digital's (FD1793, WD2793, WD1770, WD1772, WD1773),
   which read and write them. `libretro/disks.h` gives a core playlists, disk control and the file of what was written.
 - `gfx/`: gfx, what the renderers and the app draw with (`gfx.h`): one C interface over the GPU's API,
   as Ryubing's renderers sit on its GAL. Vulkan's backend is `gfx/vk`: devices of its own or a libretro
