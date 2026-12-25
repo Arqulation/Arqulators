@@ -9,7 +9,6 @@
 
 // The Spectrum ROM's own timings, which .tap files and .tzx's standard blocks (0x10) have.
 enum { PILOT = 2168, SYNC_1 = 667, SYNC_2 = 735, ZERO = 855, ONE = 1710, HEADER_PULSES = 8063, DATA_PULSES = 3223 };
-enum { CLOCKS_PER_MS = ARQ_TAPE_HZ / 1000 };
 // A .tap file doesn't say how long the gaps are; the ROM's SAVE leaves about a second.
 enum { TAP_PAUSE = 1000 };
 // The MSX's, at 1200 baud: half waves of 1200 Hz and 2400, and its header tones before a file and before what's in it.
@@ -371,6 +370,48 @@ static bool readTzx(struct ArqTape* t) {
 	return arqTapePlays(t, 0) < t->count;
 }
 
+// Commodore's .tap: a byte a wave, in units of 8 clocks, and a 0 before a longer one's clocks in three bytes. In the first
+// version a 0 is all there is to say that a wave was too long.
+enum { WAVE_UNIT = 8, WAVE_HEADER = 20 };
+
+static bool readWaves(struct ArqTape* t) {
+	// The clocks a second of each computer, PAL and NTSC, from their crystals. (A C16's are its timers', at one speed
+	// whatever the CPU's; PETs and the CBM-II have the same everywhere)
+	static const uint32_t clocks[][2] = {
+		[ARQ_TAPE_C64] = { 985248, 1022727 }, [ARQ_TAPE_VIC20] = { 1108405, 1022727 }, [ARQ_TAPE_C16] = { 886724, 894886 },
+		[ARQ_TAPE_PET] = { 1000000, 1000000 }, [ARQ_TAPE_CBM2] = { 985248, 1022727 }, [ARQ_TAPE_CBM2_FAST] = { 2000000, 2000000 },
+	};
+	unsigned const version = t->file[12];
+	if (version > 2) {
+		return false;
+	}
+	// (The bytes that say the computer aren't always filled in as they should be)
+	bool const known = t->file[13] < sizeof(clocks) / sizeof(*clocks) && t->file[14] < 4;
+	t->computer = known ? t->file[13] : ARQ_TAPE_C64;
+	t->video = known ? t->file[14] : 0;
+	t->hz = t->computer == ARQ_TAPE_C64 && t->video == 3 ? 1023440 : clocks[t->computer][t->video == 1 || t->video == 2];
+	uint32_t room = 0;
+	uint32_t const says = le(t->file + 16, 4), left = (uint32_t) t->size - WAVE_HEADER;
+	struct ArqTapeBlock* const b = left ? add(t, &room, version == 2 ? ARQ_TAPE_HALF_WAVES : ARQ_TAPE_WAVES, version) : NULL;
+	if (!b) {
+		return false;
+	}
+	b->at = WAVE_HEADER;
+	b->size = says && says < left ? says : left;
+	return true;
+}
+
+// The wave at a byte: its clocks, and how many bytes it takes (0 when they're cut short)
+static uint32_t wave(const struct ArqTape* t, const struct ArqTapeBlock* b, uint32_t byte, unsigned* bytes) {
+	const uint8_t* const p = t->file + b->at + byte;
+	*bytes = 1;
+	if (p[0] || !b->id) {
+		return (p[0] ? p[0] : 256u) * WAVE_UNIT;
+	}
+	*bytes = b->size - byte >= 4 ? 4 : 0;
+	return *bytes ? le(p + 1, 3) : 0;
+}
+
 // A .cas: bytes, with a mark in place of each header tone. The mark is said to come every 8 bytes only, but isn't
 // always there.
 static bool readCas(struct ArqTape* t) {
@@ -411,8 +452,10 @@ struct ArqTape* arqTapeOpen(const uint8_t* data, size_t size) {
 	}
 	memcpy(t->file, data, size);
 	t->size = size;
+	t->hz = ARQ_TAPE_HZ;
 	bool const tzx = size > 10 && !memcmp(data, "ZXTape!\x1A", 8), cas = size > 8 && !memcmp(data, casMark, 8);
-	if (!(tzx ? readTzx(t) : cas ? readCas(t) : readTap(t))) {
+	bool const waves = size > WAVE_HEADER && (!memcmp(data, "C64-TAPE-RAW", 12) || !memcmp(data, "C16-TAPE-RAW", 12));
+	if (!(tzx ? readTzx(t) : cas ? readCas(t) : waves ? readWaves(t) : readTap(t))) {
 		arqTapeClose(t);
 		return NULL;
 	}
@@ -435,7 +478,8 @@ void arqTapeSeek(struct ArqTapeAt* at, uint32_t block) {
 
 uint32_t arqTapePlays(const struct ArqTape* t, uint32_t block) {
 	while (block < t->count && t->blocks[block].kind != ARQ_TAPE_DATA && t->blocks[block].kind != ARQ_TAPE_PULSES &&
-		t->blocks[block].kind != ARQ_TAPE_DIRECT && t->blocks[block].kind != ARQ_TAPE_FRAMED && t->blocks[block].kind != ARQ_TAPE_DECODED) {
+		t->blocks[block].kind != ARQ_TAPE_DIRECT && t->blocks[block].kind != ARQ_TAPE_FRAMED && t->blocks[block].kind != ARQ_TAPE_DECODED &&
+		t->blocks[block].kind != ARQ_TAPE_WAVES && t->blocks[block].kind != ARQ_TAPE_HALF_WAVES) {
 		block++;
 	}
 	return block < t->count ? block : t->count;
@@ -503,12 +547,12 @@ static enum ArqTapeEvent pulse(struct ArqTapeAt* at, uint32_t length, uint32_t* 
 
 // Before the tape stops: the edge that ends the last pulse, when no pause did it. A loader waits for it to know the
 // last bit. True when that was a pulse still to play; a tape that has stopped is low.
-static bool lastEdge(struct ArqTapeAt* at, uint32_t* clocks, uint8_t* level) {
+static bool lastEdge(const struct ArqTape* t, struct ArqTapeAt* at, uint32_t* clocks, uint8_t* level) {
 	*level = at->level;
 	if (!at->level) {
 		return false;
 	}
-	*clocks = CLOCKS_PER_MS;
+	*clocks = t->hz / 1000;
 	at->level = 0;
 	return true;
 }
@@ -528,10 +572,14 @@ enum ArqTapeEvent arqTapeNext(const struct ArqTape* t, struct ArqTapeAt* at, boo
 			at->pulse = 0, at->byte = 0, at->bit = 0, at->half = 0;
 			switch (b->kind) {
 			case ARQ_TAPE_DATA: case ARQ_TAPE_FRAMED: at->stage = STAGE_PILOT; continue;
-			case ARQ_TAPE_PULSES: case ARQ_TAPE_DIRECT: case ARQ_TAPE_DECODED: at->stage = STAGE_BITS; continue;
+			case ARQ_TAPE_PULSES: case ARQ_TAPE_DIRECT: case ARQ_TAPE_DECODED: case ARQ_TAPE_WAVES: at->stage = STAGE_BITS; continue;
+			case ARQ_TAPE_HALF_WAVES:
+				at->level = 1;
+				at->stage = STAGE_BITS;
+				continue;
 			case ARQ_TAPE_PAUSE:
 				if (!b->pause) {
-					if (lastEdge(at, clocks, level)) {
+					if (lastEdge(t, at, clocks, level)) {
 						return ARQ_TAPE_PULSE;
 					}
 					nextBlock(at);
@@ -540,7 +588,7 @@ enum ArqTapeEvent arqTapeNext(const struct ArqTape* t, struct ArqTapeAt* at, boo
 				at->stage = STAGE_EDGE;
 				continue;
 			case ARQ_TAPE_STOP_48K:
-				if (is48k && lastEdge(at, clocks, level)) {
+				if (is48k && lastEdge(t, at, clocks, level)) {
 					return ARQ_TAPE_PULSE;
 				}
 				nextBlock(at);
@@ -600,6 +648,26 @@ enum ArqTapeEvent arqTapeNext(const struct ArqTape* t, struct ArqTapeAt* at, boo
 				unsigned const how = next >> 30;
 				at->level = how == EDGE ? at->level : how == SAME ? at->level ^ 1 : how == HIGH;
 				return pulse(at, next & PULSE_CLOCKS, clocks, level);
+			} else if (b->kind == ARQ_TAPE_WAVES || b->kind == ARQ_TAPE_HALF_WAVES) {
+				unsigned bytes;
+				uint32_t const length = wave(t, b, at->byte, &bytes);
+				if (length < 2) {
+					// (Cut short, or no time at all)
+					at->byte = bytes ? at->byte + bytes : b->size;
+					at->half = 0;
+					continue;
+				}
+				if (b->kind == ARQ_TAPE_HALF_WAVES) {
+					at->byte += bytes;
+					return pulse(at, length, clocks, level);
+				}
+				bool const high = at->half;
+				at->half = !high;
+				at->byte += high ? bytes : 0;
+				at->level = 0;  // (the last wave's end is an edge too, as whatever comes next starts low)
+				*clocks = high ? length - length / 2 : length / 2;
+				*level = high;
+				return ARQ_TAPE_PULSE;
 			} else if (b->kind == ARQ_TAPE_FRAMED) {
 				bool const one = at->bit > 8 || (at->bit && t->file[b->at + at->byte] >> (at->bit - 1) & 1);
 				if (++at->half >= (one ? 4 : 2)) {
@@ -633,14 +701,14 @@ enum ArqTapeEvent arqTapeNext(const struct ArqTape* t, struct ArqTapeAt* at, boo
 				continue;
 			}
 			at->stage = STAGE_PAUSE;
-			*clocks = CLOCKS_PER_MS;
+			*clocks = t->hz / 1000;
 			*level = at->level;
 			return ARQ_TAPE_PULSE;
 		default:
 			nextBlock(at);
 			at->level = 0;
 			if (b->pause > 1) {
-				*clocks = (b->pause - 1) * CLOCKS_PER_MS;
+				*clocks = (b->pause - 1) * (t->hz / 1000);
 				*level = 0;
 				return ARQ_TAPE_PULSE;
 			}
@@ -649,5 +717,5 @@ enum ArqTapeEvent arqTapeNext(const struct ArqTape* t, struct ArqTapeAt* at, boo
 	}
 	at->block = t->count;
 	at->stage = STAGE_START;
-	return lastEdge(at, clocks, level) ? ARQ_TAPE_PULSE : ARQ_TAPE_END;
+	return lastEdge(t, at, clocks, level) ? ARQ_TAPE_PULSE : ARQ_TAPE_END;
 }

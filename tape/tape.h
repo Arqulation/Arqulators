@@ -6,11 +6,13 @@
 
 // Cassette images as the pulses a computer's tape input hears: .tap (the ZX Spectrum's: the bytes of each
 // block the ROM saves), .tzx (and .cdt, the Amstrad CPC's, and .tsx, the MSX's: the same file) by the TZX 1.20
-// specification, and .cas (the MSX's: the bytes after each header tone, at 1200 baud). An image is a list of
+// specification, .cas (the MSX's: the bytes after each header tone, at 1200 baud), and Commodore's .tap (the C64's,
+// VIC-20's and C16's: how long each wave on the tape lasts). An image is a list of
 // blocks. A machine plays one by asking for its pulses in turn, each a level and how long it lasts, or takes a
 // standard block's bytes at once in place of its ROM's loader.
 //
-// Times are in clocks of 3.5 MHz, as both formats count them.
+// Times are in clocks of 3.5 MHz, as those formats count them, but a Commodore .tap's are in its computer's own: each
+// tape says how many a second in hz.
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -35,10 +37,15 @@ enum ArqTapeKind {
 	ARQ_TAPE_FRAMED,
 	ARQ_TAPE_DECODED,   // pulses decoded from the file when it was opened (.tzx's CSW and generalized data)
 	ARQ_TAPE_UNKNOWN,   // plays nothing, though it should: a block this doesn't know
+	// Commodore's: whole waves, each low and then high for half its time. Its falling edges, all these computers hear,
+	// are then as far apart as the file says, with one where each wave starts and one at the end of the last
+	ARQ_TAPE_WAVES,
+	ARQ_TAPE_HALF_WAVES, // the same, but each length is one level's, from high: the C16 hears both edges
 };
 
 struct ArqTapeBlock {
-	uint8_t kind, id;            // id: the .tzx block's (0x10 for a .tap's); FRAMED: the kind of file it's the header of, or 0
+	uint8_t kind, id;            // id: the .tzx block's (0x10 for a .tap's); FRAMED: the kind of file it's the header of, or 0;
+	                             // WAVES and HALF_WAVES: the .tap's version
 	uint8_t lastBits;            // the bits used of the last byte
 	uint16_t pilot, sync[2], zero, one;  // the lengths of the pulses (DIRECT: zero is a sample's)
 	uint32_t pilotPulses;
@@ -47,11 +54,16 @@ struct ArqTapeBlock {
 	int32_t number;              // LOOP: how many times; JUMP: the block to go to; LEVEL: the level
 };
 
+// The computers a Commodore .tap says it's for, by its numbers
+enum ArqTapeComputer { ARQ_TAPE_C64, ARQ_TAPE_VIC20, ARQ_TAPE_C16, ARQ_TAPE_PET, ARQ_TAPE_CBM2, ARQ_TAPE_CBM2_FAST };
+
 struct ArqTape {
 	uint8_t* file;
 	size_t size;
 	struct ArqTapeBlock* blocks;
 	uint32_t count;
+	uint32_t hz;                 // clocks a second: ARQ_TAPE_HZ, or a Commodore computer's
+	uint8_t computer, video;     // a Commodore .tap's: the computer, and 0 for PAL, 1 NTSC, 2 the first NTSC, 3 PAL-N
 	uint32_t* pulses;            // the DECODED blocks': each its clocks and, in the top two bits, its level
 	uint32_t pulseCount, pulseRoom;
 };

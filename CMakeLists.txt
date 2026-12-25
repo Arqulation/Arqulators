@@ -137,7 +137,7 @@ target_include_directories(arqulators-floppy PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/
 target_link_libraries(arqulators-floppy PRIVATE arqulators-common)
 set_target_properties(arqulators-floppy PROPERTIES C_STANDARD 11 POSITION_INDEPENDENT_CODE ON)
 
-# Cassette images (tape): .tap, .tzx and .cdt as the pulses a computer's tape input hears.
+# Cassette images (tape): .tap, .tzx, .cdt and .cas as the pulses a computer's tape input hears.
 add_library(arqulators-tape STATIC EXCLUDE_FROM_ALL tape/tape.c)
 target_include_directories(arqulators-tape PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/tape)
 target_link_libraries(arqulators-tape PRIVATE ZLIB::ZLIB)
