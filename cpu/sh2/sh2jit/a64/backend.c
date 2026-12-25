@@ -479,9 +479,14 @@ void backendStubs(void)
 		a64_blr(e, 9);
 		toExit[nExit++] = a64_b(e);
 		// ExitMem: the registers written back (the state is in memory).
+		// (Turbo: a link whose block the table doesn't hold. The Dispatch stub finds or compiles it.)
 		StubExitMem[w] = e->p;
 		stubWriteBack(e, w);
-		toExit[nExit++] = a64_b(e);
+		if (Lean && !Ic) {
+			a64_patch(a64_b(e), StubDispatch);
+		} else {
+			toExit[nExit++] = a64_b(e);
+		}
 		// Switch: this CPU noted (registers written back, snapshot, page, state writer, where to go
 		// on) and resumable through StubResume, then on where the other left off. The master's
 		// other: or into its block (Dispatch); the slave's: or, the master not in native code, C.
