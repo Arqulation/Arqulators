@@ -59,6 +59,9 @@ bool disksIs(const char* path, const char* extensions);
 bool disksOpen(retro_environment_t environment, retro_log_printf_t log, const struct retro_game_info* game, const struct DisksGame* how);
 // Keeps what was written, and closes them.
 void disksClose(void);
+// Closes them and leaves what was kept as it is: for disks opened only to see what they are, and to be opened again another way (with
+// another blank disk, say, whose changes would else be thrown away as no disk's here).
+void disksForget(void);
 // Changes how many drives there are after the first.
 void disksDrives(unsigned more);
 // Which disk is in a drive after the first (from 1): 0 for the one it has by itself, one of the choices from 1, or DISKS_NONE. One

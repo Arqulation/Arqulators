@@ -766,10 +766,16 @@ bool disksOpen(retro_environment_t environment, retro_log_printf_t log, const st
 }
 
 void disksClose(void) {
+	if (count) {
+		keep();
+		disksForget();
+	}
+}
+
+void disksForget(void) {
 	if (!count) {
 		return;
 	}
-	keep();
 	how.insert(NULL, 0);
 	for (unsigned d = 0; d < DISKS_MORE_MOST; d++) {
 		putBeside(d, NULL);

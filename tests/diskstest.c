@@ -242,6 +242,15 @@ int main(int argc, char** argv) {
 	disksClose();
 	CHECK(disksOpen(environment, NULL, &other, &alone) && firstCell() == now);
 	disksClose();
+	// Opened with another blank disk only for a look, it keeps the first one's changes
+	static uint8_t unlike[sizeof(image)];
+	memcpy(unlike, image, sizeof(image));
+	unlike[6000] ^= 1;
+	struct DisksGame const look = { .extensions = "dsk", .cylinders = 82, .heads = 2, .insert = insert, .blank = unlike, .blankSize = sizeof(unlike), .blankAlone = true };
+	CHECK(disksOpen(environment, NULL, &other, &look) && firstCell() != now);
+	disksForget();
+	CHECK(!in && disksOpen(environment, NULL, &other, &alone) && firstCell() == now);
+	disksClose();
 	drop("game.disks");
 	for (int i = 0; i < 3; i++) {
 		drop(files[i]);
