@@ -17,12 +17,28 @@ struct Cpu {
 struct Machine {
 	struct Cpu cpu;
 	uint32_t ram[1024];
-	bool irq, fiq;
+	bool irq, fiq, refused;
 	int idle;
 };
 
+// Data accesses from 0x1000 up are refused
 static uint32_t ramRead(struct Machine* m, uint32_t address) { return m->ram[address >> 2 & 1023]; }
-static void ramWrite(struct Machine* m, uint32_t address, uint32_t value) { m->ram[address >> 2 & 1023] = value; }
+static uint32_t dataRead(struct Machine* m, uint32_t address) {
+	m->refused |= address >= 0x1000;
+	return ramRead(m, address);
+}
+static void ramWrite(struct Machine* m, uint32_t address, uint32_t value) {
+	if (address >= 0x1000) {
+		m->refused = true;
+		return;
+	}
+	m->ram[address >> 2 & 1023] = value;
+}
+static bool takeAbort(struct Machine* m) {
+	bool const was = m->refused;
+	m->refused = false;
+	return was;
+}
 
 #define ARM(name) v3_##name
 #define ARM_V3 1
@@ -30,9 +46,10 @@ static void ramWrite(struct Machine* m, uint32_t address, uint32_t value) { m->r
 #define ARM_CTX struct Machine*
 #define ARM_CPU_TYPE struct Cpu
 #define ARM_CPU(m) (&(m)->cpu)
-#define ARM_READ(m, address, size, seq) ramRead(m, address)
+#define ARM_READ(m, address, size, seq) dataRead(m, address)
 #define ARM_WRITE(m, address, value, size, seq) ramWrite(m, address, value)
 #define ARM_FETCH(m, address, thumb) ramRead(m, address)
+#define ARM_ABORTED(m) takeAbort(m)
 #define ARM_IDLE(m) ((void) (m)->idle++)
 #define ARM_CODE16(m, address) 0
 #define ARM_CODE32(m, address) ramRead(m, address)
@@ -124,6 +141,32 @@ int main(void) {
 		v3_stepInstruction(&m);
 		check("undefined on an ARM6", m.cpu.cpsr & 0x1F, 0x1B);
 	}
+	// A refused load, store and LDM: abort mode, r14 8 past, what would be loaded left as it was
+	static const struct { uint32_t code, base; } refused[] = {
+		{ 0xE4912004, 0x1004 }, { 0xE4812004, 0x1004 }, { 0xE1012093, 0x1000 }, { 0xE8B1003C, 0x1010 }, { 0xE8A1003C, 0x1010 },
+	};
+	for (unsigned i = 0; i < sizeof(refused) / sizeof(*refused); i++) {
+		START(0x13, refused[i].code);     // ldr, str r2, [r1], #4; swp r2, r3, [r1]; ldmia, stmia r1!, {r2-r5}
+		m.cpu.r[1] = 0x1000;
+		m.cpu.r[2] = 7;
+		m.cpu.r[3] = 8;
+		v3_stepInstruction(&m);
+		check("abort mode", m.cpu.cpsr, 0x97);
+		check("an abort's return address", m.cpu.r[14], 0x108);
+		check("an abort's vector", m.cpu.r[15], 0x14);
+		check("the base after an abort", m.cpu.r[1], refused[i].base);
+		check("a register not loaded", m.cpu.r[2], 7);
+		check("another", m.cpu.r[3], 8);
+	}
+	// One refused halfway: the registers before it are loaded
+	START(0x13, 0xE891003C);
+	m.cpu.r[1] = 0xFF8;
+	m.ram[0xFF8 / 4] = 1;
+	m.ram[0xFFC / 4] = 2;
+	m.cpu.r[4] = 9;
+	v3_stepInstruction(&m);
+	check("loaded before an abort", m.cpu.r[3], 2);
+	check("not loaded after it", m.cpu.r[4], 9);
 	// The 26-bit modes have the banks of the 32-bit ones, and user's can't change the mode
 	START(0x13, 0xE3A00002, 0xE129F000, 0xE3A0D009, 0xE3A00012, 0xE129F000);
 	for (int i = 0; i < 5; i++) {

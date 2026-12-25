@@ -22,6 +22,9 @@
 //   ARM_BLOCK_ADDRESS(ctx, address)            the address LDM and STM access for a register
 //   ARM_IRQ_TAKEN(ctx, returnPc)               an IRQ is being taken; the code carries on at returnPc
 // and, where the emulator needs them:
+//   ARM_ABORTED(ctx)                           whether a data access of this instruction was refused (the
+//                                              bus leaves memory alone then); asked once after its
+//                                              accesses, and it clears what it tells
 //   ARM_VECTOR_BASE(ctx)                       where the exception vectors are (0 if not defined)
 //   ARM_INTERWORK(ctx)                         ARMv5TE: whether loads into the PC switch to Thumb
 //                                              on bit 0 (1 if not defined; CP15's control bit 15
@@ -43,6 +46,10 @@
 #endif
 #ifndef ARM_INTERWORK
 #define ARM_INTERWORK(ctx) 1
+#endif
+
+#ifndef ARM_ABORTED
+#define ARM_ABORTED(ctx) 0
 #endif
 
 static uint32_t ARM(ror32)(uint32_t value, unsigned rotate) {
@@ -97,6 +104,12 @@ static void ARM(exception)(ARM_CTX ctx, unsigned mode, uint32_t vector, uint32_t
 	cpu->r[15] = vector;
 #endif
 	ARM(stepReload)(ctx);
+}
+
+// A data abort: the instruction can be run again from r14 - 8. A base it writes back has moved (the
+// ARM7TDMI's way, and the ARM6's with its LATEABT pin high).
+__attribute__((unused)) static void ARM(dataAbort)(ARM_CTX ctx, const struct Inst* in) {
+	ARM(exception)(ctx, MODE_ABORT, 0x10, in->address + 8);
 }
 
 void ARM(stepException)(ARM_CTX ctx, unsigned mode, uint32_t vector, uint32_t lr) {
@@ -555,6 +568,10 @@ static void ARM(mem)(ARM_CTX ctx, const struct Inst* in) {
 			cpu->r[in->rn] = moved;
 		}
 		ARM_IDLE(ctx);
+		if (ARM_ABORTED(ctx)) {
+			ARM(dataAbort)(ctx, in);
+			return;
+		}
 		cpu->r[in->rd] = value;
 		if (in->rd == 15) {
 #if ARM_V5TE
@@ -573,6 +590,9 @@ static void ARM(mem)(ARM_CTX ctx, const struct Inst* in) {
 	if (in->writeback) {
 		cpu->r[in->rn] = moved;
 	}
+	if (ARM_ABORTED(ctx)) {
+		ARM(dataAbort)(ctx, in);
+	}
 }
 
 // SWP: a read and a write of the same address with nothing able to come between them, then an
@@ -584,6 +604,10 @@ static void ARM(swap)(ARM_CTX ctx, const struct Inst* in) {
 	uint32_t value = ARM_READ(ctx, address, in->size, false);
 	ARM_WRITE(ctx, address, cpu->r[in->rm], in->size, false);
 	ARM_IDLE(ctx);
+	if (ARM_ABORTED(ctx)) {
+		ARM(dataAbort)(ctx, in);
+		return;
+	}
 	cpu->r[in->rd] = value;
 }
 
@@ -617,6 +641,7 @@ static void ARM(block)(ARM_CTX ctx, const struct Inst* in) {
 	}
 	cpu->fetchSeq = false;
 	bool seq = false;
+	bool aborted = false;
 	for (int i = 0; i < 16; ++i) {
 		if (!(list & (1 << i))) {
 			continue;
@@ -632,6 +657,15 @@ static void ARM(block)(ARM_CTX ctx, const struct Inst* in) {
 				cpu->r[in->rn] = moved;
 			}
 #endif
+			// (After a refused read, the rest go out but load nothing)
+			aborted = aborted || ARM_ABORTED(ctx);
+			if (aborted) {
+				if (!pre) {
+					address += 4;
+				}
+				seq = true;
+				continue;
+			}
 			cpu->r[i] = value;
 		} else {
 			uint32_t value = cpu->r[i];
@@ -655,6 +689,13 @@ static void ARM(block)(ARM_CTX ctx, const struct Inst* in) {
 	}
 	if (userBank) {
 		ARM(cpuSetPrivilegeMode)(ctx, mode);
+	}
+	if (aborted || ARM_ABORTED(ctx)) {
+		if (in->writeback) {
+			cpu->r[in->rn] = moved;
+		}
+		ARM(dataAbort)(ctx, in);
+		return;
 	}
 #if ARM_V5TE
 	// ARMv5 writes the base back after the transfers: a stored base is the old one, and a loaded base
