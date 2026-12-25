@@ -103,6 +103,8 @@ int main(void) {
 	// Acorn's: a byte is a 0, its bits and a 1; a 0 two pulses of 1458 clocks and a 1 four of 729
 	PLAYS("UEF tone and byte", false, "0:729x6 0:1458x2 0:729x4 0:1458x12 0:729x8 ", UEF, 0x10, 1, 2, 0, 0, 0, 3, 0, 0, 1, 1, 0, 0, 0, 0x81);
 	PLAYS("UEF 7 bits, even parity", false, "0:1458x2 0:729x4 0:1458x12 0:729x8 ", UEF, 4, 1, 4, 0, 0, 0, 7, 'E', 1, 0x81);
+	PLAYS("UEF even parity, made when that meant odd", false, "0:1458x2 0:729x4 0:1458x14 0:729x4 ", UEF, 0, 0, 14, 0, 0, 0, 'M', 'a', 'k', 'e', 'U', 'E', 'F', ' ', 'V', '1', '.', '9', '.', 0,
+		4, 1, 4, 0, 0, 0, 7, 'E', 1, 0x81);
 	PLAYS("UEF 8 bits, two stops", false, "0:1458x18 0:729x8 ", UEF, 4, 1, 4, 0, 0, 0, 8, 'N', 2, 0);
 	PLAYS("UEF gaps", false, "0:3500 0:346500 0:3500 0:1746500 ", UEF, 0x12, 1, 2, 0, 0, 0, 240, 0, 0x16, 1, 4, 0, 0, 0, 0, 0, 0, 0x3F);
 	PLAYS("UEF at 600", false, "0:1458x2 ", UEF, 0x13, 1, 4, 0, 0, 0, 0, 0, 0x16, 0x44, 0x10, 1, 2, 0, 0, 0, 1, 0);

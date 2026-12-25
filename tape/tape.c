@@ -525,6 +525,7 @@ static bool readUef(struct ArqTape* t) {
 	uint32_t room = 0;
 	float base = ACORN_BASE;
 	unsigned slowed = 1;
+	bool swapped = false;
 	size_t next;
 	for (size_t at = UEF_HEADER; t->size - at >= 6; at = next) {
 		unsigned const id = le(t->file + at, 2);
@@ -536,6 +537,12 @@ static bool readUef(struct ArqTape* t) {
 		unsigned const zero = (unsigned) (ARQ_TAPE_HZ / (2 * base)), one = (unsigned) (ARQ_TAPE_HZ / (4 * base));
 		struct ArqTapeBlock* b = NULL;
 		switch (id) {
+		case 0x0000:
+			// MakeUEF took odd parity for even before its version 2.4
+			if (size >= 13 && !memcmp(p, "MakeUEF V", 9) && p[10] == '.') {
+				swapped = p[9] < '2' || (p[9] == '2' && p[11] < '4' && (p[12] < '0' || p[12] > '9'));
+			}
+			continue;
 		case 0x0104:
 			if (size < 3) {
 				continue;
@@ -544,10 +551,11 @@ static bool readUef(struct ArqTape* t) {
 		case 0x0100: {
 			unsigned const head = id == 0x0104 ? 3 : 0;
 			int const stops = head ? (int8_t) p[2] : 1;
+			unsigned const parity = head ? p[1] == 'O' ? 1 : p[1] == 'E' ? 2 : 0 : 0;
 			if (!(b = add(t, &room, ARQ_TAPE_FRAMED, 0))) {
 				return false;
 			}
-			setFrame(b, head && p[0] < 8 && p[0] ? p[0] : 8, head ? p[1] == 'O' ? 1 : p[1] == 'E' ? 2 : 0 : 0, stops == 2 || stops == -2 ? 2 : 1, slowed);
+			setFrame(b, head && p[0] < 8 && p[0] ? p[0] : 8, parity && swapped ? 3 - parity : parity, stops == 2 || stops == -2 ? 2 : 1, slowed);
 			b->zero = (uint16_t) zero, b->one = (uint16_t) one;
 			b->at = (uint32_t) (at + head), b->size = (uint32_t) (size - head);
 			break;
