@@ -1,0 +1,188 @@
+/* Copyright (c) Couriersud
+ * Copyright (c) 2026 Magnominus
+ *
+ * SPDX-License-Identifier: BSD-3-Clause AND GPL-2.0-or-later
+ *
+ * After MAME's devices/machine/z80dma.cpp (BSD-3-Clause) and Zilog's data sheet. */
+
+#include "z80dma.h"
+#include "board.h"
+
+#include <string.h>
+
+#define REGISTER(group, n) ((group) * Z80DMA_GROUP + (n))
+enum {
+	START_A = REGISTER(0, 1), LENGTH = REGISTER(0, 3), TIMING_A = REGISTER(1, 1), TIMING_B = REGISTER(2, 1), MASK = REGISTER(3, 1), MATCH = REGISTER(3, 2),
+	START_B = REGISTER(4, 1), INTERRUPT = REGISTER(4, 3), VECTOR = REGISTER(4, 4), PULSE = REGISTER(4, 5), ASKED = REGISTER(6, 1),
+	FROM_A = 0x04, IS_PORT = 0x08, COUNTS_UP = 0x10, STAYS = 0x20, HAS_TIMING = 0x40, READY_HIGH = 0x08, RESTARTS = 0x20,
+	NOTHING_MOVED = 0x30, MOVED = 0x19,
+};
+
+void z80DmaPower(struct Z80Dma* d) {
+	memset(d, 0, sizeof(*d));
+}
+
+static void begin(struct Z80Dma* d, bool addresses) {
+	const uint8_t* const r = d->registers;
+	if (addresses) {
+		d->a = (uint16_t) (r[START_A] | r[START_A + 1] << 8), d->b = (uint16_t) (r[START_B] | r[START_B + 1] << 8);
+	}
+	d->length = (uint16_t) (r[LENGTH] | r[LENGTH + 1] << 8), d->moved = 0;
+	d->status |= NOTHING_MOVED;
+}
+
+static bool isReady(const struct Z80Dma* d) {
+	return d->forced || d->ready == (d->registers[REGISTER(5, 0)] & READY_HIGH ? 1 : 0);
+}
+
+static uint16_t next(uint16_t at, uint8_t how) {
+	return (uint16_t) (how & STAYS ? at : how & COUNTS_UP ? at + 1 : at - 1);
+}
+
+static unsigned cycles(uint8_t how, uint8_t timing) {  // of an access. (MAME gives those that a program doesn't set the length of four)
+	return how & HAS_TIMING || arcMameLike ? 4u - (timing & 3) : how & IS_PORT ? 4 : 3;
+}
+
+static unsigned move(struct Z80Dma* d, const struct Z80DmaWiring* w) {
+	const uint8_t* const r = d->registers;
+	uint8_t const howA = r[REGISTER(1, 0)], howB = r[REGISTER(2, 0)];
+	if (!d->enabled || !isReady(d) || !(r[0] & 1)) {
+		return 0;
+	}
+	bool const fromA = r[0] & FROM_A, fromPort = (fromA ? howA : howB) & IS_PORT, toPort = (fromA ? howB : howA) & IS_PORT;
+	unsigned count = 0;
+	bool last;
+	do {
+		uint16_t const from = fromA ? d->a : d->b, to = fromA ? d->b : d->a;
+		uint8_t const data = !fromPort ? w->read(from) : w->in ? w->in(from) : 0xFF;
+		if (!toPort) {
+			w->write(to, data);
+		} else if (w->out) {
+			w->out(to, data);
+		}
+		last = d->length && d->moved == d->length;
+		d->a = next(d->a, howA), d->b = next(d->b, howB), d->moved++, count++;
+	} while (!last && count < 0x10000);
+	d->enabled = 0, d->status = (uint8_t) (MOVED | !isReady(d) << 1);
+	if (r[REGISTER(5, 0)] & RESTARTS) {
+		begin(d, true);
+		d->enabled = 1;
+	}
+	return count * (cycles(howA, r[TIMING_A]) + cycles(howB, r[TIMING_B]));
+}
+
+static void nextAsked(struct Z80Dma* d, unsigned from) {
+	uint8_t const asked = d->registers[ASKED] & 0x7F;
+	while (asked && !(asked >> from & 1)) {
+		from = (from + 1) & 7;
+	}
+	d->reading = asked ? (uint8_t) from : d->reading;
+}
+
+uint8_t z80DmaRead(struct Z80Dma* d) {
+	uint16_t const values[] = { d->moved, d->a, d->b };
+	uint8_t const at = d->reading, data = at ? (uint8_t) (values[(at - 1) / 2] >> (at & 1 ? 0 : 8)) : d->status;
+	nextAsked(d, (at + 1u) & 7);
+	return data;
+}
+
+static void follow(struct Z80Dma* d, unsigned which) {
+	d->follow[d->follows++] = (uint8_t) which;
+}
+
+static void command(struct Z80Dma* d, uint8_t data) {
+	switch (data) {
+	case 0xC3:                                     // reset
+		memset(d->registers, 0, sizeof(d->registers));
+		d->enabled = d->forced = 0, d->status = 0x38;
+		break;
+	case 0xC7: d->registers[TIMING_A] = 0; break;
+	case 0xCB: d->registers[TIMING_B] = 0; break;
+	case 0xCF:                                     // load
+		d->forced = 0;
+		begin(d, true);
+		break;
+	case 0xD3: begin(d, false); break;             // continue
+	case 0xA3: d->forced = 0, d->status |= 0x08; break;
+	case 0x8B: d->status |= NOTHING_MOVED; break;
+	case 0xBF: d->registers[ASKED] = 1, d->reading = 0; break;
+	case 0xA7: nextAsked(d, 0); break;
+	case 0xBB: follow(d, ASKED); break;
+	case 0xB3: d->forced = 1; break;
+	case 0x87: d->enabled = 1; break;
+	case 0x83: d->enabled = 0; break;
+	default: break;
+	}
+}
+
+unsigned z80DmaWrite(struct Z80Dma* d, const struct Z80DmaWiring* w, uint8_t data) {
+	uint8_t* const r = d->registers;
+	if (d->follows) {
+		unsigned const which = d->follow[d->followed++];
+		r[which] = data;
+		if (d->followed >= d->follows) {
+			d->follows = d->followed = 0;
+		}
+		if (which == INTERRUPT) {
+			d->follows = d->followed = 0;
+			if (data & 0x08) {
+				follow(d, PULSE);
+			}
+			if (data & 0x10) {
+				follow(d, VECTOR);
+			}
+		} else if (which == ASKED) {
+			nextAsked(d, 0);
+		}
+		return 0;
+	}
+	if (!(data & 0x80) && (data & 3)) {
+		r[0] = data;
+		for (unsigned n = 0; n < 4; n++) {
+			if (data >> (3 + n) & 1) {
+				follow(d, START_A + n);
+			}
+		}
+	} else if (!(data & 0x80)) {
+		unsigned const group = data & 4 ? 1 : 2;
+		r[REGISTER(group, 0)] = data;
+		if (data & HAS_TIMING) {
+			follow(d, group == 1 ? TIMING_A : TIMING_B);
+		}
+	} else if ((data & 3) == 0) {
+		r[REGISTER(3, 0)] = data;
+		if (data & 0x08) {
+			follow(d, MASK);
+		}
+		if (data & 0x10) {
+			follow(d, MATCH);
+		}
+		d->enabled |= data >> 6 & 1;
+	} else if ((data & 3) == 1) {
+		r[REGISTER(4, 0)] = data;
+		for (unsigned n = 0; n < 3; n++) {
+			if (data >> (2 + n) & 1) {
+				follow(d, START_B + n);
+			}
+		}
+	} else if ((data & 0xC7) == 0x82) {
+		r[REGISTER(5, 0)] = data;
+	} else if ((data & 3) == 3) {
+		command(d, data);
+	}
+	return d->follows ? 0 : move(d, w);
+}
+
+unsigned z80DmaReady(struct Z80Dma* d, const struct Z80DmaWiring* w, bool ready) {
+	d->ready = ready;
+	d->status = (uint8_t) ((d->status & ~2) | !isReady(d) << 1);
+	return move(d, w);
+}
+
+void z80DmaLoaded(struct Z80Dma* d) {
+	for (unsigned n = 0; n < sizeof(d->follow); n++) {
+		d->follow[n] = d->follow[n] < sizeof(d->registers) ? d->follow[n] : 0;
+	}
+	d->follows = d->follows > sizeof(d->follow) ? 0 : d->follows, d->followed = d->followed >= d->follows ? 0 : d->followed;
+	d->enabled &= 1, d->ready &= 1, d->forced &= 1, d->reading = d->reading > 6 ? 0 : d->reading;
+}
