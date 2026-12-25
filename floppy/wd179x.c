@@ -157,6 +157,11 @@ static uint8_t shifted(const struct Wd179x* f) {
 	return byte;
 }
 
+// An ID's six bytes. READ ADDRESS ends a byte after its last: a CPU that takes bytes until the interrupt still takes that one.
+static unsigned idFields(const struct Wd179x* f) {
+	return f->command >> 4 == 0xC ? 7 : 6;
+}
+
 static void readCell(struct Wd179x* f, const struct Wd179xDrives* d, unsigned bit) {
 	f->shift = (uint16_t) (f->shift << 1 | bit);
 	if (f->step == STEP_TRACK) {
@@ -186,10 +191,13 @@ static void readCell(struct Wd179x* f, const struct Wd179xDrives* d, unsigned bi
 	if (f->step == STEP_DATA) {
 		dataByte(f, byte);
 	} else if (f->fields) {
-		f->field[6 - f->fields] = byte;
-		f->crc = crcOf(f->crc, byte);
-		if (f->command >> 4 == 0xC) {
-			give(f, byte);
+		unsigned const nth = idFields(f) - f->fields;
+		if (nth < 6) {
+			f->field[nth] = byte;
+			f->crc = crcOf(f->crc, byte);
+			if (f->command >> 4 == 0xC) {
+				give(f, byte);
+			}
 		}
 		if (!--f->fields) {
 			idRead(f, d);
@@ -199,7 +207,7 @@ static void readCell(struct Wd179x* f, const struct Wd179xDrives* d, unsigned bi
 		f->synced = 0;
 		f->crc = crcOf(0xCDB4, byte);
 		if (f->step == STEP_ID && byte == 0xFE) {
-			f->fields = 6;
+			f->fields = (uint8_t) idFields(f);
 		} else if (f->step == STEP_MARK && (byte & 0xFC) == 0xF8) {
 			f->errors = (uint8_t) ((f->errors & ~ERROR_TYPE) | (byte & 2 ? 0 : ERROR_TYPE));
 			f->left += 2;
@@ -717,7 +725,7 @@ void wd179xLoaded(struct Wd179x* f, const struct Wd179xDrives* d) {
 	for (int i = 0; i < 2; i++) {
 		f->cylinder[i] = f->cylinder[i] < d->cylinders ? f->cylinder[i] : 0;
 	}
-	bool good = f->step <= STEP_WRITE && !f->busy == (f->step == STEP_IDLE) && f->fields <= 6 && f->bits < 16 && f->segment <= PART_FORMAT &&
+	bool good = f->step <= STEP_WRITE && !f->busy == (f->step == STEP_IDLE) && f->fields <= idFields(f) && f->bits < 16 && f->segment <= PART_FORMAT &&
 		f->chunkBytes < sizeof(f->chunk) && !(f->chunkBytes & 1) && f->left <= 1026 && (f->step != STEP_DATA || f->left) &&
 		(f->step != STEP_WRITE || f->segment == PART_FORMAT || (f->left && f->segmentLeft <= 1024));
 	if (!good) {

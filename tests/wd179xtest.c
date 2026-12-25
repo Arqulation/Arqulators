@@ -127,6 +127,17 @@ static void reads(void) {
 	put(2, 1);
 	CHECK(serve(0x82, NULL, 8192) == 0 && get(0) == 0x10);  // the other side's
 	CHECK(serve(0xC0, NULL, 99) == 6 && !get(0) && sector[0] == 79 && sector[1] == 1 && sector[3] == 2 && get(2) == 79);
+	// The interrupt looked at first, as TR-DOS's loop does: the ID's last byte still has its time
+	int taken = 0;
+	put(0, 0xC0);
+	for (long i = 0; i < 100000 && !wd179xIntrq(&f); i++) {
+		run(17000);
+		if (!wd179xIntrq(&f) && wd179xDrq(&f)) {
+			get(3);
+			taken++;
+		}
+	}
+	CHECK(taken == 6 && !get(0));
 	// Bytes nobody takes
 	put(2, 1);
 	CHECK(serve(0x80, NULL, 10) == 10 && (get(0) & 0x1C) == 4);
