@@ -60,6 +60,36 @@ static void blocks(bool fourCycles, bool timed) {
 	CHECK(a.a == b.a && a.b == b.b && a.moved == b.moved && !a.enabled && !b.enabled);
 }
 
+// What the addresses read as after a block a byte at a time: the last that was written to
+static void readBack(void) {
+	struct Z80DmaWiring const w = { rd, wr, in, out, true, false };
+	uint8_t const setup[] = { 0xC3, 0x79, 0x00, 0x40, 99, 0, 0x14, 0x28, 0x85, 0xFB, 0x8A, 0xCF, 0x01, 0xCF, 0x87 }, ask[] = { 0xBB, 0x18, 0xA7 };
+	struct Z80Dma d;
+	z80DmaPower(&d);
+	program(&d, &w, setup, sizeof(setup));
+	program(&d, &w, ask, sizeof(ask));
+	CHECK(z80DmaRead(&d) == 0x00 && z80DmaRead(&d) == 0x40);
+	z80DmaReady(&d, &w, true);
+	while (z80DmaStep(&d, &w)) {
+	}
+	program(&d, &w, ask, sizeof(ask));
+	CHECK(z80DmaRead(&d) == 0x63 && z80DmaRead(&d) == 0x40);
+}
+
+// An interrupt at a block's end that was asked for before side B's address was set again
+static void keepsAsking(void) {
+	struct Z80DmaWiring const w = { rd, wr, in, out, true, false };
+	uint8_t const setup[] = { 0xC3, 0x91, 0x12, 0x0C, 0x7D, 0x00, 0x10, 9, 0, 0x24, 0x18, 0x8D, 0x00, 0x20, 0x9A, 0xAB, 0xCF, 0x87 };
+	struct Z80Dma d;
+	z80DmaPower(&d);
+	program(&d, &w, setup, sizeof(setup));
+	z80DmaReady(&d, &w, true);
+	unsigned steps = 0;
+	while (z80DmaStep(&d, &w) && ++steps < 1000) {
+	}
+	CHECK(steps == 10 && z80DmaAsks(&d) == 0x0C);
+}
+
 static void searches(void) {
 	struct Z80DmaWiring const w = { rd, wr, in, out, true, false };
 	for (unsigned i = 0; i < 0x10000; i++) {
@@ -110,6 +140,8 @@ int main(void) {
 		blocks(i & 1, i & 2);
 	}
 	searches();
+	readBack();
+	keepsAsking();
 	timers();
 	puts(bad ? "FAILED" : "the same");
 	return bad;
