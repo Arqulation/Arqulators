@@ -841,14 +841,17 @@ static void V9938_NAME(Run)(V9938_BUS* m, int32_t clocks) {
 		}
 		if (v->stage == 0) {
 			v->stage = 1;
+			if (!(v->reg[0] & 0x10)) {
+				// Without its interrupt the flag isn't kept: it's up from its line's right border to about here, 8 or 9
+				// CPU clocks before the next line's display (measured on a V9958: openMSX's doc/internal/vdp-status-race)
+				v->lineFlag = 0;
+			}
 			V9938_NAME(BeginLine)(m);
 		} else if (v->stage == 1) {
 			v->stage = 2;
 			if (v->y != V9938_NOT_SHOWN && v->y < 256 && ((v->y + v->reg[23]) & 0xFF) == v->reg[19]) {
 				v->lineFlag = v->lineUntil < V9938_DISPLAY_END;
 				V9938_NAME(Poll)(m);
-			} else if (!(v->reg[0] & 0x10)) {
-				v->lineFlag = 0;  // (without its interrupt the flag is only for its line)
 			}
 		} else {
 			target -= line;
@@ -886,6 +889,9 @@ static void V9938_NAME(SetRegister)(V9938_BUS* m, unsigned r, uint8_t data) {
 	}
 	if (r < 24) {
 		V9938_NAME(DrawTo)(m, v->clock);
+		if (r == 0 && data & 0x10 && !(v->reg[0] & 0x10)) {
+			v->lineFlag = 0;  // (a line that matched before its interrupt was on doesn't cause one)
+		}
 		v->reg[r] = data & masks[r];
 		if (r < 2) {
 			V9938_NAME(Poll)(m);
@@ -950,9 +956,11 @@ static uint8_t V9938_NAME(Status)(V9938_BUS* m) {
 		return data;
 	case 1:
 		data = (uint8_t) (v->lineFlag | (v->v9958 ? 2 << 1 : 0));  // (its identification number is 0, a V9958's 2)
-		v->lineFlag = 0;
-		v->lineUntil = (uint16_t) (v->clock + (v->v9958 ? 25 : 28));
-		V9938_NAME(Poll)(m);
+		if (v->reg[0] & 0x10) {  // (reading it clears only one that's kept for the interrupt)
+			v->lineFlag = 0;
+			v->lineUntil = (uint16_t) (v->clock + (v->v9958 ? 25 : 28));
+			V9938_NAME(Poll)(m);
+		}
 		return data;
 	case 2: {
 		int const shift = v->adjust * 4;
