@@ -541,6 +541,10 @@ static bool trdIs(struct ArqDisk* d) {
 	if (d->size < TRD_INFO + 256 || d->file[TRD_MARK] != TRD_SECTORS || d->file[TRD_TYPE] < 0x16 || d->file[TRD_TYPE] > 0x19) {
 		return false;
 	}
+	// (Another machine's disk may have those two by chance: what it says of its files must make sense too)
+	if (d->file[TRD_NEXT] >= TRD_SECTORS || d->file[TRD_NEXT + 1] > TRACKS || d->file[TRD_COUNT] > TRD_FILES || get16(d->file + TRD_FREE) > TRACKS * TRD_SECTORS) {
+		return false;
+	}
 	// 16 to 19: 80 tracks and two sides, 40 and two, 80 and one, 40 and one
 	unsigned const type = d->file[TRD_TYPE] - 0x16u;
 	size_t const cylinder = (type & 2 ? 1 : 2) * (size_t) TRD_TRACK;

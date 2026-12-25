@@ -726,6 +726,9 @@ static void trdDisk(void) {
 	uint8_t* const f = noise(TRACK * 160);
 	f[INFO + 0xE3] = 0x16;
 	f[INFO + 0xE7] = 16;
+	f[INFO + 0xE1] = f[INFO + 0xE2] = 1;
+	f[INFO + 0xE4] = 128;
+	f[INFO + 0xE6] = 2;
 	uint8_t* const cut = malloc(CUT);  // (a buffer no longer than it is)
 	memcpy(cut, f, CUT);
 	struct ArqDisk* d = arqDiskOpen(cut, CUT);

@@ -135,7 +135,7 @@ if(NOT TARGET ZLIB::ZLIB)
 	endif()
 endif()
 
-# Floppy disk images (floppy): .ipf, .adf, .st and .dsk as the cells a drive's head reads; Western Digital's
+# Floppy disk images (floppy): .ipf, .adf, .st, .trd, .scl and .dsk as the cells a drive's head reads; Western Digital's
 # controllers (wd179x.h) and NEC's uPD765 (upd765.h), which read them.
 add_library(arqulators-floppy STATIC EXCLUDE_FROM_ALL floppy/disk.c floppy/ipf.c floppy/wd179x.c floppy/upd765.c)
 target_include_directories(arqulators-floppy PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/floppy)
