@@ -480,6 +480,21 @@ static bool findSectors(struct ArqDisk* d) {
 		d->cylinders = total / (perTrack * heads);
 		return true;
 	}
+	// A smaller disk in a file filled out with zeros
+	uint32_t const track = perTrack * heads;
+	if (get16(d->file + 0x0B) == 512 && perTrack >= 8 && perTrack <= 11 && (heads == 1 || heads == 2) && whole < total &&
+		!(whole % track) && whole / track >= 40 && whole / track <= ARQ_DISK_CYLINDERS) {
+		size_t at = (size_t) whole * 512;
+		while (at < d->size && !d->file[at]) {
+			at++;
+		}
+		if (at == d->size) {
+			d->sectors = perTrack;
+			d->heads = heads;
+			d->cylinders = whole / track;
+			return true;
+		}
+	}
 	for (unsigned h = 2; h >= 1; h--) {
 		for (unsigned s = 8; s <= 11; s++) {
 			for (unsigned c = 80; c <= ARQ_DISK_CYLINDERS; c++) {

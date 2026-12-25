@@ -171,6 +171,27 @@ static void unreadSectors(void) {
 	free(image);
 }
 
+// A one-sided disk in a file filled out to a two-sided one's size: with anything after it, it's what the size says
+static void filledImage(void) {
+	uint8_t* const image = calloc(1, 737280);
+	uint8_t* const some = noise(360 * 512);
+	memcpy(image, some, 360 * 512);
+	static const uint8_t numbers[] = { 0x00, 0x02, 1, 1, 0, 2, 64, 0, 0x68, 0x01, 0xFC, 2, 0, 9, 0, 1, 0 };
+	memcpy(image + 0x0B, numbers, sizeof(numbers));
+	struct ArqDisk* d = arqDiskOpen(image, 737280);
+	check("a filled out image's heads", arqDiskHeads(d), 1);
+	check("and its cylinders", arqDiskCylinders(d), 40);
+	struct Found const f = find(arqDiskTrack(d, 3, 0), 2, 512, 1);
+	check("its sectors are where they were", f.dataGood && !memcmp(f.bytes, image + (3 * 9 + 1) * 512, 512), 1);
+	arqDiskClose(d);
+	image[737279] = 1;
+	d = arqDiskOpen(image, 737280);
+	check("one with more has both sides", arqDiskHeads(d), 2);
+	arqDiskClose(d);
+	free(some);
+	free(image);
+}
+
 static uint32_t half(const uint8_t* bits, uint32_t n) {
 	uint32_t v = 0;
 	for (uint32_t i = 0; i < 32; i++) {
@@ -735,6 +756,7 @@ int main(void) {
 	sectorImage(82, 2, 10);
 	shortImage();
 	unreadSectors();
+	filledImage();
 	amigaImage();
 	cpcDisk();
 	manySectors();
