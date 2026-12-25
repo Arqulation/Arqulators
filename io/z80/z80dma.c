@@ -106,8 +106,8 @@ unsigned z80DmaStep(struct Z80Dma* d, const struct Z80DmaWiring* w) {
 		d->enabled = 0;
 	}
 	uint8_t const cause = (uint8_t) ((found ? AT_MATCH : 0) | (last ? AT_END : 0));
-	uint8_t const wanted = r[REGISTER(4, 0)] & 0x10 ? r[INTERRUPT] : 0;
-	if (d->interrupts && cause & wanted) {
+	// (What it asks for them at stays when only side B's address is set again)
+	if (d->interrupts && cause & r[INTERRUPT]) {
 		d->asks = 1, d->cause = cause;
 		d->status &= (uint8_t) ~NOT_ASKING;
 	}
