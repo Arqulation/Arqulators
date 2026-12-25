@@ -64,6 +64,7 @@ struct Vic2 {
 	// (the expansion flip-flop)
 	uint8_t dma, shows, running, advance;
 	uint8_t hitSprites, hitBackground;
+	uint8_t sees[2];               // at which of the next eight dots each of those can happen
 	uint8_t penX, penY, penDone;
 	uint8_t frame;                 // set when the picture is whole, for the machine to clear
 	// From here on, the model's: which sprites hold BA in each cycle, what's read in it, and the dot it starts at

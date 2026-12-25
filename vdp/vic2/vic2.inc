@@ -64,6 +64,7 @@ static void VIC2_NAME(Reset)(struct Vic2* v) {
 	v->row = (uint16_t) (vic2Lines((enum Vic2Model) model) - vic2FirstLine((enum Vic2Model) model));
 	v->advance = 0xFF;
 	v->refresh = 0xFF;
+	v->sees[0] = v->sees[1] = 0xFF;
 	VIC2_NAME(Timing)(v);
 }
 
@@ -295,20 +296,22 @@ static uint64_t VIC2_NAME(Sprites)(struct Vic2* v, uint64_t dots, uint64_t front
 		return dots;
 	}
 	unsigned const behind = VIC2_NAME(Gather)(front);
-	if (several) {
+	// (A collision register that has just been read stays clear for a cycle and a half)
+	unsigned const ofSprites = several & v->sees[0], ofBackground = any & behind & v->sees[1];
+	if (ofSprites) {
 		uint8_t hit = 0;
-		for (int n = 0; n < 8; n++) {
-			hit |= (uint8_t) ((covers[n] & several ? 1 : 0) << n);
+		for (unsigned n = 0; n < 8; n++) {
+			hit |= (uint8_t) ((covers[n] & ofSprites ? 1 : 0) << n);
 		}
 		if (!v->hitSprites) {
 			VIC2_NAME(Ask)(v, VIC2_IRQ_SPRITES);
 		}
 		v->hitSprites |= hit;
 	}
-	if (any & behind) {
+	if (ofBackground) {
 		uint8_t hit = 0;
-		for (int n = 0; n < 8; n++) {
-			hit |= (uint8_t) ((covers[n] & behind ? 1 : 0) << n);
+		for (unsigned n = 0; n < 8; n++) {
+			hit |= (uint8_t) ((covers[n] & ofBackground ? 1 : 0) << n);
 		}
 		if (!v->hitBackground) {
 			VIC2_NAME(Ask)(v, VIC2_IRQ_BACKGROUND);
@@ -356,42 +359,39 @@ static void VIC2_NAME(Draw)(VIC2_BUS* m, struct Vic2* v) {
 		v->border = 1;
 	}
 	uint8_t* const row = cycle - VIC2_FIRST_CYCLE < VIC2_DOTS / 8 && v->row < vic2Rows((enum Vic2Model) v->model) ? VIC2_ROW(m, v->row) : NULL;
-	bool const seen = row != NULL;
+	bool const seen = row != NULL, covered = before && v->border && !change;
 	bool const sprites = v->shows | v->running;
-	if (seen || sprites) {
+	uint64_t const edge = VIC2_ALL((uint64_t) r[0x20]) ^ (uint64_t) (r[0x20] ^ was[0x20]);  // (the first dot in the old color)
+	if (v->borderV) {
+		// (No more columns begin: it's the last one's background)
+		v->shown = (struct Vic2Column) { 0, v->last.matrix, v->last.color };
+	}
+	if ((seen && !covered) || sprites) {
 		uint64_t dots, front = 0;
-		if (v->borderV) {
-			VIC2_NAME(Skip)(v);
-			dots = VIC2_ALL((uint64_t) r[0x21]);
-			if (v->written) {
-				dots = (dots & ~UINT64_C(0xFF)) | (VIC2_ALL((uint64_t) was[0x21]) & UINT64_C(0xFF));
-			}
-		} else {
-			dots = v->written ? VIC2_NAME(Change)(v, &front) : VIC2_NAME(Graphics)(v, r, &front);
-		}
+		dots = v->written ? VIC2_NAME(Change)(v, &front) : VIC2_NAME(Graphics)(v, r, &front);
 		if (sprites) {
 			dots = VIC2_NAME(Sprites)(v, dots, front);
 		}
 		if (seen) {
 			if (before | v->border) {
-				uint64_t edge = VIC2_ALL((uint64_t) r[0x20]);
-				if (v->written) {
-					edge = (edge & ~UINT64_C(0xFF)) | (VIC2_ALL((uint64_t) was[0x20]) & UINT64_C(0xFF));
-				}
 				uint64_t const first = change ? UINT64_MAX >> (64 - 8 * change) : 0;
-				uint64_t const covered = (before ? first : 0) | (v->border ? ~first : 0);
-				dots = (dots & ~covered) | (edge & covered);
+				uint64_t const under = (before ? first : 0) | (v->border ? ~first : 0);
+				dots = (dots & ~under) | (edge & under);
 			}
 			memcpy(row + 8 * (cycle - VIC2_FIRST_CYCLE), &dots, 8);
 		}
 	} else {
 		VIC2_NAME(Skip)(v);
+		if (seen) {
+			memcpy(row + 8 * (cycle - VIC2_FIRST_CYCLE), &edge, 8);
+		}
 	}
 	if (v->reads[cycle] >= VIC2_READ_SPRITE) {
 		struct Vic2Sprite* const s = &v->sprite[v->reads[cycle] & 7];
 		s->data = s->next;
 	}
 	v->shown = v->column;
+	v->sees[0] = v->sees[0] ? 0xFF : 0xF0, v->sees[1] = v->sees[1] ? 0xFF : 0xF0;
 	v->written = 0;
 }
 
@@ -572,12 +572,12 @@ static uint8_t VIC2_NAME(Read)(struct Vic2* v, unsigned address) {
 	case 0x1A: return v->mask | 0xF0;
 	case 0x1E: {
 		uint8_t const hit = v->hitSprites;
-		v->hitSprites = 0;
+		v->hitSprites = v->sees[0] = 0;
 		return hit;
 	}
 	case 0x1F: {
 		uint8_t const hit = v->hitBackground;
-		v->hitBackground = 0;
+		v->hitBackground = v->sees[1] = 0;
 		return hit;
 	}
 	default: return a >= VIC2_REGS ? 0xFF : a >= 0x20 ? v->reg[a] | 0xF0 : v->reg[a];
