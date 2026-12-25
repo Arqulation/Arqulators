@@ -26,7 +26,7 @@
 #include "libco.h"
 #include <stdlib.h>
 
-struct Sh2 CPU[2];
+_Alignas(64) struct Sh2 CPU[2];  // (at a cache line each, wherever the linker puts them)
 uintptr_t SH7095_FastMap[1u << (32 - SH7095_EXT_MAP_GRAN_BITS)];
 int32_t SH7095_mem_timestamp;
 uint32_t SH7095_BusLock;
@@ -114,9 +114,17 @@ void sh2SetExtHaltDMAKludgeFromVDP2(struct Sh2* c, bool state)
 
 static void exactPlainInit(void);
 
+// After DMA_PenaltyKludgeAmount changes: while it's not 0, Turbo's compiled writes find every word of the
+// RAM marked as code, so they go the long way, which counts it.
+static INLINE void dmaPenalty(struct Sh2* c)
+{
+	c->jit_map = c->DMA_PenaltyKludgeAmount ? sh2CodeMapAll : sh2CodeMap;
+}
+
 void sh2Init(struct Sh2* c, unsigned which, unsigned dmaEvent, uint8_t (*exIVecFetch)(void))
 {
 	memset(c, 0, sizeof(*c));
+	dmaPenalty(c);
 	exactPlainInit();
 #ifdef SH2_SYNC_WRITE
 	SlaveSyncs = false;
@@ -215,6 +223,7 @@ void sh2TruePowerOn(struct Sh2* c)
 	c->DMA_SGEndTimestamp = c->timestamp;
 	c->DMA_RoundRobinRockinBoppin = 0;
 	c->DMA_PenaltyKludgeAmount = 0;
+	dmaPenalty(c);
 	c->DMA_PenaltyKludgeAccum = 0;
 	memset(c->DMACH, 0, sizeof(c->DMACH));
 	c->DMAOR = 0;
@@ -670,6 +679,7 @@ static NO_INLINE void DMA_RecalcRunning(struct Sh2* c)
 	if (UNLIKELY(SH2_NO_DMA_PENALTY)) {
 		c->DMA_PenaltyKludgeAmount = 0;
 	}
+	dmaPenalty(c);
 }
 
 #ifdef SH2_DREQ
@@ -1337,6 +1347,12 @@ static NO_INLINE void OnChipRegWrite(struct Sh2* c, uint32_t A, uint32_t V, unsi
 			break;
 		case 0x92:  // No 0x93...0x9F mirrors for writes.
 			SetCCR(c, V);
+#ifdef SH2_PURGE_CLOCKS
+			// With no cache for the code: the clocks loading it again takes, as the machine has them (sh2config.h).
+			if (SH2_MODE <= SH2_MODE_FAST && (V & CCR_CP)) {
+				c->timestamp += SH2_PURGE_CLOCKS;
+			}
+#endif
 			break;
 
 		// Interrupt controller
@@ -2950,6 +2966,7 @@ static __attribute__((cold)) void loadedCheck(struct Sh2* c)
 	}
 	// DMA_RecalcRunning()'s 0, 19 or 23 clocks, added up with each bus access.
 	c->DMA_PenaltyKludgeAmount = MIN(c->DMA_PenaltyKludgeAmount, 23u);
+	dmaPenalty(c);
 	// The times. The machine moves them all back by each frame's length (sh2AdjustTS()), so a running
 	// CPU's stay within a frame or so of 0, or no further back than sh2AdjustTS()'s floor of -1000000;
 	// the timers' are the exception, their next event up to 2^24 clocks after their last count
@@ -3665,7 +3682,8 @@ static NO_INLINE void masterIdle(const int32_t next_event_ts)
 		if (IdleMode[0] == IDLE_DETECT) {
 			I->minPC = MIN(I->minPC, c->PC);
 			I->maxPC = MAX(I->maxPC, c->PC);
-			if (!--I->budget) {
+			// (Turbo: at once when it can't be a loop any more, as idleArrive() would find; each step is slow.)
+			if (!--I->budget || (SH2_MODE == SH2_MODE_TURBO && (c->park_ops != I->ops || c->PC - (I->head - IDLE_WINDOW / 2) >= IDLE_WINDOW))) {
 				idleFail(0);
 			}
 		}
@@ -3926,7 +3944,25 @@ void sh2JitPoll(struct Sh2* c, uint32_t head, uint32_t A)
 // turns are Balanced's, so the master can't get far ahead again while the slave works through what
 // it was handed: else it can write the next lot and signal again while the slave is on the last.
 // Those turns end in C (jit_solo), so the compiled code's own turns are left as they were.
-enum { CLOSE_TURN = 64, CLOSE_CYCLES = 2048 };
+// Turbo's are a few instructions of the master's each, by the interpreter, and the master is charged
+// CLOSE_SLOW times their cycles: a slave just woken may be going round a list of work the master
+// hasn't set up yet, safe on the console only because the master takes longer to fill it in than the
+// slave takes from reading an entry to reading where the list ends. Turbo leaves out most waits for
+// memory, so there the master needs a third of the time, and a turn long enough to hold it all lets the
+// slave take the old entry with the new end, and a parameter for a command. (Compiled code won't do: a
+// block of it can hold it all, whatever the turn.)
+enum { CLOSE_TURN = 64, CLOSE_CYCLES = 2048, CLOSE_TURN_TURBO = 8, CLOSE_SLOW = 3 };
+
+static inline int32_t closeTurn(int32_t turn)
+{
+	return SH2_MODE == SH2_MODE_TURBO ? CLOSE_TURN_TURBO : MIN(turn, CLOSE_TURN);
+}
+
+// What a close turn of Turbo's, begun at start, is charged on top (a long wait in it only in part).
+static inline int32_t closeCharge(int32_t start)
+{
+	return (CLOSE_SLOW - 1) * MIN(CPU[0].timestamp - start, CLOSE_TURN);
+}
 
 void sh2Signal(void)
 {
@@ -3941,7 +3977,9 @@ static NO_INLINE int32_t runTurns(const int32_t* next_event_ts, const int32_t tu
 	IdleDirty = 3;
 	MasterTried = false;
 	do {
-		const int32_t until = MIN(*next_event_ts, CPU[0].timestamp + (CPU[0].timestamp < CPU[0].jit_close_until ? MIN(turn, CLOSE_TURN) : turn));
+		const bool close = CPU[0].timestamp < CPU[0].jit_close_until;
+		const int32_t start = CPU[0].timestamp;
+		const int32_t until = MIN(*next_event_ts, start + (close ? closeTurn(turn) : turn));
 		do {
 			if (TurnIc) sh2StepIc(&CPU[0]); else sh2Step(&CPU[0]);
 			if (UNLIKELY(CPU[0].DMA_PenaltyKludgeAccum)) {
@@ -3957,6 +3995,9 @@ static NO_INLINE int32_t runTurns(const int32_t* next_event_ts, const int32_t tu
 				idleTick();
 			}
 		} while (CPU[0].timestamp < until && SH7095_mem_timestamp < *next_event_ts);
+		if (UNLIKELY(close) && SH2_MODE == SH2_MODE_TURBO) {
+			CPU[0].timestamp += closeCharge(start);
+		}
 		if (LIKELY(IdleMode[1] == IDLE_ON && !(IdleDirty & 2) && CPU[0].timestamp < Park.limit)) {
 			Park.target = CPU[0].timestamp;
 		} else if (CPU[0].timestamp > CPU[1].timestamp) {
@@ -4114,7 +4155,20 @@ static NO_INLINE void syncSlave(void)
 }
 #endif
 
-static NO_INLINE int32_t jitTurns(const int32_t* next_event_ts, const int32_t turn)
+// Turbo's close turn: the master's instructions one after the other, with no look for a loop to skip.
+static NO_INLINE void closeSteps(struct Sh2* m, const int32_t* next_event_ts)
+{
+	do {
+		sh2Step(m);
+		if (UNLIKELY(m->DMA_PenaltyKludgeAccum)) {
+			m->timestamp += m->DMA_PenaltyKludgeAccum;
+			m->DMA_PenaltyKludgeAccum = 0;
+		}
+	} while (m->timestamp < m->jit_turn_until && SH7095_mem_timestamp < *next_event_ts);
+}
+
+// (Made twice, so the other modes' turns have none of Turbo's checks.)
+static inline __attribute__((always_inline)) int32_t jitTurnsMode(const int32_t* next_event_ts, const int32_t turn, const bool turbo)
 {
 	struct Sh2* const m = &CPU[0];
 	int32_t eff_ts;
@@ -4122,7 +4176,8 @@ static NO_INLINE int32_t jitTurns(const int32_t* next_event_ts, const int32_t tu
 	MasterTried = false;
 	do {
 		const bool close = m->timestamp < m->jit_close_until;
-		m->jit_turn_until = MIN(*next_event_ts, m->timestamp + (close ? MIN(turn, CLOSE_TURN) : turn));
+		const int32_t start = m->timestamp;
+		m->jit_turn_until = MIN(*next_event_ts, start + (close ? (turbo ? CLOSE_TURN_TURBO : MIN(turn, CLOSE_TURN)) : turn));
 		do {
 			// (In its loop but with the slave at work, nothing can be skipped: native code.)
 			if (UNLIKELY(IdleMode[0]) && (IdleMode[0] == IDLE_DETECT || (!MasterTried && (IdleMode[1] == IDLE_ON || CPU[1].timestamp == SH2_TS_DISABLED)))) {
@@ -4145,7 +4200,11 @@ static NO_INLINE int32_t jitTurns(const int32_t* next_event_ts, const int32_t tu
 				continue;
 			}
 			m->jit_solo = IdleMode[1] != 0 || close;
-			if (!sh2JitRun(m, 0) && !haltSkip(m, m->jit_turn_until, true)) {
+			if (turbo && close) {
+				closeSteps(m, next_event_ts);
+				break;
+			}
+			if (!(turbo ? sh2JitRunTurbo(m, 0) : sh2JitRun(m, 0)) && !haltSkip(m, m->jit_turn_until, true)) {
 				sh2StepCpu(m);
 			}
 			if (UNLIKELY(m->DMA_PenaltyKludgeAccum)) {
@@ -4154,6 +4213,9 @@ static NO_INLINE int32_t jitTurns(const int32_t* next_event_ts, const int32_t tu
 			}
 			jitIdleTick();
 		} while (!m->jit_held && m->timestamp < m->jit_turn_until && SH7095_mem_timestamp < *next_event_ts);
+		if (turbo && close && !m->jit_held) {
+			m->timestamp += closeCharge(start);
+		}
 		if (LIKELY(!m->jit_held && IdleMode[1] == IDLE_ON && !(IdleDirty & 2) && m->timestamp < Park.limit)) {
 			Park.target = m->timestamp;
 		} else if (m->jit_held || m->timestamp > CPU[1].timestamp) {
@@ -4172,7 +4234,7 @@ static NO_INLINE int32_t jitTurns(const int32_t* next_event_ts, const int32_t tu
 					if (UNLIKELY(((CPU[1].Pipe_ID >> 24) | 0x80) == 0xFF) && SH2_STORMS && sh2SlaveStorm(m->timestamp)) {
 						break;
 					}
-					if (!sh2JitRun(&CPU[1], 1) && !haltSkip(&CPU[1], m->timestamp, false)) {
+					if (!(turbo ? sh2JitRunTurbo(&CPU[1], 1) : sh2JitRun(&CPU[1], 1)) && !haltSkip(&CPU[1], m->timestamp, false)) {
 						sh2StepCpu(&CPU[1]);
 					}
 				}
@@ -4189,6 +4251,16 @@ static NO_INLINE int32_t jitTurns(const int32_t* next_event_ts, const int32_t tu
 	return eff_ts;
 }
 
+static NO_INLINE int32_t jitTurns(const int32_t* next_event_ts, const int32_t turn)
+{
+	return jitTurnsMode(next_event_ts, turn, false);
+}
+
+static NO_INLINE int32_t jitTurnsTurbo(const int32_t* next_event_ts, const int32_t turn)
+{
+	return jitTurnsMode(next_event_ts, turn, true);
+}
+
 // The run loop's inner part (sat.c RunLoop, after Mednafen's) with both CPUs' steps inlined: the
 // master a step, the slave until it catches up, until the bus time reaches the next event.
 int32_t sh2RunSlice(const int32_t* next_event_ts)
@@ -4197,11 +4269,23 @@ int32_t sh2RunSlice(const int32_t* next_event_ts)
 	Sync = SH2_MODE == SH2_MODE_EXACT;
 	TurnIc = SH2_MODE == SH2_MODE_BALANCED;
 	if (!Sync) {
-		return sh2JitOn ? jitTurns(next_event_ts, SH2_TURN()) : runTurns(next_event_ts, SH2_TURN());
+		return sh2JitOn ? (SH2_MODE == SH2_MODE_TURBO ? jitTurnsTurbo : jitTurns)(next_event_ts, SH2_TURN()) : runTurns(next_event_ts, SH2_TURN());
 	}
 	// Exact (Mednafen's loop with instruction-cache emulation): a master step, then the slave up to
 	// it; inside the step the slave catches up before each of the master's bus accesses (exactRun).
 	return exactRun(next_event_ts);
+}
+
+// TAS.B @Rn after its DoIDIF (the recompiler's), as sh2_ops.inc does it, but for T: what was read.
+uint32_t sh2JitTas(struct Sh2* c, uint32_t A)
+{
+	SH7095_BusLock++;
+	const uint32_t was = (uint8_t) (ExtBusRead)(c, A, 1, false);
+	c->timestamp = SH7095_mem_timestamp;
+	MemWrite(c, A, was | 0x80, 1);
+	SH7095_BusLock--;
+	c->timestamp += 3;
+	return was;
 }
 
 // MAC.W @Rm+,@Rn+ after its DoIDIF (the recompiler's), as sh2_ops.inc does it.

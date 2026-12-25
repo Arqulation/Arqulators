@@ -45,6 +45,15 @@ static uint32_t get32(const uint8_t* p) {
 	return p[0] | (uint32_t) p[1] << 8 | (uint32_t) p[2] << 16 | (uint32_t) p[3] << 24;
 }
 
+static struct ArqDisk* openFloppy(const uint8_t* data, size_t size, const char* name) {
+	(void) name;
+	return arqDiskOpen(data, size);
+}
+
+static const struct DisksKind floppies = {
+	openFloppy, arqDiskClose, arqDiskChanged, arqDiskChangesSize, arqDiskChangesMost, arqDiskChangesSave, arqDiskChangesLoad,
+};
+
 // Whether a choice is the first of its disk's, which stands for it where each disk counts once
 static bool owns(unsigned index) {
 	for (unsigned i = 0; i < index; i++) {
@@ -87,7 +96,7 @@ static bool formatted(struct ArqDisk* disk, unsigned head) {
 }
 
 static bool addImage(const uint8_t* data, size_t size, const char* path, const char* label) {
-	struct ArqDisk* const disk = data && count < DISKS_MOST ? arqDiskOpen(data, size) : NULL;
+	struct ArqDisk* const disk = data && count < DISKS_MOST ? how.kind->open(data, size, path) : NULL;
 	if (!disk) {
 		return false;
 	}
@@ -223,7 +232,7 @@ static void addOthers(const char* path) {
 static size_t usedSize(void) {
 	size_t used = HEAD;
 	for (unsigned i = 0; i < count; i++) {
-		used += 4 + (owns(i) ? arqDiskChangesSize(images[i].disk) : 0);
+		used += 4 + (owns(i) ? how.kind->changesSize(images[i].disk) : 0);
 	}
 	return used;
 }
@@ -242,9 +251,9 @@ static bool save(uint8_t* p, size_t size) {
 	put32(p + 12, count);
 	uint8_t* at = p + HEAD;
 	for (unsigned i = 0; i < count; i++) {
-		size_t const one = owns(i) ? arqDiskChangesSize(images[i].disk) : 0;
+		size_t const one = owns(i) ? how.kind->changesSize(images[i].disk) : 0;
 		put32(at, (uint32_t) one);
-		if (one && !arqDiskChangesSave(images[i].disk, at + 4, one)) {
+		if (one && !how.kind->changesSave(images[i].disk, at + 4, one)) {
 			return false;
 		}
 		at += 4 + one;
@@ -261,7 +270,7 @@ static bool putBack(const uint8_t* p, size_t size) {
 	size_t at = HEAD;
 	for (unsigned i = 0; i < count; i++) {
 		size_t const one = size - at >= 4 ? get32(p + at) : SIZE_MAX;
-		if (one > size - at - 4 || (owns(i) ? !arqDiskChangesLoad(images[i].disk, p + at + 4, one) : one != 0)) {
+		if (one > size - at - 4 || (owns(i) ? !how.kind->changesLoad(images[i].disk, p + at + 4, one) : one != 0)) {
 			return false;
 		}
 		at += 4 + one;
@@ -304,7 +313,7 @@ bool disksLoad(const void* from, size_t size) {
 
 static bool anyChanged(void) {
 	for (unsigned i = 0; i < count; i++) {
-		if (images[i].disk && arqDiskChanged(images[i].disk)) {
+		if (images[i].disk && how.kind->changed(images[i].disk)) {
 			return true;
 		}
 	}
@@ -354,7 +363,7 @@ static void bringBack(void) {
 				break;
 			}
 			for (unsigned n = 0; one && n < count; n++) {
-				if (owns(n) && !arqDiskChanged(images[n].disk) && arqDiskChangesLoad(images[n].disk, p + at + 4, one)) {
+				if (owns(n) && !how.kind->changed(images[n].disk) && how.kind->changesLoad(images[n].disk, p + at + 4, one)) {
 					break;
 				}
 			}
@@ -409,7 +418,7 @@ static void dropImage(unsigned index) {
 			return;  // its other side is still there to choose
 		}
 	}
-	arqDiskClose(disk);
+	how.kind->close(disk);
 }
 
 static bool replace(unsigned index, const struct retro_game_info* info) {
@@ -494,6 +503,11 @@ bool disksOpen(retro_environment_t environment, retro_log_printf_t log, const st
 	environ_cb = environment;
 	log_cb = log;
 	how = *with;
+	if (!how.kind) {
+		how.kind = &floppies;
+	} else {
+		how.turns = false;
+	}
 	const char* const path = game->path ? game->path : "";
 	const char* const hash = strchr(path, '#');
 	char first[PATH] = "";
@@ -524,7 +538,7 @@ bool disksOpen(retro_environment_t environment, retro_log_printf_t log, const st
 	}
 	// Room in a state for everything on one disk written over, or as much on several
 	for (unsigned i = 0; i < count; i++) {
-		size_t const most = !owns(i) ? 0 : arqDiskChangesMost(images[i].disk, how.cylinders, how.turns ? 2 : how.heads);
+		size_t const most = !owns(i) ? 0 : how.kind->changesMost(images[i].disk, how.cylinders, how.turns ? 2 : how.heads);
 		room = most > room ? most : room;
 	}
 	room += HEAD + DISKS_MOST * 64;
@@ -555,7 +569,7 @@ void disksClose(void) {
 	how.insert(NULL, 0);
 	for (unsigned i = count; i--;) {
 		if (owns(i)) {
-			arqDiskClose(images[i].disk);
+			how.kind->close(images[i].disk);
 		}
 	}
 	memset(images, 0, sizeof(images));

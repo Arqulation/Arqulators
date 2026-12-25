@@ -191,6 +191,7 @@ int main(void) {
 	slow = 100;
 	COMMAND(0x46, 0, 1, 0, 0xC3, 2, 0xC3, 0x2A, 0xFF);
 	results7("a slow CPU", 0x40, 0x10, 0, 0xC3);
+	check("its bytes still come to the sector's end", count >= 507 && count < 512, 1);
 	COMMAND(0x42, 0, 1, 0, 0xC1, 2, 9, 0x2A, 0xFF);
 	check("a whole track's size", count, 9 * 512);
 	check("its first sector", sector(0, 1, 0), 1);

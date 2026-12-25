@@ -25,13 +25,26 @@ bool sh2JitOn;
 // ---- Code written over (sh2.h)
 
 uint8_t sh2CodeMap[(SH2_JIT_RAM_MASK + 1) >> 1];
+uint8_t sh2CodeMapAll[((SH2_JIT_RAM_MASK + 1) >> 1) + 1];
 uint8_t sh2CodeSmc[(SH2_JIT_RAM_MASK + 1) >> 8];
 void (*sh2CodeDrop)(void);
 void (*sh2CodeKill)(uint32_t A, unsigned size, bool cpu);
 
-void sh2CodeChanged(void)
+// No compiled code in the RAM. (Turbo: but for the page each CPU reads through its own cache, whose words
+// stay marked, so compiled writes there go the long way without looking for it.)
+static void codeMapClear(void)
 {
 	memset(sh2CodeMap, 0, sizeof(sh2CodeMap));
+#ifdef SH2_RAM_CACHED_PAGE
+	if (Lean) {
+		memset(&sh2CodeMap[SH2_RAM_CACHED_PAGE << 7], 0xFF, 0x80);
+	}
+#endif
+}
+
+void sh2CodeChanged(void)
+{
+	codeMapClear();
 	if (sh2CodeDrop) {
 		sh2CodeDrop();
 	}
@@ -81,6 +94,7 @@ void sh2CodeHit(uint32_t A, unsigned size)
 #if SH2JIT_NATIVE
 
 struct Entry Table[2][1u << TABLE_BITS];
+static struct Sh2Jump Jumps[2][1u << JUMP_BITS];
 
 jitins* CodeBlocks;
 // Balanced and Fast: the master's turn in cycles before the slave catches up (sh2.c runTurns); 0 in Exact
@@ -322,6 +336,14 @@ static bool blocksRoom(void)
 	return BlkCount < BLKS && SrcUsed + 8 * BLOCK_MAX + 32 <= SRC_POOL && MemberCount + 2 * BLOCK_MAX + 16 <= MEMBERS && LinkCount + 4 * BLOCK_MAX <= LINKS;
 }
 
+static void tablesClear(void)
+{
+	memset(Table, 0, sizeof(Table));
+	for (unsigned i = 0; i < 1u << JUMP_BITS; i++) {
+		Jumps[0][i].at = Jumps[1][i].at = JUMP_NONE(i);
+	}
+}
+
 static uint32_t blkMark(const struct Blk* b, unsigned i)
 {
 	return SrcPool[b->src + ((b->hi - b->lo) >> 1) + 1 + 2 * i];
@@ -442,6 +464,10 @@ static void blkKill(struct Blk* b, bool cpu)
 		en->seen = 0;
 		en->tried = false;
 	}
+	struct Sh2Jump* jump = &Jumps[b->which][JUMP_INDEX(b->pc - 4)];
+	if (jump->at == b->pc - 4) {
+		jump->at = JUMP_NONE(jump - Jumps[b->which]);
+	}
 	for (int32_t i = LinkHeads[TABLE_INDEX(b->pc) & (LINK_HEADS - 1)]; i >= 0; i = Links[i].next) {
 		struct Link* l = &Links[i];
 		if (l->patched && l->which == b->which && l->pc == b->pc && l->pid == b->pid && l->pif == b->pif) {
@@ -469,6 +495,20 @@ static void codeKill(uint32_t A, unsigned size, bool cpu)
 	if (any) {
 		CPU[0].jit_drop = CPU[1].jit_drop = 1;
 		StatDrops++;
+	}
+}
+
+// A jump to `target` that found no block: the state there written, and if there's a block for it, in its
+// place for the next one.
+void jumpSeen(struct Sh2* c, uint32_t target)
+{
+	const uint16_t w = sh2JitFetchWord(c, target);
+	c->PC = target + 4;
+	c->Pipe_ID = w | (uint32_t) Decode[w] << 24;
+	c->Pipe_IF = sh2JitFetchWord(c, target + 2);
+	const struct Entry* en = &Table[c->which][TABLE_INDEX(c->PC)];
+	if (en->fast && en->pc == c->PC && en->pipe_id == c->Pipe_ID && en->pipe_if == c->Pipe_IF && SH2_JIT_IN_RAM(target) && noFetchAt(target)) {
+		Jumps[c->which][JUMP_INDEX(target)] = (struct Sh2Jump) { target, en->fast };
 	}
 }
 
@@ -557,7 +597,7 @@ static void* blockAgain(const struct Sh2* c, unsigned which, void** fast)
 // next flush.
 static void dropCode(void)
 {
-	memset(Table, 0, sizeof(Table));
+	tablesClear();
 	linksReset();
 	blocksReset();
 	CPU[0].jit_drop = CPU[1].jit_drop = 1;
@@ -583,15 +623,17 @@ void sh2JitInit(const int32_t* next_event_ts)
 	sh2CodeDrop = dropCode;
 	sh2CodeKill = codeKill;
 	CacheKill = cacheKill;
-	memset(sh2CodeMap, 0, sizeof(sh2CodeMap));
+	codeMapClear();
+	memset(sh2CodeMapAll, 0xFF, sizeof(sh2CodeMapAll));
 	memset(sh2CodeSmc, 0, sizeof(sh2CodeSmc));
 	backendStubs();
 	chunkAt(CodeBlocks);
-	memset(Table, 0, sizeof(Table));
+	tablesClear();
 	linksReset();
 	blocksReset();
 	for (unsigned w = 0; w < 2; w++) {
 		CPU[w].jit_table = Table[w];
+		CPU[w].jit_jumps = Jumps[w];
 		CPU[w].jit_resume = NULL;
 		CPU[w].jit_mem_ts = &SH7095_mem_timestamp;
 		CPU[w].jit_next_event = NextEvent;
@@ -1409,8 +1451,8 @@ struct Entry* lookupOrCompile(struct Sh2* c, unsigned which, bool mayFlush)
 			if (!chunkRoom(true)) {
 				StatFlushes++;
 				chunkAt(CodeBlocks);
-				memset(Table, 0, sizeof(Table));
-				memset(sh2CodeMap, 0, sizeof(sh2CodeMap));
+				tablesClear();
+				codeMapClear();
 				linksReset();
 				blocksReset();
 			}
@@ -1424,7 +1466,23 @@ struct Entry* lookupOrCompile(struct Sh2* c, unsigned which, bool mayFlush)
 }
 
 // (mayFlush: false while other native code is running, under a helper's call.)
-static bool jitRun(struct Sh2* c, unsigned which, bool mayFlush)
+#if defined(__aarch64__)
+// Turbo's code leaves with an exception pending: the interpreter takes it, before the instruction the
+// code would go on with. One later, a loop that starts by reading a flag its interrupt handler sets, and
+// clears it further on, would always have read it just before the handler. Not in a delay slot, nor after
+// an instruction that keeps interrupts off for the next. (Out of line: Fast's way in is jitRun.)
+static __attribute__((cold, noinline)) void turboPending(struct Sh2* c)
+{
+	const uint32_t last = c->PC - 6;
+	WordCpu = c;
+	if (c->Pipe_ID >> 24 == Decode[(uint16_t) c->Pipe_ID] && !(compilableAddr(last) && isIntDisOp(Decode[wordAt(last)]))) {
+		c->Pipe_ID |= c->EPending;
+	}
+	noteInterp(c);
+}
+#endif
+
+static inline __attribute__((always_inline)) bool jitRun(struct Sh2* c, unsigned which, bool mayFlush, const bool turbo)
 {
 	if (UNLIKELY(c->timestamp >= c->FRT_WDT_NextTS)) {
 		noteInterp(c);
@@ -1436,6 +1494,12 @@ static bool jitRun(struct Sh2* c, unsigned which, bool mayFlush)
 		noteInterp(c);
 		return false;
 	}
+#if defined(__aarch64__)
+	if (turbo && UNLIKELY(c->EPending)) {
+		turboPending(c);
+		return false;
+	}
+#endif
 	struct Entry* en = lookupOrCompile(c, which, mayFlush);
 	if (!en) {
 		noteInterp(c);
@@ -1464,12 +1528,17 @@ static bool jitRun(struct Sh2* c, unsigned which, bool mayFlush)
 
 bool sh2JitRun(struct Sh2* c, unsigned which)
 {
-	return jitRun(c, which, true);
+	return jitRun(c, which, true, false);
+}
+
+bool sh2JitRunTurbo(struct Sh2* c, unsigned which)
+{
+	return jitRun(c, which, true, true);
 }
 
 bool sh2JitRunNested(struct Sh2* c, unsigned which)
 {
-	return jitRun(c, which, false);
+	return Lean ? jitRun(c, which, false, true) : jitRun(c, which, false, false);
 }
 
 // A CPU switched out in native code (its catch-up or turn to go on with, jit_resume): its state
@@ -1498,6 +1567,12 @@ void sh2JitEnable(bool on)
 }
 
 bool sh2JitRun(struct Sh2* c, unsigned which)
+{
+	(void) c, (void) which;
+	return false;
+}
+
+bool sh2JitRunTurbo(struct Sh2* c, unsigned which)
 {
 	(void) c, (void) which;
 	return false;

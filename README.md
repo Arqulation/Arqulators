@@ -110,6 +110,9 @@ layout every core's options follow, in RetroArch and in the app alike.
   includes with its sample ROM and the DSP's program ROM (`dl-1425.bin`, which isn't here) defined as macros.
   It makes the chip's own samples, 24,038 pairs a second, n at a time, the same as MAME's to the bit.
   Checked in `tests/qsoundtest.c` on ROMs the test makes, and against MAME's own as the MSM6295 is.
+- `io/m6522`: the 6522 VIA (`arqulators-m6522`), its ports, timers, shift register, control lines and
+  interrupts, from Rockwell's data sheet, for arqCLSC's Vectrex. Each machine includes `m6522.inc` with its
+  pins defined as macros; it runs a cycle at a time or many at once. arqCLSC has its own copy until it moves here.
 - `snd/ay8910`: General Instrument's AY-3-8910 family of PSGs (`arqulators-ay8910`), written from GI's
   data sheet for arqCLSC's Intellivision: as the AY-3-8910, 8912 or 8913, or as the AY-3-8914
   (`AY8910_8914`), with its own register map and its envelope at full, half or quarter strength. It
@@ -141,6 +144,8 @@ layout every core's options follow, in RetroArch and in the app alike.
 - `vdp/tms9918`: the TMS9918A and TMS9929A video chips, from arqGEN's SG-1000, a port of ares's
   (`arqulators-tms9918`), for arqMOS's CreatiVision: drawn a dot at a time into the emulator's picture,
   with 262 lines a frame or the TMS9929A's 313.
+- `vdp/mc6845`: the 6845 CRT controller and its makes (`arqulators-mc6845`), for arqZ80's Amstrad CPC: its
+  counters a character at a time, inlined. No interlace, skew or light pen yet.
 - `disc/`: compact discs, for arqGEN, arqPSX and arqSAT (`arqulators-disc`). `disc.h` reads .cue/.bin (with
   WAV, Ogg Vorbis, FLAC or MP3 tracks, and REM LOOP points), .ccd/.img (and .sub), .iso, .mds, .ecm, .chd and
   a PlayStation .pbp, .m3u lists of them, their tables of contents and their subchannel, each track's layout
@@ -186,8 +191,8 @@ layout every core's options follow, in RetroArch and in the app alike.
   published description), .adf, .st, .dmk, and .dsk (sectors alone, or the Amstrad CPC's standard and extended) as the
   cells a drive's head reads, with weak cells and each cell's timing. `disk.h` opens them all by their contents.
   What a machine writes is kept apart from the image.
-  `wd179x.h` is Western Digital's controllers (FD1793, WD2793, WD1770, WD1772, WD1773), which read and write them.
-  `libretro/disks.h` gives a core playlists, disk control and the file of what was written.
+  `upd765.h` is NEC's uPD765 controller and `wd179x.h` Western Digital's (FD1793, WD2793, WD1770, WD1772, WD1773),
+  which read and write them. `libretro/disks.h` gives a core playlists, disk control and the file of what was written.
 - `gfx/`: gfx, what the renderers and the app draw with (`gfx.h`): one C interface over the GPU's API,
   as Ryubing's renderers sit on its GAL. Vulkan's backend is `gfx/vk`: devices of its own or a libretro
   frontend's (`gfx-vulkan.h`), memory from AMD's Vulkan Memory Allocator, and pipelines made once for
