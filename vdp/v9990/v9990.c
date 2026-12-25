@@ -599,6 +599,10 @@ void v9990Run(struct V9990* v, uint16_t* picture, int32_t clocks) {
 	}
 }
 
+int32_t v9990ToEdge(const struct V9990* v) {
+	return ((v->line < v->high ? v->high : v->total) - v->line) * (int32_t) lineClocks(v) - v->clock;
+}
+
 int32_t v9990Quiet(const struct V9990* v) {
 	if (v->reg[9] & 4 && v->op && !v->transfer) {
 		return 256;  // (a command's end is found that much late, at most)

@@ -425,6 +425,14 @@ static void interrupts(void) {
 	power(0, 0x80, 0);
 	CHECK(!v9990Irq(&chip));
 	set(9, 1), v9990Write(&chip, 6, 7);
+	for (int i = 0; i < 6; i++) {  // from edge to edge
+		bool const in = chip.line < 212;
+		run(v9990ToEdge(&chip) - 1);
+		CHECK((chip.line < 212) == in);
+		run(1);
+		CHECK(chip.line == (in ? 212 : 0) && !chip.clock);
+	}
+	v9990Write(&chip, 6, 7);
 	for (int kind = 0; kind < 3; kind++) {  // the display's end, line 100 at 5 times 64 clocks in, and each line
 		set(9, kind ? 2 : 1), set(10, 100), set(11, kind == 2 ? 0x80 : 0), set(12, 5);
 		int came = 0;

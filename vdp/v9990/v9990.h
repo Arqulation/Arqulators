@@ -54,6 +54,8 @@ void v9990Run(struct V9990*, uint16_t* picture, int32_t clocks);
 uint8_t v9990Read(struct V9990*, unsigned port);
 void v9990Write(struct V9990*, unsigned port, uint8_t data);
 int32_t v9990Quiet(const struct V9990*);  // the clocks for which it can't begin to interrupt, by itself: 1 at least
+// The clocks to the end of the lines shown, or once they're over to the next picture's first
+int32_t v9990ToEdge(const struct V9990*);
 static inline bool v9990Irq(const struct V9990* v) {
 	return v->reg[9] & v->flags & 7;
 }
