@@ -167,10 +167,13 @@ static void step(struct Cia* c) {
 		if (c->crb & START && c->crb & 0x40 && (!(c->crb & 0x20) || c->cnt)) {
 			enter(&c->b, WAY_FAR);
 		}
-		if (c->cra & A_OUTPUT) {
+		// (Run out in two cycles together, the timer's signal to the 6526's port stays up: that's one)
+		if (c->cra & A_OUTPUT && !(c->ranOut && c->kind == CIA_6526)) {
+			c->ranOut = c->shifts || c->full;
 			serialClock(c);
 		}
 	}
+	c->ranOut &= under;
 	if (timerStep(&c->b, &c->crb, clockedB(c))) {
 		if (!c->lately) {
 			interrupt(c, CIA_INT_TB);

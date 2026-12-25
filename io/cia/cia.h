@@ -47,6 +47,7 @@ struct Cia {
 	uint8_t serialSoon;  // the cycles until a byte that has come in is in the register
 	uint8_t sentSoon;    // the cycles until the 6526 tells that a byte has gone out
 	uint8_t cntPast;     // the 6526's clock pin in the last eight cycles, the latest lowest
+	uint8_t ranOut;      // whether timer A ran out in the last cycle and moved the port's clock
 	uint8_t turned;      // whether the 6526's port was turned to an input with that pin low
 	uint32_t tod, alarm, todLatch;   // binary, or hours, minutes, seconds and tenths in BCD, a byte each
 	uint8_t todStopped, todLatched, todTicks;
