@@ -21,6 +21,7 @@ struct Upd765Drives {
 	uint8_t cylinders;          // how far its head goes
 	uint8_t apart[2];           // the image's cylinders to each of its steps: 2 for a 40-track disk's image made by an
 	                            // 80-track drive, 0 or 1 for others
+	bool unpolled;              // the chip isn't told when a drive becomes ready or stops being, so it reports no change of that
 	bool quick;                 // not as the machine is: its waits, for the motor, the head and the wanted sector to
 	                            // come round, take a sixteenth of their time. A sector's bytes come at their own pace
 	uint32_t clock;             // the chip's, in Hz (4 MHz for double density): its step and head times go by it

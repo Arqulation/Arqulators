@@ -247,6 +247,20 @@ int main(void) {
 	COMMAND(0x4A, 0);
 	check("the next ID", result[5], before == 0xC9 ? 0xC1 : before + 1);
 
+	// The motor stopped and started: a drive that stops being ready is told of, unless the chip has no way to know
+	for (int unpolled = 0; unpolled < 2; unpolled++) {
+		d.unpolled = unpolled;
+		for (int on = 0; on < 2; on++) {
+			upd765Motor(&f, on);
+			for (int i = 0; i < 3000; i++) {
+				upd765Run(&f, &d, 1000000);
+			}
+			COMMAND(0x08);
+			check(on ? "ready again" : "ready no more", result[0], unpolled ? 0x80 : on ? 0xC0 : 0xC8);
+		}
+	}
+	d.unpolled = false;
+
 	// A seek takes its time, and says when it's done
 	COMMAND(0x0F, 0, 1);
 	check("busy seeking", upd765Status(&f), 0x81);

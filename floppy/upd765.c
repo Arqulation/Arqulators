@@ -818,7 +818,7 @@ void upd765Run(struct Upd765* f, const struct Upd765Drives* d, uint32_t time) {
 			// Between commands the chip polls the drives, and tells of one that became ready or stopped being
 			struct Upd765Drive* const drive = &f->drives[i];
 			uint8_t const now = ready(f, d, i);
-			if (f->phase == PHASE_COMMAND && !f->given && now != drive->ready && !drive->seeking) {
+			if (!d->unpolled && f->phase == PHASE_COMMAND && !f->given && now != drive->ready && !drive->seeking) {
 				drive->ready = now;
 				drive->ended = 1;
 				drive->st0 = (uint8_t) (ST0_READY_CHANGED | (now ? 0 : ST0_NOT_READY) | i);
