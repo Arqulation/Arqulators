@@ -27,7 +27,7 @@ static void begin(struct Z80Dma* d, bool addresses) {
 	if (addresses) {
 		d->a = (uint16_t) (r[START_A] | r[START_A + 1] << 8), d->b = (uint16_t) (r[START_B] | r[START_B + 1] << 8);
 	}
-	d->length = (uint16_t) (r[LENGTH] | r[LENGTH + 1] << 8), d->moved = 0;
+	d->length = (uint16_t) (r[LENGTH] | r[LENGTH + 1] << 8), d->moved = 0, d->behind = 0;
 	d->status |= NOTHING_MOVED;
 }
 
@@ -88,6 +88,7 @@ unsigned z80DmaStep(struct Z80Dma* d, const struct Z80DmaWiring* w) {
 			w->out(to, data);
 		}
 		took += fromA ? cycles(w, howB, r[TIMING_B]) : cycles(w, howA, r[TIMING_A]);
+		d->behind = 1;
 	}
 	// (The bits that are set in the mask aren't compared)
 	bool const found = r[0] & SEARCHES && !((data ^ r[MATCH]) & ~r[MASK]), last = d->length && d->moved == d->length;
@@ -143,7 +144,12 @@ static void nextAsked(struct Z80Dma* d, unsigned from) {
 }
 
 uint8_t z80DmaRead(struct Z80Dma* d) {
-	uint16_t const values[] = { d->moved, d->a, d->b };
+	// The side that is written to counts up only as its next byte comes: a program that loads a disk's sectors one after another adds
+	// one to what it reads here
+	uint16_t values[] = { d->moved, d->a, d->b };
+	unsigned const to = d->registers[0] & FROM_A ? 2 : 1;
+	uint8_t const how = d->registers[REGISTER(to, 0)];
+	values[to] = (uint16_t) (values[to] - (d->behind && !(how & STAYS) ? (how & COUNTS_UP ? 1 : -1) : 0));
 	uint8_t const at = d->reading, data = at ? (uint8_t) (values[(at - 1) / 2] >> (at & 1 ? 0 : 8)) : d->status;
 	nextAsked(d, (at + 1u) & 7);
 	return data;
@@ -255,5 +261,5 @@ void z80DmaLoaded(struct Z80Dma* d) {
 	}
 	d->follows = d->follows > sizeof(d->follow) ? 0 : d->follows, d->followed = d->followed >= d->follows ? 0 : d->followed;
 	d->enabled &= 1, d->ready &= 1, d->forced &= 1, d->reading = d->reading > 6 ? 0 : d->reading;
-	d->interrupts &= 1, d->asks &= 1, d->served &= 1, d->cause &= 3;
+	d->behind &= 1, d->interrupts &= 1, d->asks &= 1, d->served &= 1, d->cause &= 3;
 }

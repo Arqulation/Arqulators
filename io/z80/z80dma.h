@@ -22,8 +22,8 @@ struct Z80Dma {           // part of a board's state
 	uint8_t follows, followed;
 	uint8_t status, enabled, ready, forced;
 	uint8_t reading;      // which of the seven bytes that it can be asked for is next
-	uint8_t spare;
-	uint16_t a, b;        // where both sides are
+	uint8_t behind;       // byByte: the address written to, read back, is still the last byte's
+	uint16_t a, b;        // where both sides go on
 	uint16_t length, moved;
 	uint8_t interrupts;   // it may ask for them (byByte only, as are the rest)
 	uint8_t asks, served, cause;  // cause: 1 a byte it searched for, 2 the end of a block, 3 both
