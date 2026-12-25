@@ -143,6 +143,11 @@ target_include_directories(arqulators-tape PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/ta
 target_link_libraries(arqulators-tape PRIVATE ZLIB::ZLIB)
 set_target_properties(arqulators-tape PROPERTIES C_STANDARD 11 POSITION_INDEPENDENT_CODE ON)
 
+# The 6526 and 8520 (io/cia)
+add_library(arqulators-cia STATIC EXCLUDE_FROM_ALL io/cia/cia.c)
+target_include_directories(arqulators-cia PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/io/cia)
+set_target_properties(arqulators-cia PROPERTIES C_STANDARD 11 POSITION_INDEPENDENT_CODE ON)
+
 # Pieces a libretro core shares: options, soft patches, worker threads, stick calibration, reading
 # files and reporting a game that didn't load (files), an on-screen keyboard (osk) and a computer's keys
 # on the player's keyboard and pad (keys), the NTSC and PAL composite filter, copying what the emulators'

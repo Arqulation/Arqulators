@@ -405,3 +405,9 @@ add_subdirectory(gfx)
 add_executable(v9938test v9938test.c)
 target_link_libraries(v9938test arqulators-v9938)
 add_test(NAME v9938 COMMAND v9938test 1)
+
+# The 6526 and 8520, by their data sheets
+add_executable(ciatest ciatest.c)
+set_target_properties(ciatest PROPERTIES C_STANDARD 11)
+target_link_libraries(ciatest arqulators-cia)
+add_test(NAME cia COMMAND ciatest)
