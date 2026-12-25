@@ -8,8 +8,7 @@
 // Zilog's Z80 CTC: four counters that count its clock, 16 or 256 of it at a time, or pulses from outside, and that ask a Z80 for an interrupt when
 // they come to nothing, the first of them before the others. One that is being served holds back those after it until the Z80 returns with RETI.
 
-#ifndef ARQCADE_Z80CTC_H
-#define ARQCADE_Z80CTC_H
+#pragma once
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -43,5 +42,3 @@ void z80CtcTaken(struct Z80Ctc* c);      // it is taken
 void z80CtcReturned(struct Z80Ctc* c);   // RETI
 void z80CtcFrame(struct Z80Ctc* c, int64_t clocks);
 void z80CtcLoaded(struct Z80Ctc* c);
-
-#endif

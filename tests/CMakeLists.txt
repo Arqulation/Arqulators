@@ -414,6 +414,13 @@ target_compile_options(mc6845test PRIVATE -Wall -Wextra)
 target_link_libraries(mc6845test arqulators-mc6845)
 add_test(NAME mc6845 COMMAND mc6845test)
 
+# The Z80's CTC and DMA (tests/z80iotest.c)
+add_executable(z80iotest z80iotest.c)
+set_target_properties(z80iotest PROPERTIES C_STANDARD 11)
+target_compile_options(z80iotest PRIVATE -Wall -Wextra)
+target_link_libraries(z80iotest arqulators-z80io)
+add_test(NAME z80io COMMAND z80iotest)
+
 # The V9938 (vdp/v9938): its pictures, sprites, commands and their times, and crafted states
 add_executable(v9938test v9938test.c)
 target_link_libraries(v9938test arqulators-v9938)
