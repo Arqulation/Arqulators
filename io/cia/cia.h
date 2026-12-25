@@ -35,7 +35,7 @@ struct Cia {
 	uint8_t pra, prb, ddra, ddrb, cra, crb;
 	struct CiaTimer a, b;
 	uint8_t flags, mask; // the interrupt register's two halves
-	uint8_t maskNext;    // the 6526's mask as written, which counts a cycle later
+	uint8_t maskNext;    // the 6526's mask as written, whose new bits count a cycle later
 	uint8_t maskSoon;    // whether there's one to come
 	uint8_t lately;      // whether the 6526's flags were read a cycle ago, which loses timer B's
 	uint8_t irq;         // the IRQ pin: 1 when it's asking
@@ -45,6 +45,9 @@ struct Cia {
 	uint8_t cntOut, spOut;
 	uint8_t sdr, shift, shifts, full;
 	uint8_t serialSoon;  // the cycles until a byte that has come in is in the register
+	uint8_t sentSoon;    // the cycles until the 6526 tells that a byte has gone out
+	uint8_t cntPast;     // the 6526's clock pin in the last eight cycles, the latest lowest
+	uint8_t turned;      // whether the 6526's port was turned to an input with that pin low
 	uint32_t tod, alarm, todLatch;   // binary, or hours, minutes, seconds and tenths in BCD, a byte each
 	uint8_t todStopped, todLatched, todTicks;
 	uint8_t todMatched;      // whether the clock was at its alarm when the 8520 last looked

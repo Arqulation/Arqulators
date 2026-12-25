@@ -13,6 +13,7 @@ enum { START = 1, PB_ON = 2, TOGGLE = 4, ONE_SHOT = 8, LOAD = 16, A_CNT = 0x20, 
 // at 0, is what makes an underflow.
 enum { WAY_COUNT = 1, WAY_NEAR = 2, WAY_FAR = 4, WAY_ENTER = 8, WAY_ALL = 15 };
 enum { LOAD_NOW = 1, LOAD_SOON = 2 };
+enum { SENT_DELAY = 4 };     // the cycles from a byte's last bit until the 6526 tells that it has gone out
 enum { SERIAL_DELAY = 4 };   // the cycles from a byte's last pulse until it's in the register, and asks
 enum { ALARM_DELAY = 5 };    // and from the 8520's count until the alarm it has got to asks: vAmigaTS's
                               // todirqA1 and todirqB1. A register written asks at once (0alarm)
@@ -28,6 +29,7 @@ void ciaReset(struct Cia* c) {
 	c->kind = kind, c->inA = inA, c->inB = inB, c->cnt = cnt, c->sp = sp;
 	c->a.latch = c->b.latch = c->a.counter = c->b.counter = 0xFFFF;
 	c->cntOut = 1;
+	c->cntPast = 0xFF;
 	if (kind == CIA_6526) {
 		c->tod = 0x01000000;
 		c->todStopped = 1;
@@ -53,6 +55,13 @@ static void interrupt(struct Cia* c, uint8_t which) {
 
 // --- The serial port
 
+// Whether the 6526's clock pin counts as low when its port is turned to an input: it does from three cycles after it
+// has fallen until five after it has risen, and for a moment two cycles before that, but not with a byte's last bit
+static bool turnedLow(const struct Cia* c) {
+	unsigned const past = c->cntPast;
+	return (past & 0x18) != 0x18 || ((past & 6) == 4 && c->shifts != 1);
+}
+
 static void serialClock(struct Cia* c) {
 	// Timer A has run out with the port an output: half of a bit
 	if (!c->shifts) {
@@ -68,9 +77,12 @@ static void serialClock(struct Cia* c) {
 		c->cntOut = 0;
 		c->spOut = c->shift >> 7;
 		c->shift = (uint8_t) (c->shift << 1);
+		if (c->shifts == 1 && c->kind == CIA_6526) {
+			c->sentSoon = SENT_DELAY;  // (told of with its last bit, not after it)
+		}
 	} else {
 		c->cntOut = 1;
-		if (!c->shifts) {
+		if (!c->shifts && c->kind != CIA_6526) {
 			interrupt(c, CIA_INT_SERIAL);
 		}
 	}
@@ -143,6 +155,9 @@ static void step(struct Cia* c) {
 		c->sdr = c->cra & A_OUTPUT ? c->sdr : c->shift;
 		interrupt(c, CIA_INT_SERIAL);
 	}
+	if (c->sentSoon && !--c->sentSoon) {
+		interrupt(c, CIA_INT_SERIAL);
+	}
 	if (c->alarmSoon && !--c->alarmSoon) {
 		interrupt(c, CIA_INT_ALARM);
 	}
@@ -164,6 +179,7 @@ static void step(struct Cia* c) {
 		}
 	}
 	c->lately = 0;
+	c->cntPast = (uint8_t) (c->cntPast << 1 | c->cntOut);
 	if (c->maskSoon) {
 		c->maskSoon = 0;
 		c->mask = c->maskNext;
@@ -172,7 +188,8 @@ static void step(struct Cia* c) {
 }
 
 // Whether something is about to happen besides the timers' counting
-static bool busy(const struct Cia* c) { return c->irqSoon || c->serialSoon || c->alarmSoon || c->maskSoon || c->lately; }
+static bool busy(const struct Cia* c) { return c->irqSoon || c->serialSoon || c->alarmSoon || c->maskSoon || c->lately || c->sentSoon ||
+	c->cntPast != (c->cntOut ? 0xFF : 0); }
 
 // How many cycles a timer goes on for with nothing but its count changing
 static uint32_t quiet(const struct CiaTimer* t, uint8_t control, bool clocked) {
@@ -393,7 +410,14 @@ void ciaWrite(struct Cia* c, unsigned reg, uint8_t data) {
 	case CIA_TOD0: case CIA_TOD1: case CIA_TOD2: case CIA_TOD3: todWrite(c, (reg & 15) - CIA_TOD0, data); break;
 	case CIA_SDR:
 		c->sdr = data;
-		c->full = c->cra & A_OUTPUT ? 1 : c->full;
+		if (c->kind == CIA_6526 && c->cra & A_OUTPUT && (!c->shifts || (c->shifts == 1 && !c->sentSoon))) {
+			// With nothing on its way out it goes into the shift register at once, and leaves this one free
+			c->shift = data;
+			c->shifts = 16;
+			c->cntOut = 1;
+		} else {
+			c->full = c->cra & A_OUTPUT ? 1 : c->full;
+		}
 		break;
 	case CIA_ICR: {
 		uint8_t const was = c->maskSoon ? c->maskNext : c->mask;
@@ -401,6 +425,7 @@ void ciaWrite(struct Cia* c, unsigned reg, uint8_t data) {
 		if (c->kind == CIA_6526) {
 			c->maskNext = mask;
 			c->maskSoon = 1;
+			c->mask &= mask;  // (a bit cleared counts at once)
 		} else {
 			c->mask = mask;
 			interrupt(c, 0);  // one that has happened already asks now
@@ -409,6 +434,15 @@ void ciaWrite(struct Cia* c, unsigned reg, uint8_t data) {
 		break;
 	case CIA_CRA: {
 		if ((data ^ c->cra) & A_OUTPUT) {
+			if (c->kind == CIA_6526) {
+				// Turned to an input with its clock low, the port tells of a byte when it's next an output
+				if (!(data & A_OUTPUT)) {
+					c->turned = turnedLow(c);
+				} else if (c->turned) {
+					c->turned = 0;
+					interrupt(c, CIA_INT_SERIAL);
+				}
+			}
 			c->shifts = c->full = 0;
 			c->cntOut = 1;
 		}
