@@ -149,7 +149,7 @@ struct Sector {
 	uint32_t size;               // the bytes of data
 	uint32_t copies, stride;     // further readings of it, which differ where it's weak
 	bool deleted, badId, badData;
-	bool noise;                  // all of its data is weak
+	bool noise;                  // all of its data is weak (but its first bytes, in FM)
 	bool cut;                    // its data runs on into whatever comes next on the track
 	uint32_t after;              // bytes stored past its end: the gap after it
 };
@@ -718,6 +718,17 @@ static void fmCells(struct Writer* w, uint8_t byte, unsigned cells) {
 	}
 }
 
+// One whose bits read differently each time; its clocks are there, so that what follows it is still found
+static void fmNoise(struct Writer* w, uint8_t byte) {
+	if (!w->weak) {
+		w->weak = calloc(1, (w->room + 7) / 8);
+	}
+	for (int i = 0; w->weak && i < 8 && w->at + 32 <= w->room; i++) {
+		setBit(w->weak, w->at + 4 * i + 2);
+	}
+	fmCells(w, byte, 0);
+}
+
 static void fmFill(struct Writer* w, uint8_t byte, uint32_t times) {
 	while (times--) {
 		fmCells(w, byte, 0);
@@ -735,13 +746,13 @@ static void fmCrc(struct Writer* w, bool bad) {
 	fmCells(w, (uint8_t) crc, 0);
 }
 
-static bool fmTrack(struct ArqDiskTrack* t, const struct Sector* sectors, unsigned count) {
+static bool fmTrack(struct ArqDiskTrack* t, const struct Sector* sectors, unsigned count, uint32_t most) {
 	enum { TURN = CELLS / 32, HEADER = 16, FIELDS = 6 + 5 + 2 + 11, DATA = 6 + 1 + 2 };
 	uint32_t need = HEADER;
 	for (unsigned i = 0; i < count; i++) {
 		need += FIELDS + (sectors[i].data ? DATA + sectors[i].size : 0);
 	}
-	uint32_t const spare = need < TURN && count ? (TURN - need) / count : 0, gap = spare < 4 ? 4 : spare > 21 ? 21 : spare;
+	uint32_t const spare = need < TURN && count ? (TURN - need) / count : 0, gap = spare < 4 ? 4 : spare > most ? most : spare;
 	uint32_t const room = (need + gap * count + TURN) * 32;
 	struct Writer w;
 	if (room > CELLS_MOST || !writerStart(&w, room)) {
@@ -761,7 +772,11 @@ static bool fmTrack(struct ArqDiskTrack* t, const struct Sector* sectors, unsign
 			fmFill(&w, 0x00, 6);
 			fmMark(&w, s->deleted ? 0xF8 : 0xFB);
 			for (uint32_t b = 0; b < s->size; b++) {
-				fmCells(&w, s->data[b], 0);
+				if (s->noise && b >= 8) {
+					fmNoise(&w, s->data[b]);
+				} else {
+					fmCells(&w, s->data[b], 0);
+				}
 			}
 			if (!s->cut) {
 				fmCrc(&w, s->badData);
@@ -825,7 +840,7 @@ static bool dfsTrack(struct ArqDisk* d, struct ArqDiskTrack* t, unsigned cylinde
 		size_t const at = ((size_t) (cylinder * d->heads + head) * 10 + i) * 256;
 		s[i] = (struct Sector) { .id = { (uint8_t) cylinder, 0, (uint8_t) i, 1 }, .data = at + 256 <= d->size ? d->file + at : none, .size = 256 };
 	}
-	return fmTrack(t, s, 10);
+	return fmTrack(t, s, 10, 21);
 }
 
 // The sectors of a track that starts at p; how many, or -1 for a file that ends too soon. *next is what follows.
@@ -859,6 +874,13 @@ static int fsdSectors(const struct ArqDisk* d, size_t p, struct Sector* s, size_
 				one.deleted = error & 0x20 && error < 0xE0;
 				one.badData = (error & 0x1F) == 0x0E;
 				one.badId = (error & 0x1F) == 0x0C;
+				// The file has one reading of each sector and doesn't say which are unformatted within, for a protection
+				// that wants them different each time. Those read mostly as FF, after a few bytes that are there.
+				unsigned ones = 0;
+				for (unsigned b = 8; b < one.size; b++) {
+					ones += one.data[b] == 0xFF;
+				}
+				one.noise = one.badData && f[p - 2] == one.id[3] && one.size == 256 && ones >= 128;
 				one.cut = error >= 0xE0;  // its CRC is among the bytes, after a shorter sector than its ID says
 				p += one.size;
 			}
@@ -903,7 +925,13 @@ static bool fsdTrack(struct ArqDisk* d, struct ArqDiskTrack* t, unsigned cylinde
 	struct Sector s[256];
 	size_t next;
 	int const count = d->starts[cylinder] ? fsdSectors(d, d->starts[cylinder], s, &next) : 0;
-	return count > 0 && fmTrack(t, s, (unsigned) count);
+	// A sector shorter than its ID says is there to be read on past its end: into the gap after it, which the file
+	// doesn't have, but which has zeros by its tenth byte
+	uint32_t gap = 21;
+	for (int i = 0; i < count; i++) {
+		gap = s[i].data && s[i].size < 128u << (s[i].id[3] & 7) ? 9 : gap;
+	}
+	return count > 0 && fmTrack(t, s, (unsigned) count, gap);
 }
 
 static bool identify(struct ArqDisk* d) {

@@ -29,7 +29,7 @@
 // Time: a timer written (its high-order counter) holds the value written for the cycle after the
 // write, then counts down a cycle at a time; it times out as it counts down past 0, its interrupt flag
 // set then: N + 2 cycles after the write (the data sheet's N + 1.5, rounded to the cycle). Timer 1
-// free-running reloads from its latches as it times out, so N + 2 cycles a period. The shift register
+// reloads from its latches as it times out, so N + 2 cycles a period, free-running or not. The shift register
 // under phase 2 puts each bit on CB2 two cycles after the one before (CB1 low a cycle, high a cycle),
 // the first two cycles after the access that starts it; its flag is set with CB1's eighth rise. Under
 // timer 2, each half of CB1's clock is T2's low-order latch plus 2 cycles.
@@ -198,7 +198,7 @@ static inline void M6522_NAME(ShiftEdge)(struct M6522* v) {
 static inline int M6522_NAME(NextEvent)(const struct M6522* v) {
 	int next = INT_MAX;
 	if ((v->acr & 0x40) || v->t1Armed) {
-		next = v->t1 + 1 + v->t1Load;
+		next = v->t1Load == 2 ? v->t1Latch + 2 : v->t1 + 1 + v->t1Load;
 	}
 	if (!(v->acr & 0x20) && v->t2Armed) {
 		int const t2 = v->t2 + 1 + v->t2Load;
@@ -213,12 +213,20 @@ static inline int M6522_NAME(NextEvent)(const struct M6522* v) {
 	return next;
 }
 
-// n cycles in which nothing but counting happens
+// n cycles in which nothing but counting happens, and timer 1's quiet reloads
 static inline void M6522_NAME(Advance)(struct M6522* v, int n) {
 	unsigned d = (unsigned) n;
 	if (v->t1Load) {
+		v->t1 = v->t1Load == 2 ? v->t1Latch : v->t1;
 		v->t1Load = 0;
 		d--;
+	}
+	if (d > v->t1) {
+		// A one-shot that has gone off, still going round
+		d = (d - v->t1 - 1) % (v->t1Latch + 2u);
+		v->t1 = d ? v->t1Latch : 0xFFFF;
+		v->t1Load = d ? 0 : 2;
+		d -= d != 0;
 	}
 	v->t1 = (uint16_t) (v->t1 - d);
 	if (!(v->acr & 0x20)) {
@@ -238,16 +246,18 @@ static inline void M6522_NAME(Advance)(struct M6522* v, int n) {
 static void M6522_NAME(Cycle)(M6522_BUS* m, struct M6522* v, int at) {
 	uint32_t const before = M6522_NAME(Pins)(v);
 	if (v->t1Load) {
+		v->t1 = v->t1Load == 2 ? v->t1Latch : v->t1;
 		v->t1Load = 0;
 	} else if (v->t1-- == 0) {
+		// The latches go into the counter a cycle after, in both modes: the data sheet has the one-shot go on down, but
+		// the chip doesn't
+		v->t1Load = 2;
 		if (v->acr & 0x40) {
-			// Free-running: the flag each time, PB7 turned over, the latches into the counter
+			// Free-running: the flag each time, PB7 turned over
 			M6522_NAME(Flag)(v, M6522_T1, 0);
 			v->pb7 ^= 1;
-			v->t1 = v->t1Latch;
-			v->t1Load = 1;
 		} else if (v->t1Armed) {
-			// One-shot: the flag and PB7 high once; the counter goes on down
+			// One-shot: the flag and PB7 high once
 			M6522_NAME(Flag)(v, M6522_T1, 0);
 			v->t1Armed = 0;
 			v->pb7 = 1;

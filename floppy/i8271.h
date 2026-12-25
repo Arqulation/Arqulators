@@ -27,7 +27,8 @@ struct I8271 {
 	uint8_t cylinder[2];                       // and where it is
 	uint8_t step, holes, sector, count, deleted, off, bits, fields, mark;
 	uint8_t field[6];
-	uint16_t shift, crc, left, segmentLeft, chunkBytes;
+	uint32_t shift;
+	uint16_t crc, left, segmentLeft, chunkBytes;
 	uint8_t segment;
 	uint32_t angle, wait, written;
 	uint8_t chunk[1024];

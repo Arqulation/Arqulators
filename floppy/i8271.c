@@ -19,6 +19,8 @@ enum {
 	CMD_SPECIFY = 0x35, CMD_WRITE_REGISTER = 0x3A, CMD_READ_REGISTER = 0x3D,
 };
 // The marks' cells, each with clock bits missing: FE an ID's, FB data's, F8 deleted data's
+// and the end of the zeros before one, without which it's only noise
+enum { SYNC = 0xAA };
 enum { MARK_ID = 0xF57E, MARK_DATA = 0xF56F, MARK_DELETED = 0xF56A };
 
 static int drive(const struct I8271* f) {
@@ -248,7 +250,7 @@ static void readCell(struct I8271* f, unsigned bit) {
 	if (f->off) {
 		return;
 	}
-	f->shift = (uint16_t) (f->shift << 1 | bit);
+	f->shift = f->shift << 1 | bit;
 	if (f->step == STEP_DATA || f->fields) {
 		if (++f->bits == 16) {
 			f->bits = 0;
@@ -258,14 +260,14 @@ static void readCell(struct I8271* f, unsigned bit) {
 			}
 			readByte(f, byte);
 		}
-	} else if (f->shift == MARK_ID) {
+	} else if ((f->shift & 0xFFFFFF) == (SYNC << 16 | MARK_ID)) {
 		// (One where a data mark should be starts the search again)
 		f->step = STEP_ID;
 		f->fields = 6;
 		f->bits = 0;
 		f->crc = crcOf(0xFFFF, 0xFE);
-	} else if (f->step == STEP_MARK && (f->shift == MARK_DATA || f->shift == MARK_DELETED)) {
-		f->mark = f->shift == MARK_DATA ? 0xFB : 0xF8;
+	} else if (f->step == STEP_MARK && ((f->shift & 0xFFFFFF) == (SYNC << 16 | MARK_DATA) || (f->shift & 0xFFFFFF) == (SYNC << 16 | MARK_DELETED))) {
+		f->mark = (uint16_t) f->shift == MARK_DATA ? 0xFB : 0xF8;
 		f->deleted |= f->mark == 0xF8;
 		f->crc = crcOf(0xFFFF, f->mark);
 		f->bits = 0;
