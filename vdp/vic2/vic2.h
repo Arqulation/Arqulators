@@ -31,6 +31,7 @@ struct Vic2Column {
 
 struct Vic2Sprite {
 	uint32_t data;       // the 24 dots read for the line, going up and out as they're shown
+	uint32_t next;       // those being read
 	uint8_t half;        // the first half of a wide dot has been
 	uint8_t paired, code;  // the first of a pair has, which holds for the second; and what's shown, 0 for nothing
 	uint8_t pointer;
@@ -56,6 +57,7 @@ struct Vic2 {
 	uint8_t bus;                   // the byte its last access in the first half of a cycle read
 	uint8_t matrix[40], color[40];
 	struct Vic2Column column, shown, last;  // the one read this cycle, the one being shown, and the one before that
+	uint8_t scroll;                // the dot at which the last one began
 	uint8_t borderV, border;
 	struct Vic2Sprite sprite[8];
 	// A bit for each sprite: its data's being read; it shows on this line; its dots are being shown; its lines go on

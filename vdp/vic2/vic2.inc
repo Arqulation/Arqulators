@@ -21,8 +21,12 @@
 
 #include <string.h>
 
+// The dots into a cycle at which the sprites see a register written in it, and at which one stopped by its own data ends
 #ifndef VIC2_SPRITE_LATE
 #define VIC2_SPRITE_LATE 6
+#endif
+#ifndef VIC2_SPRITE_ENDS
+#define VIC2_SPRITE_ENDS 2
 #endif
 enum { VIC2_READ_IDLE, VIC2_READ_REFRESH, VIC2_READ_POINTER = 8, VIC2_READ_SPRITE = 16 };
 
@@ -117,14 +121,18 @@ static inline uint64_t VIC2_NAME(Column)(const uint8_t* r, const struct Vic2Colu
 
 static inline uint64_t VIC2_NAME(Graphics)(const struct Vic2* v, const uint8_t* r, uint64_t* front) {
 	uint64_t const now = VIC2_NAME(Column)(r, &v->shown, front);
-	unsigned const scroll = 8 * (r[0x16] & 7);
+	unsigned const scroll = r[0x16] & 7;
 	if (!scroll) {
 		return now;
 	}
+	// A column begins at the dot the scroll says, and until there the one before goes on from where it was, then with
+	// nothing when it's over
+	struct Vic2Column before = v->last;
+	before.dots = (uint8_t) (before.dots << (8 - v->scroll));
 	uint64_t lastFront;
-	uint64_t const last = VIC2_NAME(Column)(r, &v->last, &lastFront);
-	*front = *front << scroll | lastFront >> (64 - scroll);
-	return now << scroll | last >> (64 - scroll);
+	uint64_t const last = VIC2_NAME(Column)(r, &before, &lastFront), mask = UINT64_MAX << (8 * scroll);
+	*front = *front << (8 * scroll) | (lastFront & ~mask);
+	return now << (8 * scroll) | (last & ~mask);
 }
 
 // Eight bytes of FF or 0 as eight bits, the first dot the lowest
@@ -143,12 +151,14 @@ static void VIC2_NAME(Sprite)(struct Vic2* v, unsigned n, unsigned first, unsign
 	struct Vic2Sprite* const s = &v->sprite[n];
 	uint8_t const bit = (uint8_t) (1 << n);
 	unsigned i = first;
+	// Its own data's cycles: it stands still from the first one's middle until just into the second, and is over
+	unsigned const own = v->reads[v->cycle] == VIC2_READ_POINTER + n ? 1 : v->reads[v->cycle] == VIC2_READ_SPRITE + n ? 2 : 0;
 	if (!(v->running & bit)) {
-		if (!(v->shows & bit)) {
+		if (!(v->shows & bit) || own == 2) {
 			return;
 		}
 		i = (r[2 * n] | (r[0x10] >> n & 1u) << 8) - v->dot[v->cycle];
-		if (i < first || i >= end) {
+		if (i < first || i >= end || (own && i >= 4)) {
 			return;
 		}
 		v->running |= bit;
@@ -156,22 +166,27 @@ static void VIC2_NAME(Sprite)(struct Vic2* v, unsigned n, unsigned first, unsign
 	}
 	unsigned const wide = r[0x1D] >> n & 1, multi = r[0x1C] >> n & 1;
 	for (; i < end; i++) {
-		if (!s->half) {
+		if (own && (own == 2 || i >= 4)) {
+			if (own == 2 && i >= VIC2_SPRITE_ENDS) {
+				v->running &= (uint8_t) ~bit;
+				break;
+			}
+		} else if (!s->half) {
 			// The next bit: a pair is looked at as its first one comes, and holds for its second
-			if (s->paired) {
-				s->paired = 0;
-			} else {
+			if (!s->paired) {
 				if (!s->data) {
 					v->running &= (uint8_t) ~bit;
 					break;
 				}
 				s->code = (uint8_t) (multi ? s->data >> 22 & 3 : s->data >> 22 & 2);
-				s->paired = (uint8_t) multi;
 			}
 		}
-		s->half = !s->half && wide;
-		if (!s->half) {
-			s->data = s->data << 1 & 0xFFFFFF;
+		if (!own || (own == 1 && i < 4)) {
+			s->half = !s->half && wide;
+			if (!s->half) {
+				s->data = s->data << 1 & 0xFFFFFF;
+				s->paired = multi && !s->paired;
+			}
 		}
 		if (s->code) {
 			// (A color written in the cycle counts from the second dot)
@@ -195,8 +210,13 @@ static uint64_t VIC2_NAME(Sprites)(struct Vic2* v, uint64_t dots, uint64_t front
 			continue;
 		}
 		if (v->written) {
+			// (The X coordinate is the one register that takes a dot longer)
+			uint8_t between[VIC2_REGS];
+			memcpy(between, r, sizeof(between));
+			between[2 * n] = v->old[2 * n], between[0x10] = v->old[0x10];
 			VIC2_NAME(Sprite)(v, n, 0, VIC2_SPRITE_LATE, v->old, &shown);
-			VIC2_NAME(Sprite)(v, n, VIC2_SPRITE_LATE, 8, r, &shown);
+			VIC2_NAME(Sprite)(v, n, VIC2_SPRITE_LATE, 7, between, &shown);
+			VIC2_NAME(Sprite)(v, n, 7, 8, r, &shown);
 		} else {
 			VIC2_NAME(Sprite)(v, n, 0, 8, r, &shown);
 		}
@@ -298,8 +318,13 @@ static void VIC2_NAME(Draw)(VIC2_BUS* m, struct Vic2* v) {
 			memcpy(row + 8 * (cycle - VIC2_FIRST_CYCLE), &dots, 8);
 		}
 	}
+	if (v->reads[cycle] >= VIC2_READ_SPRITE) {
+		struct Vic2Sprite* const s = &v->sprite[v->reads[cycle] & 7];
+		s->data = s->next;
+	}
 	v->last = v->shown;
 	v->shown = v->column;
+	v->scroll = r[0x16] & 7;
 	v->written = 0;
 }
 
@@ -426,7 +451,7 @@ static void VIC2_NAME(Cycle)(VIC2_BUS* m, struct Vic2* v) {
 			v->column = (struct Vic2Column) { VIC2_NAME(Fetch)(m, v, extended), 0, 0 };
 		}
 	} else {
-		v->column = (struct Vic2Column) { 0 };
+		v->column.dots = 0;  // (its colors stay)
 		unsigned const what = v->reads[c];
 		if (what >= VIC2_READ_POINTER) {
 			unsigned const n = what & 7;
@@ -435,16 +460,17 @@ static void VIC2_NAME(Cycle)(VIC2_BUS* m, struct Vic2* v) {
 			if (what < VIC2_READ_SPRITE) {
 				s->pointer = VIC2_NAME(Fetch)(m, v, (r[0x18] & 0xF0u) << 6 | 0x3F8 | n);
 			} else if (on) {
-				s->data = (s->data & 0xFF00FF) | (uint32_t) VIC2_NAME(Fetch)(m, v, (unsigned) s->pointer << 6 | s->mc) << 8;
+				s->next = (s->next & 0xFF00FF) | (uint32_t) VIC2_NAME(Fetch)(m, v, (unsigned) s->pointer << 6 | s->mc) << 8;
 				s->mc = (s->mc + 1) & 63;
 			} else {
-				VIC2_NAME(Fetch)(m, v, 0x3FFF);
+				// (It gets what's on the bus all the same: nothing, for the CPU's halves)
+				s->next = 0xFF00FF | (uint32_t) VIC2_NAME(Fetch)(m, v, 0x3FFF) << 8;
 			}
 			// And the second
 			if (on) {
 				unsigned const byte = owns ? VIC2_RD(m, (unsigned) s->pointer << 6 | s->mc) : 0xFF;
 				unsigned const shift = what < VIC2_READ_SPRITE ? 16 : 0;
-				s->data = (s->data & ~((uint32_t) 0xFF << shift)) | (uint32_t) byte << shift;
+				s->next = (s->next & ~((uint32_t) 0xFF << shift)) | (uint32_t) byte << shift;
 				s->mc = (s->mc + 1) & 63;
 			}
 			return;
@@ -547,12 +573,13 @@ static void VIC2_NAME(Loaded)(struct Vic2* v, enum Vic2Model model) {
 	v->vmli = v->vmli > 40 ? 40 : v->vmli;
 	v->flags &= 15, v->mask &= 15;
 	v->held = v->held > 4 ? 4 : v->held;
+	v->scroll &= 7;
 	for (int a = 0x20; a < VIC2_REGS; a++) {
 		v->reg[a] &= 15, v->old[a] &= 15;
 	}
 	for (int n = 0; n < 8; n++) {
 		v->sprite[n].mc &= 63, v->sprite[n].mcBase &= 63;
-		v->sprite[n].data &= 0xFFFFFF;
+		v->sprite[n].data &= 0xFFFFFF, v->sprite[n].next &= 0xFFFFFF;
 		v->sprite[n].half &= 1, v->sprite[n].paired &= 1, v->sprite[n].code &= 3;
 	}
 	for (int n = 0; n < 40; n++) {
