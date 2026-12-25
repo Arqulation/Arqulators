@@ -8,8 +8,10 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-// The ARM CPU shared by the emulators: the ARM7TDMI (ARMv4T) and, with ARM_V5TE, the ARMv5TE of the
-// ARM946E-S. This header has the types; the code is in include files the emulator includes after
+// The ARM CPU shared by the emulators: the ARM7TDMI (ARMv4T); with ARM_V5TE, the ARMv5TE of the
+// ARM946E-S; and with ARM_V3, the ARMv3 of the ARM60 (an ARM6), which has no Thumb, halfword loads and
+// stores or long multiplies, and a slower multiplier. Its 26-bit modes bank their registers as they
+// should, but r15 doesn't hold the flags in them. This header has the types; the code is in include files the emulator includes after
 // defining its bus (see arm-step.inc), so the compiler inlines the bus into the CPU:
 //   arm-psr.inc     modes, banked registers and CPSR writes, and ARM(Loaded)(ctx) to call after a
 //                   save state is put back into the CPU (a crafted one checked, a saved one unchanged)
@@ -29,6 +31,7 @@
 //   uint32_t prefetch[2];            the two instructions fetched ahead of the one running
 //   uint32_t mode;                   the mode the banked registers are set up for
 //   bool irqMasked;                  the I flag as the IRQ check sees it
+//   bool fiqMasked;                  the F flag likewise (only with ARM_FIQ)
 //   bool fetchSeq;                   whether the next code fetch is sequential
 //
 // Compile-time switches, 0 unless defined:
