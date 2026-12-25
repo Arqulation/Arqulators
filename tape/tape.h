@@ -6,7 +6,8 @@
 
 // Cassette images as the pulses a computer's tape input hears: .tap (the ZX Spectrum's: the bytes of each
 // block the ROM saves), .tzx (and .cdt, the Amstrad CPC's, and .tsx, the MSX's: the same file) by the TZX 1.20
-// specification, .cas (the MSX's: the bytes after each header tone, at 1200 baud), and Commodore's .tap (the C64's,
+// specification, .cas (the MSX's: the bytes after each header tone, at 1200 baud), .uef
+// (Acorn's: the BBC Micro's, Electron's and Atom's) by the UEF 0.10 specification, and Commodore's .tap (the C64's,
 // VIC-20's and C16's: how long each wave on the tape lasts). An image is a list of
 // blocks. A machine plays one by asking for its pulses in turn, each a level and how long it lasts, or takes a
 // standard block's bytes at once in place of its ROM's loader.
@@ -32,8 +33,8 @@ enum ArqTapeKind {
 	ARQ_TAPE_LOOP,      // the start of blocks played several times over
 	ARQ_TAPE_LOOP_END,
 	ARQ_TAPE_NOTE,      // plays nothing: text, groups, hardware
-	// A pilot tone, bytes and a pause, as an MSX has them: each byte is a 0, its bits from the lowest and two 1s, a 0
-	// being two pulses and a 1 four
+	// A pilot tone, bytes and a pause, as an MSX and Acorn's computers have them: each byte is a 0, its bits from the
+	// lowest, perhaps a parity bit and a 1 or two, a 0 being two pulses and a 1 four, or as many times that as slowed says
 	ARQ_TAPE_FRAMED,
 	ARQ_TAPE_DECODED,   // pulses decoded from the file when it was opened (.tzx's CSW and generalized data)
 	ARQ_TAPE_UNKNOWN,   // plays nothing, though it should: a block this doesn't know
@@ -51,6 +52,7 @@ struct ArqTapeBlock {
 	uint32_t pilotPulses;
 	uint32_t at, size;           // its bytes in the file (PULSES: 16-bit lengths; DECODED: in pulses)
 	uint32_t pause;              // in milliseconds
+	uint8_t bits, parity, stops, slowed;  // FRAMED: a byte's bits; 0, 1 for odd or 2 for even; its 1s after; 4 at 300 baud
 	int32_t number;              // LOOP: how many times; JUMP: the block to go to; LEVEL: the level
 };
 
