@@ -56,7 +56,16 @@ static inline void TMS9918_NAME(Poll)(TMS9918_BUS* m) {
 	TMS9918_IRQ(m, v->irqFrame.pending && v->irqFrame.enable);
 }
 
-// The background.
+// The background. Its mode is three bits: 1 for text, 2 for multicolor and 4 for graphics 2. The manual has only one at a
+// time; what the others do was found on the chip, by Sean Young's "TMS9918A" (1999), 3.5 to 3.7. With graphics 2's, text and
+// multicolor have a pattern table for each third of the screen as it does. With text's and multicolor's together the video
+// RAM isn't shown at all, only stripes.
+
+// Graphics 2's patterns: the third of the screen is the address's bits 12-11, ANDed with the register's low two
+static inline uint32_t TMS9918_NAME(ThirdsPattern)(const struct Tms9918* v, uint32_t address, uint32_t voffset) {
+	uint32_t const patterns = v->background.io.patternTableAddress;
+	return ((address | (voffset >> 6) << 11) & ((patterns & 3u) << 11 | 0x7ff)) | TMS9918_BIT(patterns, 2) << 13;
+}
 
 static inline void TMS9918_NAME(BackgroundRun)(struct Tms9918* v, uint32_t hoffset, uint32_t voffset) {
 	v->background.color = 0;
@@ -72,7 +81,8 @@ static inline void TMS9918_NAME(BackgroundRun)(struct Tms9918* v, uint32_t hoffs
 		v->background.color = !TMS9918_BIT(TMS9918_NAME(VramRead)(v, patternAddress), index) ? color & 15 : color >> 4;
 		return;
 	}
-	case 1: {  // text 1
+	case 1:  // text 1
+	case 5: {  // text 1 in thirds
 		// 40 characters of 6 dots, 240 in all, 6 dots further in than the other modes' 256 (the data
 		// manual's horizontal timing: 19 dots of left border to their 13, 25 of right border to their 15)
 		hoffset -= 6;
@@ -81,17 +91,29 @@ static inline void TMS9918_NAME(BackgroundRun)(struct Tms9918* v, uint32_t hoffs
 		}
 		nameAddress = (((voffset >> 3) * 40 + hoffset / 6) & 0x3ff) | (uint32_t) v->background.io.nameTableAddress << 10;
 		pattern = TMS9918_NAME(VramRead)(v, nameAddress);
-		patternAddress = (voffset & 7) | pattern << 3 | (uint32_t) v->background.io.patternTableAddress << 11;
+		patternAddress = (voffset & 7) | pattern << 3;
+		patternAddress = v->io.videoMode & 4 ? TMS9918_NAME(ThirdsPattern)(v, patternAddress, voffset) :
+			patternAddress | (uint32_t) v->background.io.patternTableAddress << 11;
 		uint32_t index = (7 - hoffset % 6) & 7;
 		if (TMS9918_BIT(TMS9918_NAME(VramRead)(v, patternAddress), index)) {
 			v->background.color = v->dac.io.colorForeground;
 		}
 		return;
 	}
-	case 2: {  // multicolor
+	case 3:  // text 1 and multicolor, with graphics 2 or without: each character is 4 dots of the text's color and 2 of the backdrop
+	case 7:
+		hoffset -= 6;
+		if (hoffset < 240 && hoffset % 6 < 4) {
+			v->background.color = v->dac.io.colorForeground;
+		}
+		return;
+	case 2:  // multicolor
+	case 6: {  // multicolor in thirds
 		nameAddress = (hoffset >> 3) | (voffset >> 3) << 5 | (uint32_t) v->background.io.nameTableAddress << 10;
 		pattern = TMS9918_NAME(VramRead)(v, nameAddress);
-		patternAddress = (voffset >> 2 & 7) | pattern << 3 | (uint32_t) v->background.io.patternTableAddress << 11;
+		patternAddress = (voffset >> 2 & 7) | pattern << 3;
+		patternAddress = v->io.videoMode & 4 ? TMS9918_NAME(ThirdsPattern)(v, patternAddress, voffset) :
+			patternAddress | (uint32_t) v->background.io.patternTableAddress << 11;
 		uint8_t color = TMS9918_NAME(VramRead)(v, patternAddress);
 		v->background.color = TMS9918_BIT(hoffset, 2) ? color & 15 : color >> 4;
 		return;
@@ -104,8 +126,7 @@ static inline void TMS9918_NAME(BackgroundRun)(struct Tms9918* v, uint32_t hoffs
 		// to set them all, and programs clear some to have the thirds share a table.
 		patternAddress = (voffset & 7) | pattern << 3 | (voffset >> 6) << 11;
 		uint32_t colorAddress = patternAddress & ((v->background.io.colorTableAddress & 0x7fu) << 6 | 0x3f);
-		patternAddress &= (v->background.io.patternTableAddress & 3u) << 11 | 0x7ff;
-		patternAddress |= TMS9918_BIT(v->background.io.patternTableAddress, 2) << 13;
+		patternAddress = TMS9918_NAME(ThirdsPattern)(v, patternAddress, voffset);
 		colorAddress |= TMS9918_BIT(v->background.io.colorTableAddress, 7) << 13;
 		uint8_t color = TMS9918_NAME(VramRead)(v, colorAddress);
 		uint32_t index = (hoffset ^ 7) & 7;
@@ -163,8 +184,8 @@ static void TMS9918_NAME(SpriteSetup)(struct Tms9918* v, uint32_t voffset) {
 
 static inline void TMS9918_NAME(SpriteRun)(struct Tms9918* v, uint32_t hoffset, uint32_t voffset) {
 	v->sprite.color = 0;
-	// Text mode has no sprites.
-	if (v->io.videoMode == 1) {
+	// Text mode has no sprites, whatever it's mixed with.
+	if (v->io.videoMode & 1) {
 		return;
 	}
 	uint32_t color = 0;
@@ -300,9 +321,12 @@ static inline uint32_t TMS9918_NAME(Dots)(TMS9918_BUS* m, uint32_t clocks) {
 			} else if (v->io.videoMode == 2) {
 				bits = 0xf0;
 				color = TMS9918_NAME(VramRead)(v, (voffset >> 2 & 7) | pattern << 3 | patterns << 11);
+			} else if (v->io.videoMode == 6) {
+				bits = 0xf0;
+				color = TMS9918_NAME(VramRead)(v, TMS9918_NAME(ThirdsPattern)(v, (voffset >> 2 & 7) | pattern << 3, voffset));
 			} else if (v->io.videoMode == 4) {
 				uint32_t const address = (voffset & 7) | pattern << 3 | (voffset >> 6) << 11;
-				bits = TMS9918_NAME(VramRead)(v, (address & ((patterns & 3u) << 11 | 0x7ff)) | TMS9918_BIT(patterns, 2) << 13);
+				bits = TMS9918_NAME(VramRead)(v, TMS9918_NAME(ThirdsPattern)(v, address, voffset));
 				color = TMS9918_NAME(VramRead)(v, (address & ((colors & 0x7fu) << 6 | 0x3f)) | TMS9918_BIT(colors, 7) << 13);
 			}
 			for (; x < next; ++x) {
@@ -314,7 +338,7 @@ static inline uint32_t TMS9918_NAME(Dots)(TMS9918_BUS* m, uint32_t clocks) {
 	// The sprites, only where one of the line's reaches
 	int32_t first = 256, last = -1;
 	int32_t const reach = ((8 << v->sprite.io.zoom << v->sprite.io.size) - 1) & 31;
-	for (int n = 0; n < 4 && v->io.videoMode != 1; ++n) {
+	for (int n = 0; n < 4 && !(v->io.videoMode & 1); ++n) {
 		if (v->sprite.objects[n].y != 0xd0) {
 			int32_t const x = v->sprite.objects[n].x;
 			first = x < first ? x : first;

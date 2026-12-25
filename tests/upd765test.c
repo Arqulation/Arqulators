@@ -191,6 +191,7 @@ int main(void) {
 	slow = 100;
 	COMMAND(0x46, 0, 1, 0, 0xC3, 2, 0xC3, 0x2A, 0xFF);
 	results7("a slow CPU", 0x40, 0x10, 0, 0xC3);
+	check("its bytes still come to the sector's end", count >= 507 && count < 512, 1);
 	COMMAND(0x42, 0, 1, 0, 0xC1, 2, 9, 0x2A, 0xFF);
 	check("a whole track's size", count, 9 * 512);
 	check("its first sector", sector(0, 1, 0), 1);
@@ -219,6 +220,30 @@ int main(void) {
 	give = data + 1;
 	COMMAND(0x51, 0, 1, 0, 0xC4, 2, 0xC4, 0x2A, 1);
 	results7("a scan that isn't", 0, 0, 0x04, 0xC4);
+	// And without the waits between
+	d.quick = true;
+	COMMAND(0x0F, 0, 0);
+	for (int i = 0; i < 3; i++) {
+		upd765Run(&f, &d, 1000000);
+	}
+	COMMAND(0x08);
+	check("there sooner", result[0] << 8 | result[1], 0x2000);
+	COMMAND(0x46, 0, 0, 0, 0xC1, 2, 0xC9, 0x2A, 0xFF);
+	results7("nine sectors, quick", 0x40, 0x80, 0, 0xC9);
+	check("the first's bytes", sector(0, 0, 0), 1);
+	check("the last's bytes", sector(8 * 512, 0, 8), 1);
+	COMMAND(0x0F, 0, 1);
+	for (int i = 0; i < 3; i++) {
+		upd765Run(&f, &d, 1000000);
+	}
+	COMMAND(0x08);
+	give = data;
+	COMMAND(0x45, 0, 1, 0, 0xC4, 2, 0xC5, 0x2A, 0xFF);
+	results7("two sectors written, quick", 0x40, 0x80, 0, 0xC5);
+	COMMAND(0x46, 0, 1, 0, 0xC3, 2, 0xC5, 0x2A, 0xFF);
+	results7("read back, quick", 0x40, 0x80, 0, 0xC5);
+	check("as written, quick", memcmp(got + 512, data, 1024), 0);
+	d.quick = false;
 	give = data;
 	COMMAND(0x49, 0, 1, 0, 0xC7, 2, 0xC7, 0x2A, 0xFF);
 	COMMAND(0x46, 0, 1, 0, 0xC7, 2, 0xC7, 0x2A, 0xFF);

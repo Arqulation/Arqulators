@@ -127,6 +127,17 @@ static void reads(void) {
 	put(2, 1);
 	CHECK(serve(0x82, NULL, 8192) == 0 && get(0) == 0x10);  // the other side's
 	CHECK(serve(0xC0, NULL, 99) == 6 && !get(0) && sector[0] == 79 && sector[1] == 1 && sector[3] == 2 && get(2) == 79);
+	// The interrupt looked at first, as TR-DOS's loop does: the ID's last byte still has its time
+	int taken = 0;
+	put(0, 0xC0);
+	for (long i = 0; i < 100000 && !wd179xIntrq(&f); i++) {
+		run(17000);
+		if (!wd179xIntrq(&f) && wd179xDrq(&f)) {
+			get(3);
+			taken++;
+		}
+	}
+	CHECK(taken == 6 && !get(0));
 	// Bytes nobody takes
 	put(2, 1);
 	CHECK(serve(0x80, NULL, 10) == 10 && (get(0) & 0x1C) == 4);
@@ -139,6 +150,38 @@ static void reads(void) {
 	d.disk[1] = NULL;
 	wd179xSelect(&f, 1, 0);
 	CHECK(serve(0x80, NULL, 1) == 0 && get(0) & 0x80);
+}
+
+// The same bytes without the waits between
+static void quick(void) {
+	start(WD179X_2793);
+	uint64_t took[2];
+	for (int q = 0; q < 2; q++) {
+		d.quick = q;
+		uint64_t const from = now;
+		for (int i = 0; i < 200; i++) {
+			int const c = (int) (rnd() % 80), s = rnd() & 1, n = 1 + (int) (rnd() % 9);
+			put(3, c);
+			serve(0x14, NULL, 0);
+			CHECK(!(get(0) & 0x98) && f.cylinder[0] == c);
+			wd179xSelect(&f, 0, (unsigned) s);
+			put(2, n);
+			if (i % 5 == 4) {
+				static uint8_t in[512];
+				for (int b = 0; b < 512; b++) {
+					in[b] = (uint8_t) rnd();
+				}
+				CHECK(serve(0xA2 | s << 3, in, 512) == 512 && !get(0));
+				memcpy(at(c, s, n), in, 512);
+			}
+			CHECK(serve(0x82 | s << 3, NULL, 8192) == 512 && !get(0) && !memcmp(sector, at(c, s, n), 512));
+		}
+		took[q] = now - from;
+	}
+	CHECK(took[1] * 4 < took[0]);
+	put(2, 2);
+	CHECK(serve(0x90 | f.side << 3, NULL, 8192) == 8 * 512 && get(0) == 0x10 && !memcmp(sector, at(get(1), f.side, 2), 8 * 512));
+	d.quick = false;
 }
 
 static void writes(void) {
@@ -266,6 +309,7 @@ int main(int argc, char** argv) {
 	seed = argc > 1 ? (uint32_t) strtoul(argv[1], NULL, 0) | 1 : 1;
 	seeks();
 	reads();
+	quick();
 	writes();
 	forced();
 	states();

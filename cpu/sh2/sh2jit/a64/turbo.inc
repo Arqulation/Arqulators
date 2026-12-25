@@ -482,7 +482,7 @@ static a64ins* turboSlow(struct Ctx* x, const void* fn, a64ins* const* from, uns
 		a64_add_w_imm(&x->e, RTS, RTS, tsPend);
 	}
 	a64ins* done = NULL;
-	if (fn == (const void*) sh2JitRead32 || (fn == (const void*) sh2JitWrite32 && !a.known)) {
+	if (fn == (const void*) sh2JitRead32 || (fn == (const void*) sh2TurboWrite32 && !a.known)) {
 		a64ins* const no = turboDiv(x, a, val, dst);
 		done = (a64_b)(&x->e);
 		(a64_patch)(no, x->e.p);
@@ -514,7 +514,7 @@ static bool turboPlain(uint32_t A, unsigned size)
 static const void* turboFn(unsigned size, bool write, bool data)
 {
 	if (write) {
-		return size == 1 ? (const void*) sh2JitWrite8 : size == 2 ? (const void*) sh2JitWrite16 : (const void*) sh2JitWrite32;
+		return size == 1 ? (const void*) sh2TurboWrite8 : size == 2 ? (const void*) sh2TurboWrite16 : (const void*) sh2TurboWrite32;
 	}
 	if (!data) {
 		return size == 2 ? (const void*) sh2JitRead16I : (const void*) sh2JitRead32I;

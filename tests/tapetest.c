@@ -121,6 +121,32 @@ int main(void) {
 		TZX, 0x4B, 13, 0, 0, 0, 1, 0, 0xD9, 2, 3, 0, 0xB2, 5, 0xD9, 2, 0x24, 0x54, 0x01);
 	PLAYS("Kansas City, another", false, "0:7 1:5x4 1:9x8 1:3500 ", TZX, 0x4B, 13, 0, 0, 0, 0, 0, 7, 0, 1, 0, 9, 0, 5, 0, 0x12, 0x69, 0x80);
 
+	// Commodore's: a wave is low and then high, a byte of 8 clocks or three of one each after a 0
+#define COMMODORE(version, computer, video, size) 'C', '6', '4', '-', 'T', 'A', 'P', 'E', '-', 'R', 'A', 'W', version, computer, video, 0, size, 0, 0, 0
+	PLAYS("C64 tap", false, "0:4x2 0:188x2 0:1000 1:1001 0:4x2 ", COMMODORE(1, 0, 0, 7), 1, 0x2F, 0, 0xD1, 7, 0, 1);
+	PLAYS("C64 tap of the first version", false, "0:1024x2 0:12x2 ", COMMODORE(0, 0, 0, 2), 0, 3);
+	PLAYS("C64 tap longer than it says", false, "0:4x2 ", COMMODORE(1, 0, 0, 1), 1, 2, 3);
+	PLAYS("C64 tap shorter than it says", false, "0:4x2 0:8x2 ", COMMODORE(1, 0, 0, 200), 1, 2);
+	PLAYS("C64 tap that doesn't say", false, "0:4x2 0:8x2 ", COMMODORE(1, 0, 0, 0), 1, 2);
+	PLAYS("C64 tap whose last wave is cut short", false, "0:4x2 ", COMMODORE(1, 0, 0, 4), 1, 0, 9, 9);
+	PLAYS("C64 tap with a wave of no time", false, "0:4x2 0:8x2 ", COMMODORE(1, 0, 0, 6), 1, 0, 0, 0, 0, 2);
+	PLAYS("C64 tap with nothing on it", false, "none", COMMODORE(1, 0, 0, 0));
+	PLAYS("C64 tap of a version to come", false, "none", COMMODORE(3, 0, 0, 1), 1);
+	PLAYS("C16 tap of half waves", false, "1:8 0:16 1:300 ", 'C', '1', '6', '-', 'T', 'A', 'P', 'E', '-', 'R', 'A', 'W', 2, 2, 0, 0, 6, 0, 0, 0,
+		1, 2, 0, 0x2C, 1, 0);
+	static const struct {
+		uint8_t computer, video;
+		uint32_t hz;
+	} speeds[] = { { 0, 0, 985248 }, { 0, 1, 1022727 }, { 0, 2, 1022727 }, { 1, 0, 1108405 }, { 1, 1, 1022727 }, { 2, 0, 886724 },
+		{ 0, 0x30, 985248 }, { 0x2E, 0x2D, 985248 } };
+	for (size_t i = 0; i < sizeof(speeds) / sizeof(*speeds); i++) {
+		uint8_t const image[] = { COMMODORE(1, speeds[i].computer, speeds[i].video, 1), 1 };
+		struct ArqTape* const c = arqTapeOpen(image, sizeof(image));
+		check("a Commodore's clocks a second", c ? c->hz : 0, speeds[i].hz);
+		check("where a Commodore's tape plays", c ? arqTapePlays(c, 0) : 9, 0);
+		arqTapeClose(c);
+	}
+
 	// An MSX's: a byte is a 0, its bits from the lowest and two 1s; the mark is found anywhere
 #define MARK 0x1F, 0xA6, 0xDE, 0xBA, 0xCC, 0x13, 0x7D, 0x74
 	PLAYS("cas", false, "0:729x32000 0:1458x2 0:729x4 0:1458x14 0:729x8 0:3500 0:3496500 0:729x8000 0:1458x2 0:729x40 0:3500 0:3496500 ",
@@ -200,6 +226,12 @@ int main(void) {
 			memcpy(image, msx, sizeof(msx));
 			image[8 + dice() % (sizeof(msx) - 8)] = (uint8_t) dice();
 			size = size > sizeof(msx) ? sizeof(msx) : size;
+		}
+		if (round % 7 == 6) {
+			static const uint8_t c64[] = { COMMODORE(1, 0, 0, 12), 1, 2, 0, 9, 9, 0, 3, 0, 0, 0, 1, 0 };
+			memcpy(image, c64, sizeof(c64));
+			image[12 + dice() % (sizeof(c64) - 12)] = (uint8_t) dice();
+			size = size > sizeof(c64) ? sizeof(c64) : size;
 		}
 		struct ArqTape* const t = arqTapeOpen(image, size);
 		if (!t) {

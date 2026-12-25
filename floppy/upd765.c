@@ -9,7 +9,7 @@ enum { PHASE_COMMAND, PHASE_EXECUTION, PHASE_RESULT };
 enum { STEP_HEAD, STEP_ID, STEP_MARK, STEP_DATA, STEP_INDEX, STEP_WRITE };
 enum { MODE_READ, MODE_READ_TRACK, MODE_READ_ID, MODE_WRITE, MODE_FORMAT, MODE_SCAN };
 enum { REQUEST_NONE, REQUEST_READ, REQUEST_WRITE };
-enum { BYTE_TIME = 32000, CELL_TIME = 2000, READY_TIME = 2 * ARQ_DISK_TURN, FULL_SPEED = 3 * ARQ_DISK_TURN };
+enum { BYTE_TIME = 32000, CELL_TIME = 2000, READY_TIME = 2 * ARQ_DISK_TURN, FULL_SPEED = 3 * ARQ_DISK_TURN, QUICK = 16 };
 // A drive is ready two turns after its motor starts, and stays so for a turn after it stops, while the disk runs on:
 // some of the +3's games turn it off and on again and read at once.
 
@@ -242,7 +242,7 @@ static void overrun(struct Upd765* f) {
 }
 
 static void dataEnded(struct Upd765* f) {
-	if (f->request == REQUEST_READ && !f->ending) {
+	if ((f->request == REQUEST_READ && !f->ending) || (f->st1 & ST1_OVERRUN)) {
 		overrun(f);
 		return;
 	}
@@ -302,11 +302,14 @@ static void dataByte(struct Upd765* f, uint8_t byte) {
 		}
 		return;
 	}
+	f->moved++;
 	if (f->request) {
-		overrun(f);
+		// The one before it still waits, so this one is lost, and the command ends for it, but only with the sector: the
+		// rest of its bytes still come. (A CPC disk's check depends on both: it reads on into a long gap with interrupts
+		// on, each longer than a few bytes, and must still be in it at the end.)
+		f->st1 |= ST1_OVERRUN;
 		return;
 	}
-	f->moved++;
 	f->data = byte;
 	f->request = REQUEST_READ;
 }
@@ -759,6 +762,9 @@ static uint32_t runTransfer(struct Upd765* f, const struct Upd765Drives* d, uint
 			}
 			break;
 		}
+		if (d->quick && f->step == STEP_MARK) {
+			break;  // (the ID's found: at the disk's own pace from here)
+		}
 	}
 	// (a spoilt state can have the head behind the disk)
 	return at > f->angle ? at - f->angle : 0;
@@ -767,7 +773,9 @@ static uint32_t runTransfer(struct Upd765* f, const struct Upd765Drives* d, uint
 void upd765Run(struct Upd765* f, const struct Upd765Drives* d, uint32_t time) {
 	while (time) {
 		// Never past more than one index hole at once
-		uint32_t part = time < ARQ_DISK_TURN / 2 ? time : ARQ_DISK_TURN / 2;
+		bool const waits = f->phase == PHASE_EXECUTION && (f->step == STEP_HEAD || f->step == STEP_ID || f->step == STEP_INDEX);
+		uint32_t const speed = d->quick && waits ? QUICK : 1;
+		uint32_t part = time < ARQ_DISK_TURN / 2 / speed ? time * speed : ARQ_DISK_TURN / 2;
 		if (f->phase == PHASE_EXECUTION) {
 			if (!ready(f, d, unit(f))) {
 				finish(f, ST0_ABNORMAL | ST0_NOT_READY);
@@ -778,16 +786,18 @@ void upd765Run(struct Upd765* f, const struct Upd765Drives* d, uint32_t time) {
 		} else {
 			f->loaded -= f->loaded < part ? f->loaded : part;
 		}
-		runSeek(f, d, &f->drives[0], part);
-		runSeek(f, d, &f->drives[1], part);
+		uint32_t const passed = (part + speed - 1) / speed;
+		runSeek(f, d, &f->drives[0], d->quick ? passed * QUICK : part);
+		runSeek(f, d, &f->drives[1], d->quick ? passed * QUICK : part);
 		if (f->motor) {
 			f->angle = (f->angle + part) % ARQ_DISK_TURN;
-			f->spinning = f->spinning + part < FULL_SPEED ? f->spinning + part : FULL_SPEED;
+			uint32_t const faster = d->quick && f->spinning < READY_TIME ? passed * QUICK : part;
+			f->spinning = f->spinning + faster < FULL_SPEED ? f->spinning + faster : FULL_SPEED;
 		} else if (f->spinning) {
 			f->angle = (f->angle + part) % ARQ_DISK_TURN;
 			f->spinning -= f->spinning < part ? f->spinning : part;
 		}
-		time -= part;
+		time -= passed < time ? passed : time;
 		for (unsigned i = 0; i < 2; i++) {
 			// Between commands the chip polls the drives, and tells of one that became ready or stopped being
 			struct Upd765Drive* const drive = &f->drives[i];

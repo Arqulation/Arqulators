@@ -129,6 +129,8 @@ extern bool WantStats;
 extern size_t IcEntryLen;
 
 int SlaveCatchUp(void);
+void* dispatchMiss(struct Sh2* c);
+bool dropStands(struct Sh2* c, const void* at);
 struct Entry* lookupOrCompile(struct Sh2* c, unsigned which, bool mayFlush);
 bool linkAdd(jitins* site, unsigned which, uint32_t pc, uint32_t pid, uint32_t pif, bool patched);
 void linksRollback(int32_t from);
