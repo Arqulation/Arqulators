@@ -295,6 +295,34 @@ int main(void) {
 		}
 		arqTapeClose(t);
 	}
+	// NEC's
+	static const uint8_t t88[] = { 'P', 'C', '-', '8', '8', '0', '1', ' ', 'T', 'a', 'p', 'e', ' ', 'I', 'm', 'a', 'g', 'e', '(', 'T', '8', '8', ')', 0,
+		1, 0, 2, 0, 0, 1, 0, 1, 8, 0, 0, 0, 0, 0, 100, 0, 0, 0, 3, 1, 8, 0, 100, 0, 0, 0, 0xE0, 1, 0, 0,
+		1, 1, 15, 0, 0x44, 2, 0, 0, 132, 0, 0, 0, 3, 0, 0xCC, 1, 0xD3, 0x55, 0xAA, 2, 1, 8, 0, 0, 0, 0, 0, 7, 0, 0, 0, 0, 0, 0, 0 };
+	struct ArqTape* nec = arqTapeOpen(t88, sizeof(t88));
+	check("a .t88", nec && nec->serial && nec->hz == 4800 ? nec->count : 0, 4);
+	if (nec && nec->count == 4) {
+		const struct ArqTapeBlock* const b = nec->blocks;
+		check("its silence", b[0].kind == ARQ_TAPE_SILENCE ? b[0].pilotPulses : 0, 100);
+		check("its tone", b[1].kind == ARQ_TAPE_TONE && b[1].number ? b[1].pilotPulses : 0, 480);
+		check("its bytes", b[2].kind == ARQ_TAPE_SERIAL && b[2].size == 3 && b[2].number == 44 ? nec->file[b[2].at + 1] : 0, 0x55);
+		check("its other tone", b[3].kind == ARQ_TAPE_TONE && !b[3].number ? b[3].pilotPulses : 0, 7);
+		struct ArqTapeAt at;
+		uint32_t clocks;
+		uint8_t level;
+		arqTapeSeek(&at, 0);
+		check("it plays no pulses", arqTapeNext(nec, &at, false, &clocks, &level), ARQ_TAPE_END);
+	}
+	arqTapeClose(nec);
+	for (size_t size = 25; size < sizeof(t88); size++) {
+		arqTapeClose(arqTapeOpen(t88, size));
+	}
+	static const uint8_t cmts[3][16] = { { 0xD3, 0xD3, 0xD3, 0xD3, 0xD3, 0xD3, 0xD3, 0xD3, 0xD3, 0xD3, 'A' }, { '$', '$', '$', 'A' }, { 0x3A, 0x90, 0, 0x70, 0x3A } };
+	for (int i = 0; i < 3; i++) {
+		nec = arqTapeOpen(cmts[i], 16);
+		check("a .cmt", nec && nec->serial && nec->count == 1 && !nec->blocks[0].number ? nec->blocks[0].size : 0, 16);
+		arqTapeClose(nec);
+	}
 	check("some spoilt images open", opened > 5000, 1);
 	printf("%d checks, %d failed\n", checks, failures);
 	return failures != 0;
