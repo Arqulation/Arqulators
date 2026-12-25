@@ -1,0 +1,145 @@
+/* Copyright (c) 2026 Magnominus
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later */
+#ifndef ARQULATORS_MC6845_H
+#define ARQULATORS_MC6845_H
+
+// Motorola's MC6845 CRT controller and the chips made to replace it, for the Amstrad CPC and any other machine
+// with one. It counts characters, rows and lines, and says what to fetch and when to blank and sync; the machine
+// fetches and draws. Its counts are checked for the Amstrad CPC's settings (tests/mc6845test.c); what the makes do when a
+// register changes under a count is not checked against hardware yet.
+//
+// mc6845Step runs one character's clock, inlined into the machine, and leaves the pins as they are during it.
+// struct Mc6845 is a save state's: nothing in it points outside.
+//
+// Not here yet: interlace (R8's low bits are kept and do nothing), the skews in R8, and the light pen.
+
+#include <stdbool.h>
+#include <stdint.h>
+
+// The makes, numbered as CPC programmers do
+enum Mc6845Type {
+	MC6845_HD6845S,     // 0: Hitachi's HD6845S and UMC's UM6845
+	MC6845_UM6845R,     // 1: UMC's UM6845R, with a status register
+	MC6845_MC6845,      // 2: Motorola's own
+	MC6845_AMS40489,    // 3: in the CPC Plus's ASIC
+	MC6845_AMS40226,    // 4: in the later CPCs' combined gate array
+	MC6845_TYPES,
+};
+
+struct Mc6845 {
+	uint8_t type, address;
+	uint8_t regs[18];
+	// The counters
+	uint8_t column;          // characters along the line, to R0
+	uint8_t line;            // lines down the row, to R9: the RA pins
+	uint8_t row;             // rows down the frame, to R4
+	uint8_t adjusting, adjust;   // the lines after the last row, to R5
+	uint8_t hsyncCount, vsyncCount;
+	uint8_t frames;          // for the cursor's blinking
+	uint8_t across, down;    // inside the displayed part, each way
+	uint8_t matched;         // the row is R7's, so its sync has been
+	uint16_t start;          // the address this row starts from
+	uint16_t next;           // and the one after it
+	// The pins, during this character
+	uint16_t ma;
+	uint8_t de, hsync, vsync, cursor;
+};
+
+void mc6845Power(struct Mc6845* c, unsigned type);
+// The address register, the register it chose written and read, and the status register, where there is one.
+static inline void mc6845Address(struct Mc6845* c, uint8_t value) {
+	c->address = value & 31;
+}
+void mc6845Write(struct Mc6845* c, uint8_t value);
+uint8_t mc6845Read(const struct Mc6845* c);
+uint8_t mc6845Status(const struct Mc6845* c);
+// After a save state is put back: what it says brought into range.
+void mc6845Loaded(struct Mc6845* c);
+
+static inline void mc6845NewFrame(struct Mc6845* c) {
+	c->line = c->row = c->adjusting = c->adjust = 0;
+	c->down = 1;
+	c->matched = 0;
+	c->frames++;
+	c->next = (uint16_t) (c->regs[12] << 8 | c->regs[13]);
+}
+
+static inline void mc6845NewLine(struct Mc6845* c) {
+	if (c->vsync) {
+		// Only some makes have a length for it in R3
+		bool const has = c->type == MC6845_HD6845S || c->type >= MC6845_AMS40489;
+		unsigned const length = has && c->regs[3] >> 4 ? c->regs[3] >> 4 : 16;
+		c->vsync = ++c->vsyncCount < length;
+	}
+	if (c->adjusting) {
+		c->line = (c->line + 1) & 31;
+		if (++c->adjust == c->regs[5]) {
+			mc6845NewFrame(c);
+		} else {
+			c->adjust &= 31;
+		}
+	} else if (c->line != c->regs[9]) {
+		c->line = (c->line + 1) & 31;
+	} else if (c->row != c->regs[4]) {
+		c->line = 0;
+		c->row = (c->row + 1) & 127;
+		c->matched = 0;
+	} else if (c->regs[5]) {
+		c->line = c->adjust = 0;
+		c->row = (c->row + 1) & 127;
+		c->matched = 0;
+		c->adjusting = 1;
+	} else {
+		mc6845NewFrame(c);
+	}
+	// The UM6845R takes a new start address all through the first row
+	if (c->type == MC6845_UM6845R && !c->row && !c->adjusting) {
+		c->next = (uint16_t) (c->regs[12] << 8 | c->regs[13]);
+	}
+	c->start = c->next;
+}
+
+static inline void mc6845Step(struct Mc6845* c) {
+	if (c->column == c->regs[0]) {
+		c->column = 0;
+		c->across = 1;
+		mc6845NewLine(c);
+	} else {
+		c->column++;
+	}
+	if (c->column == c->regs[1]) {
+		c->across = 0;
+		if (c->line == c->regs[9]) {
+			c->next = (c->start + c->column) & 0x3FFF;
+		}
+	}
+	if (c->row == c->regs[6]) {
+		c->down = 0;
+	}
+	if (c->row != c->regs[7]) {
+		c->matched = 0;
+	} else if (!c->matched) {
+		c->matched = 1;
+		if (!c->vsync) {
+			c->vsync = 1;
+			c->vsyncCount = 0;
+		}
+	}
+	if (c->hsync) {
+		c->hsyncCount = (c->hsyncCount + 1) & 15;
+		c->hsync = c->hsyncCount != (c->regs[3] & 15);
+	}
+	// A length of 0 is 16 on Motorola's and Amstrad's, and none on the others
+	if (c->column == c->regs[2] && !c->hsync && (c->regs[3] & 15 || c->type >= MC6845_MC6845)) {
+		c->hsync = 1;
+		c->hsyncCount = 0;
+	}
+	c->ma = (c->start + c->column) & 0x3FFF;
+	c->de = c->across && c->down;
+	uint8_t const blink = c->regs[10] >> 5 & 3;
+	c->cursor = c->de && c->ma == (c->regs[14] << 8 | c->regs[15]) && c->line >= (c->regs[10] & 31) && c->line <= c->regs[11] &&
+		blink != 1 && (!blink || !(c->frames & (blink == 2 ? 8 : 16)));
+}
+
+#endif

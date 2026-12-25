@@ -147,6 +147,8 @@ layout every core's options follow, in RetroArch and in the app alike.
 - `vdp/tms9918`: the TMS9918A and TMS9929A video chips, from arqGEN's SG-1000, a port of ares's
   (`arqulators-tms9918`), for arqMOS's CreatiVision: drawn a dot at a time into the emulator's picture,
   with 262 lines a frame or the TMS9929A's 313.
+- `vdp/mc6845`: the 6845 CRT controller and its makes (`arqulators-mc6845`), for arqZ80's Amstrad CPC: its
+  counters a character at a time, inlined. No interlace, skew or light pen yet.
 - `disc/`: compact discs, for arqGEN, arqPSX and arqSAT (`arqulators-disc`). `disc.h` reads .cue/.bin (with
   WAV, Ogg Vorbis, FLAC or MP3 tracks, and REM LOOP points), .ccd/.img (and .sub), .iso, .mds, .ecm, .chd and
   a PlayStation .pbp, .m3u lists of them, their tables of contents and their subchannel, each track's layout
@@ -192,8 +194,8 @@ layout every core's options follow, in RetroArch and in the app alike.
   published description), .adf, .st, .dmk, and .dsk (sectors alone, or the Amstrad CPC's standard and extended) as the
   cells a drive's head reads, with weak cells and each cell's timing. `disk.h` opens them all by their contents.
   What a machine writes is kept apart from the image.
-  `wd179x.h` is Western Digital's controllers (FD1793, WD2793, WD1770, WD1772, WD1773), which read and write them.
-  `libretro/disks.h` gives a core playlists, disk control and the file of what was written.
+  `upd765.h` is NEC's uPD765 controller and `wd179x.h` Western Digital's (FD1793, WD2793, WD1770, WD1772, WD1773),
+  which read and write them. `libretro/disks.h` gives a core playlists, disk control and the file of what was written.
 - `gfx/`: gfx, what the renderers and the app draw with (`gfx.h`): one C interface over the GPU's API,
   as Ryubing's renderers sit on its GAL. Vulkan's backend is `gfx/vk`: devices of its own or a libretro
   frontend's (`gfx-vulkan.h`), memory from AMD's Vulkan Memory Allocator, and pipelines made once for

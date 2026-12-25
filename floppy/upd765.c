@@ -242,7 +242,7 @@ static void overrun(struct Upd765* f) {
 }
 
 static void dataEnded(struct Upd765* f) {
-	if (f->request == REQUEST_READ && !f->ending) {
+	if ((f->request == REQUEST_READ && !f->ending) || (f->st1 & ST1_OVERRUN)) {
 		overrun(f);
 		return;
 	}
@@ -302,11 +302,14 @@ static void dataByte(struct Upd765* f, uint8_t byte) {
 		}
 		return;
 	}
+	f->moved++;
 	if (f->request) {
-		overrun(f);
+		// The one before it still waits, so this one is lost, and the command ends for it, but only with the sector: the
+		// rest of its bytes still come. (A CPC disk's check depends on both: it reads on into a long gap with interrupts
+		// on, each longer than a few bytes, and must still be in it at the end.)
+		f->st1 |= ST1_OVERRUN;
 		return;
 	}
-	f->moved++;
 	f->data = byte;
 	f->request = REQUEST_READ;
 }

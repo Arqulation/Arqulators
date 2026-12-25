@@ -408,6 +408,12 @@ add_test(NAME tape-images COMMAND tapetest)
 # as part of the main build.
 add_subdirectory(gfx)
 
+# The 6845's counts, for each make of it (tests/mc6845test.c)
+add_executable(mc6845test mc6845test.c)
+target_compile_options(mc6845test PRIVATE -Wall -Wextra)
+target_link_libraries(mc6845test arqulators-mc6845)
+add_test(NAME mc6845 COMMAND mc6845test)
+
 # The V9938 (vdp/v9938): its pictures, sprites, commands and their times, and crafted states
 add_executable(v9938test v9938test.c)
 target_link_libraries(v9938test arqulators-v9938)
