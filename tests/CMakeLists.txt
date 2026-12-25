@@ -327,6 +327,12 @@ target_link_libraries(discfuzz arqulators-disc)
 file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/discfuzz-files)
 add_test(NAME disc-images COMMAND discfuzz ${CMAKE_CURRENT_BINARY_DIR}/discfuzz-files)
 
+# .lha archives made in the test (tests/lhatest.c)
+add_executable(lhatest lhatest.c)
+set_target_properties(lhatest PROPERTIES C_STANDARD 11)
+target_link_libraries(lhatest arqulators-lha)
+add_test(NAME lha COMMAND lhatest)
+
 # Floppy images: their sectors read back from the cells, writes, and spoilt files (tests/disktest.c).
 add_executable(disktest disktest.c)
 set_target_properties(disktest PROPERTIES C_STANDARD 11)

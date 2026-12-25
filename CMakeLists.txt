@@ -120,6 +120,11 @@ if(NOT TARGET ZLIB::ZLIB)
 	endif()
 endif()
 
+# .lha archives in memory (disc/lha.h)
+add_library(arqulators-lha STATIC EXCLUDE_FROM_ALL disc/lha.c)
+target_include_directories(arqulators-lha PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/disc)
+set_target_properties(arqulators-lha PROPERTIES C_STANDARD 11 POSITION_INDEPENDENT_CODE ON)
+
 # Floppy disk images (floppy): .ipf, .adf, .st and .dsk as the cells a drive's head reads;
 # and Western Digital's controllers (wd179x.h), which read them.
 add_library(arqulators-floppy STATIC EXCLUDE_FROM_ALL floppy/disk.c floppy/ipf.c floppy/wd179x.c)
