@@ -65,7 +65,7 @@ static a64ins* StubIcTry[2];
 static const void* const Helpers[] = {
 	sh2JitRead8, sh2JitRead16, sh2JitRead32, sh2JitRead16I, sh2JitRead32I,
 	sh2JitWrite8, sh2JitWrite16, sh2JitWrite32, sh2JitMacL, sh2JitLdcSr, sh2JitMacW, sh2JitFetch, sh2JitFetchIf, sh2JitStale,
-	sh2JitMacLSum, sh2JitCount,
+	sh2JitMacLSum, sh2JitCount, sh2JitTas,
 #ifdef SH2_POLL_PORTS
 	sh2JitPoll,
 #endif
@@ -74,7 +74,7 @@ static const void* const Helpers[] = {
 #define NHELPERS (sizeof(Helpers) / sizeof(Helpers[0]))
 static bool isWriteHelper(const void* fn)
 {
-	return fn == (const void*) sh2JitWrite8 || fn == (const void*) sh2JitWrite16 || fn == (const void*) sh2JitWrite32;
+	return fn == (const void*) sh2JitWrite8 || fn == (const void*) sh2JitWrite16 || fn == (const void*) sh2JitWrite32 || fn == (const void*) sh2JitTas;
 }
 static a64ins* StubHelper[2][NHELPERS];
 // Turbo's count and wait loop rounds (sh2JitCount, sh2JitPoll): back with the limit it had.
@@ -3121,6 +3121,7 @@ static void* compileBlock(struct Sh2* c, unsigned which, void** fast, const stru
 		} else if (op == OP_BRAF_REG || op == OP_BSRF_REG || op == OP_JMP_REGINDIR || op == OP_JSR_REGINDIR || op == OP_RTS) {
 			ok = slotOk;
 		}
+		ok |= Lean && op == OP_TAS_B_REGINDIR;
 		if (isIntDisOp(op) && ((w >> 4) & 3) == 3) {
 			ok = false;
 		}

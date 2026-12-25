@@ -4270,6 +4270,18 @@ int32_t sh2RunSlice(const int32_t* next_event_ts)
 	return exactRun(next_event_ts);
 }
 
+// TAS.B @Rn after its DoIDIF (the recompiler's), as sh2_ops.inc does it, but for T: what was read.
+uint32_t sh2JitTas(struct Sh2* c, uint32_t A)
+{
+	SH7095_BusLock++;
+	const uint32_t was = (uint8_t) (ExtBusRead)(c, A, 1, false);
+	c->timestamp = SH7095_mem_timestamp;
+	MemWrite(c, A, was | 0x80, 1);
+	SH7095_BusLock--;
+	c->timestamp += 3;
+	return was;
+}
+
 // MAC.W @Rm+,@Rn+ after its DoIDIF (the recompiler's), as sh2_ops.inc does it.
 void sh2JitMacW(struct Sh2* c, uint32_t nm)
 {
