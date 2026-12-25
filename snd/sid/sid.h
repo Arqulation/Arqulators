@@ -32,6 +32,7 @@ struct SidVoice {
 	uint8_t shift;            // cycles until the noise register moves on
 	uint16_t wave;            // what the waveforms last gave
 	uint16_t late;            // and the 8580's triangle and saw, a cycle behind
+	uint8_t high;             // the pulse, compared the cycle before
 	uint32_t still;           // how long the test bit has been set, or no waveform chosen
 };
 

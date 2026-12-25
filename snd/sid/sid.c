@@ -327,6 +327,8 @@ static inline unsigned triangle(const struct SidVoice* v, uint32_t ringPhase) {
 static inline unsigned waveform(struct Sid* s, struct SidVoice* v, uint32_t ringPhase) {
 	unsigned const chosen = v->control >> 4;
 	uint32_t const top = v->phase >> 12;
+	bool const high = v->high || v->control & TEST;
+	v->high = top >= v->pulse;
 	switch (chosen) {
 	case 0:
 		// Nothing drives the converter, which holds its level for a good while
@@ -339,7 +341,7 @@ static inline unsigned waveform(struct Sid* s, struct SidVoice* v, uint32_t ring
 		v->late = (uint16_t) (chosen == 1 ? triangle(v, ringPhase) : top);
 		return v->wave = s->model == SID_8580 ? at : v->late;
 	}
-	case 4: return v->wave = v->control & TEST || top >= v->pulse ? 0xFFF : 0;
+	case 4: return v->wave = high ? 0xFFF : 0;
 	case 8: return v->wave = (uint16_t) noiseWave(v->noise);
 	default: break;
 	}
@@ -349,7 +351,7 @@ static inline unsigned waveform(struct Sid* s, struct SidVoice* v, uint32_t ring
 		both &= chosen & 2 ? v->phase >> 11 & 0xFFF : triangle(v, ringPhase);
 	}
 	both &= chosen & 2 ? top : 0xFFF;
-	both &= chosen & 4 && !(v->control & TEST) && top < v->pulse ? 0 : 0xFFF;
+	both &= chosen & 4 && !high ? 0 : 0xFFF;
 	if (chosen & 8) {
 		both &= noiseWave(v->noise);
 		// The lines pulled down write 0s back into the register, which empties it
