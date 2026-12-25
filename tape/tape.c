@@ -387,7 +387,7 @@ static bool readWaves(struct ArqTape* t) {
 	}
 	// (The bytes that say the computer aren't always filled in as they should be)
 	bool const known = t->file[13] < sizeof(clocks) / sizeof(*clocks) && t->file[14] < 4;
-	t->computer = known ? t->file[13] : ARQ_TAPE_C64;
+	t->computer = known ? t->file[13] : t->file[1] == '1' ? ARQ_TAPE_C16 : ARQ_TAPE_C64;
 	t->video = known ? t->file[14] : 0;
 	t->hz = t->computer == ARQ_TAPE_C64 && t->video == 3 ? 1023440 : clocks[t->computer][t->video == 1 || t->video == 2];
 	uint32_t room = 0;
