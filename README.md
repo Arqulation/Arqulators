@@ -108,6 +108,10 @@ layout every core's options follow, in RetroArch and in the app alike.
   32nds of those with the volume's fraction kept (`MSM6295_FINE`); `msm6295.inc` says how they match
   MAME's levels. Checked in `tests/msm6295test.c`, and sample for sample against MAME's own when its
   source is given (`-DARQULATORS_MAME=path/to/mame`, `tests/mame`).
+- `snd/opl4`: Yamaha's OPL4 (`arqulators-opl4`), for the Moonsound cartridge of arqMSX and the arcade boards of arqCADE:
+  the YMF278B, 24 voices of samples from a ROM and a RAM, and the YMF262 (OPL3) in it. A library rather than
+  steps to include; the emulator keeps its state and gives it the time and its memory. After ymfm, corrected
+  by the chip's Application Manual, against which `tests/opl4test.c` checks it.
 - `snd/qsound`: Capcom's QSound, the DL-1425 (`arqulators-qsound`), a port of MAME's high-level emulation of
   its DSP's program, for arcade boards: sixteen voices of samples and three of ADPCM placed in stereo, with
   its echo, filters and delays. `qsound.h` has its state and `qsound.inc` its steps, which the emulator
@@ -139,6 +143,9 @@ layout every core's options follow, in RetroArch and in the app alike.
   arqSAT, a C port of Mednafen's (GPL-2.0-or-later), for arqMDL's Model 2 boards: one sample at a time,
   with hooks for its interrupts and the bytes its MIDI port sends. arqSAT keeps its own copy, tied to its
   68000's timing and threads, until this one is measured as fast there.
+- `vdp/v9990`: Yamaha's V9990 (`arqulators-v9990`), of the Graphics9000 cartridge, for arqMSX: a library written from its
+  manuals, with all its modes, its sprites and cursors, its commands and its interrupts. How long commands take is
+  estimated. `tests/v9990test.c` checks each mode and command against the manuals worked out plainly.
 - `vdp/v9938`: the V9938 and V9958, the MSX2's and MSX2+'s video chips (`arqulators-v9938`), for arqMSX: begun from ares's, with
   the modes, memory slots and command timing from the chip's manuals and measurements. Drawn as the beam
   reaches it, half a dot at a time.
@@ -283,7 +290,7 @@ when `ARQULATORS_SPIRV_TOOL` names one.
 
 Licensed under the GNU General Public License, version 2 or (at your option) any later version (`LICENSE`),
 with the parts of `gb/` that follow SameBoy under its Expat license too (`LICENSES/SameBoy.txt`) and
-`cpu/m68k`, `cpu/v30`, `cpu/w65816`, `snd/opn`, `snd/sn76489` and `vdp/tms9918`, ported from ares, under ares's ISC license too (`LICENSES/ISC-ares.txt`), `snd/opll`, made from emu2413 (MIT, `LICENSES/MIT-emu2413.txt`) and ares (ISC), `snd/opm`, ported from
+`cpu/m68k`, `cpu/v30`, `cpu/w65816`, `snd/opn`, `snd/sn76489` and `vdp/tms9918`, ported from ares, under ares's ISC license too (`LICENSES/ISC-ares.txt`), `snd/opll`, made from emu2413 (MIT, `LICENSES/MIT-emu2413.txt`) and ares (ISC), `snd/opm` and `snd/opl4`, ported from
 ymfm (BSD-3-Clause, `LICENSES/BSD-3-Clause-ymfm.txt`), and `snd/msm6295`, `snd/qsound` and `io/z80`, ported from MAME, under
 their BSD-3-Clause license too (`LICENSES/BSD-3-Clause-MAME.txt`), except
 `libretro/vulkan/libretro_vulkan.h` (MIT, its own header), `app/stb_truetype.h`
