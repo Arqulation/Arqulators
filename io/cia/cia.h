@@ -25,6 +25,8 @@ struct CiaTimer {
 	uint8_t load;        // the same for a load from the latch
 	uint8_t toggle;      // the output that changes at each underflow
 	uint8_t pulse;       // the one that's high for a cycle
+	uint8_t loaded;      // whether the 6526's was loaded from the latch this cycle: one written now goes on into it
+	uint8_t shot;        // the 6526's one-shot bit as it was a cycle ago, which still counts
 };
 
 struct Cia {
@@ -34,7 +36,7 @@ struct Cia {
 	struct CiaTimer a, b;
 	uint8_t flags, mask; // the interrupt register's two halves
 	uint8_t irq;         // the IRQ pin: 1 when it's asking
-	uint8_t irqSoon;
+	uint8_t irqSoon;     // the cycles until it does
 	uint8_t pc;          // set by an access to port B, for the machine to clear: the PC pin's pulse
 	uint8_t cnt, sp;     // the serial pins as they are outside
 	uint8_t cntOut, spOut;

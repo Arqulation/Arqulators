@@ -44,7 +44,7 @@ static void interrupt(struct Cia* c, uint8_t which) {
 	if (c->flags & c->mask && !c->irq) {
 		// The 6526's pin follows a cycle later
 		if (c->kind == CIA_6526) {
-			c->irqSoon = 1;
+			c->irqSoon = 1;  // (sooner than one asked for by the mask)
 		} else {
 			c->irq = 1;
 		}
@@ -104,7 +104,8 @@ void ciaCnt(struct Cia* c, bool level) {
 // A cycle of one; true when it underflows
 static bool timerStep(struct CiaTimer* t, uint8_t* control, bool clocked) {
 	bool under = false;
-	t->pulse = 0;
+	bool const once = (*control | t->shot) & ONE_SHOT;
+	t->pulse = t->loaded = 0;
 	if (t->way & WAY_COUNT) {
 		t->counter--;
 	}
@@ -113,7 +114,7 @@ static bool timerStep(struct CiaTimer* t, uint8_t* control, bool clocked) {
 		t->toggle ^= 1;
 		t->pulse = 1;
 		t->load |= LOAD_NOW;
-		if (*control & ONE_SHOT) {
+		if (once) {
 			*control &= (uint8_t) ~START;
 			t->way = 0;
 			clocked = false;
@@ -121,9 +122,11 @@ static bool timerStep(struct CiaTimer* t, uint8_t* control, bool clocked) {
 	}
 	if (t->load & LOAD_NOW) {
 		t->counter = t->latch;
+		t->loaded = 1;
 		t->way &= (uint8_t) ~WAY_NEAR;  // the load takes the next count's place
 	}
 	t->load >>= 1;
+	t->shot = 0;
 	t->way = (uint8_t) ((t->way >> 1) | (clocked && *control & START ? WAY_ENTER : 0));
 	return under;
 }
@@ -132,8 +135,7 @@ static bool clockedA(const struct Cia* c) { return !(c->cra & A_CNT); }
 static bool clockedB(const struct Cia* c) { return !(c->crb & B_INPUT); }
 
 static void step(struct Cia* c) {
-	if (c->irqSoon) {
-		c->irqSoon = 0;
+	if (c->irqSoon && !--c->irqSoon) {
 		c->irq = 1;
 	}
 	if (c->serialSoon && !--c->serialSoon) {
@@ -161,7 +163,7 @@ static void step(struct Cia* c) {
 
 // How many cycles a timer goes on for with nothing but its count changing
 static uint32_t quiet(const struct CiaTimer* t, uint8_t control, bool clocked) {
-	if (t->load || t->pulse) {
+	if (t->load || t->pulse || t->shot || t->loaded) {
 		return 0;
 	}
 	if (!(clocked && control & START)) {
@@ -311,7 +313,8 @@ uint8_t ciaRead(struct Cia* c, unsigned reg) {
 	case CIA_TOD0: case CIA_TOD1: case CIA_TOD2: case CIA_TOD3: return todRead(c, (reg & 15) - CIA_TOD0);
 	case CIA_SDR: return c->sdr;
 	case CIA_ICR: {
-		uint8_t const v = (uint8_t) ((c->flags & 31) | (c->irq || c->irqSoon ? 0x80 : 0));
+		// (The top bit is the pin, which the 6526's flags are a cycle ahead of)
+		uint8_t const v = (uint8_t) ((c->flags & 31) | (c->irq ? 0x80 : 0));
 		c->flags = c->irq = c->irqSoon = 0;
 		return v;
 	}
@@ -327,8 +330,17 @@ static void go(struct CiaTimer* t, bool clocked) {
 	}
 }
 
+// A byte for the latch, and for the counter when it's loading
+static void latch(const struct Cia* c, struct CiaTimer* t, unsigned shift, uint8_t data) {
+	unsigned const others = 0xFF00u >> shift;
+	t->latch = (uint16_t) ((t->latch & others) | (unsigned) data << shift);
+	if (t->loaded && c->kind == CIA_6526) {
+		t->counter = (uint16_t) ((t->counter & others) | (unsigned) data << shift);
+	}
+}
+
 static void timerHigh(struct Cia* c, struct CiaTimer* t, uint8_t* control, bool clocked, uint8_t data) {
-	t->latch = (uint16_t) ((t->latch & 0xFF) | data << 8);
+	latch(c, t, 8, data);
 	bool const starts = c->kind == CIA_8520 && *control & ONE_SHOT;
 	if (starts || !(*control & START)) {
 		t->load |= LOAD_SOON;
@@ -360,9 +372,9 @@ void ciaWrite(struct Cia* c, unsigned reg, uint8_t data) {
 	case CIA_PRB: c->prb = data; c->pc = 1; break;
 	case CIA_DDRA: c->ddra = data; break;
 	case CIA_DDRB: c->ddrb = data; break;
-	case CIA_TALO: c->a.latch = (c->a.latch & 0xFF00) | data; break;
+	case CIA_TALO: latch(c, &c->a, 0, data); break;
 	case CIA_TAHI: timerHigh(c, &c->a, &c->cra, clockedA(c), data); break;
-	case CIA_TBLO: c->b.latch = (c->b.latch & 0xFF00) | data; break;
+	case CIA_TBLO: latch(c, &c->b, 0, data); break;
 	case CIA_TBHI: timerHigh(c, &c->b, &c->crb, clockedB(c), data); break;
 	case CIA_TOD0: case CIA_TOD1: case CIA_TOD2: case CIA_TOD3: todWrite(c, (reg & 15) - CIA_TOD0, data); break;
 	case CIA_SDR:
@@ -371,7 +383,12 @@ void ciaWrite(struct Cia* c, unsigned reg, uint8_t data) {
 		break;
 	case CIA_ICR:
 		c->mask = data & 0x80 ? c->mask | (data & 31) : c->mask & (uint8_t) ~data;
-		interrupt(c, 0);  // one that has happened already asks now
+		// One that has happened already asks now, or on the 6526 two cycles from now
+		if (c->kind == CIA_8520) {
+			interrupt(c, 0);
+		} else if (c->flags & c->mask && !c->irq && !c->irqSoon) {
+			c->irqSoon = 2;
+		}
 		break;
 	case CIA_CRA: {
 		if ((data ^ c->cra) & A_OUTPUT) {
@@ -380,11 +397,13 @@ void ciaWrite(struct Cia* c, unsigned reg, uint8_t data) {
 		}
 		bool const was = clockedA(c);
 		// (The 8520's top bit does nothing)
+		c->a.shot = c->kind == CIA_6526 ? c->cra & ONE_SHOT : 0;
 		control(&c->a, &c->cra, data, was, !(data & A_CNT));
 		break;
 	}
 	default: {
 		bool const was = clockedB(c);
+		c->b.shot = c->kind == CIA_6526 ? c->crb & ONE_SHOT : 0;
 		control(&c->b, &c->crb, data, was, !(data & B_INPUT));
 	}
 	}
