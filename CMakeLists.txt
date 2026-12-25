@@ -130,6 +130,12 @@ if(NOT TARGET ZLIB::ZLIB)
 	endif()
 endif()
 
+# The SID (snd/sid), the 6581 and 8580
+add_library(arqulators-sid STATIC EXCLUDE_FROM_ALL snd/sid/sid.c)
+target_include_directories(arqulators-sid PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/snd/sid)
+set_target_properties(arqulators-sid PROPERTIES C_STANDARD 11 POSITION_INDEPENDENT_CODE ON)
+target_compile_options(arqulators-sid PRIVATE -O3)
+
 # Floppy disk images (floppy): .ipf, .adf, .st and .dsk as the cells a drive's head reads; Western Digital's
 # controllers (wd179x.h) and NEC's uPD765 (upd765.h), which read them.
 add_library(arqulators-floppy STATIC EXCLUDE_FROM_ALL floppy/disk.c floppy/ipf.c floppy/wd179x.c floppy/upd765.c)
