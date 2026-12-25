@@ -376,6 +376,13 @@ target_compile_options(diskstest PRIVATE -Wall -Wextra -O1)
 target_link_libraries(diskstest arqulators-disks arqulators-archive)
 add_test(NAME disks COMMAND diskstest ${CMAKE_CURRENT_BINARY_DIR})
 
+# A core's cassettes: playlists, a set's others, disk control and states (tests/tapestest.c).
+add_executable(tapestest tapestest.c)
+set_target_properties(tapestest PROPERTIES C_STANDARD 11)
+target_compile_options(tapestest PRIVATE -Wall -Wextra -O1)
+target_link_libraries(tapestest arqulators-tapes arqulators-archive)
+add_test(NAME tapes COMMAND tapestest ${CMAKE_CURRENT_BINARY_DIR})
+
 # The uPD765 disk controller on disks made there
 add_executable(upd765test upd765test.c)
 target_link_libraries(upd765test arqulators-floppy)
