@@ -4036,6 +4036,23 @@ void sh2SpinSpan(struct Sh2* c, uint32_t lo, uint32_t hi)
 }
 #endif
 
+// Turbo: a frame starts with no wait loop known and the counts to the next tries as they are at power-on. A try
+// has the interpreter step the CPU, which moves the turns' ends a little, and none of this is in the states: a
+// state loaded would play on differently.
+void sh2FrameStart(void)
+{
+	if (SH2_MODE != SH2_MODE_TURBO) {
+		return;
+	}
+	IDLE_HOOK(&CPU[0]);
+	IDLE_HOOK(&CPU[1]);
+	idleReset();
+	JitLastPC[0] = JitLastPC[1] = 0;
+	MasterAway = 0;
+	IdleTick = 1;
+	CPU[1].jit_again = NULL;
+}
+
 static void jitIdleTick(void)
 {
 	for (unsigned w = 0; w < 2; w++) {

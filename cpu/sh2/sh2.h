@@ -301,6 +301,8 @@ int32_t sh2RunSlice(const int32_t* next_event_ts);
 // Parking the slave and skipping the master in wait loops (on by default; exact either way), and how
 // much it did: loops found and turns skipped per CPU, slave steps run to bring it up to date.
 extern bool sh2IdleOn;
+// At the start of each frame, where states are saved and loaded (Turbo).
+void sh2FrameStart(void);
 // Brings a parked slave up to date (at the end of the frame's run; whatever else reaches the slave
 // does this itself).
 void sh2ParkSync(void);
