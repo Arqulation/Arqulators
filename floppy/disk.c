@@ -26,6 +26,7 @@ struct ArqDisk {
 	struct Ipf ipf;                      // IPF
 	bool extended;                       // CPC: the extended .dsk
 	uint32_t length;                     // DMK: a track's bytes in the file
+	uint32_t starts[ARQ_DISK_CYLINDERS]; // FSD: where each track is in the file, 0 for none
 	struct ArqDiskTrack tracks[TRACKS];  // cells NULL until asked for
 };
 
@@ -698,6 +699,213 @@ static bool dmkTrack(struct ArqDisk* d, struct ArqDiskTrack* t, unsigned cylinde
 	return writerEnd(&w, t, w.at, 0x4E);
 }
 
+// --- Acorn's, in single density: .ssd and .dsd (the sectors alone, of one side or both), and .fsd (each track's sectors
+// with their IDs, and the error Intel's 8271 gives for each)
+
+// A byte in FM: a clock before each bit, or a mark's own cells. Each of its cells is two of a track's.
+static void fmCells(struct Writer* w, uint8_t byte, unsigned cells) {
+	bool const mark = cells;
+	for (int i = 7; !mark && i >= 0; i--) {
+		cells |= (2u | (byte >> i & 1)) << 2 * i;
+	}
+	for (int i = 15; i >= 0; i--) {
+		cell(w, cells >> i & 1);
+		cell(w, 0);
+	}
+	w->crc ^= (uint16_t) (byte << 8);
+	for (int i = 0; i < 8; i++) {
+		w->crc = (uint16_t) (w->crc << 1 ^ (w->crc & 0x8000 ? 0x1021 : 0));
+	}
+}
+
+static void fmFill(struct Writer* w, uint8_t byte, uint32_t times) {
+	while (times--) {
+		fmCells(w, byte, 0);
+	}
+}
+
+static void fmMark(struct Writer* w, uint8_t address) {
+	w->crc = 0xFFFF;
+	fmCells(w, address, address == 0xFE ? 0xF57E : address == 0xFB ? 0xF56F : 0xF56A);
+}
+
+static void fmCrc(struct Writer* w, bool bad) {
+	uint16_t const crc = (uint16_t) (w->crc ^ (bad ? 0xFFFF : 0));
+	fmCells(w, (uint8_t) (crc >> 8), 0);
+	fmCells(w, (uint8_t) crc, 0);
+}
+
+static bool fmTrack(struct ArqDiskTrack* t, const struct Sector* sectors, unsigned count) {
+	enum { TURN = CELLS / 32, HEADER = 16, FIELDS = 6 + 5 + 2 + 11, DATA = 6 + 1 + 2 };
+	uint32_t need = HEADER;
+	for (unsigned i = 0; i < count; i++) {
+		need += FIELDS + (sectors[i].data ? DATA + sectors[i].size : 0);
+	}
+	uint32_t const spare = need < TURN && count ? (TURN - need) / count : 0, gap = spare < 4 ? 4 : spare > 21 ? 21 : spare;
+	uint32_t const room = (need + gap * count + TURN) * 32;
+	struct Writer w;
+	if (room > CELLS_MOST || !writerStart(&w, room)) {
+		return false;
+	}
+	fmFill(&w, 0xFF, HEADER);
+	for (unsigned i = 0; i < count; i++) {
+		const struct Sector* const s = &sectors[i];
+		fmFill(&w, 0x00, 6);
+		fmMark(&w, 0xFE);
+		for (int b = 0; b < 4; b++) {
+			fmCells(&w, s->id[b], 0);
+		}
+		fmCrc(&w, s->badId);
+		fmFill(&w, 0xFF, 11);
+		if (s->data) {
+			fmFill(&w, 0x00, 6);
+			fmMark(&w, s->deleted ? 0xF8 : 0xFB);
+			for (uint32_t b = 0; b < s->size; b++) {
+				fmCells(&w, s->data[b], 0);
+			}
+			if (!s->cut) {
+				fmCrc(&w, s->badData);
+			}
+		}
+		fmFill(&w, 0xFF, gap);
+	}
+	while (w.at + 32 <= CELLS) {
+		fmCells(&w, 0xFF, 0);
+	}
+	return writerEnd(&w, t, 0, 0);
+}
+
+// Whether a DFS catalogue is there: two sectors with a title, up to 31 files and the disk's size
+static unsigned dfsSectors(const uint8_t* p) {
+	unsigned const files = p[0x105] >> 3, sectors = (p[0x106] & 3u) << 8 | p[0x107];
+	if (p[0x105] & 7 || p[0x106] & 0xCC || files > 31 || sectors < 2 || (!files && sectors != 400 && sectors != 800)) {
+		return 0;
+	}
+	for (unsigned i = 0; i < 12; i++) {
+		if (p[i < 8 ? i : 0x100 + i - 8] & 0x80) {
+			return 0;
+		}
+	}
+	for (unsigned i = 1; i <= files; i++) {
+		const uint8_t* const name = p + 8 * i;
+		const uint8_t* const where = p + 0x100 + 8 * i;
+		for (unsigned c = 0; c < 8; c++) {
+			if ((name[c] & 0x7F) < 0x20 || (name[c] & 0x7F) == 0x7F) {
+				return 0;
+			}
+		}
+		unsigned const start = (where[6] & 3u) << 8 | where[7];
+		if (start < 2 || start > sectors) {
+			return 0;
+		}
+	}
+	return sectors;
+}
+
+static bool dfsIs(struct ArqDisk* d) {
+	enum { TRACK = 2560 };
+	unsigned const sectors = d->size >= 0x200 && d->size <= 2 * 80 * TRACK && !(d->size & 0xFF) ? dfsSectors(d->file) : 0;
+	if (!sectors) {
+		return false;
+	}
+	// Two sides have their tracks by turns, so the second side's catalogue is where the first's second track would be
+	d->heads = d->size >= TRACK + 0x200 && dfsSectors(d->file + TRACK) ? 2 : 1;
+	unsigned const held = (unsigned) ((d->size + TRACK * d->heads - 1) / (TRACK * d->heads)), said = (sectors + 9) / 10;
+	d->cylinders = held > said ? held : said;
+	d->cylinders = d->cylinders <= 40 ? 40 : d->cylinders <= 80 ? 80 : ARQ_DISK_CYLINDERS;
+	d->sectors = 10;
+	return true;
+}
+
+static bool dfsTrack(struct ArqDisk* d, struct ArqDiskTrack* t, unsigned cylinder, unsigned head) {
+	static const uint8_t none[256];
+	struct Sector s[10];
+	for (unsigned i = 0; i < 10; i++) {
+		// (An image may stop after the last file)
+		size_t const at = ((size_t) (cylinder * d->heads + head) * 10 + i) * 256;
+		s[i] = (struct Sector) { .id = { (uint8_t) cylinder, 0, (uint8_t) i, 1 }, .data = at + 256 <= d->size ? d->file + at : none, .size = 256 };
+	}
+	return fmTrack(t, s, 10);
+}
+
+// The sectors of a track that starts at p; how many, or -1 for a file that ends too soon. *next is what follows.
+static int fsdSectors(const struct ArqDisk* d, size_t p, struct Sector* s, size_t* next) {
+	const uint8_t* const f = d->file;
+	if (p + 2 > d->size) {
+		return -1;
+	}
+	unsigned const count = f[p + 1];
+	p += 2;
+	if (count) {
+		if (p >= d->size) {
+			return -1;
+		}
+		bool const readable = f[p++] == 0xFF;
+		for (unsigned i = 0; i < count; i++) {
+			if (p + 4 + (readable ? 2 : 0) > d->size) {
+				return -1;
+			}
+			struct Sector one = { 0 };
+			memcpy(one.id, f + p, 4);
+			p += 4;
+			if (readable) {
+				uint8_t const error = f[p + 1];
+				one.size = 128u << (f[p] & 7);
+				p += 2;
+				if (p + one.size > d->size) {
+					return -1;
+				}
+				one.data = f + p;
+				one.deleted = error & 0x20 && error < 0xE0;
+				one.badData = (error & 0x1F) == 0x0E;
+				one.badId = (error & 0x1F) == 0x0C;
+				one.cut = error >= 0xE0;  // its CRC is among the bytes, after a shorter sector than its ID says
+				p += one.size;
+			}
+			s[i] = one;
+		}
+	}
+	*next = p;
+	return (int) count;
+}
+
+static bool fsdIs(struct ArqDisk* d) {
+	if (d->size < 16 || memcmp(d->file, "FSD", 3)) {
+		return false;
+	}
+	size_t p = 8;
+	while (p < d->size && d->file[p]) {
+		p++;
+	}
+	if (p + 2 >= d->size) {
+		return false;
+	}
+	unsigned const tracks = d->file[p + 1] + 1u;
+	p += 2;
+	struct Sector s[256];
+	for (unsigned i = 0; i < tracks; i++) {
+		size_t next;
+		if (fsdSectors(d, p, s, &next) < 0) {
+			break;  // (some stop short: the rest is unformatted)
+		}
+		unsigned const track = d->file[p];
+		if (track < ARQ_DISK_CYLINDERS) {
+			d->starts[track] = (uint32_t) p;
+			d->cylinders = track + 1 > d->cylinders ? track + 1 : d->cylinders;
+		}
+		p = next;
+	}
+	d->heads = 1;
+	return d->cylinders;
+}
+
+static bool fsdTrack(struct ArqDisk* d, struct ArqDiskTrack* t, unsigned cylinder) {
+	struct Sector s[256];
+	size_t next;
+	int const count = d->starts[cylinder] ? fsdSectors(d, d->starts[cylinder], s, &next) : 0;
+	return count > 0 && fmTrack(t, s, (unsigned) count);
+}
+
 static bool identify(struct ArqDisk* d) {
 	if (ipfIs(d->file, d->size)) {
 		d->kind = ARQ_DISK_IPF;
@@ -721,6 +929,14 @@ static bool identify(struct ArqDisk* d) {
 	}
 	if (sclIs(d) || trdIs(d)) {
 		d->kind = ARQ_DISK_TRD;
+		return true;
+	}
+	if (fsdIs(d)) {
+		d->kind = ARQ_DISK_FSD;
+		return true;
+	}
+	if (dfsIs(d)) {
+		d->kind = ARQ_DISK_DFS;
 		return true;
 	}
 	for (unsigned sectors = 11; sectors <= 22; sectors += 11) {
@@ -765,7 +981,7 @@ struct ArqDisk* arqDiskOpen(const uint8_t* data, size_t size) {
 	}
 	uint32_t const cells = d->length > DMK_TABLE ? (d->length - DMK_TABLE) * 16 : 0;
 	d->most = cells + cells / 8 > d->most ? cells + cells / 8 : d->most;
-	for (unsigned i = 0; d->kind == ARQ_DISK_CPC && i < d->cylinders * d->heads; i++) {
+	for (unsigned i = 0; (d->kind == ARQ_DISK_CPC || d->kind == ARQ_DISK_FSD) && i < d->cylinders * d->heads; i++) {
 		uint32_t const count = trackOf(d, i / d->heads, i % d->heads)->count;
 		d->most = count + count / 8 > d->most ? count + count / 8 : d->most;
 	}
@@ -808,6 +1024,7 @@ static struct ArqDiskTrack* trackOf(struct ArqDisk* d, unsigned cylinder, unsign
 	if (cylinder < d->cylinders && head < d->heads) {
 		made = d->kind == ARQ_DISK_IPF ? ipfTrack(&d->ipf, d->file, cylinder * ARQ_DISK_HEADS + head, t) : d->kind == ARQ_DISK_ADF ? amigaTrack(d, t, cylinder, head) : d->kind == ARQ_DISK_CPC ? cpcTrack(d, t, cylinder, head) :
 			d->kind == ARQ_DISK_DMK ? dmkTrack(d, t, cylinder, head) : d->kind == ARQ_DISK_TRD ? trdTrack(d, t, cylinder, head) :
+			d->kind == ARQ_DISK_DFS ? dfsTrack(d, t, cylinder, head) : d->kind == ARQ_DISK_FSD ? fsdTrack(d, t, cylinder) :
 			sectorsTrack(d, t, cylinder, head);
 	}
 	if (!made) {

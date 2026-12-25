@@ -11,7 +11,7 @@
 //
 // Opens .ipf (the Software Preservation Society's, for any machine), .adf (the Amiga's sectors), .st and the MSX's and PC's .dsk (sectors alone), and the Amstrad CPC's
 // and Spectrum +3's .dsk, standard and extended, .trd and .scl (the Spectrum's TR-DOS: its sectors, and its files alone, which are put on
-// a disk as TR-DOS would) and .dmk (a track's bytes and where its sectors' marks are, for double density). The kind is found from the contents, whatever the name.
+// a disk as TR-DOS would) and .dmk (a track's bytes and where its sectors' marks are, for double density), and in single density Acorn's .ssd, .dsd and .fsd. The kind is found from the contents, whatever the name.
 //
 // Times are in nanoseconds from the index hole on a drive turning at exactly 300 a minute, so a turn is
 // ARQ_DISK_TURN and a double-density cell about 2000. A track's cells needn't all be as long: zones say where
@@ -45,7 +45,7 @@ struct ArqDiskTrack {
 	bool changed;                // a machine has written on it
 };
 
-enum ArqDiskKind { ARQ_DISK_ADF, ARQ_DISK_SECTORS, ARQ_DISK_CPC, ARQ_DISK_IPF, ARQ_DISK_DMK, ARQ_DISK_TRD };
+enum ArqDiskKind { ARQ_DISK_ADF, ARQ_DISK_SECTORS, ARQ_DISK_CPC, ARQ_DISK_IPF, ARQ_DISK_DMK, ARQ_DISK_TRD, ARQ_DISK_DFS, ARQ_DISK_FSD };
 
 // The machines an image says it's for, each a bit (1 << ARQ_DISK_AMIGA), by .ipf's numbers
 enum ArqDiskPlatform {
