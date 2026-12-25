@@ -1436,7 +1436,12 @@ static bool ready(struct GglDev* d, bool compute) {
 				// An integer texture is never filtered, because GL won't sample one that is.
 				struct GfxSampler const s = d->slots[b].sampler;
 				int const filter = gglFormat(t->format).integer ? GFX_NEAREST : s.filter == GFX_LINEAR;
-				unitBind(d, b, t->name, d->samplers[filter][s.wrapU < 3 ? s.wrapU : 0][s.wrapV < 3 ? s.wrapV : 0]);
+				int const u = s.wrapU < 3 ? s.wrapU : 0, v = s.wrapV < 3 ? s.wrapV : 0;
+				GLuint sampler = d->samplers[filter][u][v];
+				if (d->otherSamplers[filter][u][v] && d->unitTexture[b] == t->name && d->unitSampler[b] == sampler) {
+					sampler = d->otherSamplers[filter][u][v];
+				}
+				unitBind(d, b, t->name, sampler);
 			}
 			break;
 		case GFX_BIND_UNIFORM:
