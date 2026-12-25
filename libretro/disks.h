@@ -58,6 +58,10 @@ bool disksOpen(retro_environment_t environment, retro_log_printf_t log, const st
 void disksClose(void);
 // Changes how many drives there are after the first.
 void disksDrives(unsigned more);
+// Which disk is in a drive after the first (from 1): 0 for the one it has by itself, one of the choices from 1, or DISKS_NONE. One
+// that's in another drive already leaves this one empty. Every game starts with 0, and a save state has them.
+enum { DISKS_NONE = 127 };
+void disksBeside(unsigned drive, unsigned which);
 // How many there are of the game's, without the blank one: 0 when none are open.
 unsigned disksCount(void);
 // Every frame, with whether the drive is turning: what was written is kept when it stops.

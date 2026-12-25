@@ -152,6 +152,23 @@ int main(int argc, char** argv) {
 	CHECK(control.set_image_index(2) && in == third && more[1] == second && !more[2]);
 	disksDrives(1);
 	CHECK(in == third && more[1] == second && !more[2]);
+	// And the player's choice for the second
+	struct ArqDisk* const one = in;
+	CHECK(control.set_image_index(0));
+	disksBeside(1, 3);
+	CHECK(more[1] == one && in != one);
+	uint8_t* const chose = malloc(disksStateSize());
+	CHECK(chose && disksSave(chose) && control.set_image_index(2) && in == one && !more[1]);
+	disksBeside(1, DISKS_NONE);
+	CHECK(control.set_image_index(1) && !more[1] && disksLoad(chose, disksStateSize()) && in != one && more[1] == one);
+	free(chose);
+	disksBeside(1, 9);
+	CHECK(!more[1]);
+	disksDrives(2);
+	disksBeside(1, 3);
+	CHECK(more[1] == third && !more[2]);
+	disksBeside(1, 0);
+	CHECK(more[1] == second && more[2] == third && control.set_image_index(2));
 	disksDrives(9);
 	CHECK(control.set_image_index(0) && more[1] == second && more[2] == third && !more[3]);
 	CHECK(control.replace_image_index(1, NULL) && more[1] == third && !more[2]);
