@@ -26,7 +26,9 @@ struct SidVoice {
 	uint8_t level;            // the envelope's
 	uint8_t stage, idle;      // attack, decay or release; and stopped at 0 until the next attack
 	uint8_t rose;             // the oscillator's top bit rose in this cycle
+	uint8_t shift;            // cycles until the noise register moves on
 	uint16_t wave;            // what the waveforms last gave
+	uint16_t late;            // and the 8580's triangle and saw, a cycle behind
 	uint32_t still;           // how long the test bit has been set, or no waveform chosen
 };
 

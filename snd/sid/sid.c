@@ -11,7 +11,9 @@
 
 enum { GATE = 1, SYNC = 2, RING = 4, TEST = 8, TRIANGLE = 16, SAW = 32, PULSE = 64, NOISE = 128 };
 enum { ATTACK, DECAY, RELEASE };
-enum { NOISE_ALL = 0x7FFFFF };
+enum { NOISE_ALL = 0x7FFFFF, NOISE_OUT = 0x144A25 };  // the noise register, and its bits that go to the waveform's lines
+// How long the test bit has to be held for the noise register's bits to leak to 1: 10 seconds on the 8580
+static const uint32_t leaks[2] = { 0x8000, 0x950000 };
 
 // Cycles between an envelope's steps: the data sheet's times for a whole attack, as the chip's counter has them
 static const uint16_t rates[16] = { 9, 32, 63, 95, 149, 220, 267, 313, 392, 977, 1954, 3126, 3907, 11720, 19532, 31251 };
@@ -124,7 +126,8 @@ void sidReset(struct Sid* s) {
 	memset(s, 0, sizeof(*s));
 	s->model = model, s->muted = muted, s->potX = potX, s->potY = potY;
 	for (int i = 0; i < 3; i++) {
-		s->voice[i].noise = NOISE_ALL;
+		// (Reset holds the noise register as the test bit does, and lets it go with a 0)
+		s->voice[i].noise = NOISE_ALL - 1;
 		s->voice[i].stage = RELEASE;
 		s->voice[i].idle = 1;
 		s->voice[i].phase = 0x555555;
@@ -162,6 +165,29 @@ static void shiftNoise(struct SidVoice* v) {
 	v->noise = (v->noise << 1 | ((v->noise >> 22 ^ v->noise >> 17) & 1)) & NOISE_ALL;
 }
 
+// The test bit holds the noise register halfway through a shift, and the waveforms' lines still reach it there: which
+// bits are lost as the bit is let go with another waveform. A line has to be low before and after, but for some pairs
+// where a pulse's or a stronger waveform's lines win. Worked out from what reads back from both chips.
+static uint32_t lostBits(enum SidModel model, unsigned was, unsigned now) {
+	enum { LOW2 = 0x05, LOW3 = 0x25, T = 1, S = 2, P = 4, N = 8 };
+	if (!(was & N) || !(now & N)) {
+		return 0;
+	}
+	if (was & now & (T | S)) {
+		return NOISE_OUT;
+	}
+	if (model == SID_6581) {
+		return was & P && now & P && was & (T | S) ? LOW3 : 0;
+	}
+	if (was & S && now & T) {
+		return NOISE_OUT;
+	}
+	if ((was & (T | S | P)) == P && now & (T | S)) {
+		return (now & (T | S)) == (T | S) ? NOISE_OUT : (now & (T | S | P)) == S ? 0 : LOW2;
+	}
+	return 0;
+}
+
 void sidWrite(struct Sid* s, unsigned reg, uint8_t data) {
 	reg &= 31;
 	s->bus = data;
@@ -188,10 +214,12 @@ void sidWrite(struct Sid* s, unsigned reg, uint8_t data) {
 		}
 		if (data & TEST) {
 			v->phase = 0;
+			v->shift = 0;
 			v->still = was & TEST ? v->still : 0;
 		} else if (was & TEST) {
 			// The register moves on as it's let go, its new bit from what the test bit holds high
-			v->noise = (v->noise << 1 | (~v->noise >> 17 & 1)) & NOISE_ALL;
+			uint32_t const held = v->noise & ~lostBits(s->model, was >> 4, data >> 4);
+			v->noise = (held << 1 | (~held >> 17 & 1)) & NOISE_ALL;
 		}
 		if (!(data & 0xF0) && was & 0xF0) {
 			v->still = 0;
@@ -237,6 +265,13 @@ static inline unsigned noiseWave(uint32_t n) {
 		(n << 4 & 0x10);
 }
 
+// The triangle, turned over in its second half; ring modulation turns it by the other oscillator's top bit too, while
+// that's low
+static inline unsigned triangle(const struct SidVoice* v, uint32_t ringPhase) {
+	uint32_t const turn = v->control & RING ? v->phase ^ ~ringPhase : v->phase;
+	return ((turn & 0x800000 ? ~v->phase : v->phase) >> 11) & 0xFFF;
+}
+
 static inline unsigned waveform(struct Sid* s, struct SidVoice* v, uint32_t ringPhase) {
 	unsigned const chosen = v->control >> 4;
 	uint32_t const top = v->phase >> 12;
@@ -247,20 +282,19 @@ static inline unsigned waveform(struct Sid* s, struct SidVoice* v, uint32_t ring
 			v->wave = 0;
 		}
 		return v->wave;
-	case 1: {
-		uint32_t const turn = v->control & RING ? v->phase ^ ringPhase : v->phase;
-		return v->wave = (uint16_t) (((turn & 0x800000 ? ~v->phase : v->phase) >> 11) & 0xFFF);
+	case 1: case 2: {
+		uint16_t const at = v->late;
+		v->late = (uint16_t) (chosen == 1 ? triangle(v, ringPhase) : top);
+		return v->wave = s->model == SID_8580 ? at : v->late;
 	}
-	case 2: return v->wave = (uint16_t) top;
 	case 4: return v->wave = v->control & TEST || top >= v->pulse ? 0xFFF : 0;
 	case 8: return v->wave = (uint16_t) noiseWave(v->noise);
 	default: break;
 	}
 	unsigned both = 0xFFF;
 	if (chosen & 1) {
-		uint32_t const turn = v->control & RING ? v->phase ^ ringPhase : v->phase;
 		// (With the saw as well, the triangle isn't turned over)
-		both &= ((turn & 0x800000 && !(chosen & 2) ? ~v->phase : v->phase) >> 11) & 0xFFF;
+		both &= chosen & 2 ? v->phase >> 11 & 0xFFF : triangle(v, ringPhase);
 	}
 	both &= chosen & 2 ? top : 0xFFF;
 	both &= chosen & 4 && !(v->control & TEST) && top < v->pulse ? 0 : 0xFFF;
@@ -269,20 +303,25 @@ static inline unsigned waveform(struct Sid* s, struct SidVoice* v, uint32_t ring
 		// The lines pulled down write 0s back into the register, which empties it
 		if (!(v->control & TEST)) {
 			unsigned const kept = both;
-			v->noise &= ~(uint32_t) 0x144A25 | (kept & 0x800) << 9 | (kept & 0x400) << 8 | (kept & 0x200) << 5 | (kept & 0x100) << 3 |
+			v->noise &= ~(uint32_t) NOISE_OUT | (kept & 0x800) << 9 | (kept & 0x400) << 8 | (kept & 0x200) << 5 | (kept & 0x100) << 3 |
 				(kept & 0x80) << 2 | (kept & 0x40) >> 1 | (kept & 0x20) >> 3 | (kept & 0x10) >> 4;
 		}
-		return v->wave = (uint16_t) both;
+	} else {
+		both = shared[s->model][both];
 	}
-	return v->wave = shared[s->model][both];
+	// The 6581's saw is the oscillator's own bits, whose top one is pulled down with the line
+	if (s->model == SID_6581 && chosen & 2 && !(both & 0x800)) {
+		v->phase &= 0x7FFFFF;
+	}
+	return v->wave = (uint16_t) both;
 }
 
-static inline void oscillate(struct SidVoice* v) {
+static inline void oscillate(struct SidVoice* v, enum SidModel model) {
 	v->rose = 0;
 	if (v->control & TEST) {
 		v->phase = 0;
 		// Held long enough, the noise register's bits all leak to 1
-		if (v->still < 0x8000 && ++v->still == 0x8000) {
+		if (v->still < leaks[model] && ++v->still == leaks[model]) {
 			v->noise = NOISE_ALL;
 		}
 		return;
@@ -291,8 +330,12 @@ static inline void oscillate(struct SidVoice* v) {
 	v->phase = (was + v->frequency) & 0xFFFFFF;
 	uint32_t const up = ~was & v->phase;
 	v->rose = up >> 23 & 1;
-	if (up & 0x080000) {
+	// The noise register takes two cycles to move on
+	if (v->shift && !--v->shift) {
 		shiftNoise(v);
+	}
+	if (up & 0x080000) {
+		v->shift = 2;
 	}
 }
 
@@ -300,7 +343,7 @@ static inline void oscillate(struct SidVoice* v) {
 static inline int32_t cycle(struct Sid* s) {
 	for (int i = 0; i < 3; i++) {
 		envelope(&s->voice[i]);
-		oscillate(&s->voice[i]);
+		oscillate(&s->voice[i], (enum SidModel) s->model);
 	}
 	for (int i = 0; i < 3; i++) {
 		// Synced to the voice before, but for one that is itself started over by its own in this cycle
@@ -394,7 +437,8 @@ void sidLoaded(struct Sid* s) {
 	for (int i = 0; i < 3; i++) {
 		struct SidVoice* const v = &s->voice[i];
 		v->phase &= 0xFFFFFF, v->noise &= NOISE_ALL;
-		v->rate &= 0x7FFF, v->pulse &= 0xFFF, v->wave &= 0xFFF;
+		v->rate &= 0x7FFF, v->pulse &= 0xFFF, v->wave &= 0xFFF, v->late &= 0xFFF;
+		v->shift = v->shift > 2 ? 0 : v->shift;
 		v->stage = v->stage > RELEASE ? RELEASE : v->stage;
 	}
 	// A crafted state's levels, brought to where the sums of them fit
