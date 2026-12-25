@@ -6,11 +6,14 @@
 #include "files.h"
 
 #include <compat/strl.h>
+#include <ctype.h>
+#include <dirent.h>
 #include <file/archive_file.h>
 #include <file/file_path.h>
 #include <lists/string_list.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <zlib.h>
 
 enum { PATH = 4096, HEAD = 16 };
@@ -126,6 +129,131 @@ static int byName(const void* a, const void* b) {
 	return strcmp(((const struct string_list_elem*) a)->data, ((const struct string_list_elem*) b)->data);
 }
 
+// --- A folder as a disk
+
+// A file's name as the disk has it, 8 and 3 capitals: what doesn't fit is cut, what it can't have is _
+static void shortName(const char* name, uint8_t to[11]) {
+	const char* const dot = strrchr(name, '.');
+	memset(to, ' ', 11);
+	for (int part = 0; part < 2; part++) {
+		const char* from = !part ? name : dot ? dot + 1 : "";
+		for (int n = 0; n < (part ? 3 : 8) && *from && (part || from != dot); from++) {
+			unsigned char const c = (unsigned char) *from;
+			if (c == ' ' || (c & 0xC0) == 0x80) {
+				continue;  // (a letter of more than one byte is one _)
+			}
+			to[8 * part + n++] = isalnum(c) || strchr("!#$%&'()-@^_`{}~", c) ? (uint8_t) toupper(c) : '_';
+		}
+	}
+}
+
+struct FolderFile {
+	char name[256];
+};
+
+static int byFileName(const void* a, const void* b) {
+	return strcmp(((const struct FolderFile*) a)->name, ((const struct FolderFile*) b)->name);
+}
+
+static void fatPut(uint8_t* fat, unsigned cluster, unsigned value) {
+	uint8_t* const p = fat + cluster * 3 / 2;
+	unsigned const both = p[0] | (unsigned) p[1] << 8;
+	unsigned const now = cluster & 1 ? (both & 0x00F) | value << 4 : (both & 0xF000) | value;
+	p[0] = (uint8_t) now, p[1] = (uint8_t) (now >> 8);
+}
+
+// The folder's files on a copy of the blank disk, in their names' order; those that don't fit are left out
+static uint8_t* folderDisk(const char* path) {
+	const uint8_t* const b = how.blank;
+	unsigned const sector = b[11] | (unsigned) b[12] << 8, each = b[13] * sector, fats = b[16], entries = b[17] | (unsigned) b[18] << 8;
+	unsigned const reserved = (b[14] | (unsigned) b[15] << 8) * sector, table = (b[22] | (unsigned) b[23] << 8) * sector;
+	size_t const root = reserved + (size_t) fats * table, data = root + entries * 32u;
+	DIR* const dir = each && data < how.blankSize ? opendir(path) : NULL;
+	uint8_t* const disk = dir ? malloc(how.blankSize) : NULL;
+	struct FolderFile* const files = disk ? calloc(entries, sizeof(*files)) : NULL;
+	unsigned found = 0, used = 0;
+	for (struct dirent* e; files && (e = readdir(dir));) {
+		if (e->d_name[0] == '.' || strlen(e->d_name) >= sizeof(files->name)) {
+			continue;
+		}
+		if (found < entries) {
+			strcpy(files[found++].name, e->d_name);
+		} else if (log_cb) {
+			log_cb(RETRO_LOG_WARN, "there's no room on the folder's disk for %s\n", e->d_name);
+		}
+	}
+	if (dir) {
+		closedir(dir);
+	}
+	if (!files) {
+		free(disk);
+		return NULL;
+	}
+	memcpy(disk, b, how.blankSize);
+	qsort(files, found, sizeof(*files), byFileName);
+	unsigned const last = (unsigned) ((how.blankSize - data) / each) + 2;
+	unsigned next = 2;
+	for (unsigned i = 0; i < found; i++) {
+		char whole[PATH];
+		struct stat about;
+		int const length = snprintf(whole, sizeof(whole), "%s/%s", path, files[i].name);
+		if (length <= 0 || length >= PATH || stat(whole, &about) || !S_ISREG(about.st_mode)) {
+			continue;
+		}
+		size_t size = 0;
+		uint8_t* const from = about.st_size > 0 && (size_t) about.st_size <= (last - next) * (size_t) each ? arqReadFile(whole, &size) : NULL;
+		if ((about.st_size && !from) || size > (last - next) * (size_t) each) {
+			if (log_cb) {
+				log_cb(RETRO_LOG_WARN, "there's no room on the folder's disk for %s\n", files[i].name);
+			}
+			free(from);
+			continue;
+		}
+		uint8_t* const entry = disk + root + used * 32;
+		uint8_t name[11];
+		shortName(files[i].name, name);
+		// The second of two that come out the same ends in ~1, and so on
+		for (unsigned n = 1, at = 0; at < used && n < 100; at++) {
+			if (!memcmp(disk + root + at * 32, name, 11)) {
+				char tail[8];
+				int const long_ = snprintf(tail, sizeof(tail), "~%u", n++);
+				int start = 8 - long_;
+				while (start > 0 && name[start - 1] == ' ') {
+					start--;
+				}
+				memcpy(name + start, tail, (size_t) long_);
+				at = (unsigned) -1;
+			}
+		}
+		memset(entry, 0, 32);
+		memcpy(entry, name, 11);
+		entry[24] = 0x21;  // (1 January 1980)
+		unsigned const clusters = (unsigned) ((size + each - 1) / each);
+		entry[26] = (uint8_t) (clusters ? next : 0), entry[27] = (uint8_t) (clusters ? next >> 8 : 0);
+		put32(entry + 28, (uint32_t) size);
+		if (clusters) {
+			memcpy(disk + data + (size_t) (next - 2) * each, from, size);
+		}
+		for (unsigned c = 0; c < clusters; c++) {
+			for (unsigned f = 0; f < fats; f++) {
+				fatPut(disk + reserved + f * table, next + c, c + 1 < clusters ? next + c + 1 : 0xFFF);
+			}
+		}
+		next += clusters;
+		used++;
+		free(from);
+	}
+	free(files);
+	return disk;
+}
+
+static unsigned addFolder(const char* path, const char* label) {
+	uint8_t* const disk = folderDisk(path);
+	bool const good = disk && addImage(disk, how.blankSize, path, label ? label : path_basename(path));
+	free(disk);
+	return good;
+}
+
 // A file, or every disk in an archive (or just the one after #); how many were added
 static unsigned addFile(const char* path, const char* label, bool every) {
 	unsigned const before = count;
@@ -180,7 +308,14 @@ static void addPlaylist(const char* path) {
 			char whole[PATH];
 			size_t const folder = path_is_absolute(line) ? 0 : (size_t) (path_basename(path) - path);
 			int const length = snprintf(whole, sizeof(whole), "%.*s%s", (int) folder, path, line);
-			if (length <= 0 || length >= PATH || !addFile(whole, bar && bar[1] ? bar + 1 : NULL, false)) {
+			const char* const label = bar && bar[1] ? bar + 1 : NULL;
+			size_t const end = strlen(whole);
+			if (end > 1 && whole[end - 1] == '/') {
+				whole[end - 1] = 0;
+			}
+			struct stat about;
+			bool const isFolder = how.folders && how.blank && !stat(whole, &about) && S_ISDIR(about.st_mode);
+			if (length <= 0 || length >= PATH || !(isFolder ? addFolder(whole, label) : addFile(whole, label, false))) {
 				if (log_cb) {
 					log_cb(RETRO_LOG_WARN, "the playlist's %s isn't a disk\n", line);
 				}

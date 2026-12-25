@@ -9,6 +9,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 static int failures;
 #define CHECK(x) do { if (!(x)) { failures++; printf("line %d: %s\n", __LINE__, #x); } } while (0)
@@ -66,7 +68,7 @@ static bool start(const char* file) {
 	char path[4096];
 	name(path, file);
 	struct retro_game_info const game = { .path = path };
-	struct DisksGame const how = { .extensions = "dsk|di1", .cylinders = 82, .heads = 2, .insert = insert, .blank = image, .blankSize = sizeof(image) };
+	struct DisksGame const how = { .extensions = "dsk|di1", .cylinders = 82, .heads = 2, .insert = insert, .blank = image, .blankSize = sizeof(image), .folders = true };
 	return disksOpen(environment, NULL, &game, &how);
 }
 
@@ -76,6 +78,38 @@ static uint8_t firstCell(void) {
 
 static void writeCell(uint8_t value) {
 	CHECK(arqDiskWrite(in, 3, 0, 1600000, &value, 8, 16000));
+}
+
+// Every sector of the disk that's in, as a controller finds them: a mark after three 4489s of cells, then bytes
+static bool sectors(uint8_t* to) {
+	unsigned seen = 0;
+	for (unsigned track = 0; track < 160; track++) {
+		const struct ArqDiskTrack* const t = arqDiskTrack(in, track / 2, track & 1);
+		uint64_t last = 0;
+		unsigned sector = 0;
+		for (uint32_t i = 0; i < 2 * t->count; i++) {
+			#define CELL(n) (t->cells[(n) % t->count / 8] >> (7 - (n) % t->count % 8) & 1u)
+			last = last << 1 | CELL(i);
+			if ((last & 0xFFFFFFFFFFFFu) != 0x448944894489u) {
+				continue;
+			}
+			uint8_t bytes[513];
+			for (unsigned b = 0; b < sizeof(bytes); b++) {
+				bytes[b] = 0;
+				for (unsigned n = 0; n < 8; n++) {
+					bytes[b] = (uint8_t) (bytes[b] << 1 | CELL(i + 2 + 16 * b + 2 * n));
+				}
+			}
+			if (bytes[0] == 0xFE) {
+				sector = bytes[3];
+			} else if (bytes[0] == 0xFB && sector >= 1 && sector <= 9) {
+				memcpy(to + (track * 9 + sector - 1) * 512, bytes + 1, 512);
+				seen++;
+				sector = 0;
+			}
+		}
+	}
+	return seen >= 1440;
 }
 
 int main(int argc, char** argv) {
@@ -213,6 +247,32 @@ int main(int argc, char** argv) {
 		drop(files[i]);
 	}
 	drop("list.m3u"), drop("t (Disk 1 of 3).disks");
+
+	// A folder named by a playlist: a disk with its files on it
+	name(path, "files");
+	mkdir(path, 0755);
+	static uint8_t big[3000];
+	for (size_t i = 0; i < sizeof(big); i++) {
+		big[i] = (uint8_t) (i * 7);
+	}
+	put("files/autoexec.bas", big, 10), put("files/A long name.bin", big, sizeof(big)), put("files/A long name too.bin", big, 1025);
+	put("files.m3u", "files/|Mine\n", 12);
+	memset(image + 512, 0, 13 * 512);
+	image[512] = image[4 * 512] = 0xF9, image[513] = image[514] = image[4 * 512 + 1] = image[4 * 512 + 2] = 0xFF;
+	drop("files.disks");
+	CHECK(start("files.m3u") && disksCount() == 1 && in);
+	CHECK(control.get_image_label(0, label, sizeof(label)) && !strcmp(label, "Mine"));
+	static uint8_t held[80 * 2 * 9 * 512];
+	CHECK(sectors(held));
+	const uint8_t* const root = held + 7 * 512;
+	CHECK(!memcmp(root, "ALONGNAMBIN", 11) && !memcmp(root + 32, "ALONGN~1BIN", 11) && !memcmp(root + 64, "AUTOEXECBAS", 11) && !root[96]);
+	CHECK(root[26] == 2 && root[32 + 26] == 4 && root[64 + 26] == 7 && (root[29] << 8 | root[28]) == 1025);
+	// (the order is by the names: "A long name too" is first)
+	CHECK(!memcmp(held + (14 + 2 * 2) * 512, big, sizeof(big)) && !memcmp(held + (14 + 5 * 2) * 512, big, 10));
+	CHECK(held[512 + 3] == 0x03 && (held[512 + 4] & 0x0F) == 0 && (held[512 + 4] >> 4 | held[512 + 5] << 4) == 0xFFF);
+	disksClose();
+	drop("files/autoexec.bas"), drop("files/A long name.bin"), drop("files/A long name too.bin"), drop("files.m3u"), drop("files.disks");
+	rmdir(path);
 	free(before), free(after), free(again);
 	printf(failures ? "diskstest: %d failures\n" : "diskstest: all passed\n", failures);
 	return failures != 0;

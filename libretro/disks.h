@@ -43,6 +43,9 @@ struct DisksGame {
 	bool blankAlone;
 	// The disks' kind, NULL for floppy/disk.h's. Another kind has no turns.
 	const struct DisksKind* kind;
+	// A playlist may name a folder: a copy of the blank disk, which is FAT12, with the folder's files on it. What the
+	// machine writes stays apart, as with an image, and goes with the files as they are.
+	bool folders;
 	// For a machine with more drives, how many after the first and what puts a disk in one (from 1), or takes it
 	// out. The second has the game's second disk in it and so on, but for the one that's in the first.
 	unsigned more;
