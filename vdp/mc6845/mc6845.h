@@ -100,10 +100,10 @@ static inline void mc6845NewLine(struct Mc6845* c) {
 	uint8_t const adjust = c->regs[5] + mc6845Field(c), step = 1 + mc6845Halves(c);
 	if (c->adjusting) {
 		c->line = (c->line + step) & 31;
-		if (++c->adjust == adjust) {
+		// (Five bits: with R5 made 0 meanwhile they end by coming round)
+		c->adjust = (c->adjust + 1) & 31;
+		if (c->adjust == (adjust & 31)) {
 			mc6845NewFrame(c);
-		} else {
-			c->adjust &= 31;
 		}
 	} else if (!mc6845Last(c)) {
 		c->line = (c->line + step) & 31;
