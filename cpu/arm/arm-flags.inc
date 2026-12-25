@@ -83,6 +83,14 @@ enum {
 #endif
 };
 
+// What only a privileged mode may change. The ARMv3's mode has bit 4 to clear, for the 26-bit modes; later
+// ARMs keep it set.
+#if ARM_V3
+#define PRIVILEGED (ARM_PSR_PRIV_MASK | 0x10)
+#else
+#define PRIVILEGED ARM_PSR_PRIV_MASK
+#endif
+
 // MSR: writes the fields named in the mask, leaving alone the bits a mode may not change; a change
 // of mode switches the banked registers. packed is the field mask (0xFF for the control field,
 // 0xFF000000 for the flags), with 0x100 for the SPSR.
@@ -90,7 +98,7 @@ void ARM(cpuMsr)(ARM_CTX ctx, uint32_t value, uint32_t packed) {
 	ARM_CPU_TYPE* cpu = ARM_CPU(ctx);
 	uint32_t mask = packed & 0xFF0000FF;
 	if (packed & 0x100) {
-		mask &= ARM_PSR_USER_MASK | ARM_PSR_PRIV_MASK | ARM_PSR_STATE_MASK;
+		mask &= ARM_PSR_USER_MASK | PRIVILEGED | ARM_PSR_STATE_MASK;
 #if ARM_V3
 		cpu->spsr = (cpu->spsr & ~mask) | (value & mask);
 #else
@@ -105,8 +113,9 @@ void ARM(cpuMsr)(ARM_CTX ctx, uint32_t value, uint32_t packed) {
 	if (mask & ARM_PSR_STATE_MASK) {
 		cpsr = (cpsr & ~ARM_PSR_STATE_MASK) | (value & ARM_PSR_STATE_MASK);
 	}
-	if (cpu->mode != MODE_USER && (!ARM_V3 || cpu->mode != (MODE_USER & 0xF)) && (mask & ARM_PSR_PRIV_MASK)) {
-		cpsr = (cpsr & ~ARM_PSR_PRIV_MASK) | (value & ARM_PSR_PRIV_MASK);
+	if (cpu->mode != MODE_USER && (!ARM_V3 || cpu->mode != (MODE_USER & 0xF)) && (mask & PRIVILEGED)) {
+		cpsr = (cpsr & ~PRIVILEGED) | (value & PRIVILEGED);
 	}
 	ARM(cpuWriteCpsr)(ctx, cpsr);
 }
+#undef PRIVILEGED

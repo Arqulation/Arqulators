@@ -141,6 +141,17 @@ int main(void) {
 		v3_stepInstruction(&m);
 		check("undefined on an ARM6", m.cpu.cpsr & 0x1F, 0x1B);
 	}
+	// MSR writes the whole mode, bit 4 too, in both status registers
+	for (uint32_t mode = 0x03; mode <= 0x13; mode += 0x10) {
+		START(0x13, 0xE129F001);          // msr cpsr, r1
+		m.cpu.r[1] = 0xC0 | mode;
+		v3_stepInstruction(&m);
+		check("the mode MSR wrote", m.cpu.cpsr & 0xFF, 0xC0 | mode);
+		START(0x13, 0xE169F001);          // msr spsr, r1
+		m.cpu.r[1] = 0xC0 | mode;
+		v3_stepInstruction(&m);
+		check("the saved mode MSR wrote", m.cpu.spsr & 0xFF, 0xC0 | mode);
+	}
 	// A refused load, store and LDM: abort mode, r14 8 past, what would be loaded left as it was
 	static const struct { uint32_t code, base; } refused[] = {
 		{ 0xE4912004, 0x1004 }, { 0xE4812004, 0x1004 }, { 0xE1012093, 0x1000 }, { 0xE8B1003C, 0x1010 }, { 0xE8A1003C, 0x1010 },
