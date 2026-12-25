@@ -1115,6 +1115,17 @@ static bool turboBody(struct Ctx* x, unsigned op, uint16_t w)
 		tsStep(x);
 		return true;
 	}
+	case OP_TAS_B_REGINDIR:
+		// (In C: a CPU waiting for the other to clear the byte goes round here without leaving for the interpreter.)
+		if (regKnown(x, n, &v)) {
+			a64_mov_w_imm(e, 1, v);
+		} else {
+			a64_mov_w(e, 1, regRead(x, n));
+		}
+		callHelper(x, (const void*) sh2JitTas);
+		a64_cmp_w_imm(e, 0, 0);
+		turboCond(x, A64_EQ);
+		return true;
 	case OP_MAC_W:
 		// (In C, which leaves its registers in memory.)
 		a64_mov_w_imm(e, 1, (n << 4) | m);
