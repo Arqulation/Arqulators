@@ -236,7 +236,7 @@ static void VIC2_NAME(Sprite)(struct Vic2* v, unsigned n, unsigned first, unsign
 	}
 	unsigned const wide = r[0x1D] >> n & 1, multi = r[0x1C] >> n & 1;
 	for (; i < end; i++) {
-		if (own == 1 ? i >= 4 : own == 2 && i < 7) {
+		if (own == 1 ? i >= 3 : own == 2 && i < 7) {
 			if (own == 2 && i >= VIC2_SPRITE_ENDS) {
 				v->running &= (uint8_t) ~bit;
 				break;
