@@ -35,6 +35,15 @@ static void insert(struct ArqDisk* disk, unsigned side) {
 	facing = side;
 }
 
+static struct ArqDisk* more[4];
+static int moves;
+
+static void insertMore(unsigned drive, struct ArqDisk* disk) {
+	more[drive] = disk;
+	moves++;
+	CHECK(!disk || disk != in);
+}
+
 static void name(char* path, const char* file) {
 	snprintf(path, 4096, "%s/%s", folder, file);
 }
@@ -59,7 +68,7 @@ static bool start(const char* file) {
 	char path[4096];
 	name(path, file);
 	struct retro_game_info const game = { .path = path };
-	struct DisksGame const how = { "dsk|di1", 82, 2, false, insert, image, sizeof(image), false, NULL, true };
+	struct DisksGame const how = { .extensions = "dsk|di1", .cylinders = 82, .heads = 2, .insert = insert, .blank = image, .blankSize = sizeof(image), .folders = true };
 	return disksOpen(environment, NULL, &game, &how);
 }
 
@@ -166,8 +175,42 @@ int main(int argc, char** argv) {
 	disksClose();
 	CHECK(!start("missing.dsk"));
 
+	// Three drives: the next disks are in the others, but for the one that's in the first
+	name(path, files[0]);
+	struct DisksGame const three = { .extensions = "dsk", .cylinders = 82, .heads = 2, .insert = insert, .more = 2, .insertMore = insertMore };
+	CHECK(disksOpen(environment, NULL, &other, &three) && in && more[1] && more[2] && more[1] != more[2] && !more[3] && moves == 2);
+	struct ArqDisk* const second = more[1];
+	struct ArqDisk* const third = more[2];
+	CHECK(control.set_eject_state(true) && !in && more[1] == second && control.set_image_index(1) && more[1] == second && moves == 2);
+	CHECK(control.set_eject_state(false) && in == second && !more[1] && more[2] == third && moves == 3);
+	CHECK(control.set_image_index(2) && in == third && more[1] == second && !more[2]);
+	disksDrives(1);
+	CHECK(in == third && more[1] == second && !more[2]);
+	// And the player's choice for the second
+	struct ArqDisk* const one = in;
+	CHECK(control.set_image_index(0));
+	disksBeside(1, 3);
+	CHECK(more[1] == one && in != one);
+	uint8_t* const chose = malloc(disksStateSize());
+	CHECK(chose && disksSave(chose) && control.set_image_index(2) && in == one && !more[1]);
+	disksBeside(1, DISKS_NONE);
+	CHECK(control.set_image_index(1) && !more[1] && disksLoad(chose, disksStateSize()) && in != one && more[1] == one);
+	free(chose);
+	disksBeside(1, 9);
+	CHECK(!more[1]);
+	disksDrives(2);
+	disksBeside(1, 3);
+	CHECK(more[1] == third && !more[2]);
+	disksBeside(1, 0);
+	CHECK(more[1] == second && more[2] == third && control.set_image_index(2));
+	disksDrives(9);
+	CHECK(control.set_image_index(0) && more[1] == second && more[2] == third && !more[3]);
+	CHECK(control.replace_image_index(1, NULL) && more[1] == third && !more[2]);
+	disksClose();
+	CHECK(!in && !more[1] && !more[2]);
+
 	// A drive with one head: both sides to choose from, one disk; and a file for each side
-	struct DisksGame const turned = { "dsk", 82, 1, true, insert, NULL, 0, false, NULL, false };
+	struct DisksGame const turned = { .extensions = "dsk", .cylinders = 82, .heads = 1, .turns = true, .insert = insert };
 	name(path, files[2]);
 	CHECK(disksOpen(environment, NULL, &other, &turned) && disksCount() == 2 && control.get_num_images() == 2 && facing == 0);
 	CHECK(control.get_image_label(1, label, sizeof(label)) && !strcmp(label, "t (Disk 3 of 3) - side B"));
@@ -193,7 +236,7 @@ int main(int argc, char** argv) {
 		drop(sides[i]);
 	}
 	name(path, "game.rom");
-	struct DisksGame const alone = { "dsk", 82, 2, false, insert, image, sizeof(image), true, NULL, false };
+	struct DisksGame const alone = { .extensions = "dsk", .cylinders = 82, .heads = 2, .insert = insert, .blank = image, .blankSize = sizeof(image), .blankAlone = true };
 	CHECK(disksOpen(environment, NULL, &other, &alone) && !disksCount() && control.get_num_images() == 1 && in);
 	writeCell(now);
 	disksClose();

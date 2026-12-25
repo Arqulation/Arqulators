@@ -32,6 +32,8 @@ static struct DisksGame how;
 static struct Image images[DISKS_MOST];
 static unsigned count, ofGame, inserted;
 static bool out, turned;
+static struct ArqDisk* beside[DISKS_MORE_MOST];   // what's in the drives after the first
+static unsigned chosen[DISKS_MORE_MOST];         // and what disksBeside asked for
 static size_t room;
 static char changesPath[PATH];
 static uint32_t keptCrc;
@@ -382,7 +384,7 @@ static bool save(uint8_t* p, size_t size) {
 		return false;
 	}
 	memcpy(p, stateMagic, 8);
-	put32(p + 8, inserted | (out ? 0x80000000u : 0));
+	put32(p + 8, inserted | chosen[0] << 8 | chosen[1] << 15 | chosen[2] << 22 | (out ? 0x80000000u : 0));
 	put32(p + 12, count);
 	uint8_t* at = p + HEAD;
 	for (unsigned i = 0; i < count; i++) {
@@ -413,9 +415,63 @@ static bool putBack(const uint8_t* p, size_t size) {
 	return true;
 }
 
+static void putBeside(unsigned drive, struct ArqDisk* disk) {
+	if (beside[drive] != disk) {
+		beside[drive] = disk;
+		how.insertMore(drive + 1, disk);
+	}
+}
+
 static void insertNow(void) {
 	bool const in = !out && inserted < count;
-	how.insert(in ? images[inserted].disk : NULL, in ? images[inserted].side : 0);
+	struct ArqDisk* const first = in ? images[inserted].disk : NULL;
+	// (Out of the others before it's in the first, and into them after it has left)
+	for (unsigned d = 0; d < DISKS_MORE_MOST; d++) {
+		if (beside[d] && beside[d] == first) {
+			putBeside(d, NULL);
+		}
+	}
+	how.insert(first, in ? images[inserted].side : 0);
+	unsigned disks = 0;
+	struct ArqDisk* now[DISKS_MORE_MOST] = { NULL };
+	for (unsigned i = 0; i < count; i++) {
+		if (owns(i) && disks++ && disks <= how.more + 1 && !chosen[disks - 2]) {
+			now[disks - 2] = images[i].disk;
+		}
+	}
+	for (unsigned d = 0; d < how.more; d++) {
+		now[d] = !chosen[d] ? now[d] : chosen[d] <= count ? images[chosen[d] - 1].disk : NULL;
+	}
+	for (unsigned d = 0; d < DISKS_MORE_MOST; d++) {
+		bool elsewhere = now[d] == first;
+		for (unsigned e = 0; e < DISKS_MORE_MOST; e++) {
+			// (What's chosen goes before what a drive has by itself)
+			elsewhere |= e != d && now[e] == now[d] && (e < d ? !chosen[d] || chosen[e] : !chosen[d] && chosen[e]);
+		}
+		now[d] = elsewhere ? NULL : now[d];
+		if (!now[d] || now[d] != beside[d]) {
+			putBeside(d, NULL);
+		}
+	}
+	for (unsigned d = 0; d < DISKS_MORE_MOST; d++) {
+		putBeside(d, now[d]);
+	}
+}
+
+void disksBeside(unsigned drive, unsigned which) {
+	if (drive - 1 < DISKS_MORE_MOST && chosen[drive - 1] != (which & 127)) {
+		chosen[drive - 1] = which & 127;
+		if (count) {
+			insertNow();
+		}
+	}
+}
+
+void disksDrives(unsigned more) {
+	how.more = !how.insertMore ? 0 : more < DISKS_MORE_MOST ? more : DISKS_MORE_MOST;
+	if (count) {
+		insertNow();
+	}
 }
 
 bool disksLoad(const void* from, size_t size) {
@@ -436,7 +492,10 @@ bool disksLoad(const void* from, size_t size) {
 	bool const good = putBack(p, size);
 	if (good) {
 		out = get32(p + 8) >> 31;
-		inserted = get32(p + 8) & 0x7FFFFFFF;
+		inserted = get32(p + 8) & 0xFF;
+		for (unsigned d = 0; d < DISKS_MORE_MOST; d++) {
+			chosen[d] = how.insertMore ? get32(p + 8) >> (8 + 7 * d) & 127 : 0;
+		}
 		inserted = inserted <= count ? inserted : 0;
 		insertNow();
 	} else {
@@ -557,6 +616,11 @@ static void dropImage(unsigned index) {
 			return;  // its other side is still there to choose
 		}
 	}
+	for (unsigned d = 0; disk && d < DISKS_MORE_MOST; d++) {
+		if (beside[d] == disk) {
+			putBeside(d, NULL);
+		}
+	}
 	how.kind->close(disk);
 }
 
@@ -647,6 +711,7 @@ bool disksOpen(retro_environment_t environment, retro_log_printf_t log, const st
 	} else {
 		how.turns = false;
 	}
+	disksDrives(how.more);
 	const char* const path = game->path ? game->path : "";
 	const char* const hash = strchr(path, '#');
 	char first[PATH] = "";
@@ -706,6 +771,10 @@ void disksClose(void) {
 	}
 	keep();
 	how.insert(NULL, 0);
+	for (unsigned d = 0; d < DISKS_MORE_MOST; d++) {
+		putBeside(d, NULL);
+		chosen[d] = 0;
+	}
 	for (unsigned i = count; i--;) {
 		if (owns(i)) {
 			how.kind->close(images[i].disk);

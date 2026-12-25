@@ -156,6 +156,8 @@ layout every core's options follow, in RetroArch and in the app alike.
 - `vdp/tms9918`: the TMS9918A and TMS9929A video chips, from arqGEN's SG-1000, a port of ares's
   (`arqulators-tms9918`), for arqMOS's CreatiVision: drawn a dot at a time into the emulator's picture,
   with 262 lines a frame or the TMS9929A's 313.
+- `io/z80`: the Z80's CTC and DMA (`arqulators-z80io`), from arqCADE, which has them after MAME's: the DMA moves a
+  block at once for its arcade boards, or a byte at a time, with searches and interrupts, for arqZ80's Sharp X1 turbo.
 - `vdp/mc6845`: the 6845 CRT controller and its makes (`arqulators-mc6845`), for arqZ80's Amstrad CPC: its
   counters a character at a time, inlined. No interlace, skew or light pen yet.
 - `disc/`: compact discs, for arqGEN, arqPSX and arqSAT (`arqulators-disc`). `disc.h` reads .cue/.bin (with
@@ -200,7 +202,7 @@ layout every core's options follow, in RetroArch and in the app alike.
   read the emulator's `app.cmake`, so every emulator's builds are made the same way. `package/cores`
   builds the libretro cores for both, on Debian 11.
 - `floppy/`: floppy disk images (`arqulators-floppy`), for any core with a disk drive: .ipf (written from its
-  published description), .adf, .st, .dmk, the Spectrum's .trd and .scl, and .dsk (sectors alone, or the Amstrad CPC's standard and extended) as the
+  published description), .adf, .st, .dmk, the Spectrum's .trd and .scl, Japanese computers' .d88, and .dsk (sectors alone, or the Amstrad CPC's standard and extended) as the
   cells a drive's head reads, with weak cells and each cell's timing. `disk.h` opens them all by their contents.
   What a machine writes is kept apart from the image.
   `upd765.h` is NEC's uPD765 controller and `wd179x.h` Western Digital's (FD1793, WD2793, WD1770, WD1772, WD1773),
@@ -289,7 +291,7 @@ when `ARQULATORS_SPIRV_TOOL` names one.
 Licensed under the GNU General Public License, version 2 or (at your option) any later version (`LICENSE`),
 with the parts of `gb/` that follow SameBoy under its Expat license too (`LICENSES/SameBoy.txt`) and
 `cpu/m68k`, `cpu/v30`, `cpu/w65816`, `snd/opn`, `snd/sn76489` and `vdp/tms9918`, ported from ares, under ares's ISC license too (`LICENSES/ISC-ares.txt`), `snd/opll`, made from emu2413 (MIT, `LICENSES/MIT-emu2413.txt`) and ares (ISC), `snd/opm` and `snd/opl4`, ported from
-ymfm (BSD-3-Clause, `LICENSES/BSD-3-Clause-ymfm.txt`), and `snd/msm6295` and `snd/qsound`, ported from MAME, under
+ymfm (BSD-3-Clause, `LICENSES/BSD-3-Clause-ymfm.txt`), and `snd/msm6295`, `snd/qsound` and `io/z80`, ported from MAME, under
 their BSD-3-Clause license too (`LICENSES/BSD-3-Clause-MAME.txt`), except
 `libretro/vulkan/libretro_vulkan.h` (MIT, its own header), `app/stb_truetype.h`
 (public domain or MIT), `app/gfx/sgsr.frag` (BSD-3-Clause, from Qualcomm's Snapdragon Game Super Resolution:

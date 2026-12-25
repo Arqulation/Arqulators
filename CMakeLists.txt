@@ -78,6 +78,11 @@ add_library(arqulators-mc6845 STATIC EXCLUDE_FROM_ALL vdp/mc6845/mc6845.c)
 target_include_directories(arqulators-mc6845 PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/vdp/mc6845)
 set_target_properties(arqulators-mc6845 PROPERTIES C_STANDARD 11 POSITION_INDEPENDENT_CODE ON)
 
+# The Z80's own CTC and DMA (io/z80): z80ctc.h and z80dma.h.
+add_library(arqulators-z80io STATIC EXCLUDE_FROM_ALL io/z80/z80ctc.c io/z80/z80dma.c)
+target_include_directories(arqulators-z80io PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/io/z80)
+set_target_properties(arqulators-z80io PROPERTIES C_STANDARD 11 POSITION_INDEPENDENT_CODE ON)
+
 # The 6522 VIA (io/m6522), the same way: m6522.h has its state, m6522.inc its steps.
 add_library(arqulators-m6522 INTERFACE)
 target_include_directories(arqulators-m6522 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/io/m6522)
@@ -152,7 +157,7 @@ if(NOT TARGET ZLIB::ZLIB)
 	endif()
 endif()
 
-# Floppy disk images (floppy): .ipf, .adf, .st, .trd, .scl and .dsk as the cells a drive's head reads; Western Digital's
+# Floppy disk images (floppy): .ipf, .adf, .st, .trd, .scl, .d88 and .dsk as the cells a drive's head reads; Western Digital's
 # controllers (wd179x.h) and NEC's uPD765 (upd765.h), which read them.
 add_library(arqulators-floppy STATIC EXCLUDE_FROM_ALL floppy/disk.c floppy/ipf.c floppy/wd179x.c floppy/upd765.c)
 target_include_directories(arqulators-floppy PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/floppy)
