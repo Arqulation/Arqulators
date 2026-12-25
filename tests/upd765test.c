@@ -202,6 +202,22 @@ static void others(void) {
 	while (upd765Status(&f) & 0x40) {
 		upd765Read(&f);
 	}
+	// Both sides' sectors asked for, and stopped at the end of the first: only the ID it tells is the other side's
+	static const uint8_t both[] = { 0xC6, 0, 1, 0, 5, 4, 5, 0x2A, 0xFF };
+	for (unsigned i = 0; i < sizeof(both); i++) {
+		wait();
+		upd765Write(&f, &d, both[i]);
+	}
+	for (bytes = 0; bytes < SIZE && (wait() & 0x20); bytes++) {
+		upd765Read(&f);
+	}
+	upd765Tc(&f);
+	uint8_t told[7] = { 0 };
+	for (unsigned i = 0; i < 7 && (wait() & 0x40); i++) {
+		told[i] = upd765Read(&f);
+	}
+	check("both sides, stopped at the first: ST0", told[0], 0);
+	check("both sides, stopped at the first: H and R", told[4] << 8 | told[5], 0x101);
 	d.disk[0] = was;
 	d.apart[0] = 0;
 	upd765Changed(&f, &d);

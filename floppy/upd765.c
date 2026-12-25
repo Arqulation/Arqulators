@@ -141,7 +141,8 @@ static void nextSector(struct Upd765* f) {
 	bool const otherSide = last && (c[0] & 0x80) && !head(f);
 	bool const stop = f->ending;
 	if (otherSide) {
-		c[1] |= 4;
+		// (A read that's stopped here hasn't gone there: only the ID it tells is of that side)
+		c[1] |= stop ? 0 : 4;
 		c[ID_H] ^= 1;
 		c[ID_R] = 1;
 	} else if (last && stop) {
