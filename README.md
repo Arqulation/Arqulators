@@ -64,6 +64,10 @@ layout every core's options follow, in RetroArch and in the app alike.
   instructions, which the emulator includes with its bus and clock defined as macros (`z80.inc` lists
   them). `z80-ops.inc` is made from ares's source by `tools/z80gen.py`. `r800.h` makes it ASCII's R800, the MSX turbo R's,
   with that one's cycles as measured on a turbo R.
+- `cpu/w65816`: the WDC 65C816, from arqSNES, a port of ares's (`arqulators-w65816`), for arqMOS's Apple
+  IIGS (arqSNES has its own copy until it moves here): `w65816.h` has its registers and `w65816.inc` its
+  instructions, which the emulator includes with its bus and clock defined as macros (`w65816.inc` lists
+  them).
 - `cpu/v30`: the NEC V30MZ, a port of ares's (`arqulators-v30`), for arqPCKT's WonderSwans: `v30.h` has
   its registers and `v30.inc` its instructions, which the emulator includes with its bus, its widths and
   speeds, and its clock defined as macros (`v30.inc` lists them). It does as ares's does but where NEC's
@@ -105,6 +109,10 @@ layout every core's options follow, in RetroArch and in the app alike.
   32nds of those with the volume's fraction kept (`MSM6295_FINE`); `msm6295.inc` says how they match
   MAME's levels. Checked in `tests/msm6295test.c`, and sample for sample against MAME's own when its
   source is given (`-DARQULATORS_MAME=path/to/mame`, `tests/mame`).
+- `snd/opl4`: Yamaha's OPL4 (`arqulators-opl4`), for the Moonsound cartridge of arqMSX and the arcade boards of arqCADE:
+  the YMF278B, 24 voices of samples from a ROM and a RAM, and the YMF262 (OPL3) in it. A library rather than
+  steps to include; the emulator keeps its state and gives it the time and its memory. After ymfm, corrected
+  by the chip's Application Manual, against which `tests/opl4test.c` checks it.
 - `snd/qsound`: Capcom's QSound, the DL-1425 (`arqulators-qsound`), a port of MAME's high-level emulation of
   its DSP's program, for arcade boards: sixteen voices of samples and three of ADPCM placed in stereo, with
   its echo, filters and delays. `qsound.h` has its state and `qsound.inc` its steps, which the emulator
@@ -136,16 +144,21 @@ layout every core's options follow, in RetroArch and in the app alike.
   arqSAT, a C port of Mednafen's (GPL-2.0-or-later), for arqMDL's Model 2 boards: one sample at a time,
   with hooks for its interrupts and the bytes its MIDI port sends. arqSAT keeps its own copy, tied to its
   68000's timing and threads, until this one is measured as fast there.
+- `vdp/v9990`: Yamaha's V9990 (`arqulators-v9990`), of the Graphics9000 cartridge, for arqMSX: a library written from its
+  manuals, with all its modes, its sprites and cursors, its commands and its interrupts. How long commands take is
+  estimated. `tests/v9990test.c` checks each mode and command against the manuals worked out plainly.
 - `vdp/v9938`: the V9938 and V9958, the MSX2's and MSX2+'s video chips (`arqulators-v9938`), for arqMSX: begun from ares's, with
   the modes, memory slots and command timing from the chip's manuals and measurements. Drawn as the beam
   reaches it, half a dot at a time.
 - `tape`: cassette images (`arqulators-tape`), written from the TZX 1.20 specification and the MSX Technical
-  Data Book: .tap, .tzx, .cdt, .tsx and .cas files as the pulses a computer's tape input hears, or a block's bytes
+  Data Book: .tap, .tzx, .cdt, .tsx, .cas and .wav files as the pulses a computer's tape input hears, or a block's bytes
   at once. Commodore's .tap files (the C64's, VIC-20's and C16's) too, by their published description, in clocks of
   the computer they're for.
 - `vdp/tms9918`: the TMS9918A and TMS9929A video chips, from arqGEN's SG-1000, a port of ares's
   (`arqulators-tms9918`), for arqMOS's CreatiVision: drawn a dot at a time into the emulator's picture,
   with 262 lines a frame or the TMS9929A's 313.
+- `io/z80`: the Z80's CTC and DMA (`arqulators-z80io`), from arqCADE, which has them after MAME's: the DMA moves a
+  block at once for its arcade boards, or a byte at a time, with searches and interrupts, for arqZ80's Sharp X1 turbo.
 - `vdp/mc6845`: the 6845 CRT controller and its makes (`arqulators-mc6845`), for arqZ80's Amstrad CPC: its
   counters a character at a time, inlined. No interlace, skew or light pen yet.
 - `disc/`: compact discs, for arqGEN, arqPSX and arqSAT (`arqulators-disc`). `disc.h` reads .cue/.bin (with
@@ -190,7 +203,7 @@ layout every core's options follow, in RetroArch and in the app alike.
   read the emulator's `app.cmake`, so every emulator's builds are made the same way. `package/cores`
   builds the libretro cores for both, on Debian 11.
 - `floppy/`: floppy disk images (`arqulators-floppy`), for any core with a disk drive: .ipf (written from its
-  published description), .adf, .st, .dmk, the Spectrum's .trd and .scl, and .dsk (sectors alone, or the Amstrad CPC's standard and extended) as the
+  published description), .adf, .st, .dmk, the Spectrum's .trd and .scl, Japanese computers' .d88, and .dsk (sectors alone, or the Amstrad CPC's standard and extended) as the
   cells a drive's head reads, with weak cells and each cell's timing. `disk.h` opens them all by their contents.
   What a machine writes is kept apart from the image.
   `upd765.h` is NEC's uPD765 controller and `wd179x.h` Western Digital's (FD1793, WD2793, WD1770, WD1772, WD1773),
@@ -278,8 +291,8 @@ when `ARQULATORS_SPIRV_TOOL` names one.
 
 Licensed under the GNU General Public License, version 2 or (at your option) any later version (`LICENSE`),
 with the parts of `gb/` that follow SameBoy under its Expat license too (`LICENSES/SameBoy.txt`) and
-`cpu/m68k`, `cpu/v30`, `snd/opn`, `snd/sn76489` and `vdp/tms9918`, ported from ares, under ares's ISC license too (`LICENSES/ISC-ares.txt`), `snd/opll`, made from emu2413 (MIT, `LICENSES/MIT-emu2413.txt`) and ares (ISC), `snd/opm`, ported from
-ymfm (BSD-3-Clause, `LICENSES/BSD-3-Clause-ymfm.txt`), and `snd/msm6295` and `snd/qsound`, ported from MAME, under
+`cpu/m68k`, `cpu/v30`, `cpu/w65816`, `snd/opn`, `snd/sn76489` and `vdp/tms9918`, ported from ares, under ares's ISC license too (`LICENSES/ISC-ares.txt`), `snd/opll`, made from emu2413 (MIT, `LICENSES/MIT-emu2413.txt`) and ares (ISC), `snd/opm` and `snd/opl4`, ported from
+ymfm (BSD-3-Clause, `LICENSES/BSD-3-Clause-ymfm.txt`), and `snd/msm6295`, `snd/qsound` and `io/z80`, ported from MAME, under
 their BSD-3-Clause license too (`LICENSES/BSD-3-Clause-MAME.txt`), except
 `libretro/vulkan/libretro_vulkan.h` (MIT, its own header), `app/stb_truetype.h`
 (public domain or MIT), `app/gfx/sgsr.frag` (BSD-3-Clause, from Qualcomm's Snapdragon Game Super Resolution:
