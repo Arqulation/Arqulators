@@ -125,6 +125,12 @@ static inline int V9938_NAME(FirstLine)(const struct V9938* v) {
 	return V9938_TOP + (v->reg[9] & 2 ? 53 : 26) - (v->reg[9] & 0x80 ? 10 : 0) - up;
 }
 
+// The line of the next field in which the count of displayed lines ends. It goes on until then, through the sync, and a line
+// interrupt can be set for those lines too (measured: openMSX's doc/internal/vdp-status-race/nt-field.md)
+static inline int V9938_NAME(ResetLine)(const struct V9938* v) {
+	return 15 - ((int8_t) v->reg[18] >> 4);
+}
+
 static inline void V9938_NAME(Poll)(V9938_BUS* m) {
 	const struct V9938* const v = &V9938_STATE(m);
 	V9938_IRQ(m, (v->frameFlag && v->reg[1] & 0x20) || (v->lineFlag && v->reg[0] & 0x10));
@@ -790,6 +796,8 @@ static void V9938_NAME(BeginLine)(V9938_BUS* m) {
 	if (v->line == V9938_NAME(FirstLine)(v)) {
 		v->y = 0;
 		v->display = 1;
+	} else if (v->line == V9938_NAME(ResetLine)(v)) {
+		v->y = V9938_NOT_SHOWN;
 	} else if (v->y != V9938_NOT_SHOWN) {
 		v->y++;
 	}
@@ -823,7 +831,6 @@ static void V9938_NAME(EndLine)(V9938_BUS* m) {
 		return;
 	}
 	v->line = 0;
-	v->y = V9938_NOT_SHOWN;
 	v->display = 0;
 	v->field ^= 1;
 	if (v->reg[13] && v->blinkLeft && !--v->blinkLeft) {
