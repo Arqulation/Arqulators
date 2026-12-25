@@ -22,6 +22,8 @@ enum {
 	X86_ARITHMETIC = X86_CF | X86_PF | X86_AF | X86_ZF | X86_SF | X86_OF,
 };
 
+enum X86Cycle { X86_IDLE, X86_FETCH, X86_READ, X86_WRITE, X86_IN, X86_OUT, X86_ACK, X86_HALT };
+
 struct X86 {
 	uint32_t r[8];        // AX CX DX BX SP BP SI DI
 	uint32_t base[6];     // where each segment starts
@@ -34,8 +36,20 @@ struct X86 {
 	uint8_t inhibit;      // no interrupt or trap before the next instruction (a segment register was loaded)
 	uint8_t irq;          // the INTR line
 	uint8_t nmi;          // an edge on NMI, not yet taken
-	uint8_t reserved[6];
+	// The bus unit: what it has fetched ahead, and the bus cycle it is in
+	uint8_t queue[6];     // the next instruction bytes, those from ip on
+	uint8_t queued;       // how many
+	uint8_t t;            // the clock of the bus cycle, 1 to 4; 0 idle
+	uint8_t cycle;        // what it is: enum X86Cycle
+	uint8_t next;         // the cycle decided on, to start in the clock after the next, or after T4
+	uint8_t again;        // the cycle asked for is a word's first half
+	uint8_t waits;        // wait states still to come before T4
+	uint8_t rested;       // it has been idle for a clock
+	uint8_t suspended;    // no fetching (a jump is on its way)
+	uint8_t asked;        // the cycle the execution unit is waiting for, 0 none
+	uint8_t arriving;     // bytes the last fetch brought, not yet to be read
+	uint8_t reserved[2];
 };
-_Static_assert(sizeof(struct X86) == 92, "struct X86 has no padding");
+_Static_assert(sizeof(struct X86) == 104, "struct X86 has no padding");
 
 #endif

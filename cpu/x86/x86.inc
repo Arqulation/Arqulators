@@ -23,54 +23,230 @@ typedef uint16_t x86u16 __attribute__((may_alias));
 
 enum { X86_FLAGS_KEPT = 0x0fd5, X86_FLAGS_ONES = 0xf002 };
 
+// --- The bus unit: a clock at a time, with the execution unit's work going on beside it
+//
+// A bus cycle is T1 to T4, with the machine's wait states after T3. What follows it is decided in T3: the cycle the execution
+// unit has asked for, or a fetch if the queue will have room for it, or nothing. From idle a cycle starts two clocks after
+// it is decided, a fetch not being decided on in the first idle clock.
+
+#define X86_WIDE_ (X86_WIDE)
+enum { X86_NOT_READ, X86_FIRST, X86_EMPTIED, X86_NEXT };   // what the queue did in a clock, as its status pins say it
+
+static inline unsigned x86QueueSize_(void) { return X86_WIDE_ ? 6 : 4; }
+
+static inline uint32_t x86FetchAt_(void) { return (x86.base[X86_CS] + ((x86.ip + x86.queued) & 0xffff)) & 0xfffff; }
+
+// Whether a fetch would find room, with so many bytes already on their way
+static inline bool x86Room_(unsigned coming) {
+	return !x86.suspended && x86.queued + coming + (X86_WIDE_ ? 2 : 1) <= x86QueueSize_();
+}
+
+static inline void x86Decide_(bool fetch) {
+	x86.next = x86.asked ? x86.asked : fetch ? X86_FETCH : X86_IDLE;
+}
+
+static void x86Tick_(unsigned queue) {
+	X86_CLOCK(x86.t ? x86.cycle : X86_IDLE, x86.t, queue);
+	(void) queue;
+	x86.queued += x86.arriving;   // (what a fetch brought can be read from the second clock after its T4)
+	x86.arriving = 0;
+	switch (x86.t) {
+	case 1:
+		x86.t = 2;
+		return;
+	case 2:
+		x86.t = 3;
+		x86.waits = (uint8_t) X86_WAITS(x86.cycle);
+		return;
+	case 3:
+		if (x86.waits) {
+			x86.waits--;
+			return;
+		}
+		x86.t = 4;
+		if (x86.asked == x86.cycle) {
+			x86.asked = X86_IDLE;   // (served: another is asked for before the decision when a word takes two)
+			if (x86.again) {
+				x86.again = 0;
+				x86.asked = x86.cycle;
+			}
+		}
+		x86Decide_(x86Room_(x86.cycle == X86_FETCH ? X86_WIDE_ ? 2 : 1 : 0));
+		return;
+	case 4:
+		if (x86.cycle == X86_FETCH) {
+			uint32_t const at = x86FetchAt_();
+			if (X86_WIDE_ && !(at & 1)) {
+				uint32_t const data = X86_READ16(at);
+				x86.queue[x86.queued] = (uint8_t) data;
+				x86.queue[x86.queued + 1] = (uint8_t) (data >> 8);
+				x86.arriving = 2;
+			} else {
+				x86.queue[x86.queued] = (uint8_t) X86_READ8(at);
+				x86.arriving = 1;
+			}
+		}
+		x86.rested = 0;
+		// (Asked for in T4 itself: too late for a fetch already decided on, which is dropped)
+		if (x86.next && (x86.next != X86_FETCH || (!x86.asked && !x86.suspended))) {
+			x86.cycle = x86.next;
+			x86.t = 1;
+		} else {
+			x86.t = 0;
+		}
+		x86.next = X86_IDLE;
+		return;
+	default:
+		if (x86.next == X86_FETCH && (x86.asked || x86.suspended)) {
+			x86.next = X86_IDLE;
+			return;
+		}
+		if (!x86.next) {
+			x86Decide_(x86.rested && x86Room_(0));
+			x86.rested = 1;
+			return;
+		}
+		x86.cycle = x86.next;
+		x86.next = X86_IDLE;
+		x86.t = 1;
+		return;
+	}
+}
+
+// A fetch about to start, but not yet on the bus, gives way
+static inline void x86Drop_(void) {
+	if (x86.t == 1 && x86.cycle == X86_FETCH) {
+		x86.t = 0;
+		x86.rested = 1;
+	}
+}
+
+// The execution unit works on for so many clocks
+static inline void x86Work_(unsigned clocks) {
+	while (clocks--) {
+		x86Tick_(X86_NOT_READ);
+	}
+}
+
+static inline uint8_t x86Take_(unsigned how) {
+	while (!x86.queued) {
+		x86Tick_(X86_NOT_READ);
+	}
+	uint8_t const data = x86.queue[0];
+	memmove(x86.queue, x86.queue + 1, sizeof(x86.queue) - 1);   // (with what is arriving)
+	x86.queued--;
+	x86.ip = (x86.ip + 1) & 0xffff;
+	x86Tick_(how);
+	return data;
+}
+
+static inline uint8_t x86Fetch8_(void) { return x86Take_(X86_NEXT); }
+
+static inline uint16_t x86Fetch16_(void) {
+	uint16_t const low = x86Fetch8_();
+	return (uint16_t) (low | x86Fetch8_() << 8);
+}
+
+static inline uint32_t x86Fetch_(bool word) { return word ? x86Fetch16_() : x86Fetch8_(); }
+
+// A jump: no more fetching where it was, once the cycle under way is over; then from the new address
+static inline void x86Suspend_(void) {
+	x86.suspended = 1;
+	x86Drop_();
+	while (x86.t) {
+		x86Tick_(X86_NOT_READ);
+	}
+	x86Tick_(X86_NOT_READ);
+}
+
+static inline void x86Flush_(void) {
+	x86.queued = 0;
+	x86.suspended = 0;
+	x86.rested = 1;
+	x86Tick_(X86_EMPTIED);
+}
+
+// A cycle of the execution unit's, from asking for it to the clock before its last: T4
+static inline void x86Cycle_(unsigned cycle, bool twice) {
+	x86.asked = (uint8_t) cycle;
+	x86Drop_();
+	x86.again = twice;
+	while (x86.asked) {
+		x86Tick_(X86_NOT_READ);
+	}
+}
+
 // --- Memory, by segment and offset: a word at the segment's last byte has its second half at the first
 
 static inline uint32_t x86At_(unsigned segment, uint32_t offset) { return (x86.base[segment] + (offset & 0xffff)) & 0xfffff; }
 
-static inline uint32_t x86ReadCode_(unsigned segment, uint32_t offset, bool word) {
-	uint32_t const at = x86At_(segment, offset);
-	if (!word) {
-		return (uint8_t) X86_READ8(at);
-	}
-	if ((offset & 0xffff) == 0xffff || at == 0xfffff) {
-		uint32_t const low = (uint8_t) X86_READ8(at);
-		return low | (uint32_t) (uint8_t) X86_READ8(x86At_(segment, offset + 1)) << 8;
-	}
-	return (uint16_t) X86_READ16(at);
-}
+static inline bool x86Twice_(uint32_t at, bool word) { return word && (!X86_WIDE_ || at & 1); }
 
 static inline uint32_t x86Read_(unsigned segment, uint32_t offset, bool word) {
-	uint32_t const data = x86ReadCode_(segment, offset, word);
+	uint32_t const at = x86At_(segment, offset);
+	bool const twice = x86Twice_(at, word);
+	x86Cycle_(X86_READ, twice);
+	uint32_t data;
+	if (twice) {
+		data = (uint8_t) X86_READ8(at);
+		data |= (uint32_t) (uint8_t) X86_READ8(x86At_(segment, offset + 1)) << 8;
+	} else {
+		data = word ? (uint16_t) X86_READ16(at) : (uint8_t) X86_READ8(at);
+	}
+	x86Tick_(X86_NOT_READ);
 	x86.bus = (uint16_t) data;
+	return data;
+}
+
+// A word of the interrupt table
+static inline uint32_t x86ReadAt_(uint32_t at) {
+	x86Cycle_(X86_READ, !X86_WIDE_);
+	uint32_t const data = (uint16_t) X86_READ16(at);
+	x86Tick_(X86_NOT_READ);
 	return data;
 }
 
 static inline void x86Write_(unsigned segment, uint32_t offset, bool word, uint32_t data) {
 	uint32_t const at = x86At_(segment, offset);
+	bool const twice = x86Twice_(at, word);
 	x86.bus = (uint16_t) data;
-	if (!word) {
-		X86_WRITE8(at, (uint8_t) data);
-	} else if ((offset & 0xffff) == 0xffff || at == 0xfffff) {
+	x86Cycle_(X86_WRITE, twice);
+	if (twice) {
 		X86_WRITE8(at, (uint8_t) data);
 		X86_WRITE8(x86At_(segment, offset + 1), (uint8_t) (data >> 8));
-	} else {
+	} else if (word) {
 		X86_WRITE16(at, (uint16_t) data);
+	} else {
+		X86_WRITE8(at, (uint8_t) data);
 	}
 }
 
-static inline uint8_t x86Fetch8_(void) {
-	uint8_t const data = (uint8_t) x86ReadCode_(X86_CS, x86.ip, false);
-	x86.ip = (x86.ip + 1) & 0xffff;
+static inline uint32_t x86In_(uint16_t port, bool word) {
+	bool const twice = x86Twice_(port, word);
+	x86Cycle_(X86_IN, twice);
+	uint32_t data;
+	if (twice) {
+		data = (uint8_t) X86_IN8(port);
+		data |= (uint32_t) (uint8_t) X86_IN8((uint16_t) (port + 1)) << 8;
+	} else {
+		data = word ? (uint16_t) X86_IN16(port) : (uint8_t) X86_IN8(port);
+	}
+	x86Tick_(X86_NOT_READ);
 	return data;
 }
 
-static inline uint16_t x86Fetch16_(void) {
-	uint16_t const data = (uint16_t) x86ReadCode_(X86_CS, x86.ip, true);
-	x86.ip = (x86.ip + 2) & 0xffff;
-	return data;
+static inline void x86Out_(uint16_t port, bool word, uint32_t data) {
+	bool const twice = x86Twice_(port, word);
+	x86Cycle_(X86_OUT, twice);
+	if (twice) {
+		X86_OUT8(port, (uint8_t) data);
+		X86_OUT8((uint16_t) (port + 1), (uint8_t) (data >> 8));
+	} else if (word) {
+		X86_OUT16(port, (uint16_t) data);
+	} else {
+		X86_OUT8(port, (uint8_t) data);
+	}
 }
-
-static inline uint32_t x86Fetch_(bool word) { return word ? x86Fetch16_() : x86Fetch8_(); }
 
 static inline void x86Push_(uint32_t data) {
 	X86_R16(X86_SP) = (uint16_t) (X86_R16(X86_SP) - 2);
@@ -92,6 +268,14 @@ static inline uint16_t x86Pop_(void) {
 static inline void x86Segment_(unsigned segment, uint16_t selector) {
 	x86.s[segment] = selector;
 	x86.base[segment] = (uint32_t) selector << 4;
+}
+
+// To another address, the bus unit let finish and told to start again there
+static inline void x86Go_(uint32_t ip, unsigned clocks) {
+	x86Suspend_();
+	x86Work_(clocks);
+	x86.ip = ip & 0xffff;
+	x86Flush_();
 }
 
 static inline uint32_t x86Reg_(unsigned n, bool word) { return word ? X86_R16(n) : X86_R8(n); }
@@ -187,13 +371,23 @@ static uint32_t x86Shift_(unsigned op, uint32_t a, unsigned count, bool word) {
 
 static void x86Interrupt_(uint8_t vector) {
 	uint32_t const at = vector * 4u;   // (read before the pushes, which may land on it)
-	uint16_t const ip = (uint16_t) X86_READ16(at), cs = (uint16_t) X86_READ16(at + 2);
+	x86Suspend_();
+	x86Work_(2);
+	uint16_t const ip = (uint16_t) x86ReadAt_(at);
+	x86Work_(1);
+	uint16_t const cs = (uint16_t) x86ReadAt_(at + 2);
+	x86Work_(2);
 	x86Push_(x86.flags);
 	x86.flags &= ~(uint32_t) (X86_IF | X86_TF);
+	x86Work_(5);
 	x86Push_(x86.s[X86_CS]);
-	x86Push_(x86.ip);
+	x86Work_(4);
+	uint32_t const back = x86.ip;
 	x86Segment_(X86_CS, cs);
 	x86.ip = ip;
+	x86Flush_();
+	x86Work_(2);
+	x86Push_(back);
 }
 
 // --- Multiplying and dividing
@@ -282,6 +476,7 @@ static void x86Decimal_(bool subtract) {
 static void x86Ascii_(bool subtract) {
 	uint32_t const before = X86_R8(0);
 	bool const adjust = (before & 15) > 9 || x86.flags & X86_AF;
+	x86Work_(adjust ? 7 : 8);
 	uint32_t const by = adjust ? 6 : 0, after = (subtract ? before - by : before + by) & 0xff;
 	uint32_t const overflow = (subtract ? before & ~after : ~before & after) & 0x80;
 	X86_R8(0) = after & 15;
@@ -302,7 +497,9 @@ static inline struct X86Operand x86ModRm_(int over) {
 	uint8_t const m = x86Fetch8_();
 	struct X86Operand o = { m >> 3 & 7, m & 7, X86_DS, m < 0xc0 };
 	if (o.memory) {
+		static const uint8_t clocks[8] = { 5, 6, 6, 5, 3, 3, 3, 3 };
 		uint32_t at = 0;
+		x86Work_(m >> 6 || o.rm != 6 ? clocks[o.rm] : 1);
 		switch (o.rm) {
 		case 0: at = X86_R16(X86_BX) + X86_R16(X86_SI); break;
 		case 1: at = X86_R16(X86_BX) + X86_R16(X86_DI); break;
@@ -316,14 +513,17 @@ static inline struct X86Operand x86ModRm_(int over) {
 				o.segment = X86_SS;
 			} else {
 				at = x86Fetch16_();
+				x86Work_(1);
 			}
 			break;
 		default: at = X86_R16(X86_BX); break;
 		}
 		if (m >> 6 == 1) {
 			at += (uint32_t) (int8_t) x86Fetch8_();
+			x86Work_(3);
 		} else if (m >> 6 == 2) {
 			at += x86Fetch16_();
+			x86Work_(2);
 		}
 		x86.address = at & 0xffff;
 	}
@@ -362,7 +562,7 @@ static inline bool x86Condition_(unsigned c) {
 	return yes != (c & 1);
 }
 
-static inline void x86Jump_(uint32_t by) { x86.ip = (x86.ip + by) & 0xffff; }
+static inline void x86Jump_(uint32_t by) { x86Go_(x86.ip + by, 3); }
 
 // --- String instructions: one, or as many as CX says. An interrupt due stops a repeat between two: it goes on from the byte
 // before the opcode, so of several prefixes only the last is still there, as on the chip.
@@ -411,9 +611,13 @@ static void x86Group3_(bool word, uint8_t repeat, int over) {
 	struct X86Operand const o = x86ModRm_(over);
 	uint32_t const a = x86Get_(&o, word);
 	switch (o.reg) {
-	case 0: case 1: x86Logic_(a & x86Fetch_(word), word); break;
-	case 2: x86Put_(&o, word, ~a); break;
-	case 3: x86Put_(&o, word, x86Sub_(0, a, 0, word)); break;
+	case 0: case 1:
+		x86Work_(o.memory ? 2 : 1);
+		x86Logic_(a & x86Fetch_(word), word);
+		x86Work_((o.memory ? 1 : 0) + !word);
+		break;
+	case 2: x86Work_(o.memory ? 4 : 1); x86Put_(&o, word, ~a); break;
+	case 3: x86Work_(o.memory ? 4 : 1); x86Put_(&o, word, x86Sub_(0, a, 0, word)); break;
 	case 4: case 5: x86Multiply_(a, o.reg == 5, repeat, word); break;
 	default: {
 		uint32_t q, r;
@@ -447,36 +651,71 @@ static uint32_t x86GetWhole_(const struct X86Operand* o, bool word, uint32_t mor
 }
 
 // A far pointer in memory; for one in a register the chip takes the last word that was on the bus, and the word after the last address
-static void x86Pointer_(const struct X86Operand* o, bool word, uint32_t* offset, uint32_t* segment) {
+static void x86Pointer_(const struct X86Operand* o, bool word, uint32_t* offset, uint32_t* segment, unsigned clocks, bool jump) {
 	*offset = o->memory ? x86GetWhole_(o, word, 0) : x86.bus;
+	x86Work_(clocks);
+	if (clocks == 3 && jump) {
+		x86Suspend_();
+	}
 	*segment = word ? x86Read_(o->segment, x86.address + 2, true) : x86ReadHalf_(o->segment, x86.address + 2);
 }
 
 static void x86Group5_(bool word, int over) {
 	struct X86Operand const o = x86ModRm_(over);
 	uint32_t const back = x86.ip;
+	uint32_t to;
 	switch (o.reg) {
-	case 0: case 1: x86Put_(&o, word, x86Step_(x86Get_(&o, word), o.reg, word)); break;
+	case 0: case 1: {
+		uint32_t const a = x86Get_(&o, word);
+		x86Work_(o.memory ? 4 : 1);
+		x86Put_(&o, word, x86Step_(a, o.reg, word));
+		break;
+	}
 	case 2:
-		x86.ip = x86GetWhole_(&o, word, 0);
+		to = x86GetWhole_(&o, word, 0);
+		x86Work_(o.memory ? 2 : 1);
+		x86Go_(to, 3);
+		x86Work_(2);
 		x86PushPart_(word, back);
 		break;
-	case 4: x86.ip = x86GetWhole_(&o, word, 0); break;
+	case 4: to = x86GetWhole_(&o, word, 0); x86Work_(o.memory ? 2 : 1); x86Go_(to, 0); break;
 	case 3: case 5: {
 		uint32_t ip, cs;
-		x86Pointer_(&o, word, &ip, &cs);
+		x86Pointer_(&o, word, &ip, &cs, 3, o.reg == 5);
 		if (o.reg == 3) {
+			x86Suspend_();
+			x86Work_(3);
 			x86PushPart_(word, x86.s[X86_CS]);
+			x86Work_(4);
+		}		x86Segment_(X86_CS, (uint16_t) cs);
+		x86.ip = ip;
+		x86Flush_();
+		if (o.reg == 3) {
+			x86Work_(2);
 			x86PushPart_(word, back);
 		}
-		x86Segment_(X86_CS, (uint16_t) cs);
-		x86.ip = ip;
 		break;
 	}
 	default:   // PUSH; of SP, what it is after
-		x86PushPart_(word, x86GetWhole_(&o, word, 0) - (word && !o.memory && o.rm == X86_SP ? 2 : 0));
+		to = x86GetWhole_(&o, word, 0) - (word && !o.memory && o.rm == X86_SP ? 2 : 0);
+		x86Work_(o.memory ? 5 : 4);
+		x86PushPart_(word, to);
 		break;
 	}
+}
+
+static void x86CallFar_(uint32_t cs, uint32_t ip) {
+	uint32_t const back = x86.ip;
+	x86Work_(1);
+	x86Suspend_();
+	x86Work_(2);
+	x86Push_(x86.s[X86_CS]);
+	x86Work_(4);
+	x86Segment_(X86_CS, (uint16_t) cs);
+	x86.ip = ip;
+	x86Flush_();
+	x86Work_(2);
+	x86Push_(back);
 }
 
 // --- One instruction
@@ -501,13 +740,17 @@ static __attribute__((unused)) void x86Instruction(void) {
 	int over = -1;
 	uint8_t repeat = 0, op;
 	for (;;) {
-		op = x86Fetch8_();
+		op = x86Take_(X86_FIRST);
 		if ((op & 0xe7) == 0x26) {
 			over = op >> 3 & 3;
+			x86Work_(1);
 		} else if (op == 0xf2 || op == 0xf3) {
 			repeat = op;
+			x86Work_(1);
 		} else if (op != 0xf0 && op != 0xf1) {   // LOCK
 			break;
+		} else {
+			x86Work_(1);
 		}
 	}
 	bool const word = op & 1;
@@ -516,6 +759,7 @@ static __attribute__((unused)) void x86Instruction(void) {
 	case 0x20: case 0x21: case 0x28: case 0x29: case 0x30: case 0x31: case 0x38: case 0x39: {
 		struct X86Operand const o = x86ModRm_(over);
 		uint32_t const r = x86Alu_(op >> 3, x86Get_(&o, word), x86Reg_(o.reg, word), word);
+		x86Work_(o.memory ? op < 0x38 ? 5 : 3 : 1);
 		if (op < 0x38) {
 			x86Put_(&o, word, r);
 		}
@@ -525,6 +769,7 @@ static __attribute__((unused)) void x86Instruction(void) {
 	case 0x22: case 0x23: case 0x2a: case 0x2b: case 0x32: case 0x33: case 0x3a: case 0x3b: {
 		struct X86Operand const o = x86ModRm_(over);
 		uint32_t const r = x86Alu_(op >> 3, x86Reg_(o.reg, word), x86Get_(&o, word), word);
+		x86Work_(o.memory ? 3 : 1);
 		if (op < 0x38) {
 			x86SetReg_(o.reg, word, r);
 		}
@@ -532,28 +777,33 @@ static __attribute__((unused)) void x86Instruction(void) {
 	}
 	case 0x04: case 0x05: case 0x0c: case 0x0d: case 0x14: case 0x15: case 0x1c: case 0x1d:
 	case 0x24: case 0x25: case 0x2c: case 0x2d: case 0x34: case 0x35: case 0x3c: case 0x3d: {
+		x86Work_(1);
 		uint32_t const r = x86Alu_(op >> 3, x86Reg_(X86_AX, word), x86Fetch_(word), word);
+		x86Work_(word ? 0 : 1);
 		if (op < 0x38) {
 			x86SetReg_(X86_AX, word, r);
 		}
 		break;
 	}
-	case 0x06: case 0x0e: case 0x16: case 0x1e: x86Push_(x86.s[op >> 3]); break;
+	case 0x06: case 0x0e: case 0x16: case 0x1e: x86Work_(4); x86Push_(x86.s[op >> 3]); break;
 	case 0x07: case 0x0f: case 0x17: case 0x1f:
+		x86Work_(1);
 		x86Segment_(op >> 3, x86Pop_());
 		x86.inhibit = 1;
 		break;
-	case 0x27: x86Decimal_(false); break;
-	case 0x2f: x86Decimal_(true); break;
+	case 0x27: x86Work_(3); x86Decimal_(false); break;
+	case 0x2f: x86Work_(3); x86Decimal_(true); break;
 	case 0x37: x86Ascii_(false); break;
 	case 0x3f: x86Ascii_(true); break;
 	case 0x40: case 0x41: case 0x42: case 0x43: case 0x44: case 0x45: case 0x46: case 0x47:
 	case 0x48: case 0x49: case 0x4a: case 0x4b: case 0x4c: case 0x4d: case 0x4e: case 0x4f:
 		X86_R16(op & 7) = (uint16_t) x86Step_(X86_R16(op & 7), op & 8, true);
+		x86Work_(1);
 		break;
-	case 0x50: case 0x51: case 0x52: case 0x53: case 0x55: case 0x56: case 0x57: x86Push_(X86_R16(op & 7)); break;
-	case 0x54: x86Push_(X86_R16(X86_SP) - 2u); break;
+	case 0x50: case 0x51: case 0x52: case 0x53: case 0x55: case 0x56: case 0x57: x86Work_(4); x86Push_(X86_R16(op & 7)); break;
+	case 0x54: x86Work_(4); x86Push_(X86_R16(X86_SP) - 2u); break;
 	case 0x58: case 0x59: case 0x5a: case 0x5b: case 0x5c: case 0x5d: case 0x5e: case 0x5f: {
+		x86Work_(1);
 		uint16_t const data = x86Pop_();
 		X86_R16(op & 7) = data;
 		break;
@@ -562,8 +812,11 @@ static __attribute__((unused)) void x86Instruction(void) {
 	case 0x68: case 0x69: case 0x6a: case 0x6b: case 0x6c: case 0x6d: case 0x6e: case 0x6f:
 	case 0x70: case 0x71: case 0x72: case 0x73: case 0x74: case 0x75: case 0x76: case 0x77:
 	case 0x78: case 0x79: case 0x7a: case 0x7b: case 0x7c: case 0x7d: case 0x7e: case 0x7f: {
+		x86Work_(1);
 		uint32_t const by = (uint32_t) (int8_t) x86Fetch8_();
+		x86Work_(1);
 		if (x86Condition_(op & 15)) {
+			x86Work_(1);
 			x86Jump_(by);
 		}
 		break;
@@ -571,8 +824,10 @@ static __attribute__((unused)) void x86Instruction(void) {
 	case 0x80: case 0x81: case 0x82: case 0x83: {
 		struct X86Operand const o = x86ModRm_(over);
 		uint32_t const a = x86Get_(&o, word);
+		x86Work_(o.memory ? 2 : 0);
 		uint32_t const b = op == 0x81 ? x86Fetch16_() : (uint32_t) (int8_t) x86Fetch8_() & (word ? 0xffff : 0xff);
 		uint32_t const r = x86Alu_(o.reg, a, b, word);
+		x86Work_((o.memory ? o.reg == 7 ? 1 : 2 : 0) + (op != 0x81));
 		if (o.reg != 7) {
 			x86Put_(&o, word, r);
 		}
@@ -581,117 +836,173 @@ static __attribute__((unused)) void x86Instruction(void) {
 	case 0x84: case 0x85: {
 		struct X86Operand const o = x86ModRm_(over);
 		x86Logic_(x86Get_(&o, word) & x86Reg_(o.reg, word), word);
+		x86Work_(o.memory ? 3 : 1);
 		break;
 	}
 	case 0x86: case 0x87: {
 		struct X86Operand const o = x86ModRm_(over);
 		uint32_t const a = x86Get_(&o, word);
+		x86Work_(o.memory ? 6 : 2);
 		x86Put_(&o, word, x86Reg_(o.reg, word));
 		x86SetReg_(o.reg, word, a);
 		break;
 	}
 	case 0x88: case 0x89: {
 		struct X86Operand const o = x86ModRm_(over);
+		x86Work_(o.memory ? 4 : 0);
 		x86Put_(&o, word, x86Reg_(o.reg, word));
 		break;
 	}
 	case 0x8a: case 0x8b: {
 		struct X86Operand const o = x86ModRm_(over);
 		x86SetReg_(o.reg, word, x86Get_(&o, word));
+		x86Work_(o.memory ? 2 : 0);
 		break;
 	}
 	case 0x8c: {
 		struct X86Operand const o = x86ModRm_(over);
+		x86Work_(o.memory ? 3 : 0);
 		x86Put_(&o, true, x86.s[o.reg & 3]);
 		break;
 	}
 	case 0x8d: {
 		struct X86Operand const o = x86ModRm_(over);
 		X86_R16(o.reg) = (uint16_t) x86.address;
+		x86Work_(2);
 		break;
 	}
 	case 0x8e: {
 		struct X86Operand const o = x86ModRm_(over);
 		x86Segment_(o.reg & 3, (uint16_t) x86Get_(&o, true));
+		x86Work_(o.memory ? 2 : 0);
 		x86.inhibit = 1;
 		break;
 	}
 	case 0x8f: {
 		struct X86Operand const o = x86ModRm_(over);
+		x86Work_(o.memory ? 3 : 1);
 		uint16_t const data = x86Pop_();
+		x86Work_(o.memory ? 3 : 1);
 		x86Put_(&o, true, data);
 		break;
 	}
 	case 0x90: case 0x91: case 0x92: case 0x93: case 0x94: case 0x95: case 0x96: case 0x97: {
 		uint16_t const a = X86_R16(op & 7);
+		x86Work_(2);
 		X86_R16(op & 7) = X86_R16(X86_AX);
 		X86_R16(X86_AX) = a;
 		break;
 	}
-	case 0x98: X86_R16(X86_AX) = (uint16_t) (int8_t) X86_R8(0); break;
-	case 0x99: X86_R16(X86_DX) = X86_R16(X86_AX) & 0x8000 ? 0xffff : 0; break;
+	case 0x98: x86Work_(1); X86_R16(X86_AX) = (uint16_t) (int8_t) X86_R8(0); break;
+	case 0x99: x86Work_(4); X86_R16(X86_DX) = X86_R16(X86_AX) & 0x8000 ? 0xffff : 0; break;
 	case 0x9a: {
+		x86Work_(1);
 		uint16_t const ip = x86Fetch16_(), cs = x86Fetch16_();
-		x86Push_(x86.s[X86_CS]);
-		x86Push_(x86.ip);
-		x86Segment_(X86_CS, cs);
-		x86.ip = ip;
+		x86CallFar_(cs, ip);
 		break;
 	}
 	case 0x9b: break;   // WAIT: the TEST pin is held ready until there is an 8087
-	case 0x9c: x86Push_(x86.flags); break;
-	case 0x9d: x86.flags = (x86Pop_() & X86_FLAGS_KEPT) | X86_FLAGS_ONES; break;
-	case 0x9e: x86Flags_(0xff, (X86_R8(4) & 0xd5) | 2); break;
-	case 0x9f: X86_R8(4) = (uint8_t) x86.flags; break;
-	case 0xa0: case 0xa1: x86SetReg_(X86_AX, word, x86Read_(over >= 0 ? (unsigned) over : X86_DS, x86Fetch16_(), word)); break;
-	case 0xa2: case 0xa3: x86Write_(over >= 0 ? (unsigned) over : X86_DS, x86Fetch16_(), word, X86_R16(X86_AX)); break;
+	case 0x9c: x86Work_(4); x86Push_(x86.flags); break;
+	case 0x9d: x86Work_(1); x86.flags = (x86Pop_() & X86_FLAGS_KEPT) | X86_FLAGS_ONES; break;
+	case 0x9e: x86Work_(3); x86Flags_(0xff, (X86_R8(4) & 0xd5) | 2); break;
+	case 0x9f: x86Work_(1); X86_R8(4) = (uint8_t) x86.flags; break;
+	case 0xa0: case 0xa1: {
+		x86Work_(1);
+		uint32_t const at = x86Fetch16_();
+		x86SetReg_(X86_AX, word, x86Read_(over >= 0 ? (unsigned) over : X86_DS, at, word));
+		break;
+	}
+	case 0xa2: case 0xa3: {
+		x86Work_(1);
+		uint32_t const at = x86Fetch16_();
+		x86Work_(1);
+		x86Write_(over >= 0 ? (unsigned) over : X86_DS, at, word, X86_R16(X86_AX));
+		break;
+	}
 	case 0xa4: case 0xa5: case 0xa6: case 0xa7: case 0xaa: case 0xab: case 0xac: case 0xad: case 0xae: case 0xaf:
 		x86String_(op, repeat, over);
 		break;
-	case 0xa8: case 0xa9: x86Logic_(x86Reg_(X86_AX, word) & x86Fetch_(word), word); break;
-	case 0xb0: case 0xb1: case 0xb2: case 0xb3: case 0xb4: case 0xb5: case 0xb6: case 0xb7: X86_R8(op & 7) = x86Fetch8_(); break;
-	case 0xb8: case 0xb9: case 0xba: case 0xbb: case 0xbc: case 0xbd: case 0xbe: case 0xbf: X86_R16(op & 7) = x86Fetch16_(); break;
+	case 0xa8: case 0xa9:
+		x86Work_(1);
+		x86Logic_(x86Reg_(X86_AX, word) & x86Fetch_(word), word);
+		x86Work_(word ? 0 : 1);
+		break;
+	case 0xb0: case 0xb1: case 0xb2: case 0xb3: case 0xb4: case 0xb5: case 0xb6: case 0xb7: x86Work_(1); X86_R8(op & 7) = x86Fetch8_(); x86Work_(1); break;
+	case 0xb8: case 0xb9: case 0xba: case 0xbb: case 0xbc: case 0xbd: case 0xbe: case 0xbf: x86Work_(1); X86_R16(op & 7) = x86Fetch16_(); break;
 	case 0xc0: case 0xc1: case 0xc2: case 0xc3: {   // (C0, C1, C8 and C9 are C2, C3, CA and CB)
+		x86Work_(1);
 		uint32_t const more = word ? 0 : x86Fetch16_();
-		x86.ip = x86Pop_();
+		x86Work_(word ? 0 : 1);
+		uint32_t const ip = x86Pop_();
+		x86Go_(ip, word ? 0 : 1);
 		X86_R16(X86_SP) = (uint16_t) (X86_R16(X86_SP) + more);
 		break;
 	}
 	case 0xc8: case 0xc9: case 0xca: case 0xcb: {
+		x86Work_(1);
 		uint32_t const more = word ? 0 : x86Fetch16_();
-		x86.ip = x86Pop_();
-		x86Segment_(X86_CS, x86Pop_());
+		x86Work_(2);
+		uint32_t const ip = x86Pop_();
+		x86Suspend_();
+		x86Work_(2);
+		uint16_t const cs = x86Pop_();
+		x86Segment_(X86_CS, cs);
+		x86.ip = ip;
+		x86Flush_();
 		X86_R16(X86_SP) = (uint16_t) (X86_R16(X86_SP) + more);
 		break;
 	}
 	case 0xc4: case 0xc5: {
 		struct X86Operand const o = x86ModRm_(over);
 		uint32_t offset, segment;
-		x86Pointer_(&o, true, &offset, &segment);
+		x86Pointer_(&o, true, &offset, &segment, 4, false);
 		x86Segment_(word ? X86_DS : X86_ES, (uint16_t) segment);
 		X86_R16(o.reg) = (uint16_t) offset;
 		break;
 	}
 	case 0xc6: case 0xc7: {
 		struct X86Operand const o = x86ModRm_(over);
-		x86Put_(&o, word, x86Fetch_(word));
+		x86Work_(o.memory ? 2 : 0);
+		uint32_t const data = x86Fetch_(word);
+		x86Work_(o.memory ? word ? 1 : 2 : word ? 0 : 1);
+		x86Put_(&o, word, data);
 		break;
 	}
-	case 0xcc: x86Interrupt_(3); break;
-	case 0xcd: x86Interrupt_(x86Fetch8_()); break;
+	case 0xcc: x86Work_(5); x86Interrupt_(3); break;
+	case 0xcd: {
+		x86Work_(1);
+		uint8_t const vector = x86Fetch8_();
+		x86Work_(3);
+		x86Interrupt_(vector);
+		break;
+	}
 	case 0xce:
+		x86Work_(3);
 		if (x86.flags & X86_OF) {
+			x86Work_(3);
 			x86Interrupt_(4);
 		}
 		break;
 	case 0xcf:
-		x86.ip = x86Pop_();
-		x86Segment_(X86_CS, x86Pop_());
+	{
+		x86Work_(3);
+		uint32_t const ip = x86Pop_();
+		x86Suspend_();
+		x86Work_(2);
+		uint16_t const cs = x86Pop_();
+		x86Segment_(X86_CS, cs);
+		x86.ip = ip;
+		x86Flush_();
+		x86Work_(1);
 		x86.flags = (x86Pop_() & X86_FLAGS_KEPT) | X86_FLAGS_ONES;
+		x86Work_(1);
+	}
 		break;
 	case 0xd0: case 0xd1: case 0xd2: case 0xd3: {
 		struct X86Operand const o = x86ModRm_(over);
-		x86Put_(&o, word, x86Shift_(o.reg, x86Get_(&o, word), op & 2 ? X86_R8(1) : 1, word));
+		uint32_t const a = x86Get_(&o, word);
+		x86Work_(op & 2 ? (o.memory ? 9 : 6) + 4u * X86_R8(1) : o.memory ? 4 : 0);
+		x86Put_(&o, word, x86Shift_(o.reg, a, op & 2 ? X86_R8(1) : 1, word));
 		break;
 	}
 	case 0xd4: {
@@ -705,61 +1016,77 @@ static __attribute__((unused)) void x86Instruction(void) {
 		break;
 	}
 	case 0xd5: {
+		x86Work_(1);
 		uint32_t const tens = X86_R8(4) * x86Fetch8_() & 0xff;
+		x86Work_(60);
 		X86_R16(X86_AX) = (uint16_t) x86Add_(X86_R8(0), tens, 0, false);
 		break;
 	}
-	case 0xd6: X86_R8(0) = x86.flags & X86_CF ? 0xff : 0; break;   // SALC
-	case 0xd7: X86_R8(0) = (uint8_t) x86Read_(over >= 0 ? (unsigned) over : X86_DS, X86_R16(X86_BX) + (uint32_t) X86_R8(0), false); break;
+	case 0xd6: x86Work_(3); X86_R8(0) = x86.flags & X86_CF ? 0xff : 0; break;   // SALC
+	case 0xd7:
+		x86Work_(4);
+		X86_R8(0) = (uint8_t) x86Read_(over >= 0 ? (unsigned) over : X86_DS, X86_R16(X86_BX) + (uint32_t) X86_R8(0), false);
+		break;
 	case 0xd8: case 0xd9: case 0xda: case 0xdb: case 0xdc: case 0xdd: case 0xde: case 0xdf: {
 		struct X86Operand const o = x86ModRm_(over);   // ESC: the operand is read for an 8087 to see
 		x86Get_(&o, true);
+		x86Work_(o.memory ? 2 : 0);
 		break;
 	}
 	case 0xe0: case 0xe1: case 0xe2: case 0xe3: {
+		x86Work_(3);
 		uint32_t const by = (uint32_t) (int8_t) x86Fetch8_();
+		x86Work_(op != 0xe2);
 		if (op != 0xe3) {
 			X86_R16(X86_CX)--;
 		}
 		bool const zero = x86.flags & X86_ZF, some = X86_R16(X86_CX);
 		if (op == 0xe3 ? !some : some && (op == 0xe2 || zero == (op == 0xe1))) {
+			x86Work_(1);
 			x86Jump_(by);
 		}
 		break;
 	}
-	case 0xe4: X86_R8(0) = (uint8_t) X86_IN8(x86Fetch8_()); break;
-	case 0xe5: X86_R16(X86_AX) = (uint16_t) X86_IN16(x86Fetch8_()); break;
-	case 0xe6: { uint16_t const port = x86Fetch8_(); X86_OUT8(port, X86_R8(0)); break; }
-	case 0xe7: { uint16_t const port = x86Fetch8_(); X86_OUT16(port, X86_R16(X86_AX)); break; }
+	case 0xe4: { x86Work_(1); uint16_t const port = x86Fetch8_(); x86Work_(1); X86_R8(0) = (uint8_t) x86In_(port, false); break; }
+	case 0xe5: { x86Work_(1); uint16_t const port = x86Fetch8_(); x86Work_(1); X86_R16(X86_AX) = (uint16_t) x86In_(port, true); break; }
+	case 0xe6: { x86Work_(1); uint16_t const port = x86Fetch8_(); x86Work_(2); x86Out_(port, false, X86_R8(0)); break; }
+	case 0xe7: { x86Work_(1); uint16_t const port = x86Fetch8_(); x86Work_(2); x86Out_(port, true, X86_R16(X86_AX)); break; }
 	case 0xe8: {
-		uint32_t const by = x86Fetch16_();
-		x86Push_(x86.ip);
-		x86Jump_(by);
+		x86Work_(1);
+		uint32_t const by = x86Fetch16_(), back = x86.ip;
+		x86Go_(back + by, 3);
+		x86Work_(2);
+		x86Push_(back);
 		break;
 	}
-	case 0xe9: { uint32_t const by = x86Fetch16_(); x86Jump_(by); break; }
+	case 0xe9: { x86Work_(1); uint32_t const by = x86Fetch16_(); x86Jump_(by); break; }
 	case 0xea: {
-		uint16_t const ip = x86Fetch16_();
-		x86Segment_(X86_CS, x86Fetch16_());
+		x86Work_(1);
+		uint16_t const ip = x86Fetch16_(), cs = x86Fetch16_();
+		x86Suspend_();
+		x86Work_(1);
+		x86Segment_(X86_CS, cs);
 		x86.ip = ip;
+		x86Flush_();
 		break;
 	}
-	case 0xeb: { uint32_t const by = (uint32_t) (int8_t) x86Fetch8_(); x86Jump_(by); break; }
-	case 0xec: X86_R8(0) = (uint8_t) X86_IN8(X86_R16(X86_DX)); break;
-	case 0xed: X86_R16(X86_AX) = (uint16_t) X86_IN16(X86_R16(X86_DX)); break;
-	case 0xee: X86_OUT8(X86_R16(X86_DX), X86_R8(0)); break;
-	case 0xef: X86_OUT16(X86_R16(X86_DX), X86_R16(X86_AX)); break;
+	case 0xeb: { x86Work_(1); uint32_t const by = (uint32_t) (int8_t) x86Fetch8_(); x86Work_(1); x86Jump_(by); break; }
+	case 0xec: x86Work_(1); X86_R8(0) = (uint8_t) x86In_(X86_R16(X86_DX), false); break;
+	case 0xed: x86Work_(1); X86_R16(X86_AX) = (uint16_t) x86In_(X86_R16(X86_DX), true); break;
+	case 0xee: x86Work_(2); x86Out_(X86_R16(X86_DX), false, X86_R8(0)); break;
+	case 0xef: x86Work_(2); x86Out_(X86_R16(X86_DX), true, X86_R16(X86_AX)); break;
 	case 0xf4: x86.halted = 1; break;
-	case 0xf5: x86.flags ^= X86_CF; break;
+	case 0xf5: x86Work_(1); x86.flags ^= X86_CF; break;
 	case 0xf6: case 0xf7: x86Group3_(word, repeat, over); break;
-	case 0xf8: case 0xf9: x86Flags_(X86_CF, op & 1); break;
-	case 0xfa: x86.flags &= ~(uint32_t) X86_IF; break;
+	case 0xf8: case 0xf9: x86Work_(1); x86Flags_(X86_CF, op & 1); break;
+	case 0xfa: x86Work_(1); x86.flags &= ~(uint32_t) X86_IF; break;
 	case 0xfb:
+		x86Work_(1);
 		// (An interrupt waits for the instruction after it, if they were off)
 		x86.inhibit = !(x86.flags & X86_IF);
 		x86.flags |= X86_IF;
 		break;
-	case 0xfc: case 0xfd: x86Flags_(X86_DF, op & 1 ? X86_DF : 0); break;
+	case 0xfc: case 0xfd: x86Work_(1); x86Flags_(X86_DF, op & 1 ? X86_DF : 0); break;
 	case 0xfe: case 0xff: x86Group5_(word, over); break;
 	default: break;   // (the prefixes: not here)
 	}
