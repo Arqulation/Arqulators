@@ -197,6 +197,11 @@ target_compile_options(opltest PRIVATE -Wall -Wextra -Wno-unused-function -O1)
 target_link_libraries(opltest arqulators-opl m)
 add_test(NAME opl-manual COMMAND opltest)
 
+# The OPL4 (snd/opl4) against its Application Manual (tests/opl4test.c).
+add_executable(opl4test opl4test.c)
+target_link_libraries(opl4test arqulators-opl4)
+add_test(NAME opl4-manual COMMAND opl4test)
+
 add_test(NAME opll COMMAND opllfuzz 1 1000000)
 set_tests_properties(opll PROPERTIES PASS_REGULAR_EXPRESSION "1000000 140 afebf9d96d1b7a8d")
 add_test(NAME opll-vrc7 COMMAND opllfuzz-vrc7 1 1000000)
@@ -246,6 +251,13 @@ set_target_properties(m6522test PROPERTIES C_STANDARD 11)
 target_compile_options(m6522test PRIVATE -Wall -Wextra -O1)
 target_link_libraries(m6522test arqulators-m6522)
 add_test(NAME m6522 COMMAND m6522test 1 200000)
+
+# The ARM CPU as an ARM60 (ARM_V3, with a FIQ line): multiply cycles, FIQs, and what it hasn't got.
+add_executable(armv3test armv3test.c)
+set_target_properties(armv3test PROPERTIES C_STANDARD 11)
+target_compile_options(armv3test PRIVATE -Wall -Wextra -Wno-unused-function -O1)
+target_link_libraries(armv3test arqulators-arm)
+add_test(NAME armv3 COMMAND armv3test)
 
 # The AY-3-8910 (snd/ay8910) and AY-3-8914: Skip, which takes steps in runs, against Step taking them one at
 # a time, for a million runs between random register writes (tests/ayskip.c).
@@ -417,7 +429,19 @@ target_compile_options(mc6845test PRIVATE -Wall -Wextra)
 target_link_libraries(mc6845test arqulators-mc6845)
 add_test(NAME mc6845 COMMAND mc6845test)
 
+# The Z80's CTC and DMA (tests/z80iotest.c)
+add_executable(z80iotest z80iotest.c)
+set_target_properties(z80iotest PROPERTIES C_STANDARD 11)
+target_compile_options(z80iotest PRIVATE -Wall -Wextra)
+target_link_libraries(z80iotest arqulators-z80io)
+add_test(NAME z80io COMMAND z80iotest)
+
 # The V9938 (vdp/v9938): its pictures, sprites, commands and their times, and crafted states
 add_executable(v9938test v9938test.c)
 target_link_libraries(v9938test arqulators-v9938)
 add_test(NAME v9938 COMMAND v9938test 1)
+
+# The V9990 (vdp/v9990) by its manuals: its modes, sprites, cursors, commands, interrupts, and crafted states
+add_executable(v9990test v9990test.c)
+target_link_libraries(v9990test arqulators-v9990)
+add_test(NAME v9990 COMMAND v9990test 1)

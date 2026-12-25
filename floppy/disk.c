@@ -11,7 +11,8 @@
 
 // The cells in a turn of a double-density track written at 2 microseconds a cell, and one written by a PAL
 // Amiga, whose cells are 7 of its 3.546895 MHz colour clocks
-enum { CELLS = 100000, CELLS_AMIGA = 101340, CELLS_MOST = 1 << 20 };
+// (a high-density one has cells of 1 microsecond, at 360 turns a minute)
+enum { CELLS = 100000, CELLS_AMIGA = 101340, CELLS_HIGH = 166656, CELLS_MOST = 1 << 20 };
 // The most cells on a double-density track that's been written, and the most zones and runs of weak cells
 enum { CELLS_WRITTEN = 112000, ZONES_WRITTEN = 64, WEAK_WRITTEN = 64 };
 enum { TRACKS = ARQ_DISK_CYLINDERS * ARQ_DISK_HEADS };
@@ -27,6 +28,8 @@ struct ArqDisk {
 	bool extended;                       // CPC: the extended .dsk
 	uint32_t length;                     // DMK: a track's bytes in the file
 	uint32_t starts[ARQ_DISK_CYLINDERS]; // FSD: where each track is in the file, 0 for none
+	uint8_t code;                        // SECTORS: their size, 128 << this
+	bool mayBeHigh, high;                // D88: a high-density disk is wanted too, and is one
 	struct ArqDiskTrack tracks[TRACKS];  // cells NULL until asked for
 };
 
@@ -219,7 +222,7 @@ static void cutLong(struct Sector* sectors, unsigned count, uint32_t room) {
 	}
 }
 
-static bool ibmTrack(struct ArqDiskTrack* t, struct Sector* sectors, unsigned count, uint32_t gap3) {
+static bool ibmTrack(struct ArqDiskTrack* t, struct Sector* sectors, unsigned count, uint32_t gap3, uint32_t turn) {
 	enum { HEADER = 16 * (80 + 12 + 4 + 50), SHORT = 16 * 10 };
 	// What's stored past a sector's end may go on through the next one's ID, which is laid down on its own
 	for (unsigned i = 0; i < count; i++) {
@@ -241,21 +244,21 @@ static bool ibmTrack(struct ArqDiskTrack* t, struct Sector* sectors, unsigned co
 		}
 	}
 	uint32_t need = trackCells(sectors, count, gap3);
-	if (count && sectors[count - 1].data && need + SHORT > CELLS) {
+	if (count && sectors[count - 1].data && need + SHORT > turn) {
 		// What's stored past the last sector may go on through the index hole, into the track's start
 		struct Sector* const last = &sectors[count - 1];
-		uint32_t const over = (need + SHORT - CELLS + 15) / 16;
+		uint32_t const over = (need + SHORT - turn + 15) / 16;
 		last->after = last->after > 24 + over ? last->after - over : last->after > 24 ? 24 : last->after;
 		need = trackCells(sectors, count, gap3);
 	}
-	if (need + SHORT > CELLS) {
-		cutLong(sectors, count, CELLS - SHORT);
+	if (need + SHORT > turn) {
+		cutLong(sectors, count, turn - SHORT);
 	}
-	while ((need = trackCells(sectors, count, gap3)) + SHORT > CELLS && gap3 > 1) {
+	while ((need = trackCells(sectors, count, gap3)) + SHORT > turn && gap3 > 1) {
 		gap3--;
 	}
-	bool const index = need + HEADER <= CELLS;
-	uint32_t const room = need + HEADER + CELLS + 16;
+	bool const index = need + HEADER <= turn;
+	uint32_t const room = need + HEADER + turn + 16;
 	struct Writer w;
 	if (room > CELLS_MOST || !writerStart(&w, room)) {
 		return false;
@@ -305,24 +308,25 @@ static bool ibmTrack(struct ArqDiskTrack* t, struct Sector* sectors, unsigned co
 			fill(&w, 0x4E, gap3);
 		}
 	}
-	return writerEnd(&w, t, CELLS, 0x4E);
+	return writerEnd(&w, t, turn, 0x4E);
 }
 
 static bool sectorsTrack(struct ArqDisk* d, struct ArqDiskTrack* t, unsigned cylinder, unsigned head) {
 	struct Sector s[64];
-	const uint8_t* const from = d->file + (size_t) (cylinder * d->heads + head) * d->sectors * 512;
+	uint32_t const size = 128u << d->code;
+	const uint8_t* const from = d->file + (size_t) (cylinder * d->heads + head) * d->sectors * size;
 	unsigned count = 0;
 	for (unsigned i = 0; i < d->sectors; i++) {
-		const uint8_t* const data = from + i * 512;
+		const uint8_t* const data = from + i * size;
 		// Some MSX images have a mark in place of a sector that couldn't be read, then MSX-DOS's error for it: 4
 		// for a wrong CRC, which protected disks look for. With any other the sector wasn't found.
-		bool const unread = !memcmp(data, "_ErrSec_", 8);
+		bool const unread = size == 512 && !memcmp(data, "_ErrSec_", 8);
 		if (unread && data[8] != 4) {
 			continue;
 		}
-		s[count++] = (struct Sector) { .id = { (uint8_t) cylinder, (uint8_t) head, (uint8_t) (i + 1), 2 }, .data = data, .size = 512, .copies = 1, .badData = unread };
+		s[count++] = (struct Sector) { .id = { (uint8_t) cylinder, (uint8_t) head, (uint8_t) (i + 1), d->code }, .data = data, .size = size, .copies = 1, .badData = unread };
 	}
-	return ibmTrack(t, s, count, d->sectors < 10 ? 84 : d->sectors == 10 ? 30 : 1);
+	return ibmTrack(t, s, count, size != 512 ? 54 : d->sectors < 10 ? 84 : d->sectors == 10 ? 30 : 1, CELLS);
 }
 
 // --- .dsk, the CPC's and Spectrum +3's
@@ -394,7 +398,7 @@ static bool cpcTrack(struct ArqDisk* d, struct ArqDiskTrack* t, unsigned cylinde
 		const uint8_t* const e = block + 0x18 + 8 * i;
 		s[i].noise = s[i].data && s[i].copies == 1 && s[i].size == 512 && e[3] == 2 && (e[4] & 0x20) && (e[5] & 0x20);
 	}
-	return ibmTrack(t, s, count, block[0x16]);
+	return ibmTrack(t, s, count, block[0x16], CELLS);
 }
 
 // --- .adf, the Amiga's
@@ -626,7 +630,7 @@ static bool trdTrack(struct ArqDisk* d, struct ArqDiskTrack* t, unsigned cylinde
 		unsigned const n = i / 2 + (i & 1) * TRD_SECTORS / 2;
 		s[i] = (struct Sector) { .id = { (uint8_t) cylinder, 0, (uint8_t) (n + 1), 1 }, .data = from + n * 256, .size = 256, .copies = 1 };
 	}
-	return ibmTrack(t, s, TRD_SECTORS, 57);
+	return ibmTrack(t, s, TRD_SECTORS, 57, CELLS);
 }
 
 // --- .dmk, David Keil's: 16 bytes, then each track's bytes as a controller would read them, after a table of
@@ -928,6 +932,71 @@ static bool fsdTrack(struct ArqDisk* d, struct ArqDiskTrack* t, unsigned cylinde
 	return count > 0 && fmTrack(t, s, (unsigned) count, gap);
 }
 
+// --- .d88, the Japanese computers': where each track is, by cylinder and head, then its sectors as they were read, each
+// after 16 bytes: its ID, how many there are, its density, whether it's a deleted one, how the read ended, and its size
+
+enum { D88_KIND = 0x1B, D88_SIZE = 0x1C, D88_TRACKS = 0x20, D88_TABLE = 164, D88_SHORTER = 0x2A0, D88_SECTOR = 16, D88_SECTORS = 128 };
+// How a read ended, as the PC-8801's BIOS says it (a deleted sector is 10 with nothing wrong)
+enum { D88_BAD_ID = 0xA0, D88_BAD_DATA = 0xB0, D88_NO_ID = 0xE0, D88_NO_DATA = 0xF0 };
+
+static uint32_t d88Track(const struct ArqDisk* d, unsigned track) {
+	// (Some have a shorter table, and their first track where its end would be)
+	uint32_t const first = get32(d->file + D88_TRACKS), end = first >= D88_SHORTER ? first : D88_TRACKS + D88_TABLE * 4, at = D88_TRACKS + track * 4;
+	uint32_t const from = track < D88_TABLE && at + 4 <= end ? get32(d->file + at) : 0;
+	return from >= D88_SHORTER && from + D88_SECTOR <= d->size ? from : 0;
+}
+
+static bool d88Is(struct ArqDisk* d) {
+	enum { HEADER = D88_TRACKS + D88_TABLE * 4 };
+	// (More than one may be in a file: this is the first)
+	uint32_t const whole = d->size > HEADER ? get32(d->file + D88_SIZE) : 0;
+	uint8_t const kind = whole ? d->file[D88_KIND] : 0xFF;
+	d->high = kind == 0x20;
+	if (whole <= D88_SHORTER || whole > d->size || (kind != 0x00 && kind != 0x10 && kind != 0x30 && kind != 0x40 && !(d->high && d->mayBeHigh))) {
+		return false;
+	}
+	for (int i = 0x11; i < 0x1A; i++) {
+		if (d->file[i]) {
+			return false;
+		}
+	}
+	unsigned last = 0;
+	for (unsigned i = 0; i < D88_TABLE; i++) {
+		uint32_t const at = d88Track(d, i);
+		last = at && get16(d->file + at + 4) ? i + 1 : last;
+	}
+	d->size = whole;
+	d->heads = kind == 0x30 || kind == 0x40 ? 1 : 2;
+	d->cylinders = (last + ARQ_DISK_HEADS - 1) / ARQ_DISK_HEADS;
+	return last;
+}
+
+static bool d88TrackMade(struct ArqDisk* d, struct ArqDiskTrack* t, unsigned cylinder, unsigned head) {
+	// (One head's images have a place for the other's tracks too)
+	uint32_t at = d88Track(d, cylinder * ARQ_DISK_HEADS + head);
+	struct Sector s[D88_SECTORS];
+	unsigned const stored = at ? get16(d->file + at + 4) : 0;
+	unsigned count = 0;
+	for (unsigned i = 0; i < stored && count < D88_SECTORS && at + D88_SECTOR <= d->size; i++) {
+		const uint8_t* const e = d->file + at;
+		uint32_t const size = get16(e + 14), left = (uint32_t) (d->size - at - D88_SECTOR);
+		uint8_t const ended = e[8] & 0xF0;
+		at += D88_SECTOR + size;
+		if (size > left) {
+			break;
+		}
+		// (Single density, whose marks a double-density controller doesn't see, or no ID)
+		if (e[6] & 0x40 || ended == D88_NO_ID) {
+			continue;
+		}
+		s[count++] = (struct Sector) {
+			.id = { e[0], e[1], e[2], e[3] }, .data = size && ended != D88_NO_DATA ? e + D88_SECTOR : NULL, .size = size, .copies = 1,
+			.deleted = e[7] & 0x10, .badId = ended == D88_BAD_ID, .badData = ended == D88_BAD_DATA,
+		};
+	}
+	return count && ibmTrack(t, s, count, 54, d->high ? CELLS_HIGH : CELLS);
+}
+
 static bool identify(struct ArqDisk* d) {
 	if (ipfIs(d->file, d->size)) {
 		d->kind = ARQ_DISK_IPF;
@@ -947,6 +1016,10 @@ static bool identify(struct ArqDisk* d) {
 	}
 	if (dmkIs(d)) {
 		d->kind = ARQ_DISK_DMK;
+		return true;
+	}
+	if (d88Is(d)) {
+		d->kind = ARQ_DISK_D88;
 		return true;
 	}
 	if (sclIs(d) || trdIs(d)) {
@@ -976,22 +1049,26 @@ static bool identify(struct ArqDisk* d) {
 		}
 	}
 	d->kind = ARQ_DISK_SECTORS;
+	d->code = 2;
 	return findSectors(d);
 }
 
 static struct ArqDiskTrack* trackOf(struct ArqDisk* d, unsigned cylinder, unsigned head);
 
-struct ArqDisk* arqDiskOpen(const uint8_t* data, size_t size) {
+static struct ArqDisk* openAs(const uint8_t* data, size_t size, bool (*as)(struct ArqDisk*), const struct ArqDisk* like) {
 	struct ArqDisk* const d = size && size <= 1 << 26 ? calloc(1, sizeof(*d)) : NULL;
 	if (!d) {
 		return NULL;
+	}
+	if (like) {
+		*d = *like;
 	}
 	d->file = malloc(size);
 	d->size = size;
 	if (d->file) {
 		memcpy(d->file, data, size);
 	}
-	if (!d->file || !identify(d)) {
+	if (!d->file || !as(d)) {
 		arqDiskClose(d);
 		return NULL;
 	}
@@ -1003,11 +1080,34 @@ struct ArqDisk* arqDiskOpen(const uint8_t* data, size_t size) {
 	}
 	uint32_t const cells = d->length > DMK_TABLE ? (d->length - DMK_TABLE) * 16 : 0;
 	d->most = cells + cells / 8 > d->most ? cells + cells / 8 : d->most;
-	for (unsigned i = 0; (d->kind == ARQ_DISK_CPC || d->kind == ARQ_DISK_FSD) && i < d->cylinders * d->heads; i++) {
+	for (unsigned i = 0; (d->kind == ARQ_DISK_CPC || d->kind == ARQ_DISK_D88 || d->kind == ARQ_DISK_FSD) && i < d->cylinders * d->heads; i++) {
 		uint32_t const count = trackOf(d, i / d->heads, i % d->heads)->count;
 		d->most = count + count / 8 > d->most ? count + count / 8 : d->most;
 	}
 	return d;
+}
+
+struct ArqDisk* arqDiskOpen(const uint8_t* data, size_t size) { return openAs(data, size, identify, NULL); }
+
+struct ArqDisk* arqDiskOpenHigh(const uint8_t* data, size_t size) {
+	struct ArqDisk const like = { .mayBeHigh = true };
+	return openAs(data, size, identify, &like);
+}
+
+bool arqDiskHigh(const struct ArqDisk* d) { return d->high; }
+
+static bool wholeCylinders(struct ArqDisk* d) {
+	size_t const cylinder = (size_t) d->heads * d->sectors << (7 + d->code);
+	d->cylinders = (unsigned) (d->size / cylinder);
+	return !(d->size % cylinder) && d->cylinders <= ARQ_DISK_CYLINDERS;
+}
+
+struct ArqDisk* arqDiskOpenSectors(const uint8_t* data, size_t size, unsigned heads, unsigned sectors, unsigned code) {
+	if (!heads || heads > ARQ_DISK_HEADS || !sectors || sectors > 32 || code > 3) {
+		return NULL;
+	}
+	struct ArqDisk const like = { .kind = ARQ_DISK_SECTORS, .heads = heads, .sectors = sectors, .code = (uint8_t) code };
+	return openAs(data, size, wholeCylinders, &like);
 }
 
 static void dropTrack(struct ArqDiskTrack* t) {
@@ -1047,6 +1147,7 @@ static struct ArqDiskTrack* trackOf(struct ArqDisk* d, unsigned cylinder, unsign
 		made = d->kind == ARQ_DISK_IPF ? ipfTrack(&d->ipf, d->file, cylinder * ARQ_DISK_HEADS + head, t) : d->kind == ARQ_DISK_ADF ? amigaTrack(d, t, cylinder, head) : d->kind == ARQ_DISK_CPC ? cpcTrack(d, t, cylinder, head) :
 			d->kind == ARQ_DISK_DMK ? dmkTrack(d, t, cylinder, head) : d->kind == ARQ_DISK_TRD ? trdTrack(d, t, cylinder, head) :
 			d->kind == ARQ_DISK_DFS ? dfsTrack(d, t, cylinder, head) : d->kind == ARQ_DISK_FSD ? fsdTrack(d, t, cylinder) :
+			d->kind == ARQ_DISK_D88 ? d88TrackMade(d, t, cylinder, head) :
 			sectorsTrack(d, t, cylinder, head);
 	}
 	if (!made) {

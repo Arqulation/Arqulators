@@ -31,7 +31,7 @@ struct Wd179xDrives {
 
 struct Wd179x {
 	// The board's
-	uint8_t drive, side, motor;
+	uint8_t drive, side, motor, high;   // high: wd179xDensity
 	// The drives'
 	uint8_t cylinder[2];
 	uint32_t angle;             // how far the disks have turned from the index hole, in nanoseconds
@@ -58,6 +58,8 @@ void wd179xRun(struct Wd179x* f, const struct Wd179xDrives* d, uint32_t time);
 // The drive (0, 1 or WD179X_NO_DRIVE) and side the board has chosen, and its motor.
 void wd179xSelect(struct Wd179x* f, unsigned drive, unsigned side);
 void wd179xMotor(struct Wd179x* f, bool on);
+// High density: disks of 1-microsecond cells at 360 turns a minute, and the chip's clock twice as fast.
+void wd179xDensity(struct Wd179x* f, bool high);
 // Its registers: 0 status and command, 1 track, 2 sector, 3 data.
 uint8_t wd179xRead(struct Wd179x* f, const struct Wd179xDrives* d, unsigned r);
 void wd179xWrite(struct Wd179x* f, const struct Wd179xDrives* d, unsigned r, uint8_t value);

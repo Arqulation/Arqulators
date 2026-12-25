@@ -149,6 +149,81 @@ static void open(void) {
 	COMMAND(0x03, 0xC1, 0x03);
 }
 
+// A .d88 of a protected track, five sectors of 2 KB, and an 80-track drive's image of a 40-track disk
+static void others(void) {
+	enum { TABLE = 0x2B0, SIZE = 0x800, TRACK = 5 * (16 + SIZE), ALL = TABLE + 2 * TRACK };
+	static uint8_t image[ALL];
+	image[0x1C] = (uint8_t) ALL, image[0x1D] = (uint8_t) (ALL >> 8), image[0x1E] = ALL >> 16;
+	for (unsigned c = 0; c < 2; c++) {
+		uint32_t const at = TABLE + c * TRACK;
+		for (unsigned i = 0; i < 4; i++) {
+			image[0x20 + c * 16 + i] = (uint8_t) (at >> (8 * i));   // (cylinders 0 and 2)
+		}
+		for (unsigned i = 0; i < 5; i++) {
+			uint8_t* const s = image + at + i * (16 + SIZE);
+			s[0] = (uint8_t) c, s[2] = (uint8_t) (i + 1), s[3] = 4, s[4] = 5, s[15] = SIZE >> 8;
+			memset(s + 16, (int) (c * 16 + i), SIZE);
+		}
+	}
+	struct ArqDisk* const was = d.disk[0], * const disk = arqDiskOpen(image, sizeof(image));
+	check("opens", disk != NULL, 1);
+	d.disk[0] = disk;
+	d.apart[0] = 2;
+	upd765Changed(&f, &d);
+	COMMAND(0x07, 0);
+	COMMAND(0x08);
+	COMMAND(0x0F, 0, 1);
+	for (int i = 0; i < 40; i++) {
+		upd765Run(&f, &d, 1000000);
+	}
+	COMMAND(0x08);
+	COMMAND(0x4A, 0);
+	results7("two cylinders to a step", 0, 0, 0, result[5]);
+	check("the image's cylinder 2", result[3], 1);
+	static const uint8_t read[] = { 0x46, 0, 1, 0, 3, 4, 3, 0x2A, 0xFF };
+	for (unsigned i = 0; i < sizeof(read); i++) {
+		wait();
+		upd765Write(&f, &d, read[i]);
+	}
+	uint32_t taken = 0;
+	unsigned bytes = 0, right = 0;
+	while (bytes < SIZE && taken < 2000000000) {
+		if ((upd765Status(&f) & 0xE0) == 0xE0) {
+			right += upd765Read(&f) == 0x12;
+			taken = bytes++ ? taken : 0;
+		}
+		upd765Run(&f, &d, 4000);
+		taken += 4000;
+	}
+	check("a long track's bytes", right, SIZE);
+	check("at their own pace", taken / SIZE >= 30000 && taken / SIZE <= 34000, 1);
+	upd765Tc(&f);
+	wait();
+	while (upd765Status(&f) & 0x40) {
+		upd765Read(&f);
+	}
+	// Both sides' sectors asked for, and stopped at the end of the first: only the ID it tells is the other side's
+	static const uint8_t both[] = { 0xC6, 0, 1, 0, 5, 4, 5, 0x2A, 0xFF };
+	for (unsigned i = 0; i < sizeof(both); i++) {
+		wait();
+		upd765Write(&f, &d, both[i]);
+	}
+	for (bytes = 0; bytes < SIZE && (wait() & 0x20); bytes++) {
+		upd765Read(&f);
+	}
+	upd765Tc(&f);
+	uint8_t told[7] = { 0 };
+	for (unsigned i = 0; i < 7 && (wait() & 0x40); i++) {
+		told[i] = upd765Read(&f);
+	}
+	check("both sides, stopped at the first: ST0", told[0], 0);
+	check("both sides, stopped at the first: H and R", told[4] << 8 | told[5], 0x101);
+	d.disk[0] = was;
+	d.apart[0] = 0;
+	upd765Changed(&f, &d);
+	arqDiskClose(disk);
+}
+
 int main(void) {
 	build();
 	open();
@@ -172,6 +247,20 @@ int main(void) {
 	COMMAND(0x4A, 0);
 	check("the next ID", result[5], before == 0xC9 ? 0xC1 : before + 1);
 
+	// The motor stopped and started: a drive that stops being ready is told of, unless the chip has no way to know
+	for (int unpolled = 0; unpolled < 2; unpolled++) {
+		d.unpolled = unpolled;
+		for (int on = 0; on < 2; on++) {
+			upd765Motor(&f, on);
+			for (int i = 0; i < 3000; i++) {
+				upd765Run(&f, &d, 1000000);
+			}
+			COMMAND(0x08);
+			check(on ? "ready again" : "ready no more", result[0], unpolled ? 0x80 : on ? 0xC0 : 0xC8);
+		}
+	}
+	d.unpolled = false;
+
 	// A seek takes its time, and says when it's done
 	COMMAND(0x0F, 0, 1);
 	check("busy seeking", upd765Status(&f), 0x81);
@@ -182,6 +271,9 @@ int main(void) {
 	}
 	COMMAND(0x08);
 	check("there", result[0] << 8 | result[1], 0x2001);
+	COMMAND(0x0F, 4, 1);
+	COMMAND(0x08);
+	check("there with the other head asked for, which it doesn't tell", result[0] << 8 | result[1], 0x2001);
 	COMMAND(0x46, 0, 1, 0, 0xC3, 2, 0xC3, 0x2A, 0xFF);
 	check("the other track's sector", sector(0, 1, 2), 1);
 	COMMAND(0x46, 0, 0, 0, 0xC3, 2, 0xC3, 0x2A, 0xFF);
@@ -330,6 +422,9 @@ int main(void) {
 		f = saved;
 		upd765Loaded(&f, &d);
 	}
+
+	open();
+	others();
 
 	// A spoilt state, its head far behind the disk: what ends there takes no time, and the other drive's seek goes on
 	// at its own pace

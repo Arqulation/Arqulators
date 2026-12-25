@@ -23,6 +23,8 @@
 //                          tried on a chip that keeps up (Toshiba's T6950 does from 25 T-states on, a V9938 long
 //                          before), and look damaged on this one
 //   TMS9918_AHEAD(m)       the clocks the VDP has got ahead of the CPU, after TMS9918_SYNC
+//   TMS9918_ALL_SPRITES(m) (optional) whether Dots also draws a line's sprites past its fourth, which the chip doesn't.
+//                          Its status, collisions and state stay the chip's
 // and gets:
 //   TMS9918_NAME(Step)(m)    runs the VDP's next stage (a dot, the rest of a line or a line's start or
 //                            end) and gives the clocks it took (two a dot, 684 a line; 0 for a start or
@@ -291,6 +293,32 @@ static inline uint32_t TMS9918_NAME(Step)(TMS9918_BUS* m) {
 	}
 }
 
+#ifdef TMS9918_ALL_SPRITES
+// The line's sprites past its fourth, into the dots of front that have none
+static void TMS9918_NAME(MoreSprites)(struct Tms9918 const* v, uint32_t voffset, uint32_t from, uint32_t end, uint8_t* front) {
+	int const zoom = v->sprite.io.zoom, size = 8 << v->sprite.io.size;
+	uint8_t const* const at = v->vram + ((uint32_t) v->sprite.io.attributeTableAddress << 7);
+	for (int n = 0, found = 0; n < 32 && at[n * 4] != 0xd0; ++n) {
+		int const top = at[n * 4] >= 0xe0 ? at[n * 4] - 0x100 : at[n * 4];
+		int const row = ((int) voffset - top - 1) >> zoom;
+		if (row < 0 || row >= size || ++found <= 4) {
+			continue;
+		}
+		uint8_t const color = at[n * 4 + 3] & 15;
+		int const left = at[n * 4 + 1] - (at[n * 4 + 3] & 0x80 ? 32 : 0);
+		unsigned const pattern = size == 16 ? at[n * 4 + 2] & 0xfcu : at[n * 4 + 2];
+		uint8_t const* const shape = v->vram + ((uint32_t) v->sprite.io.patternTableAddress << 11 | pattern << 3 | (unsigned) row);
+		unsigned const bits = (unsigned) shape[0] << 8 | (size == 16 ? shape[16] : 0);
+		for (int i = 0; color && i < size << zoom; ++i) {
+			int const x = left + i;
+			if (x >= (int) from && x < (int) end && bits >> (15 - (i >> zoom)) & 1 && !front[x]) {
+				front[x] = color;
+			}
+		}
+	}
+}
+#endif
+
 // As many of a line's dots as the next clocks hold (from stage 1), drawn together: what Step would do for each, with a
 // character's bytes read once. Returns the clocks they take.
 static inline uint32_t TMS9918_NAME(Dots)(TMS9918_BUS* m, uint32_t clocks) {
@@ -346,7 +374,7 @@ static inline uint32_t TMS9918_NAME(Dots)(TMS9918_BUS* m, uint32_t clocks) {
 		}
 	}
 	uint32_t const begin = first > (int32_t) from ? (uint32_t) first : from, stop = last + 1 < (int32_t) end ? (uint32_t) (last + 1) : end;
-	bool const sprites = first <= last && begin < stop && last >= (int32_t) from;
+	bool sprites = first <= last && begin < stop && last >= (int32_t) from;
 	if (sprites) {
 		memset(front + from, 0, count);
 		for (uint32_t x = begin; x < stop; ++x) {
@@ -355,6 +383,15 @@ static inline uint32_t TMS9918_NAME(Dots)(TMS9918_BUS* m, uint32_t clocks) {
 		}
 	}
 	v->sprite.color = sprites ? front[end - 1] : 0;
+#ifdef TMS9918_ALL_SPRITES
+	if (TMS9918_ALL_SPRITES(m) && v->sprite.objects[3].y != 0xd0 && !(v->io.videoMode & 1)) {
+		if (!sprites) {
+			memset(front + from, 0, count);
+			sprites = true;
+		}
+		TMS9918_NAME(MoreSprites)(v, voffset, from, end, front);
+	}
+#endif
 	TMS9918_DOT* const row = TMS9918_PICTURE(m) + v->dac.output;
 	uint8_t const backdrop = v->dac.io.colorBackground;
 	bool const shown = v->dac.io.displayEnable;

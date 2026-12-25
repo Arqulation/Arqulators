@@ -233,6 +233,37 @@ int main(void) {
 	check("its bytes read", after.byte, 0);
 	arqTapeClose(pair);
 
+	// Sharp's samples, after their rate or a header, and recordings
+	uint8_t sharp[60] = { 0x40, 0x1F };
+	sharp[4] = 0xA0, sharp[59] = 1;
+	struct ArqTape* s = arqTapeOpen(sharp, sizeof(sharp));
+	check("samples", s && s->samples && s->hz == 8000, 1);
+	check("as many as bits", arqTapeSamples(s), 56 * 8);
+	check("their levels", arqTapeSample(s, 0) * 8 + arqTapeSample(s, 1) * 4 + arqTapeSample(s, 2) * 2 + arqTapeSample(s, 447), 11);
+	check("none past the end", arqTapeSample(s, 448), 0);
+	arqTapeClose(s);
+	memcpy(sharp, "TAPEname", 9);
+	sharp[28] = 0x40, sharp[29] = 0x1F, sharp[32] = 13, sharp[41] = 8;
+	s = arqTapeOpen(sharp, sizeof(sharp));
+	check("a header's count", arqTapeSamples(s), 13);
+	check("its last sample", arqTapeSample(s, 12), 1);
+	uint32_t lasts;
+	uint8_t up;
+	struct ArqTapeAt spot;
+	arqTapeSeek(&spot, 0);
+	unsigned pulses = 0;
+	while (s && arqTapeNext(s, &spot, false, &lasts, &up) == ARQ_TAPE_PULSE) {
+		pulses += lasts;
+	}
+	check("the same as pulses, and the last edge", pulses, 13 + 8);
+	arqTapeClose(s);
+	uint8_t wav[64] = { 'R', 'I', 'F', 'F', 56, 0, 0, 0, 'W', 'A', 'V', 'E', 'f', 'm', 't', ' ', 16, 0, 0, 0, 1, 0, 2, 0, 0x44, 0xAC, 0, 0,
+		0, 0, 0, 0, 4, 0, 16, 0, 'd', 'a', 't', 'a', 20, 0, 0, 0, 0, 0x40, 0, 0, 0xFF, 0xFF, 0, 0x40, 0, 0xC0, 0, 0x40, 1, 0, 0, 0, 0, 0x20 };
+	s = arqTapeOpen(wav, sizeof(wav));
+	check("a recording", s && s->samples && s->hz == 44100 && arqTapeSamples(s) == 5, 1);
+	check("its levels", arqTapeSample(s, 0) * 16 + arqTapeSample(s, 1) * 8 + arqTapeSample(s, 2) * 4 + arqTapeSample(s, 3) * 2 + arqTapeSample(s, 4), 25);
+	arqTapeClose(s);
+
 	// Spoilt images: an image of every block, some of its bytes changed and its end cut off
 	static const uint8_t whole[] = { TZX,
 		0x10, 1, 0, 2, 0, 0xFF, 1, 0x11, 9, 0, 9, 0, 9, 0, 5, 0, 6, 0, 4, 0, 8, 1, 0, 2, 0, 0, 3, 4, 0x24, 2, 0,
@@ -261,6 +292,11 @@ int main(void) {
 			memcpy(image, c64, sizeof(c64));
 			image[12 + dice() % (sizeof(c64) - 12)] = (uint8_t) dice();
 			size = size > sizeof(c64) ? sizeof(c64) : size;
+		}
+		if (round % 11 == 10) {
+			memcpy(image, round & 1 ? wav : sharp, sizeof(wav) < sizeof(sharp) ? sizeof(wav) : sizeof(sharp));
+			image[dice() % 60] = (uint8_t) dice();
+			size = size > 60 ? 60 : size;
 		}
 		struct ArqTape* const t = arqTapeOpen(image, size);
 		if (!t) {

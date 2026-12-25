@@ -7,13 +7,14 @@
 // Cassette images as the pulses a computer's tape input hears: .tap (the ZX Spectrum's: the bytes of each
 // block the ROM saves), .tzx (and .cdt, the Amstrad CPC's, and .tsx, the MSX's: the same file) by the TZX 1.20
 // specification, .cas (the MSX's: the bytes after each header tone, at 1200 baud), .uef
-// (Acorn's: the BBC Micro's, Electron's and Atom's) by the UEF 0.10 specification, and Commodore's .tap (the C64's,
-// VIC-20's and C16's: how long each wave on the tape lasts). An image is a list of
+// (Acorn's: the BBC Micro's, Electron's and Atom's) by the UEF 0.10 specification, Commodore's .tap (the C64's,
+// VIC-20's and C16's: how long each wave on the tape lasts), Sharp's .tap (the X1's: the level so many times a second)
+// and .wav recordings. An image is a list of
 // blocks. A machine plays one by asking for its pulses in turn, each a level and how long it lasts, or takes a
 // standard block's bytes at once in place of its ROM's loader.
 //
 // Times are in clocks of 3.5 MHz, as those formats count them, but a Commodore .tap's are in its computer's own: each
-// tape says how many a second in hz.
+// tape says how many a second in hz; and those of samples count one each.
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -64,7 +65,8 @@ struct ArqTape {
 	size_t size;
 	struct ArqTapeBlock* blocks;
 	uint32_t count;
-	uint32_t hz;                 // clocks a second: ARQ_TAPE_HZ, or a Commodore computer's
+	uint32_t hz;                 // clocks a second: ARQ_TAPE_HZ, or a Commodore computer's, or the samples'
+	bool samples;                // it is samples alone, hz a second: one DIRECT block, for a machine that winds it (arqTapeSample)
 	uint8_t computer, video;     // a Commodore .tap's: the computer, and 0 for PAL, 1 NTSC, 2 the first NTSC, 3 PAL-N
 	uint32_t* pulses;            // the DECODED blocks': each its clocks and, in the top two bits, its level
 	uint32_t pulseCount, pulseRoom;
@@ -95,6 +97,9 @@ void arqTapeCue(const struct ArqTape* tape, struct ArqTapeAt* at, uint32_t block
 // The byte of a FRAMED block that comes next, from its pilot tone on, taken at once: false when that's past its last,
 // in the middle of one or not in such a block.
 bool arqTapeByte(const struct ArqTape* tape, struct ArqTapeAt* at, uint8_t* byte);
+// How many samples a tape of them has, and the level of one (0 past its end).
+uint32_t arqTapeSamples(const struct ArqTape* tape);
+bool arqTapeSample(const struct ArqTape* tape, uint32_t which);
 // The next block from one on that plays something, or tape->count.
 uint32_t arqTapePlays(const struct ArqTape* tape, uint32_t block);
 // Whether a block is one the Spectrum's ROM can load: whole bytes at about its speed, after a pilot tone.

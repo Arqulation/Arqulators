@@ -77,6 +77,72 @@ static void start(int kind) {
 	run(1000000000);
 }
 
+// A high-density .d88 of 2 cylinders, 26 sectors of 256 bytes a track: read, written, and neither at the other density
+static void highDensity(void) {
+	enum { FIRST = 0x2B0, SECTORS = 26, TRACK = SECTORS * 272, SIZE = FIRST + 4 * TRACK };
+	static uint8_t file[SIZE];
+	start(WD179X_2793);
+	memset(file, 0, FIRST);
+	file[0x1B] = 0x20;
+	for (int b = 0; b < 4; b++) {
+		file[0x1C + b] = (uint8_t) (SIZE >> 8 * b);
+		for (int n = 0; n < 4; n++) {
+			file[0x20 + n * 4 + b] = (uint8_t) ((FIRST + n * TRACK) >> 8 * b);
+		}
+	}
+	for (int n = 0; n < 4 * SECTORS; n++) {
+		uint8_t* const s = file + FIRST + n * 272;
+		uint8_t const header[16] = { (uint8_t) (n / SECTORS / 2), n / SECTORS & 1, (uint8_t) (n % SECTORS + 1), 1, SECTORS, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1 };
+		memcpy(s, header, 16);
+		for (int b = 0; b < 256; b++) {
+			s[16 + b] = (uint8_t) rnd();
+		}
+	}
+	CHECK(!arqDiskOpen(file, SIZE));
+	struct ArqDisk* const high = arqDiskOpenHigh(file, SIZE);
+	CHECK(high && arqDiskHigh(high) && !arqDiskHigh(d.disk[0]));
+	if (!high) {
+		return;
+	}
+	// The ordinary disk isn't read at high density
+	wd179xDensity(&f, true);
+	put(0, 0x00);
+	run(400000000);
+	put(2, 1);
+	CHECK(serve(0x80, NULL, 512) == 0 && get(0) & 0x10);
+	arqDiskClose(d.disk[0]);
+	d.disk[0] = high;
+	wd179xChanged(&f);
+	for (int n = 0; n < 4 * SECTORS; n++) {
+		if (!(n % (2 * SECTORS))) {
+			put(3, n / SECTORS / 2);
+			uint64_t const from = now;
+			serve(0x10, NULL, 0);
+			CHECK(!n || (now - from >= 3000000 && now - from < 3200000));   // half of 6 ms
+		}
+		wd179xSelect(&f, 0, n / SECTORS & 1);
+		put(2, n % SECTORS + 1);
+		CHECK(serve(0x80, NULL, 256) == 256 && !(get(0) & 0x3C) && !memcmp(sector, file + FIRST + n * 272 + 16, 256));
+	}
+	// Two reads of one sector are a turn of 166.7 ms apart
+	put(2, 5);
+	serve(0x80, NULL, 256);
+	uint64_t const from = now;
+	serve(0x80, NULL, 256);
+	CHECK(now - from > 166500000 && now - from < 166800000);
+	uint8_t mine[256];
+	for (int b = 0; b < 256; b++) {
+		mine[b] = (uint8_t) rnd();
+	}
+	CHECK(serve(0xA0, mine, 256) == 256 && !(get(0) & 0x7C));
+	for (int n = 0; n < SECTORS; n++) {
+		put(2, n + 1);
+		CHECK(serve(0x80, NULL, 256) == 256 && !(get(0) & 0x3C) && !memcmp(sector, n == 4 ? mine : file + FIRST + (3 * SECTORS + n) * 272 + 16, 256));
+	}
+	wd179xDensity(&f, false);
+	CHECK(serve(0x80, NULL, 256) == 0 && get(0) & 0x10);
+}
+
 static void seeks(void) {
 	start(WD179X_2793);
 	CHECK(d.disk[0] && wd179xIntrq(&f) && get(1) == 0 && get(2) == 1 && f.cylinder[0] == 0);
@@ -307,6 +373,7 @@ static void states(void) {
 
 int main(int argc, char** argv) {
 	seed = argc > 1 ? (uint32_t) strtoul(argv[1], NULL, 0) | 1 : 1;
+	highDensity();
 	seeks();
 	reads();
 	quick();
