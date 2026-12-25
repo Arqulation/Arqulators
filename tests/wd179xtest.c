@@ -152,6 +152,38 @@ static void reads(void) {
 	CHECK(serve(0x80, NULL, 1) == 0 && get(0) & 0x80);
 }
 
+// The same bytes without the waits between
+static void quick(void) {
+	start(WD179X_2793);
+	uint64_t took[2];
+	for (int q = 0; q < 2; q++) {
+		d.quick = q;
+		uint64_t const from = now;
+		for (int i = 0; i < 200; i++) {
+			int const c = (int) (rnd() % 80), s = rnd() & 1, n = 1 + (int) (rnd() % 9);
+			put(3, c);
+			serve(0x14, NULL, 0);
+			CHECK(!(get(0) & 0x98) && f.cylinder[0] == c);
+			wd179xSelect(&f, 0, (unsigned) s);
+			put(2, n);
+			if (i % 5 == 4) {
+				static uint8_t in[512];
+				for (int b = 0; b < 512; b++) {
+					in[b] = (uint8_t) rnd();
+				}
+				CHECK(serve(0xA2 | s << 3, in, 512) == 512 && !get(0));
+				memcpy(at(c, s, n), in, 512);
+			}
+			CHECK(serve(0x82 | s << 3, NULL, 8192) == 512 && !get(0) && !memcmp(sector, at(c, s, n), 512));
+		}
+		took[q] = now - from;
+	}
+	CHECK(took[1] * 4 < took[0]);
+	put(2, 2);
+	CHECK(serve(0x90 | f.side << 3, NULL, 8192) == 8 * 512 && get(0) == 0x10 && !memcmp(sector, at(get(1), f.side, 2), 8 * 512));
+	d.quick = false;
+}
+
 static void writes(void) {
 	start(WD179X_2793);
 	static uint8_t data[2048], track[8192];
@@ -277,6 +309,7 @@ int main(int argc, char** argv) {
 	seed = argc > 1 ? (uint32_t) strtoul(argv[1], NULL, 0) | 1 : 1;
 	seeks();
 	reads();
+	quick();
 	writes();
 	forced();
 	states();

@@ -19,6 +19,8 @@ struct Upd765Drives {
 	uint8_t heads[2];           // how many the drive has: 0 without a drive
 	uint8_t side[2];            // in a drive with one head, the side of the disk that's to it
 	uint8_t cylinders;          // how far its head goes
+	bool quick;                 // not as the machine is: its waits, for the motor, the head and the wanted sector to
+	                            // come round, take a sixteenth of their time. A sector's bytes come at their own pace
 	uint32_t clock;             // the chip's, in Hz (4 MHz for double density): its step and head times go by it
 };
 

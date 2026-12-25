@@ -12,6 +12,10 @@ RUN printf 'deb http://archive.debian.org/debian bullseye main\ndeb-src http://a
 	libsdl2-dev zlib1g-dev libdrm-dev libgbm-dev \
 	crossbuild-essential-arm64 libsdl2-dev:arm64 zlib1g-dev:arm64 libdrm-dev:arm64 libgbm-dev:arm64 \
 	&& rm -rf /var/lib/apt/lists/*
+# clang 19, for COMPILER=clang
+COPY clang.sh /clang.sh
+ARG COMPILER=gcc
+RUN if [ "$COMPILER" = clang ]; then sh /clang.sh && rm -rf /var/lib/apt/lists/*; fi
 # SDL2 2.32.10, as ROCKNIX ships it, as a static library that loads X11, Wayland, KMS, ALSA and
 # PulseAudio when it runs, from the system it runs on: the AppImage then needs only glibc.
 RUN mkdir /sdl && cd /sdl && curl -sSfLO https://www.libsdl.org/release/SDL2-2.32.10.tar.gz \
