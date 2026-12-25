@@ -60,7 +60,7 @@ static void VIC2_NAME(Reset)(struct Vic2* v) {
 	memset(v, 0, sizeof(*v));
 	v->model = model;
 	v->cycle = 1;
-	v->borderV = v->border = 1;
+	v->borderV = v->borderSoon = v->border = 1;
 	v->row = (uint16_t) (vic2Lines((enum Vic2Model) model) - vic2FirstLine((enum Vic2Model) model));
 	v->advance = 0xFF;
 	v->refresh = 0xFF;
@@ -95,6 +95,9 @@ static inline unsigned VIC2_NAME(Mode)(const uint8_t* r) { return (r[0x11] >> 5 
 static const uint8_t VIC2_NAME(ModeLate)[2][3] = { { 5, 6, 4 }, { 4, 4, 6 } };
 #define VIC2_MODE_LATE VIC2_NAME(ModeLate)
 #endif
+#ifndef VIC2_SCROLL_LATE
+#define VIC2_SCROLL_LATE 8  // (the scroll, not until the next)
+#endif
 
 // A column's dots with the colors of the registers r, and which of them are foreground
 static inline uint64_t VIC2_NAME(Column)(const uint8_t* r, unsigned mode, const struct Vic2Column* c, uint64_t* front) {
@@ -127,39 +130,75 @@ static inline uint64_t VIC2_NAME(Column)(const uint8_t* r, unsigned mode, const 
 		(VIC2_ALL(color3) & upper & lower);
 }
 
-static inline uint64_t VIC2_NAME(Graphics)(const struct Vic2* v, const uint8_t* r, unsigned mode, uint64_t* front) {
+// A cycle's dots: a column begins at the one the scroll says, and until then the one before goes on from where it was
+static inline uint64_t VIC2_NAME(Graphics)(struct Vic2* v, const uint8_t* r, uint64_t* front) {
+	unsigned const mode = VIC2_NAME(Mode)(r), scroll = r[0x16] & 7;
 	uint64_t const now = VIC2_NAME(Column)(r, mode, &v->shown, front);
-	unsigned const scroll = v->reg[0x16] & 7;
-	if (!scroll) {
-		return now;
+	if (scroll) {
+		uint64_t lastFront;
+		uint64_t const last = VIC2_NAME(Column)(r, mode, &v->last, &lastFront);
+		// (With its background when it's over)
+		uint64_t const keep = UINT64_MAX >> (64 - 8 * scroll);
+		if (__builtin_expect(v->at + scroll <= 8, 1)) {
+			*front = *front << (8 * scroll) | (lastFront >> (8 * v->at) & keep);
+			uint64_t const dots = now << (8 * scroll) | (last >> (8 * v->at) & keep);
+			v->last = v->shown;
+			v->at = (uint8_t) (8 - scroll);
+			return dots;
+		}
+		struct Vic2Column const none = { 0, v->last.matrix, v->last.color };
+		uint64_t const end = v->at < 8 ? UINT64_MAX >> (8 * v->at) : 0;
+		uint64_t noFront;
+		uint64_t const after = VIC2_NAME(Column)(r, mode, &none, &noFront);
+		uint64_t const goes = v->at < 8 ? last >> (8 * v->at) : 0;
+		*front = *front << (8 * scroll) | ((v->at < 8 ? lastFront >> (8 * v->at) : 0) & keep);
+		uint64_t const dots = now << (8 * scroll) | (((goes & end) | (after & ~end)) & keep);
+		v->last = v->shown;
+		v->at = (uint8_t) (8 - scroll);
+		return dots;
 	}
-	// A column begins at the dot the scroll says, and until there the one before goes on from where it was, then with
-	// nothing when it's over
-	struct Vic2Column before = v->last;
-	before.dots = (uint8_t) (before.dots << (8 - v->scroll));
-	uint64_t lastFront;
-	uint64_t const last = VIC2_NAME(Column)(r, mode, &before, &lastFront), mask = UINT64_MAX << (8 * scroll);
-	*front = *front << (8 * scroll) | (lastFront & ~mask);
-	return now << (8 * scroll) | (last & ~mask);
+	v->last = v->shown;
+	v->at = 8;
+	return now;
 }
 
-// The same in a cycle that has written a register
-static __attribute__((noinline)) uint64_t VIC2_NAME(Change)(const struct Vic2* v, uint64_t* front) {
+// The same in a cycle that has written a register, dot by dot
+static __attribute__((noinline)) uint64_t VIC2_NAME(Change)(struct Vic2* v, uint64_t* front) {
 	unsigned const old = VIC2_NAME(Mode)(v->old), mode = VIC2_NAME(Mode)(v->reg);
 	uint64_t dots = 0;
 	*front = 0;
 	for (unsigned i = 0; i < 8; i++) {
+		if (i == ((i >= VIC2_SCROLL_LATE ? v->reg : v->old)[0x16] & 7u)) {
+			v->last = v->shown;
+			v->at = 0;
+		}
 		unsigned now = 0;
 		for (unsigned b = 0; b < 3; b++) {
 			now |= (i >= VIC2_MODE_LATE[mode >> b & 1][b] ? mode : old) & 1u << b;
 		}
-		// (A color counts from the second dot)
+		struct Vic2Column c = v->last;
+		c.dots = v->at < 8 ? c.dots : 0;
 		uint64_t ahead;
-		uint64_t const mask = UINT64_C(0xFF) << (8 * i);
-		dots |= VIC2_NAME(Graphics)(v, i ? v->reg : v->old, now, &ahead) & mask;
-		*front |= ahead & mask;
+		// (A color counts from the second dot)
+		uint64_t const word = VIC2_NAME(Column)(i ? v->reg : v->old, now, &c, &ahead);
+		unsigned const from = 8 * (v->at & 7);
+		dots |= (word >> from & 0xFF) << (8 * i);
+		*front |= (ahead >> from & 0xFF) << (8 * i);
+		v->at += v->at < 8;
 	}
 	return dots;
+}
+
+// A cycle whose graphics nobody sees: where the columns begin goes on just the same
+static inline void VIC2_NAME(Skip)(struct Vic2* v) {
+	unsigned const scroll = v->reg[0x16] & 7;
+	if (v->written && (v->old[0x16] & 7) != scroll) {
+		uint64_t front;
+		VIC2_NAME(Change)(v, &front);
+		return;
+	}
+	v->last = v->shown;
+	v->at = (uint8_t) (8 - scroll);
 }
 
 // Eight bytes of FF or 0 as eight bits, the first dot the lowest
@@ -212,7 +251,8 @@ static void VIC2_NAME(Sprite)(struct Vic2* v, unsigned n, unsigned first, unsign
 			s->half = !s->half && wide;
 			if (!s->half) {
 				s->data = s->data << 1 & 0xFFFFFF;
-				s->paired = multi && !s->paired;
+				// (Which turns a dot sooner after a write than the next pair is looked at)
+				s->paired = ((v->written && i < VIC2_SPRITE_LATE ? v->old : v->reg)[0x1C] >> n & 1) && !s->paired;
 			}
 		}
 		if (s->code) {
@@ -237,13 +277,14 @@ static uint64_t VIC2_NAME(Sprites)(struct Vic2* v, uint64_t dots, uint64_t front
 			continue;
 		}
 		if (v->written) {
-			// (The X coordinate is the one register that takes a dot longer)
+			// (The pairs take a dot longer, and the X coordinate until the next cycle)
 			uint8_t between[VIC2_REGS];
 			memcpy(between, r, sizeof(between));
-			between[2 * n] = v->old[2 * n], between[0x10] = v->old[0x10];
+			between[2 * n] = v->old[2 * n], between[0x10] = v->old[0x10], between[0x1C] = v->old[0x1C];
 			VIC2_NAME(Sprite)(v, n, 0, VIC2_SPRITE_LATE, v->old, &shown);
 			VIC2_NAME(Sprite)(v, n, VIC2_SPRITE_LATE, 7, between, &shown);
-			VIC2_NAME(Sprite)(v, n, 7, 8, r, &shown);
+			between[0x1C] = r[0x1C];
+			VIC2_NAME(Sprite)(v, n, 7, 8, between, &shown);
 		} else {
 			VIC2_NAME(Sprite)(v, n, 0, 8, r, &shown);
 		}
@@ -282,14 +323,14 @@ static uint64_t VIC2_NAME(Sprites)(struct Vic2* v, uint64_t dots, uint64_t front
 	return dots;
 }
 
-// Whether the vertical border begins or ends at this line, which the chip looks for at the end of a line and where the
-// picture's left edge is
-static inline void VIC2_NAME(Vertical)(struct Vic2* v, const uint8_t* r) {
-	unsigned const tall = r[0x11] >> 3 & 1;
+// The lines at which the vertical border begins and ends, which the chip compares in every cycle. It ends at once, and
+// begins with the next line or at the picture's left edge.
+static inline void VIC2_NAME(Vertical)(struct Vic2* v) {
+	unsigned const tall = v->reg[0x11] >> 3 & 1;
 	if (v->raster == (tall ? 251 : 247)) {
-		v->borderV = 1;
-	} else if (v->raster == (tall ? 51 : 55) && r[0x11] & 0x10) {
-		v->borderV = 0;
+		v->borderSoon = 1;
+	} else if (v->raster == (tall ? 51 : 55) && v->reg[0x11] & 0x10) {
+		v->borderV = v->borderSoon = 0;
 	}
 }
 
@@ -301,13 +342,17 @@ static void VIC2_NAME(Draw)(VIC2_BUS* m, struct Vic2* v) {
 	unsigned const before = v->border;
 	unsigned change = 0;
 	if (cycle == 17) {
-		VIC2_NAME(Vertical)(v, r);
-		v->border = v->borderV ? v->border : 0;
-		change = r[0x16] & 8 ? 0 : 7;
+		// (The wide edge comes with the cycle's first dot, before a register written in it counts; the narrow one with its last)
+		bool const wide = was[0x16] & 8;
+		if (wide || !(r[0x16] & 8)) {
+			v->borderV |= v->borderSoon;
+			v->border = v->borderV ? v->border : 0;
+			change = wide ? 0 : 7;
+		}
 	} else if (cycle == 55 && !(r[0x16] & 8)) {
 		v->border = 1;
 		change = 7;
-	} else if (cycle == 57 && r[0x16] & 8) {
+	} else if (cycle == 57 && was[0x16] & 8) {
 		v->border = 1;
 	}
 	uint8_t* const row = cycle - VIC2_FIRST_CYCLE < VIC2_DOTS / 8 && v->row < vic2Rows((enum Vic2Model) v->model) ? VIC2_ROW(m, v->row) : NULL;
@@ -316,12 +361,13 @@ static void VIC2_NAME(Draw)(VIC2_BUS* m, struct Vic2* v) {
 	if (seen || sprites) {
 		uint64_t dots, front = 0;
 		if (v->borderV) {
+			VIC2_NAME(Skip)(v);
 			dots = VIC2_ALL((uint64_t) r[0x21]);
 			if (v->written) {
 				dots = (dots & ~UINT64_C(0xFF)) | (VIC2_ALL((uint64_t) was[0x21]) & UINT64_C(0xFF));
 			}
 		} else {
-			dots = v->written ? VIC2_NAME(Change)(v, &front) : VIC2_NAME(Graphics)(v, r, VIC2_NAME(Mode)(r), &front);
+			dots = v->written ? VIC2_NAME(Change)(v, &front) : VIC2_NAME(Graphics)(v, r, &front);
 		}
 		if (sprites) {
 			dots = VIC2_NAME(Sprites)(v, dots, front);
@@ -338,14 +384,14 @@ static void VIC2_NAME(Draw)(VIC2_BUS* m, struct Vic2* v) {
 			}
 			memcpy(row + 8 * (cycle - VIC2_FIRST_CYCLE), &dots, 8);
 		}
+	} else {
+		VIC2_NAME(Skip)(v);
 	}
 	if (v->reads[cycle] >= VIC2_READ_SPRITE) {
 		struct Vic2Sprite* const s = &v->sprite[v->reads[cycle] & 7];
 		s->data = s->next;
 	}
-	v->last = v->shown;
 	v->shown = v->column;
-	v->scroll = r[0x16] & 7;
 	v->written = 0;
 }
 
@@ -357,11 +403,11 @@ static inline uint8_t VIC2_NAME(Fetch)(VIC2_BUS* m, struct Vic2* v, unsigned add
 
 static void VIC2_NAME(Cycle)(VIC2_BUS* m, struct Vic2* v) {
 	enum Vic2Model const model = (enum Vic2Model) v->model;
+	bool const wrote = v->written;
 	VIC2_NAME(Draw)(m, v);
 	const uint8_t* const r = v->reg;
 	unsigned c = v->cycle + 1u;
 	if (c > vic2Cycles(model)) {
-		VIC2_NAME(Vertical)(v, r);
 		c = 1;
 		if (v->raster + 1u == vic2Lines(model)) {
 			v->wraps = 1;
@@ -384,6 +430,11 @@ static void VIC2_NAME(Cycle)(VIC2_BUS* m, struct Vic2* v) {
 	v->cycle = (uint8_t) c;
 
 	unsigned const raster = v->raster;
+	// (Only a new line or a register can change what's compared)
+	if (c <= 2 || wrote) {
+		v->borderV |= c == 1 && v->borderSoon;
+		VIC2_NAME(Vertical)(v);
+	}
 	bool const matched = raster == (r[0x12] | (r[0x11] & 0x80u) << 1);
 	if (matched && !v->matched) {
 		VIC2_NAME(Ask)(v, VIC2_IRQ_RASTER);
@@ -394,6 +445,7 @@ static void VIC2_NAME(Cycle)(VIC2_BUS* m, struct Vic2* v) {
 		v->badLines = 1;
 	}
 	v->badLine = v->badLines && raster - 0x30 < 0xC8 && !((raster ^ r[0x11]) & 7);
+	bool const showing = v->display;  // (what the first half of the cycle goes by)
 	v->display |= v->badLine;
 
 	switch (c) {
@@ -460,7 +512,7 @@ static void VIC2_NAME(Cycle)(VIC2_BUS* m, struct Vic2* v) {
 	// The first half of the cycle
 	if (c - 16 < 40) {
 		unsigned const extended = r[0x11] & 0x40 ? 0x39FF : 0x3FFF;
-		if (v->display) {
+		if (showing) {
 			struct Vic2Column const now = { 0, v->matrix[v->vmli], v->color[v->vmli] };
 			unsigned const address = r[0x11] & 0x20 ? (r[0x18] & 8u) << 10 | (unsigned) v->vc << 3 | v->rc :
 				(r[0x18] & 0x0Eu) << 10 | (unsigned) now.matrix << 3 | v->rc;
@@ -564,6 +616,9 @@ static void VIC2_NAME(Write)(struct Vic2* v, unsigned address, uint8_t data) {
 		}
 		v->advance |= freed;
 	}
+	if (a == 0x11 && v->raster == 0x30 && data & 0x10) {
+		v->badLines = 1;
+	}
 	if (v->reg[a] == data) {
 		return;
 	}
@@ -594,7 +649,7 @@ static void VIC2_NAME(Loaded)(struct Vic2* v, enum Vic2Model model) {
 	v->vmli = v->vmli > 40 ? 40 : v->vmli;
 	v->flags &= 15, v->mask &= 15;
 	v->held = v->held > 4 ? 4 : v->held;
-	v->scroll &= 7;
+	v->at = v->at > 8 ? 8 : v->at;
 	for (int a = 0x20; a < VIC2_REGS; a++) {
 		v->reg[a] &= 15, v->old[a] &= 15;
 	}
@@ -606,7 +661,7 @@ static void VIC2_NAME(Loaded)(struct Vic2* v, enum Vic2Model model) {
 	for (int n = 0; n < 40; n++) {
 		v->color[n] &= 15;
 	}
-	uint8_t* const flags[] = { &v->written, &v->wraps, &v->matched, &v->irq, &v->ba, &v->badLines, &v->badLine, &v->display, &v->borderV,
+	uint8_t* const flags[] = { &v->written, &v->wraps, &v->matched, &v->irq, &v->ba, &v->badLines, &v->badLine, &v->display, &v->borderV, &v->borderSoon,
 		&v->border, &v->penDone, &v->frame };
 	for (unsigned n = 0; n < sizeof(flags) / sizeof(*flags); n++) {
 		*flags[n] = *flags[n] != 0;

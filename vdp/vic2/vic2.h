@@ -57,8 +57,8 @@ struct Vic2 {
 	uint8_t bus;                   // the byte its last access in the first half of a cycle read
 	uint8_t matrix[40], color[40];
 	struct Vic2Column column, shown, last;  // the one read this cycle, the one being shown, and the one before that
-	uint8_t scroll;                // the dot at which the last one began
-	uint8_t borderV, border;
+	uint8_t at;                    // how many of the last one's dots have been, 8 for all
+	uint8_t borderV, borderSoon, border;  // the vertical one, one that waits, and whether a border is shown
 	struct Vic2Sprite sprite[8];
 	// A bit for each sprite: its data's being read; it shows on this line; its dots are being shown; its lines go on
 	// (the expansion flip-flop)
