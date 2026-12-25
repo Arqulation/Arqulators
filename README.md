@@ -201,7 +201,8 @@ layout every core's options follow, in RetroArch and in the app alike.
   (Lime, arqMDL's before, stays for a setting saved by its number).
 - `package/`: the build recipes for the AppImages (x86-64 and 64-bit ARM) and the Android APK. They
   read the emulator's `app.cmake`, so every emulator's builds are made the same way. `package/cores`
-  builds the libretro cores for both, on Debian 11.
+  builds the libretro cores for both, on Debian 11. `package/toolchain` runs any build in that container
+  and copies its ARM compilers out for local use: see [docs/BUILDING.md](docs/BUILDING.md).
 - `floppy/`: floppy disk images (`arqulators-floppy`), for any core with a disk drive: .ipf (written from its
   published description), .adf, .st, .dmk, the Spectrum's .trd and .scl, Japanese computers' .d88, and .dsk (sectors alone, or the Amstrad CPC's standard and extended) as the
   cells a drive's head reads, with weak cells and each cell's timing. `disk.h` opens them all by their contents.
