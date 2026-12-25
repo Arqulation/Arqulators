@@ -239,6 +239,14 @@ add_executable(scctest scctest.c)
 target_link_libraries(scctest arqulators-scc)
 add_test(NAME scc COMMAND scctest 1 20000)
 
+# The 6522 VIA (io/m6522): its timers' times, runs of cycles at once against one at a time, and save states
+# (tests/m6522test.c).
+add_executable(m6522test m6522test.c)
+set_target_properties(m6522test PROPERTIES C_STANDARD 11)
+target_compile_options(m6522test PRIVATE -Wall -Wextra -O1)
+target_link_libraries(m6522test arqulators-m6522)
+add_test(NAME m6522 COMMAND m6522test 1 200000)
+
 # The AY-3-8910 (snd/ay8910) and AY-3-8914: Skip, which takes steps in runs, against Step taking them one at
 # a time, for a million runs between random register writes (tests/ayskip.c).
 foreach(form ayskip ayskip-8914)
