@@ -14,6 +14,9 @@ enum { BYTE_TIME = 32000, CELL_TIME = 2000, FULL_SPEED = 3 * ARQ_DISK_TURN / 2 }
 enum { USABLE = ARQ_DISK_TURN, QUICK = 16 };
 enum { ERROR_TYPE = 0x20, ERROR_NOT_FOUND = 0x10, ERROR_CRC = 0x08, ERROR_LOST = 0x04 };
 enum { NOWHERE = UINT32_MAX };
+// (Not in the data sheets, which end a RESTORE at track 0 at once: games send one and then wait to see the controller busy. So a
+// RESTORE or a SEEK takes this long before its first step, or its end.)
+enum { SEEK_BEGINS = 32000 };
 
 static bool ownMotor(const struct Wd179xDrives* d) {
 	return d->kind == WD179X_1770 || d->kind == WD179X_1772;
@@ -408,7 +411,8 @@ static void begin(struct Wd179x* f, const struct Wd179xDrives* d) {
 	if (kind < 8) {
 		f->steps = 0;
 		if (kind < 2) {
-			seekOn(f, d);
+			f->step = STEP_SEEK;
+			f->wait = SEEK_BEGINS;
 			return;
 		}
 		f->inward = kind < 4 ? f->inward : kind < 6;
@@ -651,9 +655,9 @@ static uint32_t runCommand(struct Wd179x* f, const struct Wd179xDrives* d, uint3
 	return at > f->angle ? at - f->angle : 0;
 }
 
-// Whether it only waits: for the motor, the head or a sector's ID
+// Whether it only waits: for the motor, the head or a sector's ID. (A seek's beginning is short already, and is to be seen.)
 static bool waits(const struct Wd179x* f) {
-	return f->busy && (f->step == STEP_SPIN || f->step == STEP_SEEK || f->step == STEP_SETTLE || f->step == STEP_ID);
+	return f->busy && (f->step == STEP_SPIN || (f->step == STEP_SEEK && f->wait > SEEK_BEGINS) || f->step == STEP_SETTLE || f->step == STEP_ID);
 }
 
 void wd179xRun(struct Wd179x* f, const struct Wd179xDrives* d, uint32_t time) {
