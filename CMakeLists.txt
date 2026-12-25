@@ -39,6 +39,11 @@ target_include_directories(arqulators-mcs48 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR
 add_library(arqulators-v30 INTERFACE)
 target_include_directories(arqulators-v30 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/cpu/v30)
 
+# Intel's x86 family (cpu/x86), the same way: x86.h has its registers, x86.inc its instructions. The 8086 and
+# 8088 so far.
+add_library(arqulators-x86 INTERFACE)
+target_include_directories(arqulators-x86 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/cpu/x86)
+
 # The Toshiba TLCS-900/H (cpu/tlcs900), the same way: tlcs900.h has its registers, tlcs900.inc its
 # instructions.
 add_library(arqulators-tlcs900 INTERFACE)
