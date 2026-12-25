@@ -508,6 +508,23 @@ static void ports(void) {
 			CHECK(o.irq == (before > (!v->v9958 ? 28 : line ? 25 : 20)));
 		}
 	}
+	// Without its interrupt the line's flag is up from its line's right border to the next one's left, however often
+	// it's read, and turning the interrupt on after it doesn't cause one
+	power(V9938_G4);
+	set(0, 6), set(19, 100), set(15, 1);
+	frame();
+	for (int i = 0; i < 262 * V9938_CLOCKS / 6; i++) {
+		tRun(&o, 6);
+		bool const up = v->y == 100 && v->stage != 1;  // (its line is counted up to the next one's left border)
+		CHECK((tStatus(&o) & 1) == up);
+		CHECK(!o.irq);
+		if (v->y == 100 && v->clock >= V9938_DISPLAY_END && v->clock < V9938_DISPLAY_END + 6) {
+			set(0, 0x16);
+			CHECK(!o.irq);
+			set(0, 6);
+			v->lineFlag = 1;  // (as it was)
+		}
+	}
 	v->v9958 = 0;
 	// Quiet never lets an interrupt past
 	for (int i = 0; i < 2000; i++) {
