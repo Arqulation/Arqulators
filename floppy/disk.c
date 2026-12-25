@@ -232,7 +232,21 @@ static bool ibmTrack(struct ArqDiskTrack* t, struct Sector* sectors, unsigned co
 			}
 		}
 	}
+	for (unsigned i = 0; i < count; i++) {
+		// The zeros at its end are the next sector's, before its mark
+		struct Sector* const s = &sectors[i];
+		for (int zeros = 0; s->data && zeros < 12 && s->after > 24 && !s->data[s->size + s->after - 1]; zeros++) {
+			s->after--;
+		}
+	}
 	uint32_t need = trackCells(sectors, count, gap3);
+	if (count && sectors[count - 1].data && need + SHORT > CELLS) {
+		// What's stored past the last sector may go on through the index hole, into the track's start
+		struct Sector* const last = &sectors[count - 1];
+		uint32_t const over = (need + SHORT - CELLS + 15) / 16;
+		last->after = last->after > 24 + over ? last->after - over : last->after > 24 ? 24 : last->after;
+		need = trackCells(sectors, count, gap3);
+	}
 	if (need + SHORT > CELLS) {
 		cutLong(sectors, count, CELLS - SHORT);
 	}

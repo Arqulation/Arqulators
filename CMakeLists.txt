@@ -69,6 +69,11 @@ target_include_directories(arqulators-opm INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/
 add_library(arqulators-ay8910 INTERFACE)
 target_include_directories(arqulators-ay8910 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/snd/ay8910)
 
+# The 6845 CRT controller and its makes (vdp/mc6845): mc6845.h has its state and its step, inlined.
+add_library(arqulators-mc6845 STATIC EXCLUDE_FROM_ALL vdp/mc6845/mc6845.c)
+target_include_directories(arqulators-mc6845 PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/vdp/mc6845)
+set_target_properties(arqulators-mc6845 PROPERTIES C_STANDARD 11 POSITION_INDEPENDENT_CODE ON)
+
 # The 6522 VIA (io/m6522), the same way: m6522.h has its state, m6522.inc its steps.
 add_library(arqulators-m6522 INTERFACE)
 target_include_directories(arqulators-m6522 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/io/m6522)
@@ -185,6 +190,11 @@ endif()
 add_library(arqulators-disks STATIC EXCLUDE_FROM_ALL libretro/disks.c)
 target_link_libraries(arqulators-disks PUBLIC arqulators-floppy arqulators-libretro PRIVATE arqulators-archive)
 set_target_properties(arqulators-disks PROPERTIES C_STANDARD 11 POSITION_INDEPENDENT_CODE ON)
+
+# A game's cassettes for a libretro core (libretro/tapes.h): playlists, archives, a set's other sides, disk control.
+add_library(arqulators-tapes STATIC EXCLUDE_FROM_ALL libretro/tapes.c)
+target_link_libraries(arqulators-tapes PUBLIC arqulators-tape arqulators-libretro PRIVATE arqulators-archive)
+set_target_properties(arqulators-tapes PROPERTIES C_STANDARD 11 POSITION_INDEPENDENT_CODE ON)
 
 # Link Mode Together's second console (libretro/pair.h, docs/LINK.md): the objects of OBJECTS (an object
 # library of the core and its libretro frontend, built with ARQ_PAIR_COPY defined), with Arqulators'

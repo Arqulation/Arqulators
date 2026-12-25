@@ -384,6 +384,13 @@ target_compile_options(diskstest PRIVATE -Wall -Wextra -O1)
 target_link_libraries(diskstest arqulators-disks arqulators-archive)
 add_test(NAME disks COMMAND diskstest ${CMAKE_CURRENT_BINARY_DIR})
 
+# A core's cassettes: playlists, a set's others, disk control and states (tests/tapestest.c).
+add_executable(tapestest tapestest.c)
+set_target_properties(tapestest PROPERTIES C_STANDARD 11)
+target_compile_options(tapestest PRIVATE -Wall -Wextra -O1)
+target_link_libraries(tapestest arqulators-tapes arqulators-archive)
+add_test(NAME tapes COMMAND tapestest ${CMAKE_CURRENT_BINARY_DIR})
+
 # The uPD765 disk controller on disks made there
 add_executable(upd765test upd765test.c)
 target_link_libraries(upd765test arqulators-floppy)
@@ -400,6 +407,12 @@ add_test(NAME tape-images COMMAND tapetest)
 # above build without C++, so arqulators-spirv is built on its own for them, while this folder builds it
 # as part of the main build.
 add_subdirectory(gfx)
+
+# The 6845's counts, for each make of it (tests/mc6845test.c)
+add_executable(mc6845test mc6845test.c)
+target_compile_options(mc6845test PRIVATE -Wall -Wextra)
+target_link_libraries(mc6845test arqulators-mc6845)
+add_test(NAME mc6845 COMMAND mc6845test)
 
 # The V9938 (vdp/v9938): its pictures, sprites, commands and their times, and crafted states
 add_executable(v9938test v9938test.c)
