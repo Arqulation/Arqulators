@@ -35,6 +35,9 @@ struct Cia {
 	uint8_t pra, prb, ddra, ddrb, cra, crb;
 	struct CiaTimer a, b;
 	uint8_t flags, mask; // the interrupt register's two halves
+	uint8_t maskNext;    // the 6526's mask as written, which counts a cycle later
+	uint8_t maskSoon;    // whether there's one to come
+	uint8_t lately;      // whether the 6526's flags were read a cycle ago, which loses timer B's
 	uint8_t irq;         // the IRQ pin: 1 when it's asking
 	uint8_t irqSoon;     // the cycles until it does
 	uint8_t pc;          // set by an access to port B, for the machine to clear: the PC pin's pulse

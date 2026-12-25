@@ -16,7 +16,7 @@ enum Vic2Model { VIC2_6569, VIC2_6567R8, VIC2_6567R56A, VIC2_6572, VIC2_MODELS }
 
 // A line of the picture: 52 cycles' dots from the first that shows, so that the 320 of a full display start at
 // VIC2_LEFT. A row is VIC2_DOTS bytes, a color of 0 to 15 each.
-enum { VIC2_DOTS = 416, VIC2_LEFT = 48, VIC2_FIRST_CYCLE = 10, VIC2_CYCLES_MOST = 65 };
+enum { VIC2_DOTS = 416, VIC2_LEFT = 48, VIC2_FIRST_CYCLE = 11, VIC2_CYCLES_MOST = 65 };
 // The registers a C64 has; the rest read as FF.
 enum { VIC2_REGS = 0x2F };
 // How many rows each chip shows, the display's first of 200 among them, and its lines and cycles a line
@@ -55,7 +55,7 @@ struct Vic2 {
 	uint8_t refresh;
 	uint8_t bus;                   // the byte its last access in the first half of a cycle read
 	uint8_t matrix[40], color[40];
-	struct Vic2Column column, last;  // the one read this cycle, and the one before
+	struct Vic2Column column, shown, last;  // the one read this cycle, the one being shown, and the one before that
 	uint8_t borderV, border;
 	struct Vic2Sprite sprite[8];
 	// A bit for each sprite: its data's being read; it shows on this line; its dots are being shown; its lines go on

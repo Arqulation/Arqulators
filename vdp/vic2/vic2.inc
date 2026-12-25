@@ -15,8 +15,9 @@
 // access in it, VIC2_NAME(Read) and VIC2_NAME(Write) for that access, VIC2_NAME(Pen) for the LP pin going low, and
 // VIC2_NAME(Loaded) to call after a save state is put back.
 //
-// A cycle's eight dots are drawn when the next one starts, so that a register written in it changes the last four of
-// them: the CPU's write comes in the middle of those eight.
+// A cycle's eight dots are drawn when the next one starts, for they begin where the CPU's half of it does: a register
+// written in it counts from the first of them, or the second for a color. What the chip reads in a cycle is shown in the
+// next.
 
 #include <string.h>
 
@@ -39,11 +40,11 @@ static void VIC2_NAME(Timing)(struct Vic2* v) {
 	for (unsigned c = 11; c < 16; c++) {
 		v->reads[c] = VIC2_READ_REFRESH;
 	}
-	// The dots drawn for cycle 13 are 0 to 7. A line of 65 cycles has eight more than the counter's 512, which stands
+	// The dots drawn for cycle 14 are 0 to 7. A line of 65 cycles has eight more than the counter's 512, which stands
 	// still for them; one of 63 starts over after 503.
-	for (unsigned c = 1; c <= VIC2_CYCLES_MOST; c++) {
+	for (unsigned c = 1; c <= cycles; c++) {
 		unsigned const whole = cycles == 63 ? 504 : 512;
-		v->dot[c] = (uint16_t) (c >= 13 ? 8 * (c - 13) - (cycles == 65 && c >= 63 ? 8 : 0) : whole - 8 * (13 - c));
+		v->dot[c] = (uint16_t) (c >= 14 ? 8 * (c - 14) - (cycles == 65 && c >= 64 ? 8 : 0) : whole - 8 * (14 - c));
 	}
 }
 
@@ -112,7 +113,7 @@ static inline uint64_t VIC2_NAME(Column)(const uint8_t* r, const struct Vic2Colu
 }
 
 static inline uint64_t VIC2_NAME(Graphics)(const struct Vic2* v, const uint8_t* r, uint64_t* front) {
-	uint64_t const now = VIC2_NAME(Column)(r, &v->column, front);
+	uint64_t const now = VIC2_NAME(Column)(r, &v->shown, front);
 	unsigned const scroll = 8 * (r[0x16] & 7);
 	if (!scroll) {
 		return now;
@@ -161,7 +162,7 @@ static uint64_t VIC2_NAME(Sprites)(struct Vic2* v, uint64_t dots, uint64_t front
 			}
 			s->shown++;
 			// (With the written-to half of the cycle's dots in the new colors)
-			const uint8_t* const look = v->written && i < 4 ? v->old : r;
+			const uint8_t* const look = v->written && !i ? v->old : r;
 			unsigned c;
 			if (multi) {
 				unsigned const pair = s->out >> (22 - (at & ~1u)) & 3;
@@ -233,17 +234,14 @@ static void VIC2_NAME(Draw)(VIC2_BUS* m, struct Vic2* v) {
 	// The border: from a dot of these eight on, it's as it is at the end of them
 	unsigned const before = v->border;
 	unsigned change = 0;
-	if (cycle == 16) {
-		bool const wide = was[0x16] & 8;
-		if (wide || !(r[0x16] & 8)) {
-			VIC2_NAME(Vertical)(v, wide ? was : r);
-			v->border = v->borderV ? v->border : 0;
-			change = wide ? 0 : 7;
-		}
-	} else if (cycle == 54 && !(r[0x16] & 8)) {
+	if (cycle == 17) {
+		VIC2_NAME(Vertical)(v, r);
+		v->border = v->borderV ? v->border : 0;
+		change = r[0x16] & 8 ? 0 : 7;
+	} else if (cycle == 55 && !(r[0x16] & 8)) {
 		v->border = 1;
 		change = 7;
-	} else if (cycle == 56 && was[0x16] & 8) {
+	} else if (cycle == 57 && r[0x16] & 8) {
 		v->border = 1;
 	}
 	uint8_t* const row = cycle - VIC2_FIRST_CYCLE < VIC2_DOTS / 8 && v->row < vic2Rows((enum Vic2Model) v->model) ? VIC2_ROW(m, v->row) : NULL;
@@ -254,15 +252,15 @@ static void VIC2_NAME(Draw)(VIC2_BUS* m, struct Vic2* v) {
 		if (v->borderV) {
 			dots = VIC2_ALL((uint64_t) r[0x21]);
 			if (v->written) {
-				dots = (dots & ~UINT64_C(0xFFFFFFFF)) | (VIC2_ALL((uint64_t) was[0x21]) & UINT64_C(0xFFFFFFFF));
+				dots = (dots & ~UINT64_C(0xFF)) | (VIC2_ALL((uint64_t) was[0x21]) & UINT64_C(0xFF));
 			}
 		} else {
 			dots = VIC2_NAME(Graphics)(v, r, &front);
 			if (v->written) {
 				uint64_t oldFront;
 				uint64_t const old = VIC2_NAME(Graphics)(v, was, &oldFront);
-				dots = (dots & ~UINT64_C(0xFFFFFFFF)) | (old & UINT64_C(0xFFFFFFFF));
-				front = (front & ~UINT64_C(0xFFFFFFFF)) | (oldFront & UINT64_C(0xFFFFFFFF));
+				dots = (dots & ~UINT64_C(0xFF)) | (old & UINT64_C(0xFF));
+				front = (front & ~UINT64_C(0xFF)) | (oldFront & UINT64_C(0xFF));
 			}
 		}
 		if (sprites) {
@@ -272,7 +270,7 @@ static void VIC2_NAME(Draw)(VIC2_BUS* m, struct Vic2* v) {
 			if (before | v->border) {
 				uint64_t edge = VIC2_ALL((uint64_t) r[0x20]);
 				if (v->written) {
-					edge = (edge & ~UINT64_C(0xFFFFFFFF)) | (VIC2_ALL((uint64_t) was[0x20]) & UINT64_C(0xFFFFFFFF));
+					edge = (edge & ~UINT64_C(0xFF)) | (VIC2_ALL((uint64_t) was[0x20]) & UINT64_C(0xFF));
 				}
 				uint64_t const first = change ? UINT64_MAX >> (64 - 8 * change) : 0;
 				uint64_t const covered = (before ? first : 0) | (v->border ? ~first : 0);
@@ -281,7 +279,8 @@ static void VIC2_NAME(Draw)(VIC2_BUS* m, struct Vic2* v) {
 			memcpy(row + 8 * (cycle - VIC2_FIRST_CYCLE), &dots, 8);
 		}
 	}
-	v->last = v->column;
+	v->last = v->shown;
+	v->shown = v->column;
 	v->written = 0;
 }
 
@@ -511,7 +510,7 @@ static void VIC2_NAME(Write)(struct Vic2* v, unsigned address, uint8_t data) {
 static void VIC2_NAME(Pen)(struct Vic2* v) {
 	if (!v->penDone) {
 		v->penDone = 1;
-		v->penX = (uint8_t) (v->dot[v->cycle] >> 1);
+		v->penX = (uint8_t) ((v->dot[v->cycle] + 12u) % (v->model == VIC2_6569 ? 504 : 512) >> 1);
 		v->penY = (uint8_t) v->raster;
 		VIC2_NAME(Ask)(v, VIC2_IRQ_PEN);
 	}

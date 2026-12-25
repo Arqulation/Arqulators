@@ -44,7 +44,7 @@ static void interrupt(struct Cia* c, uint8_t which) {
 	if (c->flags & c->mask && !c->irq) {
 		// The 6526's pin follows a cycle later
 		if (c->kind == CIA_6526) {
-			c->irqSoon = 1;  // (sooner than one asked for by the mask)
+			c->irqSoon = 1;
 		} else {
 			c->irq = 1;
 		}
@@ -156,10 +156,19 @@ static void step(struct Cia* c) {
 			serialClock(c);
 		}
 	}
-	if (timerStep(&c->b, &c->crb, clockedB(c))) {
+	if (timerStep(&c->b, &c->crb, clockedB(c)) && !c->lately) {
 		interrupt(c, CIA_INT_TB);
 	}
+	c->lately = 0;
+	if (c->maskSoon) {
+		c->maskSoon = 0;
+		c->mask = c->maskNext;
+		interrupt(c, 0);
+	}
 }
+
+// Whether something is about to happen besides the timers' counting
+static bool busy(const struct Cia* c) { return c->irqSoon || c->serialSoon || c->alarmSoon || c->maskSoon || c->lately; }
 
 // How many cycles a timer goes on for with nothing but its count changing
 static uint32_t quiet(const struct CiaTimer* t, uint8_t control, bool clocked) {
@@ -175,7 +184,7 @@ static uint32_t quiet(const struct CiaTimer* t, uint8_t control, bool clocked) {
 void ciaRun(struct Cia* c, uint32_t cycles) {
 	while (cycles) {
 		uint32_t const a = quiet(&c->a, c->cra, clockedA(c)), b = quiet(&c->b, c->crb, clockedB(c));
-		uint32_t n = c->irqSoon || c->serialSoon || c->alarmSoon ? 0 : a < b ? a : b;
+		uint32_t n = busy(c) ? 0 : a < b ? a : b;
 		if (!n) {
 			step(c);
 			cycles--;
@@ -190,7 +199,7 @@ void ciaRun(struct Cia* c, uint32_t cycles) {
 
 uint32_t ciaNext(const struct Cia* c) {
 	uint32_t const a = quiet(&c->a, c->cra, clockedA(c)), b = quiet(&c->b, c->crb, clockedB(c));
-	uint32_t const n = c->irqSoon || c->serialSoon || c->alarmSoon ? 0 : a < b ? a : b;
+	uint32_t const n = busy(c) ? 0 : a < b ? a : b;
 	return n == UINT32_MAX ? n : n + 1;
 }
 
@@ -316,6 +325,7 @@ uint8_t ciaRead(struct Cia* c, unsigned reg) {
 		// (The top bit is the pin, which the 6526's flags are a cycle ahead of)
 		uint8_t const v = (uint8_t) ((c->flags & 31) | (c->irq ? 0x80 : 0));
 		c->flags = c->irq = c->irqSoon = 0;
+		c->lately = c->kind == CIA_6526;
 		return v;
 	}
 	case CIA_CRA: return c->cra;
@@ -381,14 +391,17 @@ void ciaWrite(struct Cia* c, unsigned reg, uint8_t data) {
 		c->sdr = data;
 		c->full = c->cra & A_OUTPUT ? 1 : c->full;
 		break;
-	case CIA_ICR:
-		c->mask = data & 0x80 ? c->mask | (data & 31) : c->mask & (uint8_t) ~data;
-		// One that has happened already asks now, or on the 6526 two cycles from now
-		if (c->kind == CIA_8520) {
-			interrupt(c, 0);
-		} else if (c->flags & c->mask && !c->irq && !c->irqSoon) {
-			c->irqSoon = 2;
+	case CIA_ICR: {
+		uint8_t const was = c->maskSoon ? c->maskNext : c->mask;
+		uint8_t const mask = data & 0x80 ? was | (data & 31) : was & (uint8_t) ~data;
+		if (c->kind == CIA_6526) {
+			c->maskNext = mask;
+			c->maskSoon = 1;
+		} else {
+			c->mask = mask;
+			interrupt(c, 0);  // one that has happened already asks now
 		}
+	}
 		break;
 	case CIA_CRA: {
 		if ((data ^ c->cra) & A_OUTPUT) {
