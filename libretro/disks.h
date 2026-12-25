@@ -64,6 +64,8 @@ enum { DISKS_NONE = 127 };
 void disksBeside(unsigned drive, unsigned which);
 // How many there are of the game's, without the blank one: 0 when none are open.
 unsigned disksCount(void);
+// One of them, for a machine with a second drive to put in it; NULL past the last or for one taken away.
+struct ArqDisk* disksGet(unsigned index);
 // Every frame, with whether the drive is turning: what was written is kept when it stops.
 void disksFrame(bool turning);
 
