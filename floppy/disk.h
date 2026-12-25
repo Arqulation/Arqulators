@@ -65,6 +65,9 @@ struct ArqDiskAt {
 
 // A disk from an image's bytes (copied); NULL when they aren't one.
 struct ArqDisk* arqDiskOpen(const uint8_t* data, size_t size);
+// The same, and a .d88's high-density disks too, for a machine whose drives read them; and whether it's one.
+struct ArqDisk* arqDiskOpenHigh(const uint8_t* data, size_t size);
+bool arqDiskHigh(const struct ArqDisk* disk);
 // The same from sectors alone, in order of cylinder, head and number (from 1), 128 bytes << code each. NULL when it isn't
 // a whole number of cylinders.
 struct ArqDisk* arqDiskOpenSectors(const uint8_t* data, size_t size, unsigned heads, unsigned sectors, unsigned code);

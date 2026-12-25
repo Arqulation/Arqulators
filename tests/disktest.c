@@ -769,7 +769,7 @@ static void d88Disk(void) {
 		for (int k = 0; k < 6; k++) {
 			exact[(r & 1 ? 0x1C : 0) + dice() % (size > 0x1C ? size - 0x1C : 1)] = (uint8_t) dice();
 		}
-		struct ArqDisk* const x = arqDiskOpen(exact, size);
+		struct ArqDisk* const x = (r & 2 ? arqDiskOpenHigh : arqDiskOpen)(exact, size);
 		for (unsigned c = 0; x && c < arqDiskCylinders(x); c++) {
 			arqDiskTrack(x, c, 0);
 			arqDiskTrack(x, c, 1);
