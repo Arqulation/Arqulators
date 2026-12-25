@@ -154,6 +154,23 @@ static void shortImage(void) {
 	free(image);
 }
 
+// Sectors an MSX image marks as unreadable: one with a wrong CRC and one that isn't there
+static void unreadSectors(void) {
+	uint8_t* const image = noise(737280);
+	image[0x0B] = 0;
+	memcpy(image + 4 * 512, "_ErrSec_\x04", 9);
+	memcpy(image + 6 * 512, "_ErrSec_\x08", 9);
+	struct ArqDisk* const d = arqDiskOpen(image, 737280);
+	const struct ArqDiskTrack* const t = arqDiskTrack(d, 0, 0);
+	struct Found const bad = find(t, 5, 512, 1), next = find(t, 6, 512, 1);
+	check("a sector marked for its CRC is found", bad.idGood && bad.data, 1);
+	check("and its CRC is wrong", bad.dataGood, 0);
+	check("one marked as not found isn't there", find(t, 7, 512, 1).id, 0);
+	check("the one between is good", next.idGood && next.dataGood && !memcmp(next.bytes, image + 5 * 512, 512), 1);
+	arqDiskClose(d);
+	free(image);
+}
+
 static uint32_t half(const uint8_t* bits, uint32_t n) {
 	uint32_t v = 0;
 	for (uint32_t i = 0; i < 32; i++) {
@@ -717,6 +734,7 @@ int main(void) {
 	sectorImage(80, 2, 8);
 	sectorImage(82, 2, 10);
 	shortImage();
+	unreadSectors();
 	amigaImage();
 	cpcDisk();
 	manySectors();
