@@ -423,3 +423,8 @@ add_test(NAME mc6845 COMMAND mc6845test)
 add_executable(v9938test v9938test.c)
 target_link_libraries(v9938test arqulators-v9938)
 add_test(NAME v9938 COMMAND v9938test 1)
+
+# The V9990 (vdp/v9990) by its manuals: its modes, sprites, cursors, commands, interrupts, and crafted states
+add_executable(v9990test v9990test.c)
+target_link_libraries(v9990test arqulators-v9990)
+add_test(NAME v9990 COMMAND v9990test 1)
