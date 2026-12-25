@@ -298,6 +298,9 @@ void gfxGlPresent(GfxDevice* device) {
 	if (d->passOpen) {
 		gglEndPass(device);
 	}
+	// A frontend that doesn't put it back itself would show no more than our last scissor's corner of its window
+	// (RetroArch's gl driver before August 2026). Every pass turns it on again.
+	d->gl.Disable(GL_SCISSOR_TEST);
 	gglFlush(device);
 }
 
