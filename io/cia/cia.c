@@ -222,8 +222,8 @@ void ciaTod(struct Cia* c) {
 	}
 	if (c->kind == CIA_8520) {
 		// The carry into the upper half comes late, and the alarm sees the count without it
-		bool const carry = (c->tod & 0xFFF) == 0xFFF;
-		c->tod = (c->tod & 0xFFF000) | ((c->tod + 1) & 0xFFF);
+		bool const carry = (c->tod & 0xFFF) == 0xFFF && !c->carryAtOnce;
+		c->tod = carry ? c->tod & 0xFFF000 : (c->tod + 1) & 0xFFFFFF;
 		alarm(c, ALARM_DELAY);
 		if (carry) {
 			c->tod = (c->tod + 0x1000) & 0xFFFFFF;

@@ -44,6 +44,7 @@ struct Cia {
 	uint8_t todStopped, todLatched, todTicks;
 	uint8_t todMatched;      // whether the clock was at its alarm when the 8520 last looked
 	uint8_t alarmSoon;       // the cycles until the 8520 tells of it
+	uint8_t carryAtOnce;     // set by the machine after ciaPower, for an 8520 whose count goes up as one: 0 for the A500's
 };
 
 void ciaPower(struct Cia* c, enum CiaKind kind);

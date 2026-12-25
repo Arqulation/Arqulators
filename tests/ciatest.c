@@ -309,6 +309,23 @@ static void event8520(void) {
 		check("and the count after it", ciaRead(&c, CIA_TOD2) << 16 | ciaRead(&c, CIA_TOD1) << 8 | ciaRead(&c, CIA_TOD0),
 			(carries[i].count + 1) & 0xFFFFFF);
 	}
+	for (unsigned n = 0; n < 2; n++) {
+		ciaPower(&c, CIA_8520);
+		c.carryAtOnce = 1;
+		ciaWrite(&c, CIA_CRB, 0x80);
+		ciaWrite(&c, CIA_TOD2, 0);
+		ciaWrite(&c, CIA_TOD1, n ? 0x10 : 0);
+		ciaWrite(&c, CIA_TOD0, 0);
+		ciaWrite(&c, CIA_CRB, 0);
+		ciaWrite(&c, CIA_TOD2, 0);
+		ciaWrite(&c, CIA_TOD1, 0x0F);
+		ciaWrite(&c, CIA_TOD0, 0xFF);
+		ciaRun(&c, 5);
+		ciaRead(&c, CIA_ICR);
+		ciaTod(&c);
+		ciaRun(&c, 5);
+		check("a carry at once passes no count but the next", ciaRead(&c, CIA_ICR) >> 2 & 1, n);
+	}
 	static const uint8_t stops[3] = { 0, 0, 1 }, fires[3] = { 0, 1, 1 };
 	for (unsigned n = 0; n < 3; n++) {
 		ciaPower(&c, CIA_8520);
