@@ -29,6 +29,7 @@ struct ArqDisk {
 	uint32_t length;                     // DMK: a track's bytes in the file
 	uint32_t starts[ARQ_DISK_CYLINDERS]; // FSD: where each track is in the file, 0 for none
 	uint8_t code;                        // SECTORS: their size, 128 << this
+	bool mayBeAcorn;                     // Acorn's sectors alone are wanted too
 	bool mayBeHigh, high;                // D88: a high-density disk is wanted too, and is one
 	struct ArqDiskTrack tracks[TRACKS];  // cells NULL until asked for
 };
@@ -1030,7 +1031,7 @@ static bool identify(struct ArqDisk* d) {
 		d->kind = ARQ_DISK_FSD;
 		return true;
 	}
-	if (dfsIs(d)) {
+	if (d->mayBeAcorn && dfsIs(d)) {
 		d->kind = ARQ_DISK_DFS;
 		return true;
 	}
@@ -1091,6 +1092,11 @@ struct ArqDisk* arqDiskOpen(const uint8_t* data, size_t size) { return openAs(da
 
 struct ArqDisk* arqDiskOpenHigh(const uint8_t* data, size_t size) {
 	struct ArqDisk const like = { .mayBeHigh = true };
+	return openAs(data, size, identify, &like);
+}
+
+struct ArqDisk* arqDiskOpenAcorn(const uint8_t* data, size_t size) {
+	struct ArqDisk const like = { .mayBeAcorn = true };
 	return openAs(data, size, identify, &like);
 }
 

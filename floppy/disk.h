@@ -69,6 +69,9 @@ struct ArqDisk* arqDiskOpen(const uint8_t* data, size_t size);
 // The same, and a .d88's high-density disks too, for a machine whose drives read them; and whether it's one.
 struct ArqDisk* arqDiskOpenHigh(const uint8_t* data, size_t size);
 bool arqDiskHigh(const struct ArqDisk* disk);
+// The same, and Acorn's .ssd and .dsd too, for their machines: only a likely catalogue tells those, and other
+// computers' disks can look as if they had one.
+struct ArqDisk* arqDiskOpenAcorn(const uint8_t* data, size_t size);
 // The same from sectors alone, in order of cylinder, head and number (from 1), 128 bytes << code each. NULL when it isn't
 // a whole number of cylinders.
 struct ArqDisk* arqDiskOpenSectors(const uint8_t* data, size_t size, unsigned heads, unsigned sectors, unsigned code);

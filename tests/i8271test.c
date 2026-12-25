@@ -90,9 +90,12 @@ static bool same(unsigned sector, unsigned n) {
 
 static void start(void) {
 	arqDiskClose(d.disk[0]);
-	d.disk[0] = arqDiskOpen(image, sizeof(image));
+	d.disk[0] = arqDiskOpenAcorn(image, sizeof(image));
 	d.protect[0] = false;
 	check("the disk opens", d.disk[0] != NULL, 1);
+	struct ArqDisk* const plain = arqDiskOpen(image, sizeof(image));
+	check("but as Acorn's only when asked", plain && arqDiskKind(plain) == ARQ_DISK_DFS, 0);
+	arqDiskClose(plain);
 	memset(&f, 0, sizeof(f));
 	i8271Reset(&f);
 	check("SPECIFY has no result", COMMAND(0x35, 0x0D, 4, 10, 0xC8), -1);
