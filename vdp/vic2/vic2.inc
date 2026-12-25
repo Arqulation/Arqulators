@@ -221,19 +221,22 @@ static void VIC2_NAME(Sprite)(struct Vic2* v, unsigned n, unsigned first, unsign
 	// Its own data's cycles: it stands still from the first one's middle until just into the second, and is over
 	unsigned const own = v->reads[v->cycle] == VIC2_READ_POINTER + n ? 1 : v->reads[v->cycle] == VIC2_READ_SPRITE + n ? 2 : 0;
 	if (!(v->running & bit)) {
-		if (!(v->shows & bit) || own == 2) {
+		if (!(v->shows & bit)) {
 			return;
 		}
 		i = (r[2 * n] | (r[0x10] >> n & 1u) << 8) - v->dot[v->cycle];
-		if (i < first || i >= end || (own && i >= 4)) {
+		if (i < first || i >= end || (own == 1 && i >= 4) || (own == 2 && i < 7)) {
 			return;
+		}
+		if (own == 2) {
+			s->data = s->next;  // (what has just been read can start with the second one's last dot)
 		}
 		v->running |= bit;
 		s->half = s->paired = s->code = 0;
 	}
 	unsigned const wide = r[0x1D] >> n & 1, multi = r[0x1C] >> n & 1;
 	for (; i < end; i++) {
-		if (own && (own == 2 || i >= 4)) {
+		if (own == 1 ? i >= 4 : own == 2 && i < 7) {
 			if (own == 2 && i >= VIC2_SPRITE_ENDS) {
 				v->running &= (uint8_t) ~bit;
 				break;
@@ -286,6 +289,9 @@ static uint64_t VIC2_NAME(Sprites)(struct Vic2* v, uint64_t dots, uint64_t front
 			VIC2_NAME(Sprite)(v, n, VIC2_SPRITE_LATE, 7, between, &shown);
 			between[0x1C] = r[0x1C];
 			VIC2_NAME(Sprite)(v, n, 7, 8, between, &shown);
+		} else if (v->reads[v->cycle] == VIC2_READ_SPRITE + n) {
+			VIC2_NAME(Sprite)(v, n, 0, 7, r, &shown);
+			VIC2_NAME(Sprite)(v, n, 7, 8, r, &shown);
 		} else {
 			VIC2_NAME(Sprite)(v, n, 0, 8, r, &shown);
 		}
@@ -388,7 +394,9 @@ static void VIC2_NAME(Draw)(VIC2_BUS* m, struct Vic2* v) {
 	}
 	if (v->reads[cycle] >= VIC2_READ_SPRITE) {
 		struct Vic2Sprite* const s = &v->sprite[v->reads[cycle] & 7];
-		s->data = s->next;
+		if (!(v->running >> (v->reads[cycle] & 7) & 1)) {
+			s->data = s->next;
+		}
 	}
 	v->shown = v->column;
 	v->sees[0] = v->sees[0] ? 0xFF : 0xF0, v->sees[1] = v->sees[1] ? 0xFF : 0xF0;
