@@ -60,11 +60,6 @@
 #include <stdbool.h>
 #include <string.h>
 
-// The shift register's mode (ACR bits 4-2): disabled; in under T2, phase 2 or CB1; out free-running at
-// T2's rate; out under T2, phase 2 or CB1
-enum { M6522_SR_OFF, M6522_SR_IN_T2, M6522_SR_IN_PHI2, M6522_SR_IN_CB1, M6522_SR_FREE, M6522_SR_OUT_T2,
-	M6522_SR_OUT_PHI2, M6522_SR_OUT_CB1 };
-
 static inline unsigned M6522_NAME(SrMode)(const struct M6522* v) {
 	return (v->acr >> 2) & 7;
 }

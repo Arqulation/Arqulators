@@ -12,10 +12,18 @@
 // mc6845Step runs one character's clock, inlined into the machine, and leaves the pins as they are during it.
 // struct Mc6845 is a save state's: nothing in it points outside.
 //
-// Not here yet: interlace (R8's low bits are kept and do nothing), the skews in R8, and the light pen.
+// Interlace is only for a machine that defines MC6845_INTERLACE as 1 before including this. With R8's bit 0 set,
+// every other frame is a line longer, for the half line each has on the chip; with bit 1 too, a frame takes every other
+// line of a row, the even ones and then the odd. mc6845Field says which. Without it, R8's low bits do nothing.
+//
+// Not here yet: the skews in R8, and the light pen.
 
 #include <stdbool.h>
 #include <stdint.h>
+
+#ifndef MC6845_INTERLACE
+#define MC6845_INTERLACE 0
+#endif
 
 // The makes, numbered as CPC programmers do
 enum Mc6845Type {
@@ -57,11 +65,28 @@ uint8_t mc6845Status(const struct Mc6845* c);
 // After a save state is put back: what it says brought into range.
 void mc6845Loaded(struct Mc6845* c);
 
+// 1 in the second of an interlaced picture's two frames
+static inline unsigned mc6845Field(const struct Mc6845* c) {
+	return MC6845_INTERLACE && c->regs[8] & 1 ? c->frames & 1 : 0;
+}
+// 1 while a frame takes every other line
+static inline unsigned mc6845Halves(const struct Mc6845* c) {
+	return MC6845_INTERLACE && (c->regs[8] & 3) == 3;
+}
+// The row's first line, and whether this one is its last
+static inline uint8_t mc6845First(const struct Mc6845* c) {
+	return mc6845Halves(c) ? mc6845Field(c) : 0;
+}
+static inline bool mc6845Last(const struct Mc6845* c) {
+	return mc6845Halves(c) ? (c->line | 1) == (c->regs[9] | 1) : c->line == c->regs[9];
+}
+
 static inline void mc6845NewFrame(struct Mc6845* c) {
-	c->line = c->row = c->adjusting = c->adjust = 0;
+	c->frames++;
+	c->line = mc6845First(c);
+	c->row = c->adjusting = c->adjust = 0;
 	c->down = 1;
 	c->matched = 0;
-	c->frames++;
 	c->next = (uint16_t) (c->regs[12] << 8 | c->regs[13]);
 }
 
@@ -72,21 +97,23 @@ static inline void mc6845NewLine(struct Mc6845* c) {
 		unsigned const length = has && c->regs[3] >> 4 ? c->regs[3] >> 4 : 16;
 		c->vsync = ++c->vsyncCount < length;
 	}
+	uint8_t const adjust = c->regs[5] + mc6845Field(c), step = 1 + mc6845Halves(c);
 	if (c->adjusting) {
-		c->line = (c->line + 1) & 31;
-		if (++c->adjust == c->regs[5]) {
+		c->line = (c->line + step) & 31;
+		if (++c->adjust == adjust) {
 			mc6845NewFrame(c);
 		} else {
 			c->adjust &= 31;
 		}
-	} else if (c->line != c->regs[9]) {
-		c->line = (c->line + 1) & 31;
+	} else if (!mc6845Last(c)) {
+		c->line = (c->line + step) & 31;
 	} else if (c->row != c->regs[4]) {
-		c->line = 0;
+		c->line = mc6845First(c);
 		c->row = (c->row + 1) & 127;
 		c->matched = 0;
-	} else if (c->regs[5]) {
-		c->line = c->adjust = 0;
+	} else if (adjust) {
+		c->line = mc6845First(c);
+		c->adjust = 0;
 		c->row = (c->row + 1) & 127;
 		c->matched = 0;
 		c->adjusting = 1;
@@ -110,7 +137,7 @@ static inline void mc6845Step(struct Mc6845* c) {
 	}
 	if (c->column == c->regs[1]) {
 		c->across = 0;
-		if (c->line == c->regs[9]) {
+		if (mc6845Last(c)) {
 			c->next = (c->start + c->column) & 0x3FFF;
 		}
 	}
