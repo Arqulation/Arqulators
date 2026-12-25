@@ -10,6 +10,8 @@
 # later):
 #
 #   arqulators/package/cores/build.sh <version> arq_nes arq_nes_arcade
+#
+# COMPILER=clang builds with clang 19 (deps.sh installs it) instead of Debian 11's GCC 10.
 set -euo pipefail
 [ $# -ge 2 ] || { echo "usage: $0 <version> <core>..." >&2; exit 2; }
 version=$1
@@ -18,8 +20,12 @@ root=$PWD
 mkdir -p files
 for arch in x86_64 aarch64; do
 	toolchain=() strip=strip
+	if [ "${COMPILER:-gcc}" = clang ]; then
+		toolchain=(-DCMAKE_C_COMPILER=clang-19 -DCMAKE_CXX_COMPILER=clang++-19)
+	fi
 	if [ $arch = aarch64 ]; then
 		toolchain=(-DCMAKE_TOOLCHAIN_FILE="$root/arqulators/package/appimage/aarch64.cmake")
+		[ "${COMPILER:-gcc}" = clang ] && toolchain=(-DCMAKE_TOOLCHAIN_FILE="$root/arqulators/package/appimage/aarch64-clang.cmake")
 		strip=aarch64-linux-gnu-strip
 	fi
 	cmake -S . -B "build-$arch" "${toolchain[@]}" -DCMAKE_BUILD_TYPE=Release
