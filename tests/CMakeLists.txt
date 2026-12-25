@@ -64,12 +64,26 @@ target_compile_options(z80test PRIVATE -Wall -Wextra -Wno-unused-function -O1)
 target_link_libraries(z80test arqulators-z80)
 add_test(NAME z80-manual COMMAND z80test)
 
+# The address the Z80 has on the bus in each cycle, its internal ones too (tests/z80bus.c).
+add_executable(z80bus z80bus.c)
+set_target_properties(z80bus PROPERTIES C_STANDARD 11)
+target_compile_options(z80bus PRIVATE -Wall -Wextra -Wno-unused-function -O1)
+target_link_libraries(z80bus arqulators-z80)
+add_test(NAME z80-bus COMMAND z80bus)
+
 # The MCS-48's cycles, instructions, stack, interrupts and timer, from Intel's manual (tests/mcs48test.c).
 add_executable(mcs48test mcs48test.c)
 set_target_properties(mcs48test PROPERTIES C_STANDARD 11)
 target_compile_options(mcs48test PRIVATE -Wall -Wextra -Wno-unused-function -O1)
 target_link_libraries(mcs48test arqulators-mcs48)
 add_test(NAME mcs48-manual COMMAND mcs48test)
+
+# The R800 against a turbo R's own times (tests/r800test.c).
+add_executable(r800test r800test.c)
+set_target_properties(r800test PROPERTIES C_STANDARD 11)
+target_compile_options(r800test PRIVATE -Wall -Wextra -Wno-unused-function -O1)
+target_link_libraries(r800test arqulators-z80)
+add_test(NAME r800 COMMAND r800test)
 
 # ZEXALL, the instruction exerciser whose CRCs come from a real Z80 (tests/z80zexall.c), given MAME's
 # zexall set: cmake -DARQULATORS_ZEXALL=path/to/zexall.zip. It runs 46.7 billion clocks, about a
@@ -175,6 +189,14 @@ foreach(form oplltest opllfuzz opllfuzz-vrc7)
 	target_link_libraries(${form} arqulators-opll m)
 endforeach()
 add_test(NAME opll-manual COMMAND oplltest)
+
+# The OPL (snd/opl) as a Y8950 against its Application Manual (tests/opltest.c).
+add_executable(opltest opltest.c)
+set_target_properties(opltest PROPERTIES C_STANDARD 11)
+target_compile_options(opltest PRIVATE -Wall -Wextra -Wno-unused-function -O1)
+target_link_libraries(opltest arqulators-opl m)
+add_test(NAME opl-manual COMMAND opltest)
+
 add_test(NAME opll COMMAND opllfuzz 1 1000000)
 set_tests_properties(opll PROPERTIES PASS_REGULAR_EXPRESSION "1000000 140 afebf9d96d1b7a8d")
 add_test(NAME opll-vrc7 COMMAND opllfuzz-vrc7 1 1000000)
@@ -206,6 +228,24 @@ if(ARQULATORS_YMFM)
 	target_link_libraries(opmlockstep arqulators-opm)
 	add_test(NAME opm-ymfm COMMAND opmlockstep 1 8000000)
 endif()
+
+# Konami's SCC (snd/scc): run in stretches against a clock at a time
+# The TMS9918's dots drawn together, against its steps, on random screens (tests/tms9918test.c)
+add_executable(tms9918test tms9918test.c)
+target_link_libraries(tms9918test arqulators-tms9918)
+add_test(NAME tms9918 COMMAND tms9918test 1 400)
+
+add_executable(scctest scctest.c)
+target_link_libraries(scctest arqulators-scc)
+add_test(NAME scc COMMAND scctest 1 20000)
+
+# The 6522 VIA (io/m6522): its timers' times, runs of cycles at once against one at a time, and save states
+# (tests/m6522test.c).
+add_executable(m6522test m6522test.c)
+set_target_properties(m6522test PROPERTIES C_STANDARD 11)
+target_compile_options(m6522test PRIVATE -Wall -Wextra -O1)
+target_link_libraries(m6522test arqulators-m6522)
+add_test(NAME m6522 COMMAND m6522test 1 200000)
 
 # The AY-3-8910 (snd/ay8910) and AY-3-8914: Skip, which takes steps in runs, against Step taking them one at
 # a time, for a million runs between random register writes (tests/ayskip.c).
@@ -330,7 +370,51 @@ target_compile_options(disktest PRIVATE -Wall -Wextra -O1)
 target_link_libraries(disktest arqulators-floppy arqulators-common)
 add_test(NAME floppy-images COMMAND disktest)
 
+# Western Digital's floppy controllers, driven by their registers on a made-up disk (tests/wd179xtest.c).
+add_executable(wd179xtest wd179xtest.c)
+set_target_properties(wd179xtest PROPERTIES C_STANDARD 11)
+target_compile_options(wd179xtest PRIVATE -Wall -Wextra -O1)
+target_link_libraries(wd179xtest arqulators-floppy)
+add_test(NAME wd179x COMMAND wd179xtest)
+
+# A core's floppy disks, their playlists, states and kept writes, with a pretend frontend (tests/diskstest.c).
+add_executable(diskstest diskstest.c)
+set_target_properties(diskstest PROPERTIES C_STANDARD 11)
+target_compile_options(diskstest PRIVATE -Wall -Wextra -O1)
+target_link_libraries(diskstest arqulators-disks arqulators-archive)
+add_test(NAME disks COMMAND diskstest ${CMAKE_CURRENT_BINARY_DIR})
+
+# A core's cassettes: playlists, a set's others, disk control and states (tests/tapestest.c).
+add_executable(tapestest tapestest.c)
+set_target_properties(tapestest PROPERTIES C_STANDARD 11)
+target_compile_options(tapestest PRIVATE -Wall -Wextra -O1)
+target_link_libraries(tapestest arqulators-tapes arqulators-archive)
+add_test(NAME tapes COMMAND tapestest ${CMAKE_CURRENT_BINARY_DIR})
+
+# The uPD765 disk controller on disks made there
+add_executable(upd765test upd765test.c)
+target_link_libraries(upd765test arqulators-floppy)
+add_test(NAME upd765 COMMAND upd765test)
+
+# Tape images and the pulses they play, and spoilt ones (tests/tapetest.c).
+add_executable(tapetest tapetest.c)
+set_target_properties(tapetest PROPERTIES C_STANDARD 11)
+target_compile_options(tapetest PRIVATE -Wall -Wextra -O1)
+target_link_libraries(tapetest arqulators-tape)
+add_test(NAME tape-images COMMAND tapetest)
+
 # The gfx tests run on the machine's Vulkan. They have their own folder because it enables C++. The tests
 # above build without C++, so arqulators-spirv is built on its own for them, while this folder builds it
 # as part of the main build.
 add_subdirectory(gfx)
+
+# The 6845's counts, for each make of it (tests/mc6845test.c)
+add_executable(mc6845test mc6845test.c)
+target_compile_options(mc6845test PRIVATE -Wall -Wextra)
+target_link_libraries(mc6845test arqulators-mc6845)
+add_test(NAME mc6845 COMMAND mc6845test)
+
+# The V9938 (vdp/v9938): its pictures, sprites, commands and their times, and crafted states
+add_executable(v9938test v9938test.c)
+target_link_libraries(v9938test arqulators-v9938)
+add_test(NAME v9938 COMMAND v9938test 1)

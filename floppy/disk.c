@@ -25,6 +25,7 @@ struct ArqDisk {
 	uint32_t most;                       // the most cells a written track may have
 	struct Ipf ipf;                      // IPF
 	bool extended;                       // CPC: the extended .dsk
+	uint32_t length;                     // DMK: a track's bytes in the file
 	struct ArqDiskTrack tracks[TRACKS];  // cells NULL until asked for
 };
 
@@ -231,7 +232,21 @@ static bool ibmTrack(struct ArqDiskTrack* t, struct Sector* sectors, unsigned co
 			}
 		}
 	}
+	for (unsigned i = 0; i < count; i++) {
+		// The zeros at its end are the next sector's, before its mark
+		struct Sector* const s = &sectors[i];
+		for (int zeros = 0; s->data && zeros < 12 && s->after > 24 && !s->data[s->size + s->after - 1]; zeros++) {
+			s->after--;
+		}
+	}
 	uint32_t need = trackCells(sectors, count, gap3);
+	if (count && sectors[count - 1].data && need + SHORT > CELLS) {
+		// What's stored past the last sector may go on through the index hole, into the track's start
+		struct Sector* const last = &sectors[count - 1];
+		uint32_t const over = (need + SHORT - CELLS + 15) / 16;
+		last->after = last->after > 24 + over ? last->after - over : last->after > 24 ? 24 : last->after;
+		need = trackCells(sectors, count, gap3);
+	}
 	if (need + SHORT > CELLS) {
 		cutLong(sectors, count, CELLS - SHORT);
 	}
@@ -490,6 +505,76 @@ static bool findSectors(struct ArqDisk* d) {
 	return false;
 }
 
+// --- .dmk, David Keil's: 16 bytes, then each track's bytes as a controller would read them, after a table of
+// where its IDs' marks are. Which other bytes have clocks missing isn't said: the marks before those IDs, and
+// before the data after each.
+
+enum { DMK_HEADER = 16, DMK_TABLE = 128, DMK_IDS = DMK_TABLE / 2 };
+
+// Whether three A1s and then a mark are at a byte of a track (t, with length bytes)
+static bool dmkMark(const uint8_t* t, uint32_t length, uint32_t at) {
+	return at >= DMK_TABLE + 3u && at < length && t[at - 1] == 0xA1 && t[at - 2] == 0xA1 && t[at - 3] == 0xA1;
+}
+
+static bool dmkIs(struct ArqDisk* d) {
+	const uint8_t* const f = d->file;
+	uint32_t const length = d->size > DMK_HEADER ? get16(f + 2) : 0;
+	if (length <= DMK_TABLE || length > 0x4000 || (f[0] && f[0] != 0xFF) || !f[1] || get32(f + 12) || d->size < DMK_HEADER + length) {
+		return false;
+	}
+	// Its first track with an ID has it where the table says
+	for (size_t at = DMK_HEADER; at + length <= d->size; at += length) {
+		uint32_t const id = get16(f + at);
+		if (id) {
+			d->length = length;
+			d->heads = f[4] & 0x10 ? 1 : 2;
+			d->cylinders = f[1] < ARQ_DISK_CYLINDERS ? f[1] : ARQ_DISK_CYLINDERS;
+			return id & 0x8000 && dmkMark(f + at, length, id & 0x3FFF) && f[at + (id & 0x3FFF)] == 0xFE;
+		}
+	}
+	return false;
+}
+
+static bool dmkTrack(struct ArqDisk* d, struct ArqDiskTrack* t, unsigned cylinder, unsigned head) {
+	uint32_t const length = d->length;
+	size_t const from = DMK_HEADER + (size_t) (cylinder * d->heads + head) * length;
+	if (from + length > d->size) {
+		return false;
+	}
+	const uint8_t* const f = d->file + from;
+	// The bytes the marks are at
+	uint8_t marks[0x4000 / 8] = { 0 };
+	bool any = false;
+	for (int i = 0; i < DMK_IDS; i++) {
+		uint32_t const id = get16(f + i * 2), at = id & 0x3FFF;
+		if (!(id & 0x8000) || !dmkMark(f, length, at)) {
+			continue;
+		}
+		any = true;
+		setBit(marks, at);
+		// Its data's within 43 bytes of its end, or it has none (Western Digital's controllers give up there)
+		for (uint32_t n = at + 7; n < at + 7 + 60 && n < length; n++) {
+			if (dmkMark(f, length, n) && f[n] >= 0xF8 && f[n] <= 0xFB) {
+				setBit(marks, n);
+				break;
+			}
+		}
+	}
+	struct Writer w;
+	if (!any || !writerStart(&w, (length - DMK_TABLE) * 16)) {
+		return false;
+	}
+	for (uint32_t n = DMK_TABLE; n < length; n++) {
+		if (n + 3 < length && bitAt(marks, n + 3)) {
+			mark(&w, 0x4489, f[n + 3]);
+			n += 3;
+		} else {
+			mfm(&w, f[n]);
+		}
+	}
+	return writerEnd(&w, t, w.at, 0x4E);
+}
+
 static bool identify(struct ArqDisk* d) {
 	if (ipfIs(d->file, d->size)) {
 		d->kind = ARQ_DISK_IPF;
@@ -506,6 +591,10 @@ static bool identify(struct ArqDisk* d) {
 		d->cylinders = d->file[0x30] < ARQ_DISK_CYLINDERS ? d->file[0x30] : ARQ_DISK_CYLINDERS;
 		d->heads = d->file[0x31];
 		return d->cylinders && (d->heads == 1 || d->heads == 2);
+	}
+	if (dmkIs(d)) {
+		d->kind = ARQ_DISK_DMK;
+		return true;
 	}
 	for (unsigned sectors = 11; sectors <= 22; sectors += 11) {
 		size_t const cylinder = (size_t) sectors * 512 * 2;
@@ -547,6 +636,8 @@ struct ArqDisk* arqDiskOpen(const uint8_t* data, size_t size) {
 	if (d->ipf.longest + d->ipf.longest / 8 > d->most) {
 		d->most = d->ipf.longest + d->ipf.longest / 8;
 	}
+	uint32_t const cells = d->length > DMK_TABLE ? (d->length - DMK_TABLE) * 16 : 0;
+	d->most = cells + cells / 8 > d->most ? cells + cells / 8 : d->most;
 	for (unsigned i = 0; d->kind == ARQ_DISK_CPC && i < d->cylinders * d->heads; i++) {
 		uint32_t const count = trackOf(d, i / d->heads, i % d->heads)->count;
 		d->most = count + count / 8 > d->most ? count + count / 8 : d->most;
@@ -574,6 +665,7 @@ void arqDiskClose(struct ArqDisk* d) {
 }
 
 enum ArqDiskKind arqDiskKind(const struct ArqDisk* d) { return d->kind; }
+uint32_t arqDiskCrc(const struct ArqDisk* d) { return d->crc; }
 unsigned arqDiskPlatforms(const struct ArqDisk* d) { return d->kind == ARQ_DISK_ADF ? 1u << ARQ_DISK_AMIGA : d->ipf.platforms; }
 unsigned arqDiskCylinders(const struct ArqDisk* d) { return d->cylinders; }
 unsigned arqDiskHeads(const struct ArqDisk* d) { return d->heads; }
@@ -588,6 +680,7 @@ static struct ArqDiskTrack* trackOf(struct ArqDisk* d, unsigned cylinder, unsign
 	bool made = false;
 	if (cylinder < d->cylinders && head < d->heads) {
 		made = d->kind == ARQ_DISK_IPF ? ipfTrack(&d->ipf, d->file, cylinder * ARQ_DISK_HEADS + head, t) : d->kind == ARQ_DISK_ADF ? amigaTrack(d, t, cylinder, head) : d->kind == ARQ_DISK_CPC ? cpcTrack(d, t, cylinder, head) :
+			d->kind == ARQ_DISK_DMK ? dmkTrack(d, t, cylinder, head) :
 			sectorsTrack(d, t, cylinder, head);
 	}
 	if (!made) {
