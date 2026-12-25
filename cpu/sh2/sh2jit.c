@@ -1507,6 +1507,17 @@ static __attribute__((cold, noinline)) void turboPending(struct Sh2* c)
 
 #if defined(__aarch64__)
 extern void* ResumeStub[2];
+
+// Turbo, from the Dispatch stub: where to go in the block for this CPU's state, which the table doesn't hold
+// (NULL: out to the run loop).
+void* dispatchMiss(struct Sh2* c)
+{
+	if (c->timestamp >= c->FRT_WDT_NextTS || c->EPending) {
+		return NULL;
+	}
+	const struct Entry* const en = lookupOrCompile(c, c->which, false);
+	return !en ? NULL : en->fast ? en->fast : en->code;
+}
 #endif
 
 static inline __attribute__((always_inline)) bool jitRun(struct Sh2* c, unsigned which, bool mayFlush, const bool turbo)

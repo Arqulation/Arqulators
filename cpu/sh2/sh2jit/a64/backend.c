@@ -262,6 +262,8 @@ void backendStubs(void)
 	struct A64* e = &a;
 	a64ins* toExit[32];
 	unsigned nExit = 0;
+	a64ins* toMiss[4];
+	unsigned nMiss = 0;
 	a64ins* toDispatch[2];
 	unsigned nDispatch = 0;
 
@@ -329,15 +331,15 @@ void backendStubs(void)
 	a64_add_x_lsl(e, 12, 12, 11, 5);
 	a64_ldr_w(e, 13, 12, offsetof(struct Entry, pc));
 	a64_cmp_w(e, 13, 10);
-	toExit[nExit++] = a64_bcond(e, A64_NE);
+	toMiss[nMiss++] = a64_bcond(e, A64_NE);
 	a64_ldr_w(e, 13, 12, offsetof(struct Entry, pipe_id));
 	a64_ldr_w(e, 14, 19, OFF(Pipe_ID));
 	a64_cmp_w(e, 13, 14);
-	toExit[nExit++] = a64_bcond(e, A64_NE);
+	toMiss[nMiss++] = a64_bcond(e, A64_NE);
 	a64_ldr_w(e, 13, 12, offsetof(struct Entry, pipe_if));
 	a64_ldr_w(e, 14, 19, OFF(Pipe_IF));
 	a64_cmp_w(e, 13, 14);
-	toExit[nExit++] = a64_bcond(e, A64_NE);
+	toMiss[nMiss++] = a64_bcond(e, A64_NE);
 	a64_ldr_w(e, 13, 19, OFF(timestamp));
 	a64_ldr_w(e, 14, 19, OFF(FRT_WDT_NextTS));
 	a64_cmp_w(e, 13, 14);
@@ -356,7 +358,7 @@ void backendStubs(void)
 		toExit[nExit++] = a64_cbnz_w(e, 13);
 	}
 	a64_ldr_x(e, 13, 12, offsetof(struct Entry, code));
-	toExit[nExit++] = a64_cbz_x(e, 13);
+	toMiss[nMiss++] = a64_cbz_x(e, 13);
 	a64_str_w(e, WZR, 19, OFF(jit_drop));
 	if (Lean && !Ic) {
 		// (Turbo: from a block, its registers are this CPU's; the slave's way in from C loads them.)
@@ -365,6 +367,22 @@ void backendStubs(void)
 		a64_csel_x(e, 13, 14, 13, A64_NE);
 	}
 	a64_br(e, 13);
+	if (Lean && !Ic) {
+		// (Turbo: a block not in the table, which holds one a slot, is found or compiled from here: leaving
+		// for it would end the turn early, and so the timing would hang on what had run before.)
+		for (unsigned i = 0; i < nMiss; i++) {
+			a64_patch(toMiss[i], e->p);
+		}
+		a64_mov_x(e, 0, 19);
+		a64_mov_x_imm(e, 16, (uintptr_t) dispatchMiss);
+		a64_call_c(e, 16);
+		toExit[nExit++] = a64_cbz_x(e, 0);
+		a64_br(e, 0);
+	} else {
+		for (unsigned i = 0; i < nMiss; i++) {
+			toExit[nExit++] = toMiss[i];
+		}
+	}
 
 	// IcWay (x9-x17 and x30 are free here).
 	{
