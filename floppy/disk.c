@@ -528,6 +528,102 @@ static bool findSectors(struct ArqDisk* d) {
 	return false;
 }
 
+// --- TR-DOS's, the Spectrum's Beta Disk: 16 sectors of 256 bytes a track. A .trd is all of them, or as many as have
+// anything in them. A .scl is its files alone: their directory entries without where they start, then their bytes.
+
+enum {
+	TRD_SECTORS = 16, TRD_TRACK = TRD_SECTORS * 256, TRD_FILES = 128, TRD_INFO = 0x800, TRD_WHOLE = 160 * TRD_TRACK,
+	TRD_NEXT = TRD_INFO + 0xE1, TRD_TYPE = TRD_INFO + 0xE3, TRD_COUNT = TRD_INFO + 0xE4, TRD_FREE = TRD_INFO + 0xE5, TRD_MARK = TRD_INFO + 0xE7,
+	SCL_HEADER = 9, SCL_ENTRY = 14,
+};
+
+static bool trdIs(struct ArqDisk* d) {
+	if (d->size < TRD_INFO + 256 || d->file[TRD_MARK] != TRD_SECTORS || d->file[TRD_TYPE] < 0x16 || d->file[TRD_TYPE] > 0x19) {
+		return false;
+	}
+	// 16 to 19: 80 tracks and two sides, 40 and two, 80 and one, 40 and one
+	unsigned const type = d->file[TRD_TYPE] - 0x16u;
+	size_t const cylinder = (type & 2 ? 1 : 2) * (size_t) TRD_TRACK;
+	size_t cylinders = type & 1 ? 40 : 80;
+	if (d->size > cylinders * cylinder) {
+		cylinders = (d->size + cylinder - 1) / cylinder;
+	}
+	if (cylinders > ARQ_DISK_CYLINDERS) {
+		return false;
+	}
+	size_t const whole = cylinders * cylinder;
+	uint8_t* const file = realloc(d->file, whole);
+	if (!file) {
+		return false;
+	}
+	if (d->size < whole) {
+		memset(file + d->size, 0, whole - d->size);
+	}
+	d->file = file;
+	d->size = whole;
+	d->heads = type & 2 ? 1 : 2;
+	d->cylinders = (unsigned) cylinders;
+	return true;
+}
+
+static bool sclIs(struct ArqDisk* d) {
+	if (d->size < SCL_HEADER || memcmp(d->file, "SINCLAIR", 8) || d->file[8] > TRD_FILES) {
+		return false;
+	}
+	unsigned const count = d->file[8];
+	size_t const data = SCL_HEADER + (size_t) count * SCL_ENTRY;
+	if (data > d->size) {
+		return false;
+	}
+	uint8_t* const out = calloc(1, TRD_WHOLE);
+	if (!out) {
+		return false;
+	}
+	size_t at = TRD_TRACK;  // the first track is the directory's
+	for (unsigned i = 0; i < count; i++) {
+		const uint8_t* const entry = d->file + SCL_HEADER + i * SCL_ENTRY;
+		size_t const size = entry[SCL_ENTRY - 1] * (size_t) 256, from = data + at - TRD_TRACK;
+		if (size > TRD_WHOLE - at) {
+			free(out);
+			return false;
+		}
+		memcpy(out + i * 16, entry, SCL_ENTRY);
+		out[i * 16 + 14] = (uint8_t) (at / 256 % TRD_SECTORS);
+		out[i * 16 + 15] = (uint8_t) (at / TRD_TRACK);
+		// (One cut short has what there is)
+		size_t const have = from < d->size ? d->size - from : 0;
+		memcpy(out + at, d->file + (have ? from : 0), size < have ? size : have);
+		at += size;
+	}
+	size_t const left = (TRD_WHOLE - at) / 256;
+	out[TRD_NEXT] = (uint8_t) (at / 256 % TRD_SECTORS);
+	out[TRD_NEXT + 1] = (uint8_t) (at / TRD_TRACK);
+	out[TRD_TYPE] = 0x16;
+	out[TRD_COUNT] = (uint8_t) count;
+	out[TRD_FREE] = (uint8_t) left;
+	out[TRD_FREE + 1] = (uint8_t) (left >> 8);
+	out[TRD_MARK] = TRD_SECTORS;
+	memset(out + TRD_INFO + 0xEA, ' ', 9);
+	memset(out + TRD_INFO + 0xF5, ' ', 8);
+	free(d->file);
+	d->file = out;
+	d->size = TRD_WHOLE;
+	d->heads = 2;
+	d->cylinders = 80;
+	return true;
+}
+
+// Every other sector is the next one, as TR-DOS formats them
+static bool trdTrack(struct ArqDisk* d, struct ArqDiskTrack* t, unsigned cylinder, unsigned head) {
+	struct Sector s[TRD_SECTORS];
+	const uint8_t* const from = d->file + (size_t) (cylinder * d->heads + head) * TRD_TRACK;
+	for (unsigned i = 0; i < TRD_SECTORS; i++) {
+		unsigned const n = i / 2 + (i & 1) * TRD_SECTORS / 2;
+		s[i] = (struct Sector) { .id = { (uint8_t) cylinder, 0, (uint8_t) (n + 1), 1 }, .data = from + n * 256, .size = 256, .copies = 1 };
+	}
+	return ibmTrack(t, s, TRD_SECTORS, 57);
+}
+
 // --- .dmk, David Keil's: 16 bytes, then each track's bytes as a controller would read them, after a table of
 // where its IDs' marks are. Which other bytes have clocks missing isn't said: the marks before those IDs, and
 // before the data after each.
@@ -619,6 +715,10 @@ static bool identify(struct ArqDisk* d) {
 		d->kind = ARQ_DISK_DMK;
 		return true;
 	}
+	if (sclIs(d) || trdIs(d)) {
+		d->kind = ARQ_DISK_TRD;
+		return true;
+	}
 	for (unsigned sectors = 11; sectors <= 22; sectors += 11) {
 		size_t const cylinder = (size_t) sectors * 512 * 2;
 		if (!(d->size % cylinder) && d->size / cylinder >= 80 && d->size / cylinder <= ARQ_DISK_CYLINDERS) {
@@ -703,7 +803,7 @@ static struct ArqDiskTrack* trackOf(struct ArqDisk* d, unsigned cylinder, unsign
 	bool made = false;
 	if (cylinder < d->cylinders && head < d->heads) {
 		made = d->kind == ARQ_DISK_IPF ? ipfTrack(&d->ipf, d->file, cylinder * ARQ_DISK_HEADS + head, t) : d->kind == ARQ_DISK_ADF ? amigaTrack(d, t, cylinder, head) : d->kind == ARQ_DISK_CPC ? cpcTrack(d, t, cylinder, head) :
-			d->kind == ARQ_DISK_DMK ? dmkTrack(d, t, cylinder, head) :
+			d->kind == ARQ_DISK_DMK ? dmkTrack(d, t, cylinder, head) : d->kind == ARQ_DISK_TRD ? trdTrack(d, t, cylinder, head) :
 			sectorsTrack(d, t, cylinder, head);
 	}
 	if (!made) {

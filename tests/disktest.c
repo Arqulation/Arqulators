@@ -721,6 +721,59 @@ static void dmkDisk(void) {
 	}
 }
 
+static void trdDisk(void) {
+	enum { TRACK = 4096, INFO = 0x800, CUT = TRACK * 5 + 700 };
+	uint8_t* const f = noise(TRACK * 160);
+	f[INFO + 0xE3] = 0x16;
+	f[INFO + 0xE7] = 16;
+	uint8_t* const cut = malloc(CUT);  // (a buffer no longer than it is)
+	memcpy(cut, f, CUT);
+	struct ArqDisk* d = arqDiskOpen(cut, CUT);
+	check("a .trd cut short opens", d && arqDiskKind(d) == ARQ_DISK_TRD && arqDiskHeads(d) == 2 && arqDiskCylinders(d) == 80, 1);
+	int bad = 0;
+	for (unsigned s = 0; d && s < 16; s++) {
+		struct Found const a = find(arqDiskTrack(d, 1, 1), (uint8_t) (s + 1), 256, 1), b = find(arqDiskTrack(d, 79, 1), (uint8_t) (s + 1), 256, 1);
+		bad += !a.idGood || !a.dataGood || memcmp(a.bytes, f + TRACK * 3 + s * 256, 256) || !b.dataGood || b.bytes[0];
+	}
+	check("its sectors not read back", bad, 0);
+	arqDiskClose(d);
+	f[INFO + 0xE3] = 0x19;
+	d = arqDiskOpen(f, TRACK * 40);
+	check("a small .trd opens", d && arqDiskKind(d) == ARQ_DISK_TRD && arqDiskHeads(d) == 1 && arqDiskCylinders(d) == 40, 1);
+	arqDiskClose(d);
+	// Two files, of 3 sectors and of 20
+	enum { SCL = 9 + 2 * 14 + 23 * 256 + 4 };
+	uint8_t* const scl = noise(SCL);
+	memcpy(scl, "SINCLAIR\2", 9);
+	scl[9 + 13] = 3, scl[9 + 14 + 13] = 20;
+	d = arqDiskOpen(scl, SCL);
+	check("a .scl opens", d && arqDiskKind(d) == ARQ_DISK_TRD && arqDiskHeads(d) == 2, 1);
+	struct Found const names = find(arqDiskTrack(d, 0, 0), 1, 256, 1), info = find(arqDiskTrack(d, 0, 0), 9, 256, 1);
+	check("its second file's entry", !memcmp(names.bytes + 16, scl + 9 + 14, 14) && names.bytes[30] == 3 && names.bytes[31] == 1, 1);
+	check("its first free sector", info.bytes[0xE1] | info.bytes[0xE2] << 8, 7 | 2 << 8);
+	check("its free sectors", info.bytes[0xE5] | info.bytes[0xE6] << 8, 2544 - 23);
+	struct Found const last = find(arqDiskTrack(d, 1, 0), 7, 256, 1);
+	check("its last sector", last.dataGood && !memcmp(last.bytes, scl + SCL - 4 - 256, 256), 1);
+	arqDiskClose(d);
+	for (int r = 0; r < 300; r++) {
+		size_t const size = 9 + dice() % (SCL - 9);
+		uint8_t* const exact = malloc(size);
+		memcpy(exact, scl, size);
+		for (int k = 0; k < 6; k++) {
+			exact[8 + dice() % (size - 8 < 40 ? size - 8 : 40)] = (uint8_t) dice();
+		}
+		d = arqDiskOpen(exact, size);
+		for (unsigned c = 0; d && c < 80; c += 20) {
+			arqDiskTrack(d, c, 0), arqDiskTrack(d, c, 1);
+		}
+		arqDiskClose(d);
+		free(exact);
+	}
+	free(scl);
+	free(cut);
+	free(f);
+}
+
 static void spoilt(void) {
 	uint8_t* const image = cpcImage();
 	uint8_t* const copy = malloc(CPC_SIZE);
@@ -765,6 +818,7 @@ int main(void) {
 	ipfDisk();
 	writes();
 	dmkDisk();
+	trdDisk();
 	spoilt();
 	printf("%d checks, %d failures\n", checks, failures);
 	return failures != 0;
