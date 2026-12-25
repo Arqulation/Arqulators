@@ -121,6 +121,8 @@ layout every core's options follow, in RetroArch and in the app alike.
   `tests/sp0256test.c`, against the SP0256-012's and SP0256A-AL2's ROMs when they're given.
 - `io/cia`: MOS's 6526 and Commodore's 8520 interface adapters (`arqulators-cia`), for arqAMI: ports, timers,
   clock, serial port and interrupts, from their data sheets. Tested by `tests/ciatest.c`.
+- `io/msm6242`: Oki's MSM6242 clock and calendar (`arqulators-msm6242`), from its data sheet, for arqAMI. Tested by
+  `tests/msm6242test.c`.
 - `snd/scsp`: Sega's SCSP (the YMF292) with its DSP, timers, DMA and MIDI ports (`arqulators-scsp`), from
   arqSAT, a C port of Mednafen's (GPL-2.0-or-later), for arqMDL's Model 2 boards: one sample at a time,
   with hooks for its interrupts and the bytes its MIDI port sends. arqSAT keeps its own copy, tied to its

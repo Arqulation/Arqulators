@@ -123,6 +123,11 @@ target_include_directories(arqulators-floppy PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/
 target_link_libraries(arqulators-floppy PRIVATE arqulators-common)
 set_target_properties(arqulators-floppy PROPERTIES C_STANDARD 11 POSITION_INDEPENDENT_CODE ON)
 
+# Oki's MSM6242 clock (io/msm6242)
+add_library(arqulators-msm6242 STATIC EXCLUDE_FROM_ALL io/msm6242/msm6242.c)
+target_include_directories(arqulators-msm6242 PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/io/msm6242)
+set_target_properties(arqulators-msm6242 PROPERTIES C_STANDARD 11 POSITION_INDEPENDENT_CODE ON)
+
 # The 6526 and 8520 (io/cia)
 add_library(arqulators-cia STATIC EXCLUDE_FROM_ALL io/cia/cia.c)
 target_include_directories(arqulators-cia PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/io/cia)

@@ -345,3 +345,8 @@ add_executable(ciatest ciatest.c)
 set_target_properties(ciatest PROPERTIES C_STANDARD 11)
 target_link_libraries(ciatest arqulators-cia)
 add_test(NAME cia COMMAND ciatest)
+
+add_executable(msm6242test msm6242test.c)
+set_target_properties(msm6242test PROPERTIES C_STANDARD 11)
+target_link_libraries(msm6242test arqulators-msm6242)
+add_test(NAME msm6242 COMMAND msm6242test)
