@@ -220,9 +220,12 @@ static void drawLine(struct V9990* v, uint16_t* picture) {
 	unsigned const dots = dotsOf(v);
 	bool const twice = doubled(v);
 	unsigned const row = twice ? v->line * 2 + v->field : v->line;
+	if (row >= V9990_HEIGHT) {
+		return;  // (the frame began with more lines, before a mode that has two for each)
+	}
 	uint16_t* const out = picture + row * V9990_WIDTH;
 	uint16_t const drop = v->palette[v->reg[15] & 63] & 0x7FFF;
-	v->shownWidth = (uint16_t) dots, v->shownHeight = (uint16_t) (v->high << twice);
+	v->shownWidth = (uint16_t) dots, v->shownHeight = (uint16_t) (v->high << twice <= V9990_HEIGHT ? v->high << twice : V9990_HEIGHT);
 	v->drawn |= v->reg[8] >> 7;
 	// R#16 moves the picture: up and to the left by 1 to 7, down and right by 1 to 8, of the dots that each kind has
 	int const up = (int8_t) v->reg[16] >> 4, left = ((int8_t) (v->reg[16] << 4) >> 4) * (dots < 512 ? 1 : dots < 640 ? 2 : 4);
@@ -759,22 +762,21 @@ void v9990Power(struct V9990* v) {
 void v9990Loaded(struct V9990* v) {
 	v->system &= 3, v->flags &= 7, v->field &= 1, v->lineDrawn &= 1, v->shown &= 1, v->drawn &= 1;
 	v->writeAt &= ALL, v->readAt &= ALL, v->source &= ALL, v->target &= ALL;
-	setFrame(v);
+	if (v->total < 262 || v->total > 525 || v->high < 212 || v->high > 480 || v->high >= v->total) {
+		setFrame(v);
+	}
 	v->line %= v->total;
-	int32_t const all = (int32_t) lineClocks(v);
-	v->clock = v->clock < 0 || v->clock >= all ? 0 : v->clock;
+	v->clock = v->clock < 0 || v->clock >= 1368 ? 0 : v->clock;
 	v->from = v->from <= v->high ? v->from : 0;
 	v->shownWidth = v->shownWidth <= V9990_WIDTH ? v->shownWidth : 0, v->shownHeight = v->shownHeight <= V9990_HEIGHT ? v->shownHeight : 0;
 	v->op &= 15, v->transfer &= 1, v->bits &= 8, v->border &= 1;
-	v->wide = v->wide && v->wide <= 2048 ? v->wide : 1;
-	if (v->op != LINE) {
+	if (v->op && v->op < LINE) {  // (with none, they're as they were left)
+		v->wide = v->wide && v->wide <= 2048 ? v->wide : 1;
 		v->across = v->across && v->across <= v->wide ? v->across : 1;
 		v->down = v->down <= 4096 ? v->down : 1;
+		v->down = v->down || v->op == LMCM ? v->down : 1;
+		v->count = v->count && v->count <= ALL + 1 ? v->count : 1;
 	}
-	if (v->op != LMCM && v->op != POINT && v->op != LINE) {
-		v->down = v->down ? v->down : 1;
-	}
-	v->count = v->count && v->count <= ALL + 1 ? v->count : 1;
 	v->error = v->error < -65536 || v->error > 65536 ? 0 : v->error;
 	v->budget = v->budget < 0 || v->budget > 1 << 20 ? 0 : v->budget;
 }

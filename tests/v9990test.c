@@ -11,7 +11,7 @@
 #include <string.h>
 
 static struct V9990 chip;
-static uint16_t picture[V9990_WIDTH * V9990_HEIGHT];
+static uint16_t picture[V9990_WIDTH * V9990_HEIGHT + 0x100000];  // (and what mustn't be drawn)
 static uint8_t flat[0x80000];  // the memory by the CPU's addresses
 static uint16_t colors[64];
 static uint32_t seed = 1;
@@ -462,6 +462,24 @@ static void interrupts(void) {
 }
 
 static void states(void) {
+	for (int n = 0; n < 40; n++) {  // one made as it goes is loaded as it is
+		static struct V9990 was;
+		if (n % 10 == 0) {
+			power(0, 0x80 | (rnd() & 3), 0);
+		}
+		for (int i = 0; i < 300; i++) {
+			unsigned const port = rnd() % 7;
+			v9990Write(&chip, port, (uint8_t) rnd()), run((int32_t) (rnd() % 900));
+		}
+		was = chip;
+		v9990Loaded(&chip);
+		for (size_t i = 0; i < sizeof(was) && memcmp(&was, &chip, sizeof(was)); i++) {
+			if (((uint8_t*) &was)[i] != ((uint8_t*) &chip)[i]) {
+				printf("byte %d past the memory\n", (int) i - 0x80000);
+			}
+		}
+		CHECK(!memcmp(&was, &chip, sizeof(was)));
+	}
 	for (int n = 0; n < 150; n++) {
 		for (size_t i = 0; i < sizeof(chip); i++) {
 			((uint8_t*) &chip)[i] = (uint8_t) rnd();
@@ -483,6 +501,9 @@ int main(int argc, char** argv) {
 	commands();
 	interrupts();
 	states();
+	for (size_t i = V9990_WIDTH * V9990_HEIGHT; i < sizeof(picture) / sizeof(*picture); i++) {
+		CHECK(!picture[i]);
+	}
 	printf(failures ? "v9990test: %d failures\n" : "v9990test: all passed\n", failures);
 	return failures != 0;
 }
