@@ -621,7 +621,9 @@ void i8271Loaded(struct I8271* f, const struct I8271Drives* d) {
 	f->irq = !!f->irq;
 	f->drq = !!f->drq;
 	f->full = !!f->full;
-	f->segment = f->segment < (f->step == STEP_FORMAT ? TRACK_REST : PART_AFTER) ? f->segment : f->step == STEP_FORMAT ? TRACK_REST : PART_AFTER;
+	// (What's left of a command that's over stays as it is: the next begins these again)
+	unsigned const parts = f->step == STEP_FORMAT ? TRACK_REST : f->step == STEP_WRITE ? PART_AFTER : UINT8_MAX;
+	f->segment = f->segment < parts ? f->segment : (uint8_t) parts;
 	f->chunkBytes = f->chunkBytes < sizeof(f->chunk) ? f->chunkBytes & ~3u : 0;
 	f->angle %= ARQ_DISK_TURN;
 	f->written %= ARQ_DISK_TURN;
@@ -630,7 +632,7 @@ void i8271Loaded(struct I8271* f, const struct I8271Drives* d) {
 		f->cylinder[i] = f->cylinder[i] < ARQ_DISK_CYLINDERS ? f->cylinder[i] : ARQ_DISK_CYLINDERS - 1;
 	}
 	f->at.random = f->at.random ? f->at.random : 1;
-	if (f->at.cell != NOWHERE) {
+	if (f->at.cell != NOWHERE && (f->step == STEP_ID || f->step == STEP_MARK || f->step == STEP_DATA)) {
 		if (disk(f, d)) {
 			arqDiskLoaded(arqDiskTrack(disk(f, d), f->cylinder[drive(f)], side(f)), &f->at);
 		} else {
