@@ -149,13 +149,29 @@ bool WantStats;
 static uint16_t Threshold;
 
 
+
+static const struct Sh2* WordCpu;  // the CPU whose memory code is read from
+
+// Turbo: whether the slave can go on in the block it left (jit_again), its state being as it was then. Every way
+// back to it asks this first: where it checks the time would else depend on what had been compiled before, and a
+// state loaded would play on differently.
+static bool placeKept(struct Sh2* c)
+{
+	if (!c->jit_again || c->jit_drop || c->timestamp != c->jit_again_ts || c->PC != c->jit_again_pc || c->Pipe_ID != c->jit_again_id || c->Pipe_IF != c->jit_again_if) {
+		return false;
+	}
+	c->jit_back = c->jit_again;
+	c->jit_again = NULL;
+	WordCpu = c;
+	return true;
+}
+
 // The slave's catch-up when it has no native code to go on with (from the master's Switch stub):
 // interpreter steps as the run loop does, until it catches up (0) or there's a block for its state
-// (1, then into it through Dispatch).
+// (1, then into it through Dispatch), or it goes on in the one it left (2).
 int SlaveCatchUp(void)
 {
 	struct Sh2* const s = &CPU[1];
-	s->jit_again = NULL;
 	while (LIKELY(CPU[0].timestamp > s->timestamp)) {
 		if (UNLIKELY(s->jit_icstep)) {
 			s->jit_icstep = 0;
@@ -165,8 +181,13 @@ int SlaveCatchUp(void)
 		if (UNLIKELY(((s->Pipe_ID >> 24) | 0x80) == 0xFF) && SH2_STORMS && sh2SlaveStorm(CPU[0].timestamp)) {
 			break;
 		}
-		if (s->timestamp < s->FRT_WDT_NextTS && lookupOrCompile(s, 1, false)) {
-			return 1;
+		if (s->timestamp < s->FRT_WDT_NextTS) {
+			if (Lean && placeKept(s)) {
+				return 2;
+			}
+			if (lookupOrCompile(s, 1, false)) {
+				return 1;
+			}
 		}
 		if (!sh2HaltSkip(s, CPU[0].timestamp)) {
 			sh2StepCpu(s);
@@ -714,7 +735,6 @@ bool smcNear(uint32_t A, uint32_t n)
 }
 
 // The CPU a block is looked up or compiled for: whose cache array area 6 is.
-static const struct Sh2* WordCpu;
 
 // The host address of the instruction word at A (compilable) for CPU which. (In a cache's data array
 // the two words of each 32 bits are the other way round, sh2.c lineIndex.)
@@ -1509,15 +1529,8 @@ static inline __attribute__((always_inline)) bool jitRun(struct Sh2* c, unsigned
 	if (turbo && which) {
 		// The slave goes on in the block its turn ended in, not in a copy compiled from there: with short
 		// turns there would be one for nearly every instruction, and the caches hold few.
-		const bool again = c->jit_again && !c->jit_drop && c->timestamp == c->jit_again_ts && c->PC == c->jit_again_pc && c->Pipe_ID == c->jit_again_id && c->Pipe_IF == c->jit_again_if;
-		void* code = NULL;
-		if (again) {
-			c->jit_back = c->jit_again;
-			WordCpu = c;
-			code = ResumeStub[1];
-		}
-		c->jit_again = NULL;
-		if (!code) {
+		void* code = ResumeStub[1];
+		if (!placeKept(c)) {
 			const struct Entry* const en = lookupOrCompile(c, which, mayFlush);
 			if (!en) {
 				noteInterp(c);
@@ -1527,12 +1540,6 @@ static inline __attribute__((always_inline)) bool jitRun(struct Sh2* c, unsigned
 		}
 		StatRuns++;
 		EnterStub(c, code);
-		if (c->jit_again) {
-			c->jit_again_ts = c->timestamp;
-			c->jit_again_pc = c->PC;
-			c->jit_again_id = c->Pipe_ID;
-			c->jit_again_if = c->Pipe_IF;
-		}
 		return true;
 	}
 #endif
@@ -1584,6 +1591,14 @@ void sh2JitSettle(struct Sh2* c)
 	if (c->jit_resume) {
 		if (c->jit_mat) {
 			((void (*)(struct Sh2*, uint32_t)) c->jit_mat)(c, c->jit_snap);
+		}
+		if (Lean && c == &CPU[1]) {
+			// (Its place kept, as the Exit stub does.)
+			c->jit_again = c->jit_back;
+			c->jit_again_pc = c->PC;
+			c->jit_again_id = c->Pipe_ID;
+			c->jit_again_if = c->Pipe_IF;
+			c->jit_again_ts = c->timestamp;
 		}
 		c->jit_resume = NULL;
 	}

@@ -170,6 +170,22 @@ static void stubWriteBack(struct A64* e, unsigned which)
 	}
 }
 
+// Turbo: the CPU in x[c], its state written, goes back to C in the middle of a block: the place and that
+// state kept (sh2.h jit_again), so it goes on there if nothing has changed by then.
+static void emitPlaceKept(struct A64* e, int c)
+{
+	a64_ldr_x(e, 10, c, OFF(jit_back));
+	a64_str_x(e, 10, c, OFF(jit_again));
+	a64_ldr_w(e, 10, c, OFF(PC));
+	a64_str_w(e, 10, c, OFF(jit_again_pc));
+	a64_ldr_w(e, 10, c, OFF(Pipe_ID));
+	a64_str_w(e, 10, c, OFF(jit_again_id));
+	a64_ldr_w(e, 10, c, OFF(Pipe_IF));
+	a64_str_w(e, 10, c, OFF(jit_again_if));
+	a64_ldr_w(e, 10, c, OFF(timestamp));
+	a64_str_w(e, 10, c, OFF(jit_again_ts));
+}
+
 // Turbo: the start of a read's stub, for reads that touch neither the bus nor anything else: the machine's
 // ROM with the cache on (sh2config.h SH2_JIT_ROM) and a cache's data array (area 6), done here
 // with the cycle MemRead() takes, back to the caller; any other goes on.
@@ -285,8 +301,11 @@ void backendStubs(void)
 	a64_mov_x(e, 0, 20);
 	a64_ldr_w(e, 1, 20, OFF(jit_snap));
 	a64_blr(e, 11);
-	a64_patch(noOther, e->p);
 	a64_patch(noMat, e->p);
+	if (Lean) {
+		emitPlaceKept(e, 20);
+	}
+	a64_patch(noOther, e->p);
 	a64_str_x(e, XZR, 19, OFF(jit_resume));
 	a64_str_x(e, XZR, 20, OFF(jit_resume));
 	a64_ldp_x(e, 19, 20, SP, 16);
@@ -474,8 +493,7 @@ void backendStubs(void)
 			a64_blr(e, 9);
 			a64_patch(noMat, e->p);
 			if (Lean) {
-				a64_ldr_x(e, 10, RC, OFF(jit_back));
-				a64_str_x(e, 10, RC, OFF(jit_again));
+				emitPlaceKept(e, RC);
 			}
 			toExit[nExit++] = a64_b(e);
 			a64_patch(masterThere, e->p);
@@ -495,6 +513,13 @@ void backendStubs(void)
 			a64_patch(none, e->p);
 			a64_mov_x_imm(e, 16, (uintptr_t) SlaveCatchUp);
 			a64_call_c(e, 16);
+			if (Lean) {
+				a64_cmp_w_imm(e, 0, 2);
+				a64ins* const notKept = a64_bcond(e, A64_NE);
+				a64_mov_x_imm(e, 10, (uintptr_t) StubResume[1]);
+				a64_br(e, 10);
+				a64_patch(notKept, e->p);
+			}
 			toDispatch[nDispatch++] = a64_cbnz_w(e, 0);
 			a64_mov_x(e, 10, RC);
 			a64_mov_x(e, RC, ROTHER);
