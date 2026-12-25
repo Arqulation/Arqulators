@@ -197,6 +197,11 @@ target_compile_options(opltest PRIVATE -Wall -Wextra -Wno-unused-function -O1)
 target_link_libraries(opltest arqulators-opl m)
 add_test(NAME opl-manual COMMAND opltest)
 
+# The OPL4 (snd/opl4) against its Application Manual (tests/opl4test.c).
+add_executable(opl4test opl4test.c)
+target_link_libraries(opl4test arqulators-opl4)
+add_test(NAME opl4-manual COMMAND opl4test)
+
 add_test(NAME opll COMMAND opllfuzz 1 1000000)
 set_tests_properties(opll PROPERTIES PASS_REGULAR_EXPRESSION "1000000 140 afebf9d96d1b7a8d")
 add_test(NAME opll-vrc7 COMMAND opllfuzz-vrc7 1 1000000)
