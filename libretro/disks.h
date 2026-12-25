@@ -16,6 +16,18 @@
 
 enum { DISKS_MOST = 32 };
 
+// Disks that aren't floppy/disk.h's, for a machine whose drive reads another way: the core's own type goes through
+// here as a struct ArqDisk*. Each function is as arqDisk's of that name, but open gets the image's file name too.
+struct DisksKind {
+	struct ArqDisk* (*open)(const uint8_t* data, size_t size, const char* name);
+	void (*close)(struct ArqDisk* disk);
+	bool (*changed)(const struct ArqDisk* disk);
+	size_t (*changesSize)(const struct ArqDisk* disk);
+	size_t (*changesMost)(const struct ArqDisk* disk, unsigned cylinders, unsigned heads);
+	bool (*changesSave)(const struct ArqDisk* disk, uint8_t* out, size_t size);
+	bool (*changesLoad)(struct ArqDisk* disk, const uint8_t* in, size_t size);
+};
+
 struct DisksGame {
 	const char* extensions;     // the images' in an archive, as "dsk|di1"
 	unsigned cylinders, heads;  // the drive's
@@ -29,6 +41,8 @@ struct DisksGame {
 	size_t blankSize;
 	// The game isn't on a disk: the blank one alone, for it to save on
 	bool blankAlone;
+	// The disks' kind, NULL for floppy/disk.h's. Another kind has no turns.
+	const struct DisksKind* kind;
 };
 
 // Whether a path is a playlist or has one of the extensions, an archive's file being the one after #.

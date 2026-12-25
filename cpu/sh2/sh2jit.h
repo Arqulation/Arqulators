@@ -13,6 +13,7 @@ void sh2JitInit(const int32_t* next_event_ts);
 void sh2JitEnable(bool on);
 // Runs a block for this CPU's state when there is one (true), else leaves the step to the interpreter.
 bool sh2JitRun(struct Sh2* c, unsigned which);
+bool sh2JitRunTurbo(struct Sh2* c, unsigned which);  // (Turbo's)
 // sh2JitRun under a helper's call, while other native code is running: never starts the buffer over.
 bool sh2JitRunNested(struct Sh2* c, unsigned which);
 // A CPU switched out in native code made steppable from C (its state written, the native place left).
@@ -39,6 +40,7 @@ void sh2JitWrite32(struct Sh2* c, uint32_t A, uint32_t V);
 void sh2JitMacL(struct Sh2* c, uint32_t nm);
 void sh2JitMacLSum(struct Sh2* c, uint32_t m1, uint32_t m0);
 void sh2JitMacW(struct Sh2* c, uint32_t nm);
+uint32_t sh2JitTas(struct Sh2* c, uint32_t A);
 void sh2JitLdcSr(struct Sh2* c, uint32_t v);
 void sh2JitCount(struct Sh2* c, uint32_t head, uint32_t n);
 #ifdef SH2_POLL_PORTS
