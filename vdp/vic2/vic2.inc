@@ -87,9 +87,17 @@ static inline uint64_t VIC2_NAME(Spread)(unsigned bits) {
 	return ((each + VIC2_ALL(UINT64_C(0x7F))) >> 7 & VIC2_ALL(UINT64_C(1))) * 0xFF;
 }
 
-// A column's dots with the registers r, and which of them are foreground
-static inline uint64_t VIC2_NAME(Column)(const uint8_t* r, const struct Vic2Column* c, uint64_t* front) {
-	unsigned const mode = (r[0x11] >> 5 & 3) | (r[0x16] >> 2 & 4);  // 1 bitmap, 2 extended color, 4 multicolor
+// The mode the registers ask for: 1 for a bitmap, 2 for extended color, 4 for multicolor
+static inline unsigned VIC2_NAME(Mode)(const uint8_t* r) { return (r[0x11] >> 5 & 3u) | (r[0x16] >> 2 & 4u); }
+
+// How many dots into a cycle a mode bit that's written in it counts, when it's cleared and when it's set
+#ifndef VIC2_MODE_LATE
+static const uint8_t VIC2_NAME(ModeLate)[2][3] = { { 5, 6, 4 }, { 4, 4, 6 } };
+#define VIC2_MODE_LATE VIC2_NAME(ModeLate)
+#endif
+
+// A column's dots with the colors of the registers r, and which of them are foreground
+static inline uint64_t VIC2_NAME(Column)(const uint8_t* r, unsigned mode, const struct Vic2Column* c, uint64_t* front) {
 	unsigned const high = c->matrix >> 4, low = c->matrix & 15, color = c->color & 15;
 	if (!(mode & 4) || (mode == 4 && !(color & 8))) {
 		uint64_t const ones = VIC2_NAME(Spread)(c->dots);
@@ -119,9 +127,9 @@ static inline uint64_t VIC2_NAME(Column)(const uint8_t* r, const struct Vic2Colu
 		(VIC2_ALL(color3) & upper & lower);
 }
 
-static inline uint64_t VIC2_NAME(Graphics)(const struct Vic2* v, const uint8_t* r, uint64_t* front) {
-	uint64_t const now = VIC2_NAME(Column)(r, &v->shown, front);
-	unsigned const scroll = r[0x16] & 7;
+static inline uint64_t VIC2_NAME(Graphics)(const struct Vic2* v, const uint8_t* r, unsigned mode, uint64_t* front) {
+	uint64_t const now = VIC2_NAME(Column)(r, mode, &v->shown, front);
+	unsigned const scroll = v->reg[0x16] & 7;
 	if (!scroll) {
 		return now;
 	}
@@ -130,9 +138,28 @@ static inline uint64_t VIC2_NAME(Graphics)(const struct Vic2* v, const uint8_t* 
 	struct Vic2Column before = v->last;
 	before.dots = (uint8_t) (before.dots << (8 - v->scroll));
 	uint64_t lastFront;
-	uint64_t const last = VIC2_NAME(Column)(r, &before, &lastFront), mask = UINT64_MAX << (8 * scroll);
+	uint64_t const last = VIC2_NAME(Column)(r, mode, &before, &lastFront), mask = UINT64_MAX << (8 * scroll);
 	*front = *front << (8 * scroll) | (lastFront & ~mask);
 	return now << (8 * scroll) | (last & ~mask);
+}
+
+// The same in a cycle that has written a register
+static __attribute__((noinline)) uint64_t VIC2_NAME(Change)(const struct Vic2* v, uint64_t* front) {
+	unsigned const old = VIC2_NAME(Mode)(v->old), mode = VIC2_NAME(Mode)(v->reg);
+	uint64_t dots = 0;
+	*front = 0;
+	for (unsigned i = 0; i < 8; i++) {
+		unsigned now = 0;
+		for (unsigned b = 0; b < 3; b++) {
+			now |= (i >= VIC2_MODE_LATE[mode >> b & 1][b] ? mode : old) & 1u << b;
+		}
+		// (A color counts from the second dot)
+		uint64_t ahead;
+		uint64_t const mask = UINT64_C(0xFF) << (8 * i);
+		dots |= VIC2_NAME(Graphics)(v, i ? v->reg : v->old, now, &ahead) & mask;
+		*front |= ahead & mask;
+	}
+	return dots;
 }
 
 // Eight bytes of FF or 0 as eight bits, the first dot the lowest
@@ -294,13 +321,7 @@ static void VIC2_NAME(Draw)(VIC2_BUS* m, struct Vic2* v) {
 				dots = (dots & ~UINT64_C(0xFF)) | (VIC2_ALL((uint64_t) was[0x21]) & UINT64_C(0xFF));
 			}
 		} else {
-			dots = VIC2_NAME(Graphics)(v, r, &front);
-			if (v->written) {
-				uint64_t oldFront;
-				uint64_t const old = VIC2_NAME(Graphics)(v, was, &oldFront);
-				dots = (dots & ~UINT64_C(0xFF)) | (old & UINT64_C(0xFF));
-				front = (front & ~UINT64_C(0xFF)) | (oldFront & UINT64_C(0xFF));
-			}
+			dots = v->written ? VIC2_NAME(Change)(v, &front) : VIC2_NAME(Graphics)(v, r, VIC2_NAME(Mode)(r), &front);
 		}
 		if (sprites) {
 			dots = VIC2_NAME(Sprites)(v, dots, front);
