@@ -47,8 +47,11 @@ struct Nec {               // no pointers: a save state is a copy of it
 	int8_t dma;            // the channel that is transferring, -1 for none
 	uint8_t dmaLast;
 	uint8_t ramOn, timeBase, divider;
-	uint8_t spare[3];
+	uint8_t spare;
+	uint16_t eo;           // the last operand's offset, and its address: what a few opcodes with a register where memory belongs go by
+	uint32_t ea;
 	uint32_t internal;     // where the internal RAM and registers are
+	uint32_t spare2;
 };
 
 #endif

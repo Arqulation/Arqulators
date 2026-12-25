@@ -211,12 +211,12 @@ int main(int argc, char** argv) {
 		v25.ie = psw >> 9 & 1, v25.df = psw >> 10 & 1;
 		v25.ip = v25.before = pc;
 		necUntil = INT64_MAX;
-		necEo = 0;
+		v25.eo = 0;
 		necOp(necFetchOpcode());
 		uint16_t const after = necPsw();
 		#undef nec
 		#undef NEC_CF
-		if (necEo >= 0xFFFC || (rest[0] >= 0xA0 && rest[0] < 0xA4 && rest[1] == 0xFF && rest[2] == 0xFF)) {
+		if (v25.eo >= 0xFFFC || (rest[0] >= 0xA0 && rest[0] < 0xA4 && rest[1] == 0xFF && rest[2] == 0xFF)) {
 			continue;  // (a word across the segment's end)
 		}
 		if ((v30_.psw & 0x100) || ((rest[0] == 0x37 || rest[0] == 0x3F) && (uint8_t) (r[0] + 6) < 12)) {

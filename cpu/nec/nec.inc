@@ -94,8 +94,6 @@ enum { NEC_DIVIDE = 0, NEC_TRAP = 1, NEC_NMI = 2, NEC_BREAKPOINT = 3, NEC_BRKV =
 
 static uint32_t necCycles;  // of the instruction that runs
 static uint32_t necSpent;   // those the prefetching takes besides
-static uint32_t necEa;      // the last operand's address
-static uint16_t necEo;      // and its offset
 static int64_t necUntil;
 
 #define NEC_W(n) nec.ram[(NEC_ON_CHIP ? nec.bank * 16 : 0) + (n)]
@@ -317,8 +315,8 @@ static uint32_t necAddress(unsigned m) {
 			offset += (uint32_t) (int8_t) necFetch();
 		}
 	}
-	necEo = (uint16_t) offset;
-	return necEa = necSeg(segment) + necEo;
+	nec.eo = (uint16_t) offset;
+	return nec.ea = necSeg(segment) + nec.eo;
 }
 
 static uint32_t necRm(unsigned m, bool word) {
@@ -337,9 +335,9 @@ static void necRmBack(unsigned m, uint32_t data, bool word) {  // where necRm ha
 			necBSet(m & 7, (uint8_t) data);
 		}
 	} else if (word) {
-		necWrite16(necEa, (uint16_t) data);
+		necWrite16(nec.ea, (uint16_t) data);
 	} else {
-		necWrite8(necEa, (uint8_t) data);
+		necWrite8(nec.ea, (uint8_t) data);
 	}
 }
 
@@ -351,7 +349,7 @@ static void necRmPut(unsigned m, uint32_t data, bool word) {
 }
 
 static uint16_t necRmNext(void) {  // the word after the one necRm has read
-	return necRead16(necEa - necEo + (uint16_t) (necEo + 2));
+	return necRead16(nec.ea - nec.eo + (uint16_t) (nec.eo + 2));
 }
 
 static inline uint32_t necReg(unsigned m, bool word) {
@@ -1054,9 +1052,9 @@ static void necOp(uint8_t op) {
 			uint32_t const result = necAlu(how, a, b, word);
 			if (how != 7) {
 				necRmBack(m, result, word);
-				m >= 0xC0 ? NEC_CLK(2) : word ? NEC_TA(24, 24, 11, 16, 7, necEa) : NEC_T(16, 16, 7);
+				m >= 0xC0 ? NEC_CLK(2) : word ? NEC_TA(24, 24, 11, 16, 7, nec.ea) : NEC_T(16, 16, 7);
 			} else {
-				m >= 0xC0 ? NEC_CLK(2) : word ? NEC_TA(15, 15, 8, 11, 6, necEa) : NEC_T(11, 11, 6);
+				m >= 0xC0 ? NEC_CLK(2) : word ? NEC_TA(15, 15, 8, 11, 6, nec.ea) : NEC_T(11, 11, 6);
 			}
 			return;
 		}
@@ -1067,7 +1065,7 @@ static void necOp(uint8_t op) {
 			if (how != 7) {
 				necRegSet(m, result, word);
 			}
-			m >= 0xC0 ? NEC_CLK(2) : word ? NEC_TA(15, 15, 8, 11, 6, necEa) : NEC_T(11, 11, 6);
+			m >= 0xC0 ? NEC_CLK(2) : word ? NEC_TA(15, 15, 8, 11, 6, nec.ea) : NEC_T(11, 11, 6);
 			return;
 		}
 		case 4: case 5: {
@@ -1211,7 +1209,7 @@ static void necOp(uint8_t op) {
 		if (m >= 0xC0) {
 			NEC_T(4, 4, 2);
 		} else if (word) {
-			how == 7 ? NEC_TA(17, 17, 8, 13, 6, necEa) : NEC_TA(26, 26, 11, 18, 7, necEa);
+			how == 7 ? NEC_TA(17, 17, 8, 13, 6, nec.ea) : NEC_TA(26, 26, 11, 18, 7, nec.ea);
 		} else {
 			how == 7 ? NEC_T(13, 13, 6) : NEC_T(18, 18, 7);
 		}
@@ -1225,7 +1223,7 @@ static void necOp(uint8_t op) {
 		unsigned const m = necFetch();
 		uint32_t const b = necReg(m, word);
 		necAlu(4, necRm(m, word), b, word);
-		m >= 0xC0 ? NEC_CLK(2) : word ? NEC_TA(14, 14, 8, 10, 6, necEa) : NEC_T(10, 10, 6);
+		m >= 0xC0 ? NEC_CLK(2) : word ? NEC_TA(14, 14, 8, 10, 6, nec.ea) : NEC_T(10, 10, 6);
 		break;
 	}
 	case 0x86: case 0x87: {
@@ -1233,19 +1231,19 @@ static void necOp(uint8_t op) {
 		uint32_t const b = necReg(m, word), a = necRm(m, word);
 		necRegSet(m, a, word);
 		necRmBack(m, b, word);
-		m >= 0xC0 ? NEC_CLK(3) : word ? NEC_TA(24, 24, 12, 16, 8, necEa) : NEC_T(16, 18, 8);
+		m >= 0xC0 ? NEC_CLK(3) : word ? NEC_TA(24, 24, 12, 16, 8, nec.ea) : NEC_T(16, 18, 8);
 		break;
 	}
 	case 0x88: case 0x89: {
 		unsigned const m = necFetch();
 		necRmPut(m, necReg(m, word), word);
-		m >= 0xC0 ? NEC_CLK(2) : word ? NEC_TA(13, 13, 5, 9, 3, necEa) : NEC_T(9, 9, 3);
+		m >= 0xC0 ? NEC_CLK(2) : word ? NEC_TA(13, 13, 5, 9, 3, nec.ea) : NEC_T(9, 9, 3);
 		break;
 	}
 	case 0x8A: case 0x8B: {
 		unsigned const m = necFetch();
 		necRegSet(m, necRm(m, word), word);
-		m >= 0xC0 ? NEC_CLK(2) : word ? NEC_TA(15, 15, 7, 11, 5, necEa) : NEC_T(11, 11, 5);
+		m >= 0xC0 ? NEC_CLK(2) : word ? NEC_TA(15, 15, 7, 11, 5, nec.ea) : NEC_T(11, 11, 5);
 		break;
 	}
 	case 0x8C: case 0x8E: {
@@ -1253,14 +1251,14 @@ static void necOp(uint8_t op) {
 		unsigned const m = necFetch(), n = m >> 3 & 7;
 		if (op == 0x8E) {
 			uint16_t const data = (uint16_t) necRm(m, true);
-			m >= 0xC0 ? NEC_CLK(2) : NEC_TA(15, 15, 7, 11, 5, necEa);
+			m >= 0xC0 ? NEC_CLK(2) : NEC_TA(15, 15, 7, 11, 5, nec.ea);
 			if (n < 4) {
 				NEC_W(segments[n]) = data;
 			}
 			nec.hold = 1;
 		} else if (n < 4) {
 			necRmPut(m, NEC_W(segments[n]), true);
-			m >= 0xC0 ? NEC_CLK(2) : NEC_TA(14, 14, 5, 10, 3, necEa);
+			m >= 0xC0 ? NEC_CLK(2) : NEC_TA(14, 14, 5, 10, 3, nec.ea);
 		}
 		break;
 	}
@@ -1268,7 +1266,7 @@ static void necOp(uint8_t op) {
 		unsigned const m = necFetch();
 		if (m < 0xC0) {
 			necAddress(m);
-			necRegSet(m, necEo, true);
+			necRegSet(m, nec.eo, true);
 		}
 		NEC_T(4, 4, 2);
 		break;
@@ -1393,7 +1391,7 @@ static void necOp(uint8_t op) {
 		uint16_t const data = (uint16_t) necRm(m, true);
 		necRegSet(m, data, true);
 		NEC_W(op == 0xC4 ? NEC_DS1 : NEC_DS0) = necRmNext();
-		NEC_TA(26, 26, 14, 18, 10, necEa);
+		NEC_TA(26, 26, 14, 18, 10, nec.ea);
 		break;
 	}
 	case 0xC6: case 0xC7: {
