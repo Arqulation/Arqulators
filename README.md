@@ -63,6 +63,10 @@ layout every core's options follow, in RetroArch and in the app alike.
   instructions, which the emulator includes with its bus and clock defined as macros (`z80.inc` lists
   them). `z80-ops.inc` is made from ares's source by `tools/z80gen.py`. `r800.h` makes it ASCII's R800, the MSX turbo R's,
   with that one's cycles as measured on a turbo R.
+- `cpu/w65816`: the WDC 65C816, from arqSNES, a port of ares's (`arqulators-w65816`), for arqMOS's Apple
+  IIGS (arqSNES has its own copy until it moves here): `w65816.h` has its registers and `w65816.inc` its
+  instructions, which the emulator includes with its bus and clock defined as macros (`w65816.inc` lists
+  them).
 - `cpu/v30`: the NEC V30MZ, a port of ares's (`arqulators-v30`), for arqPCKT's WonderSwans: `v30.h` has
   its registers and `v30.inc` its instructions, which the emulator includes with its bus, its widths and
   speeds, and its clock defined as macros (`v30.inc` lists them). It does as ares's does but where NEC's
@@ -277,7 +281,7 @@ when `ARQULATORS_SPIRV_TOOL` names one.
 
 Licensed under the GNU General Public License, version 2 or (at your option) any later version (`LICENSE`),
 with the parts of `gb/` that follow SameBoy under its Expat license too (`LICENSES/SameBoy.txt`) and
-`cpu/m68k`, `cpu/v30`, `snd/opn`, `snd/sn76489` and `vdp/tms9918`, ported from ares, under ares's ISC license too (`LICENSES/ISC-ares.txt`), `snd/opll`, made from emu2413 (MIT, `LICENSES/MIT-emu2413.txt`) and ares (ISC), `snd/opm`, ported from
+`cpu/m68k`, `cpu/v30`, `cpu/w65816`, `snd/opn`, `snd/sn76489` and `vdp/tms9918`, ported from ares, under ares's ISC license too (`LICENSES/ISC-ares.txt`), `snd/opll`, made from emu2413 (MIT, `LICENSES/MIT-emu2413.txt`) and ares (ISC), `snd/opm`, ported from
 ymfm (BSD-3-Clause, `LICENSES/BSD-3-Clause-ymfm.txt`), and `snd/msm6295` and `snd/qsound`, ported from MAME, under
 their BSD-3-Clause license too (`LICENSES/BSD-3-Clause-MAME.txt`), except
 `libretro/vulkan/libretro_vulkan.h` (MIT, its own header), `app/stb_truetype.h`

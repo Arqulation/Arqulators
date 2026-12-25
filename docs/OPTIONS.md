@@ -66,6 +66,9 @@ its options come after the section's own.
 - **Help** is one or two plain sentences: what it does, what it costs, and "Applies on Restart." when it
   does.
 - **Values** keep their strings; their labels read Off and On for `disabled` and `enabled`.
+- **One Frame Late** is the name, in every emulator, for showing each picture a frame after it was made so
+  that it is drawn while the next frame runs: an option of its own, or a value of the threaded video's.
+  Its help starts "Faster when drawing is what slows the game down, for one frame more input lag".
 - Public text names no games (see STRUCTURE.md).
 
 ## Keys never change

@@ -532,6 +532,10 @@ static unsigned getIndex(void) {
 	return inserted;
 }
 
+struct ArqDisk* disksGet(unsigned index) {
+	return index < count ? images[index].disk : NULL;
+}
+
 static bool setIndex(unsigned index) {
 	inserted = index < count ? index : count;
 	insertNow();
