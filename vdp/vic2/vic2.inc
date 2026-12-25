@@ -21,6 +21,9 @@
 
 #include <string.h>
 
+#ifndef VIC2_SPRITE_LATE
+#define VIC2_SPRITE_LATE 6
+#endif
 enum { VIC2_READ_IDLE, VIC2_READ_REFRESH, VIC2_READ_POINTER = 8, VIC2_READ_SPRITE = 16 };
 
 static void VIC2_NAME(Timing)(struct Vic2* v) {
@@ -129,60 +132,76 @@ static inline unsigned VIC2_NAME(Gather)(uint64_t bytes) {
 	return (unsigned) ((bytes & UINT64_C(0x8040201008040201)) * UINT64_C(0x0101010101010101) >> 56);
 }
 
+// What the sprites show at a cycle's dots, before it's known what is in front of what
+struct VIC2_NAME(Shown) {
+	uint8_t color[8], from[8];  // the sprite nearest the front at each dot
+	uint8_t covers[8];          // each one's dots, the first the lowest bit
+};
+
+// One sprite's dots from first up to end, with the registers r
+static void VIC2_NAME(Sprite)(struct Vic2* v, unsigned n, unsigned first, unsigned end, const uint8_t* r, struct VIC2_NAME(Shown)* to) {
+	struct Vic2Sprite* const s = &v->sprite[n];
+	uint8_t const bit = (uint8_t) (1 << n);
+	unsigned i = first;
+	if (!(v->running & bit)) {
+		if (!(v->shows & bit)) {
+			return;
+		}
+		i = (r[2 * n] | (r[0x10] >> n & 1u) << 8) - v->dot[v->cycle];
+		if (i < first || i >= end) {
+			return;
+		}
+		v->running |= bit;
+		s->half = s->paired = s->code = 0;
+	}
+	unsigned const wide = r[0x1D] >> n & 1, multi = r[0x1C] >> n & 1;
+	for (; i < end; i++) {
+		if (!s->half) {
+			// The next bit: a pair is looked at as its first one comes, and holds for its second
+			if (s->paired) {
+				s->paired = 0;
+			} else {
+				if (!s->data) {
+					v->running &= (uint8_t) ~bit;
+					break;
+				}
+				s->code = (uint8_t) (multi ? s->data >> 22 & 3 : s->data >> 22 & 2);
+				s->paired = (uint8_t) multi;
+			}
+		}
+		s->half = !s->half && wide;
+		if (!s->half) {
+			s->data = s->data << 1 & 0xFFFFFF;
+		}
+		if (s->code) {
+			// (A color written in the cycle counts from the second dot)
+			const uint8_t* const look = v->written && !i ? v->old : v->reg;
+			to->covers[n] |= (uint8_t) (1u << i);
+			to->color[i] = s->code == 1 ? look[0x25] : s->code == 2 ? look[0x27 + n] : look[0x26];
+			to->from[i] = (uint8_t) n;
+		}
+	}
+}
+
 static uint64_t VIC2_NAME(Sprites)(struct Vic2* v, uint64_t dots, uint64_t front) {
 	const uint8_t* const r = v->reg;
-	uint8_t color[8] = { 0 }, from[8];  // the sprite nearest the front at each dot
-	uint8_t covers[8] = { 0 };
-	unsigned const dot = v->dot[v->cycle];
+	struct VIC2_NAME(Shown) shown = { { 0 }, { 0 }, { 0 } };
+	const uint8_t* const color = shown.color;
+	const uint8_t* const from = shown.from;
+	const uint8_t* const covers = shown.covers;
 	unsigned any = 0, several = 0;
-	for (int n = 7; n >= 0; n--) {
-		uint8_t const bit = (uint8_t) (1 << n);
-		if (!((v->shows | v->running) & bit)) {
+	for (unsigned n = 8; n--;) {
+		if (!((v->shows | v->running) >> n & 1)) {
 			continue;
 		}
-		struct Vic2Sprite* const s = &v->sprite[n];
-		unsigned i = 0;
-		if (!(v->running & bit)) {
-			unsigned const x = r[2 * n] | (r[0x10] >> n & 1) << 8;
-			i = x - dot;
-			if (i >= 8) {
-				continue;
-			}
-			v->running |= bit;
-			s->out = s->data;
-			s->shown = 0;
+		if (v->written) {
+			VIC2_NAME(Sprite)(v, n, 0, VIC2_SPRITE_LATE, v->old, &shown);
+			VIC2_NAME(Sprite)(v, n, VIC2_SPRITE_LATE, 8, r, &shown);
+		} else {
+			VIC2_NAME(Sprite)(v, n, 0, 8, r, &shown);
 		}
-		unsigned const wide = r[0x1D] >> n & 1, multi = r[0x1C] >> n & 1;
-		unsigned mask = 0;
-		for (; i < 8; i++) {
-			unsigned const at = s->shown >> wide;
-			if (at >= 24) {
-				v->running &= (uint8_t) ~bit;
-				break;
-			}
-			s->shown++;
-			// (With the written-to half of the cycle's dots in the new colors)
-			const uint8_t* const look = v->written && !i ? v->old : r;
-			unsigned c;
-			if (multi) {
-				unsigned const pair = s->out >> (22 - (at & ~1u)) & 3;
-				if (!pair) {
-					continue;
-				}
-				c = pair == 1 ? look[0x25] : pair == 2 ? look[0x27 + n] : look[0x26];
-			} else {
-				if (!(s->out >> (23 - at) & 1)) {
-					continue;
-				}
-				c = look[0x27 + n];
-			}
-			mask |= 1u << i;
-			color[i] = (uint8_t) c;
-			from[i] = (uint8_t) n;
-		}
-		covers[n] = (uint8_t) mask;
-		several |= any & mask;
-		any |= mask;
+		several |= any & covers[n];
+		any |= covers[n];
 	}
 	if (!any) {
 		return dots;
@@ -209,7 +228,7 @@ static uint64_t VIC2_NAME(Sprites)(struct Vic2* v, uint64_t dots, uint64_t front
 		v->hitBackground |= hit;
 	}
 	for (unsigned i = 0; i < 8; i++) {
-		if (any >> i & 1 && !(behind >> i & 1 && r[0x1B] >> from[i] & 1)) {
+		if (any >> i & 1 && !(behind >> i & 1 && (v->written && i < VIC2_SPRITE_LATE ? v->old : r)[0x1B] >> from[i] & 1)) {
 			dots = (dots & ~(UINT64_C(0xFF) << (8 * i))) | (uint64_t) color[i] << (8 * i);
 		}
 	}
@@ -533,6 +552,8 @@ static void VIC2_NAME(Loaded)(struct Vic2* v, enum Vic2Model model) {
 	}
 	for (int n = 0; n < 8; n++) {
 		v->sprite[n].mc &= 63, v->sprite[n].mcBase &= 63;
+		v->sprite[n].data &= 0xFFFFFF;
+		v->sprite[n].half &= 1, v->sprite[n].paired &= 1, v->sprite[n].code &= 3;
 	}
 	for (int n = 0; n < 40; n++) {
 		v->color[n] &= 15;

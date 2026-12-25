@@ -30,9 +30,9 @@ struct Vic2Column {
 };
 
 struct Vic2Sprite {
-	uint32_t data;       // the 24 dots read for the line
-	uint32_t out;        // those being shown, and how many have been
-	uint8_t shown;
+	uint32_t data;       // the 24 dots read for the line, going up and out as they're shown
+	uint8_t half;        // the first half of a wide dot has been
+	uint8_t paired, code;  // the first of a pair has, which holds for the second; and what's shown, 0 for nothing
 	uint8_t pointer;
 	uint8_t mc, mcBase;  // where its next byte is, and this line's first
 };

@@ -156,8 +156,12 @@ static void step(struct Cia* c) {
 			serialClock(c);
 		}
 	}
-	if (timerStep(&c->b, &c->crb, clockedB(c)) && !c->lately) {
-		interrupt(c, CIA_INT_TB);
+	if (timerStep(&c->b, &c->crb, clockedB(c))) {
+		if (!c->lately) {
+			interrupt(c, CIA_INT_TB);
+		} else if (c->mask & CIA_INT_TB) {
+			c->irqSoon = 1;  // (the pin still goes)
+		}
 	}
 	c->lately = 0;
 	if (c->maskSoon) {
