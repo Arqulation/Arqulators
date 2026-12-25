@@ -6,7 +6,11 @@
 // The flags set outside the ALU: the ARM7TDMI multiplier's carry, and MSR. Included after
 // arm-psr.inc.
 
-#if !ARM_V5TE
+#ifndef ARM_V3
+#define ARM_V3 0
+#endif
+
+#if !ARM_V5TE && !ARM_V3
 // Returns the carry a flag-setting multiply leaves, from the multiplier's Booth stages and
 // carry-save adder. After zaydlang and calc84maniac's analysis (2024, zlib licence), as
 // NanoBoyAdvance applies it.
@@ -72,7 +76,11 @@ enum {
 	ARM_PSR_USER_MASK = 0xF0000000,
 #endif
 	ARM_PSR_PRIV_MASK = 0x000000CF,
+#if ARM_V3
+	ARM_PSR_STATE_MASK = 0,
+#else
 	ARM_PSR_STATE_MASK = 0x00000020,
+#endif
 };
 
 // MSR: writes the fields named in the mask, leaving alone the bits a mode may not change; a change
@@ -83,7 +91,11 @@ void ARM(cpuMsr)(ARM_CTX ctx, uint32_t value, uint32_t packed) {
 	uint32_t mask = packed & 0xFF0000FF;
 	if (packed & 0x100) {
 		mask &= ARM_PSR_USER_MASK | ARM_PSR_PRIV_MASK | ARM_PSR_STATE_MASK;
+#if ARM_V3
+		cpu->spsr = (cpu->spsr & ~mask) | (value & mask);
+#else
 		cpu->spsr = (cpu->spsr & ~mask) | (value & mask) | 0x10;
+#endif
 		return;
 	}
 	uint32_t cpsr = cpu->cpsr;
@@ -93,7 +105,7 @@ void ARM(cpuMsr)(ARM_CTX ctx, uint32_t value, uint32_t packed) {
 	if (mask & ARM_PSR_STATE_MASK) {
 		cpsr = (cpsr & ~ARM_PSR_STATE_MASK) | (value & ARM_PSR_STATE_MASK);
 	}
-	if (cpu->mode != MODE_USER && (mask & ARM_PSR_PRIV_MASK)) {
+	if (cpu->mode != MODE_USER && (!ARM_V3 || cpu->mode != (MODE_USER & 0xF)) && (mask & ARM_PSR_PRIV_MASK)) {
 		cpsr = (cpsr & ~ARM_PSR_PRIV_MASK) | (value & ARM_PSR_PRIV_MASK);
 	}
 	ARM(cpuWriteCpsr)(ctx, cpsr);

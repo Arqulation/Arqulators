@@ -39,7 +39,8 @@ layout every core's options follow, in RetroArch and in the app alike.
   keyed by it (arqATR, arqSAT), header-only.
 - `gb/`: arqGB, arqGBA's Game Boy and Game Boy Color core, which arqSNES's Super Game Boy runs too
   (`arqulators-gb`).
-- `cpu/arm`: the ARM7TDMI's exact interpreter and decoder, from arqGBA (`arqulators-arm`): include files the
+- `cpu/arm`: the ARM7TDMI's exact interpreter and decoder, from arqGBA, with the ARM946E-S's ARMv5TE and the
+  ARM60's ARMv3 as switches (`arqulators-arm`): include files the
   emulator builds with its bus defined as macros, so the bus is inlined (`arm.h` lists the CPU's state and
   the include files, `arm-step.inc` the bus macros).
 - `cpu/m68k`: the Motorola 68000, from arqGEN, a port of ares's (`arqulators-m68k`), for arqGEN's Mega

@@ -32,6 +32,12 @@
 #ifndef ARM_V5TE
 #define ARM_V5TE 0
 #endif
+#ifndef ARM_V3
+#define ARM_V3 0
+#endif
+#ifndef ARM_FIQ
+#define ARM_FIQ 0
+#endif
 #ifndef ARM_COPROCESSOR
 #define ARM_COPROCESSOR 0
 #endif
@@ -59,6 +65,9 @@ void ARM(stepReload)(ARM_CTX ctx) {
 	}
 	cpu->r[15] = pc + width;
 	cpu->irqMasked = cpu->cpsr & PSR_I;
+#if ARM_FIQ
+	cpu->fiqMasked = cpu->cpsr & PSR_F;
+#endif
 }
 
 // Refills the prefetch from memory as it stands, at no cost
@@ -108,6 +117,19 @@ static void ARM(takeIrq)(ARM_CTX ctx) {
 void ARM(stepTakeIrq)(ARM_CTX ctx) {
 	ARM(takeIrq)(ctx);
 }
+
+#if ARM_FIQ
+// A FIQ is taken as an IRQ is, and masks both.
+static void ARM(takeFiq)(ARM_CTX ctx) {
+	ARM_CPU_TYPE* cpu = ARM_CPU(ctx);
+	bool thumb = cpu->cpsr & PSR_T;
+	int width = thumb ? 2 : 4;
+	ARM_FETCH(ctx, cpu->r[15] + width, thumb);
+	ARM(exception)(ctx, MODE_FIQ, 0x1C, cpu->r[15] - width + 4);
+	cpu->cpsr |= PSR_F;
+	cpu->fiqMasked = true;
+}
+#endif
 
 // Whether the flags satisfy an instruction's condition field
 static bool ARM(passes)(uint32_t cpsr, int cond) {
@@ -374,6 +396,13 @@ static void ARM(alu)(ARM_CTX ctx, const struct Inst* in) {
 
 // The multiplier stops early once the rest of the operand is all zeros (or all ones, when signed).
 static int ARM(multiplyCycles)(uint32_t value, bool sign) {
+#if ARM_V3
+	// The ARM6's takes two bits a cycle, and stops early only for zeros: m cycles for a multiplier from
+	// 2^(2m-3) up to 2^(2m-1), 16 from 2^29 up.
+	(void) sign;
+	int m = (34 - __builtin_clz(value | 1)) / 2;
+	return value < 2 ? 1 : m > 16 ? 16 : m;
+#endif
 	if (sign) {
 		value ^= (uint32_t) ((int32_t) value >> 31);
 	}
@@ -394,13 +423,15 @@ static void ARM(mul)(ARM_CTX ctx, const struct Inst* in) {
 	uint32_t accum = in->accumulate ? cpu->r[in->rn] : 0;
 	int stages = ARM(multiplyCycles)(multiplier, true);
 	uint32_t d = multiplicand * multiplier + accum;
-	for (int i = 0; i < stages + in->accumulate; ++i) {
+	// The ARM6 accumulates as it goes, at no cost.
+	for (int i = 0; i < stages + (in->accumulate && !ARM_V3); ++i) {
 		ARM_IDLE(ctx);
 	}
 	cpu->r[in->rd] = d;
 	if (in->setFlags) {
 		ARM(setNz)(cpu, d);
-#if !ARM_V5TE
+		// (The ARM6's data sheet calls its carry meaningless: C is left as it was.)
+#if !ARM_V5TE && !ARM_V3
 		bool carry = stages == 4 ? ARM(cpuMultiplyCarryFull)(multiplier) : ARM(cpuMultiplyCarryLow)(multiplicand, multiplier, accum);
 		cpu->cpsr = (cpu->cpsr & ~PSR_C) | (carry ? PSR_C : 0);
 #endif
@@ -432,8 +463,8 @@ static void ARM(mulLong)(ARM_CTX ctx, const struct Inst* in) {
 	cpu->r[in->rd] = d;
 	cpu->r[in->rdHi] = d >> 32;
 	if (in->setFlags) {
-#if ARM_V5TE
-		// ARMv5 leaves C and V alone.
+#if ARM_V5TE || ARM_V3
+		// ARMv5 leaves C and V alone (and ARMv3 has no long multiplies).
 		cpu->cpsr = (cpu->cpsr & ~(PSR_N | PSR_Z)) | ((d >> 32) & PSR_N) | (d ? 0 : PSR_Z);
 #else
 		bool carry = stages == 4 ? ARM(cpuMultiplyCarryHigh)(multiplicand, multiplier, accumHi, in->signedMul) : ARM(cpuMultiplyCarryLow)(multiplicand, multiplier, accumLo);

@@ -247,6 +247,13 @@ target_compile_options(m6522test PRIVATE -Wall -Wextra -O1)
 target_link_libraries(m6522test arqulators-m6522)
 add_test(NAME m6522 COMMAND m6522test 1 200000)
 
+# The ARM CPU as an ARM60 (ARM_V3, with a FIQ line): multiply cycles, FIQs, and what it hasn't got.
+add_executable(armv3test armv3test.c)
+set_target_properties(armv3test PROPERTIES C_STANDARD 11)
+target_compile_options(armv3test PRIVATE -Wall -Wextra -Wno-unused-function -O1)
+target_link_libraries(armv3test arqulators-arm)
+add_test(NAME armv3 COMMAND armv3test)
+
 # The AY-3-8910 (snd/ay8910) and AY-3-8914: Skip, which takes steps in runs, against Step taking them one at
 # a time, for a million runs between random register writes (tests/ayskip.c).
 foreach(form ayskip ayskip-8914)
