@@ -3118,6 +3118,60 @@ void sh2JitWrite32(struct Sh2* c, uint32_t A, uint32_t V)
 	}
 }
 
+// Turbo's writes the long way. One of the RAM comes here where compiled code was taken from: it takes the time
+// one in line does (none), or a state loaded, with other code compiled, would play on differently.
+static INLINE bool turboCodeWrite(struct Sh2* c, uint32_t A, uint32_t V, unsigned size)
+{
+#ifdef SH2_JIT_RAM
+	if ((A >> 25) != 3 || (A & (size - 1)) || c->DMA_PenaltyKludgeAmount) {
+		return false;
+	}
+#ifdef SH2_RAM_CACHED_PAGE
+	if (SH2_RAM_CACHED(A)) {
+		return false;
+	}
+#endif
+	c->park_ops++;
+	IdleDirty = 3;
+	sh2CodeWriteCpu(A, size);
+	uint8_t* const p = (uint8_t*) SH2_JIT_RAM + (A & SH2_JIT_RAM_MASK);
+	if (size == 4) {
+		const uint32_t v = V << 16 | V >> 16;
+		memcpy(p, &v, 4);
+	} else if (size == 2) {
+		const uint16_t v = (uint16_t) V;
+		memcpy(p, &v, 2);
+	} else {
+		*(uint8_t*) ((uintptr_t) p ^ 1) = (uint8_t) V;
+	}
+	return true;
+#else
+	(void) c, (void) A, (void) V, (void) size;
+	return false;
+#endif
+}
+
+void sh2TurboWrite8(struct Sh2* c, uint32_t A, uint32_t V)
+{
+	if (!turboCodeWrite(c, A, V, 1)) {
+		sh2JitWrite8(c, A, V);
+	}
+}
+
+void sh2TurboWrite16(struct Sh2* c, uint32_t A, uint32_t V)
+{
+	if (!turboCodeWrite(c, A, V, 2)) {
+		sh2JitWrite16(c, A, V);
+	}
+}
+
+void sh2TurboWrite32(struct Sh2* c, uint32_t A, uint32_t V)
+{
+	if (!turboCodeWrite(c, A, V, 4)) {
+		sh2JitWrite32(c, A, V);
+	}
+}
+
 
 #ifdef SH2_PCPROF
 // A profiling build's count of steps by PC (SH2_PCPROF), printed by sh2PcProfReport().

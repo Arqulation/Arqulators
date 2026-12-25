@@ -46,6 +46,7 @@ static a64ins* StubExit;
 static a64ins* StubDispatch;
 static a64ins* StubExitLazy[2];  // x9: the boundary's state writer
 static a64ins* StubExitMem[2];
+static a64ins* StubLinkMiss[2];
 static a64ins* StubSwitch[2];    // x9: the state writer or 0, x30: where to go on
 static a64ins* StubBoundary[2];  // a boundary's slow path: x9 the state writer or 0, x30 its compare
 static a64ins* StubResume[2];
@@ -66,7 +67,7 @@ static a64ins* StubIcTry[2];
 static const void* const Helpers[] = {
 	sh2JitRead8, sh2JitRead16, sh2JitRead32, sh2JitRead16I, sh2JitRead32I,
 	sh2JitWrite8, sh2JitWrite16, sh2JitWrite32, sh2JitMacL, sh2JitLdcSr, sh2JitMacW, sh2JitFetch, sh2JitFetchIf, sh2JitStale,
-	sh2JitMacLSum, sh2JitCount, sh2JitTas,
+	sh2JitMacLSum, sh2JitCount, sh2JitTas, sh2TurboWrite8, sh2TurboWrite16, sh2TurboWrite32,
 #ifdef SH2_POLL_PORTS
 	sh2JitPoll,
 #endif
@@ -75,7 +76,8 @@ static const void* const Helpers[] = {
 #define NHELPERS (sizeof(Helpers) / sizeof(Helpers[0]))
 static bool isWriteHelper(const void* fn)
 {
-	return fn == (const void*) sh2JitWrite8 || fn == (const void*) sh2JitWrite16 || fn == (const void*) sh2JitWrite32 || fn == (const void*) sh2JitTas;
+	return fn == (const void*) sh2JitWrite8 || fn == (const void*) sh2JitWrite16 || fn == (const void*) sh2JitWrite32 || fn == (const void*) sh2JitTas ||
+	       fn == (const void*) sh2TurboWrite8 || fn == (const void*) sh2TurboWrite16 || fn == (const void*) sh2TurboWrite32;
 }
 static a64ins* StubHelper[2][NHELPERS];
 // Turbo's count and wait loop rounds (sh2JitCount, sh2JitPoll): back with the limit it had.
@@ -479,13 +481,16 @@ void backendStubs(void)
 		a64_blr(e, 9);
 		toExit[nExit++] = a64_b(e);
 		// ExitMem: the registers written back (the state is in memory).
-		// (Turbo: a link whose block the table doesn't hold. The Dispatch stub finds or compiles it.)
 		StubExitMem[w] = e->p;
 		stubWriteBack(e, w);
+		toExit[nExit++] = a64_b(e);
+		// LinkMiss: the same for a link whose block the table doesn't hold. (Turbo: the Dispatch stub finds or
+		// compiles it.)
+		StubLinkMiss[w] = StubExitMem[w];
 		if (Lean && !Ic) {
+			StubLinkMiss[w] = e->p;
+			stubWriteBack(e, w);
 			a64_patch(a64_b(e), StubDispatch);
-		} else {
-			toExit[nExit++] = a64_b(e);
 		}
 		// Switch: this CPU noted (registers written back, snapshot, page, state writer, where to go
 		// on) and resumable through StubResume, then on where the other left off. The master's
@@ -560,10 +565,25 @@ void backendStubs(void)
 		StubBoundary[w] = e->p;
 		a64ins* out[8];
 		unsigned nout = 0;
-		a64_ldr_w(e, 10, RC, OFF(jit_drop));
-		out[nout++] = a64_cbnz_w(e, 10);
+		a64ins* dropped = NULL;
 		if (Lean) {
 			a64_ldr_w(e, 10, RC, OFF(EPending));
+			out[nout++] = a64_cbnz_w(e, 10);
+			if (w == 1) {
+				// (Here only for code written over, not for its time: it stays its turn.)
+				a64_ldr_w(e, 10, RC, OFF(jit_drop));
+				a64ins* const none = a64_cbz_w(e, 10);
+				a64_ldr_w(e, 10, ROTHER, OFF(timestamp));
+				a64_cmp_w(e, RTS, 10);
+				a64ins* const late = a64_bcond(e, A64_GE);
+				a64_ldr_w(e, 10, RC, OFF(FRT_WDT_NextTS));
+				a64_cmp_w(e, RTS, 10);
+				dropped = a64_bcond(e, A64_LT);
+				a64_patch(none, e->p);
+				a64_patch(late, e->p);
+			}
+		} else {
+			a64_ldr_w(e, 10, RC, OFF(jit_drop));
 			out[nout++] = a64_cbnz_w(e, 10);
 		}
 		if (w == 0 && Turn) {
@@ -626,8 +646,36 @@ void backendStubs(void)
 			a64_patch(a64_b(e), StubSwitch[1]);
 		}
 		if (w == 0) {
+			if (Lean) {
+				a64_ldr_w(e, 10, RC, OFF(jit_drop));
+				dropped = a64_cbnz_w(e, 10);
+			}
 			emitLimit(e, 0);
 			a64_br(e, 30);
+		}
+		if (Lean) {
+			// Compiled code was written over. On in this block if it wasn't this one's, else into the block for
+			// the state here: in both without leaving, so what else is compiled changes no timing.
+			a64_patch(dropped, e->p);
+			a64_stp_x_pre(e, 9, 30, SP, -16);
+			a64_mov_x(e, 0, RC);
+			a64_mov_x(e, 1, 30);
+			a64_mov_x_imm(e, 16, (uintptr_t) dropStands);
+			a64_call_c(e, 16);
+			a64_ldp_x_post(e, 9, 30, SP, 16);
+			a64ins* const gone = a64_cbz_w(e, 0);
+			emitLimit(e, w);
+			a64_br(e, 30);
+			a64_patch(gone, e->p);
+			a64_str_w(e, WZR, RC, OFF(jit_drop));
+			stubWriteBack(e, w);
+			a64ins* const written = a64_cbz_x(e, 9);
+			a64_mov_x(e, 0, RC);
+			a64_mov_w(e, 1, RSNAP);
+			a64_blr(e, 9);
+			a64_patch(written, e->p);
+			emitLimit(e, w);
+			a64_patch(a64_b(e), StubDispatch);
 		}
 		for (unsigned i = 0; i < nout; i++) {
 			a64_patch(out[i], e->p);
@@ -1666,7 +1714,7 @@ static void emitThunksCold(struct Ctx* x)
 	// The block's memory-state exits.
 	a64ins* memTramp = e->p;
 	x->memTramp = memTramp;
-	a64_patch(a64_b(e), StubExitMem[x->which]);
+	a64_patch(a64_b(e), StubLinkMiss[x->which]);
 	for (unsigned i = 0; i < x->nmemExits; i++) {
 		a64_patch(x->memExits[i], memTramp);
 	}

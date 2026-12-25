@@ -157,7 +157,7 @@ static const struct Sh2* WordCpu;  // the CPU whose memory code is read from
 // state loaded would play on differently.
 static bool placeKept(struct Sh2* c)
 {
-	if (!c->jit_again || c->jit_drop || c->timestamp != c->jit_again_ts || c->PC != c->jit_again_pc || c->Pipe_ID != c->jit_again_id || c->Pipe_IF != c->jit_again_if) {
+	if (!c->jit_again || (c->jit_drop && !dropStands(c, c->jit_again)) || c->timestamp != c->jit_again_ts || c->PC != c->jit_again_pc || c->Pipe_ID != c->jit_again_id || c->Pipe_IF != c->jit_again_if) {
 		return false;
 	}
 	c->jit_back = c->jit_again;
@@ -302,6 +302,7 @@ struct Blk {
 	bool live, noFetch;
 	bool byCpu;       // taken out by an SH-2's write
 	int32_t next;     // the next block in its key's list
+	const jitins* cold;  // its code out of line: a block's follows those of the blocks before
 };
 enum { BLKS = 1 << 17, BLK_HEADS = 1 << 14, SRC_POOL = 1 << 21, MEMBERS = 1 << 19, REGION_BITS = 6, REGIONS = (SH2_JIT_RAM_MASK + 1) >> REGION_BITS };
 static struct Blk Blks[BLKS];
@@ -433,6 +434,7 @@ void blockKeep(unsigned which, const struct Sh2* c, uint32_t lo, uint32_t hi, co
 	struct Blk* b = &Blks[id];
 	b->code = code;
 	b->fast = fast;
+	b->cold = ColdNext;
 	b->pc = c->PC;
 	b->pid = c->Pipe_ID;
 	b->pif = c->Pipe_IF;
@@ -576,6 +578,26 @@ static void cacheKill(unsigned which, unsigned line, unsigned words)
 		CPU[0].jit_drop = CPU[1].jit_drop = 1;
 		StatDrops++;
 	}
+}
+
+// Turbo, compiled code written over (jit_drop): whether the block with its code out of line at `at` still stands,
+// the CPU going on in it then.
+bool dropStands(struct Sh2* c, const void* at)
+{
+	int32_t lo = 0, hi = BlkCount;
+	while (lo < hi) {
+		const int32_t mid = (lo + hi) / 2;
+		if ((const void*) Blks[mid].cold <= at) {
+			lo = mid + 1;
+		} else {
+			hi = mid;
+		}
+	}
+	if (!lo || !Blks[lo - 1].live) {
+		return false;
+	}
+	c->jit_drop = 0;
+	return true;
 }
 
 // A kept block for this CPU's state whose instructions are unchanged (NULL: none).
