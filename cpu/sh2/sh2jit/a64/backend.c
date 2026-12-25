@@ -49,6 +49,7 @@ static a64ins* StubExitMem[2];
 static a64ins* StubSwitch[2];    // x9: the state writer or 0, x30: where to go on
 static a64ins* StubBoundary[2];  // a boundary's slow path: x9 the state writer or 0, x30 its compare
 static a64ins* StubResume[2];
+void* ResumeStub[2];
 static a64ins* StubDiv[2];       // Turbo's: the division unit's register at w1 read into w0, or (1) written with w2
 static a64ins* StubJump[2];      // Turbo's: a jump to w2 that found no block (jumpSeen), or the limit reached
 // Ic: w1 a line's address; w0 = 0 when a way of its set holds it as memory does (sh2.h ic_way), the
@@ -416,6 +417,7 @@ void backendStubs(void)
 	// Resume: a CPU's registers again after the other's turn, then on where it left (jit_back).
 	for (unsigned w = 0; w < 2; w++) {
 		StubResume[w] = e->p;
+		ResumeStub[w] = e->p;
 		if (Turn && w == 0) {
 			a64_ldr_w(e, 10, RMEMP, 0);
 			a64_ldr_w(e, 11, RC, OFF(jit_bus));
@@ -471,6 +473,10 @@ void backendStubs(void)
 			a64_mov_w(e, 1, RSNAP);
 			a64_blr(e, 9);
 			a64_patch(noMat, e->p);
+			if (Lean) {
+				a64_ldr_x(e, 10, RC, OFF(jit_back));
+				a64_str_x(e, 10, RC, OFF(jit_again));
+			}
 			toExit[nExit++] = a64_b(e);
 			a64_patch(masterThere, e->p);
 		}

@@ -155,6 +155,7 @@ static uint16_t Threshold;
 int SlaveCatchUp(void)
 {
 	struct Sh2* const s = &CPU[1];
+	s->jit_again = NULL;
 	while (LIKELY(CPU[0].timestamp > s->timestamp)) {
 		if (UNLIKELY(s->jit_icstep)) {
 			s->jit_icstep = 0;
@@ -635,6 +636,7 @@ void sh2JitInit(const int32_t* next_event_ts)
 		CPU[w].jit_table = Table[w];
 		CPU[w].jit_jumps = Jumps[w];
 		CPU[w].jit_resume = NULL;
+		CPU[w].jit_again = NULL;
 		CPU[w].jit_mem_ts = &SH7095_mem_timestamp;
 		CPU[w].jit_next_event = NextEvent;
 		CPU[w].jit_held = 0;
@@ -1450,6 +1452,7 @@ struct Entry* lookupOrCompile(struct Sh2* c, unsigned which, bool mayFlush)
 		if (!en->code) {
 			if (!chunkRoom(true)) {
 				StatFlushes++;
+				CPU[0].jit_again = CPU[1].jit_again = NULL;
 				chunkAt(CodeBlocks);
 				tablesClear();
 				codeMapClear();
@@ -1482,6 +1485,10 @@ static __attribute__((cold, noinline)) void turboPending(struct Sh2* c)
 }
 #endif
 
+#if defined(__aarch64__)
+extern void* ResumeStub[2];
+#endif
+
 static inline __attribute__((always_inline)) bool jitRun(struct Sh2* c, unsigned which, bool mayFlush, const bool turbo)
 {
 	if (UNLIKELY(c->timestamp >= c->FRT_WDT_NextTS)) {
@@ -1498,6 +1505,35 @@ static inline __attribute__((always_inline)) bool jitRun(struct Sh2* c, unsigned
 	if (turbo && UNLIKELY(c->EPending)) {
 		turboPending(c);
 		return false;
+	}
+	if (turbo && which) {
+		// The slave goes on in the block its turn ended in, not in a copy compiled from there: with short
+		// turns there would be one for nearly every instruction, and the caches hold few.
+		const bool again = c->jit_again && !c->jit_drop && c->timestamp == c->jit_again_ts && c->PC == c->jit_again_pc && c->Pipe_ID == c->jit_again_id && c->Pipe_IF == c->jit_again_if;
+		void* code = NULL;
+		if (again) {
+			c->jit_back = c->jit_again;
+			WordCpu = c;
+			code = ResumeStub[1];
+		}
+		c->jit_again = NULL;
+		if (!code) {
+			const struct Entry* const en = lookupOrCompile(c, which, mayFlush);
+			if (!en) {
+				noteInterp(c);
+				return false;
+			}
+			code = en->code;
+		}
+		StatRuns++;
+		EnterStub(c, code);
+		if (c->jit_again) {
+			c->jit_again_ts = c->timestamp;
+			c->jit_again_pc = c->PC;
+			c->jit_again_id = c->Pipe_ID;
+			c->jit_again_if = c->Pipe_IF;
+		}
+		return true;
 	}
 #endif
 	struct Entry* en = lookupOrCompile(c, which, mayFlush);
