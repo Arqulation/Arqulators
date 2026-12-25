@@ -9,7 +9,8 @@ enum { PHASE_COMMAND, PHASE_EXECUTION, PHASE_RESULT };
 enum { STEP_HEAD, STEP_ID, STEP_MARK, STEP_DATA, STEP_INDEX, STEP_WRITE };
 enum { MODE_READ, MODE_READ_TRACK, MODE_READ_ID, MODE_WRITE, MODE_FORMAT, MODE_SCAN };
 enum { REQUEST_NONE, REQUEST_READ, REQUEST_WRITE };
-enum { BYTE_TIME = 32000, CELL_TIME = 2000, READY_TIME = 2 * ARQ_DISK_TURN, FULL_SPEED = 3 * ARQ_DISK_TURN, QUICK = 16 };
+enum { BYTE_TIME = 32000, CELL_TIME = 2000, READY_TIME = 2 * ARQ_DISK_TURN, TRACK_CELLS = ARQ_DISK_TURN / CELL_TIME, TRACK_MOST = TRACK_CELLS + TRACK_CELLS / 8,
+	FULL_SPEED = 3 * ARQ_DISK_TURN, QUICK = 16 };
 // A drive is ready two turns after its motor starts, and stays so for a turn after it stops, while the disk runs on:
 // some of the +3's games turn it off and on again and read at once.
 
@@ -44,12 +45,17 @@ static unsigned side(const struct Upd765* f, const struct Upd765Drives* d) {
 	return d->heads[drive] > 1 ? head(f) : d->side[drive] & 1u;
 }
 
+// The image's cylinder that its head is over
+static unsigned under(const struct Upd765* f, const struct Upd765Drives* d, unsigned drive) {
+	return f->drives[drive].cylinder * (d->apart[drive] ? d->apart[drive] : 1u);
+}
+
 static const struct ArqDiskTrack* track(const struct Upd765* f, const struct Upd765Drives* d) {
 	unsigned const drive = unit(f);
 	if (!d->disk[drive]) {
 		return NULL;
 	}
-	return arqDiskTrack(d->disk[drive], f->drives[drive].cylinder, side(f, d));
+	return arqDiskTrack(d->disk[drive], under(f, d, drive), side(f, d));
 }
 
 static uint32_t ticks(const struct Upd765Drives* d, uint32_t milliseconds) {
@@ -377,7 +383,7 @@ static void flush(struct Upd765* f, const struct Upd765Drives* d) {
 	unsigned const drive = unit(f);
 	uint32_t const cells = f->chunkBytes * 8u, time = cells * CELL_TIME;
 	if (d->disk[drive]) {
-		arqDiskWrite(d->disk[drive], f->drives[drive].cylinder, side(f, d), f->written, f->chunk, cells, time);
+		arqDiskWrite(d->disk[drive], under(f, d, drive), side(f, d), f->written, f->chunk, cells, time);
 	}
 	f->written = (f->written + time) % ARQ_DISK_TURN;
 	f->chunkBytes = 0;
@@ -543,10 +549,10 @@ static void seek(struct Upd765* f, const struct Upd765Drives* d, bool recalibrat
 	if (!ready(f, d, n)) {
 		drive->steps = 0;
 		drive->ended = 1;
-		drive->st0 = (uint8_t) (ST0_ABNORMAL | ST0_SEEK_END | ST0_NOT_READY | (f->command[1] & 7));
+		drive->st0 = (uint8_t) (ST0_ABNORMAL | ST0_SEEK_END | ST0_NOT_READY | (f->command[1] & 3));   // (the head's bit is always 0 after a seek)
 		return;
 	}
-	drive->st0 = (uint8_t) (ST0_SEEK_END | (f->command[1] & 7));
+	drive->st0 = (uint8_t) (ST0_SEEK_END | (f->command[1] & 3));
 	drive->target = recalibrate ? 0 : f->command[2];
 	drive->steps = recalibrate ? 77 : (uint8_t) (drive->target > drive->present ? drive->target - drive->present : drive->present - drive->target);
 	if (recalibrate) {
@@ -770,12 +776,21 @@ static uint32_t runTransfer(struct Upd765* f, const struct Upd765Drives* d, uint
 	return at > f->angle ? at - f->angle : 0;
 }
 
+// A protected track's image can have several sectors longer than a turn, which leaves its cells closer together than a drive
+// has them. Such a track turns more slowly instead, for its bytes to come at their own pace.
+static uint32_t cellsFor(const struct Upd765* f, const struct Upd765Drives* d) {
+	const struct ArqDiskTrack* const t = f->phase == PHASE_EXECUTION && f->step != STEP_WRITE ? track(f, d) : NULL;
+	return t && t->count > TRACK_MOST && !arqDiskHigh(d->disk[unit(f)]) ? t->count : TRACK_CELLS;
+}
+
 void upd765Run(struct Upd765* f, const struct Upd765Drives* d, uint32_t time) {
 	while (time) {
 		// Never past more than one index hole at once
 		bool const waits = f->phase == PHASE_EXECUTION && (f->step == STEP_HEAD || f->step == STEP_ID || f->step == STEP_INDEX);
 		uint32_t const speed = d->quick && waits ? QUICK : 1;
+		uint32_t const cells = speed > 1 ? TRACK_CELLS : cellsFor(f, d);
 		uint32_t part = time < ARQ_DISK_TURN / 2 / speed ? time * speed : ARQ_DISK_TURN / 2;
+		part = cells > TRACK_CELLS ? (uint32_t) (((uint64_t) part * TRACK_CELLS + cells - 1) / cells) : part;
 		if (f->phase == PHASE_EXECUTION) {
 			if (!ready(f, d, unit(f))) {
 				finish(f, ST0_ABNORMAL | ST0_NOT_READY);
@@ -786,7 +801,7 @@ void upd765Run(struct Upd765* f, const struct Upd765Drives* d, uint32_t time) {
 		} else {
 			f->loaded -= f->loaded < part ? f->loaded : part;
 		}
-		uint32_t const passed = (part + speed - 1) / speed;
+		uint32_t const passed = cells > TRACK_CELLS ? (uint32_t) ((uint64_t) part * cells / TRACK_CELLS) : (part + speed - 1) / speed;
 		runSeek(f, d, &f->drives[0], d->quick ? passed * QUICK : part);
 		runSeek(f, d, &f->drives[1], d->quick ? passed * QUICK : part);
 		if (f->motor) {
