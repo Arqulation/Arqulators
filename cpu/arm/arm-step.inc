@@ -627,9 +627,9 @@ static void ARM(block)(ARM_CTX ctx, const struct Inst* in) {
 	}
 #if ARM_V5TE
 	// ARMv5 writes the base back after the transfers: a stored base is the old one, and a loaded base
-	// is kept only when it is the last of several registers.
+	// is kept in ARM state only when it is the last of several registers, in Thumb state always.
 	uint32_t const self = 1u << in->rn;
-	if (in->writeback && !(in->load && (list & self) && list != self && (list >> in->rn) == 1)) {
+	if (in->writeback && !(in->load && (list & self) && (in->thumb || (list != self && (list >> in->rn) == 1)))) {
 		cpu->r[in->rn] = moved;
 	}
 #endif
