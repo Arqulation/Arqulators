@@ -5,7 +5,7 @@
  * Ported from ares (ISC); see LICENSES/ISC-ares.txt. */
 
 // The WDC 65C816, for the file that includes this to make a processor of: it defines R (the
-// registers, a struct W65816), and read, write, idle, lastCycle and interruptPending.
+// registers, a struct W65816), and read, write, idle, lastCycle, interruptPending and readVector.
 //
 // lastCycle() comes before an instruction's last cycle, where the processor looks for interrupts.
 // A stopped or waiting processor is the includer's to run: see instructionWait.
