@@ -1347,6 +1347,12 @@ static NO_INLINE void OnChipRegWrite(struct Sh2* c, uint32_t A, uint32_t V, unsi
 			break;
 		case 0x92:  // No 0x93...0x9F mirrors for writes.
 			SetCCR(c, V);
+#ifdef SH2_PURGE_CLOCKS
+			// With no cache for the code: the clocks loading it again takes, as the machine has them (sh2config.h).
+			if (SH2_MODE <= SH2_MODE_FAST && (V & CCR_CP)) {
+				c->timestamp += SH2_PURGE_CLOCKS;
+			}
+#endif
 			break;
 
 		// Interrupt controller
