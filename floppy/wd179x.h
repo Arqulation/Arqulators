@@ -25,6 +25,8 @@ struct Wd179xDrives {
 	uint8_t cylinders;          // how far its head goes
 	uint8_t kind;               // enum Wd179xKind
 	bool alwaysReady;           // the board ties the READY pin
+	bool quick;                 // not as the machine is: its waits, for the motor, the head and the wanted sector to
+	                            // come round, take a sixteenth of their time. A sector's bytes come at their own pace
 };
 
 struct Wd179x {

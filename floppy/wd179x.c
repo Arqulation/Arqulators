@@ -11,7 +11,7 @@ enum { STEP_IDLE, STEP_SPIN, STEP_SEEK, STEP_SETTLE, STEP_ID, STEP_MARK, STEP_DA
 enum { BYTE_TIME = 32000, CELL_TIME = 2000, FULL_SPEED = 3 * ARQ_DISK_TURN / 2 };
 // (Not in the data sheets: a disk is taken to be readable, and its drive ready, a turn after its motor starts, and
 // to run on for half of one after it stops)
-enum { USABLE = ARQ_DISK_TURN };
+enum { USABLE = ARQ_DISK_TURN, QUICK = 16 };
 enum { ERROR_TYPE = 0x20, ERROR_NOT_FOUND = 0x10, ERROR_CRC = 0x08, ERROR_LOST = 0x04 };
 enum { NOWHERE = UINT32_MAX };
 
@@ -635,7 +635,7 @@ static uint32_t runCommand(struct Wd179x* f, const struct Wd179xDrives* d, uint3
 		unsigned const bit = arqDiskNext(t, &f->at, &ends);
 		at = ends;
 		readCell(f, d, bit);
-		if (ends == ARQ_DISK_TURN || (f->step != step && (f->step == STEP_IDLE || f->step == STEP_WRITE))) {
+		if (ends == ARQ_DISK_TURN || (f->step != step && (d->quick || f->step == STEP_IDLE || f->step == STEP_WRITE))) {
 			break;
 		}
 	}
@@ -643,18 +643,25 @@ static uint32_t runCommand(struct Wd179x* f, const struct Wd179xDrives* d, uint3
 	return at > f->angle ? at - f->angle : 0;
 }
 
+// Whether it only waits: for the motor, the head or a sector's ID
+static bool waits(const struct Wd179x* f) {
+	return f->busy && (f->step == STEP_SPIN || f->step == STEP_SEEK || f->step == STEP_SETTLE || f->step == STEP_ID);
+}
+
 void wd179xRun(struct Wd179x* f, const struct Wd179xDrives* d, uint32_t time) {
 	while (time) {
-		uint32_t const toHole = ARQ_DISK_TURN - f->angle;
-		uint32_t part = time < toHole ? time : toHole;
+		uint32_t const toHole = ARQ_DISK_TURN - f->angle, speed = d->quick && waits(f) ? QUICK : 1;
+		uint32_t part = time < toHole / speed ? time * speed : toHole;
 		if (f->busy) {
 			part = runCommand(f, d, part);
 		} else if (!f->motor && !f->spinning) {
 			return;
 		}
-		time -= part;
+		uint32_t const passed = (part + speed - 1) / speed;
+		time -= passed < time ? passed : time;
 		if (f->motor) {
-			f->spinning = f->spinning + part < FULL_SPEED ? f->spinning + part : FULL_SPEED;
+			uint32_t const faster = d->quick && f->spinning < USABLE ? passed * QUICK : part;
+			f->spinning = f->spinning + faster < FULL_SPEED ? f->spinning + faster : FULL_SPEED;
 		} else {
 			f->spinning -= f->spinning < part ? f->spinning : part;
 		}

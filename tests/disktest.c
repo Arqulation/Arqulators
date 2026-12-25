@@ -154,6 +154,44 @@ static void shortImage(void) {
 	free(image);
 }
 
+// Sectors an MSX image marks as unreadable: one with a wrong CRC and one that isn't there
+static void unreadSectors(void) {
+	uint8_t* const image = noise(737280);
+	image[0x0B] = 0;
+	memcpy(image + 4 * 512, "_ErrSec_\x04", 9);
+	memcpy(image + 6 * 512, "_ErrSec_\x08", 9);
+	struct ArqDisk* const d = arqDiskOpen(image, 737280);
+	const struct ArqDiskTrack* const t = arqDiskTrack(d, 0, 0);
+	struct Found const bad = find(t, 5, 512, 1), next = find(t, 6, 512, 1);
+	check("a sector marked for its CRC is found", bad.idGood && bad.data, 1);
+	check("and its CRC is wrong", bad.dataGood, 0);
+	check("one marked as not found isn't there", find(t, 7, 512, 1).id, 0);
+	check("the one between is good", next.idGood && next.dataGood && !memcmp(next.bytes, image + 5 * 512, 512), 1);
+	arqDiskClose(d);
+	free(image);
+}
+
+// A one-sided disk in a file filled out to a two-sided one's size: with anything after it, it's what the size says
+static void filledImage(void) {
+	uint8_t* const image = calloc(1, 737280);
+	uint8_t* const some = noise(360 * 512);
+	memcpy(image, some, 360 * 512);
+	static const uint8_t numbers[] = { 0x00, 0x02, 1, 1, 0, 2, 64, 0, 0x68, 0x01, 0xFC, 2, 0, 9, 0, 1, 0 };
+	memcpy(image + 0x0B, numbers, sizeof(numbers));
+	struct ArqDisk* d = arqDiskOpen(image, 737280);
+	check("a filled out image's heads", arqDiskHeads(d), 1);
+	check("and its cylinders", arqDiskCylinders(d), 40);
+	struct Found const f = find(arqDiskTrack(d, 3, 0), 2, 512, 1);
+	check("its sectors are where they were", f.dataGood && !memcmp(f.bytes, image + (3 * 9 + 1) * 512, 512), 1);
+	arqDiskClose(d);
+	image[737279] = 1;
+	d = arqDiskOpen(image, 737280);
+	check("one with more has both sides", arqDiskHeads(d), 2);
+	arqDiskClose(d);
+	free(some);
+	free(image);
+}
+
 static uint32_t half(const uint8_t* bits, uint32_t n) {
 	uint32_t v = 0;
 	for (uint32_t i = 0; i < 32; i++) {
@@ -717,6 +755,8 @@ int main(void) {
 	sectorImage(80, 2, 8);
 	sectorImage(82, 2, 10);
 	shortImage();
+	unreadSectors();
+	filledImage();
 	amigaImage();
 	cpcDisk();
 	manySectors();

@@ -310,10 +310,18 @@ static bool ibmTrack(struct ArqDiskTrack* t, struct Sector* sectors, unsigned co
 static bool sectorsTrack(struct ArqDisk* d, struct ArqDiskTrack* t, unsigned cylinder, unsigned head) {
 	struct Sector s[64];
 	const uint8_t* const from = d->file + (size_t) (cylinder * d->heads + head) * d->sectors * 512;
+	unsigned count = 0;
 	for (unsigned i = 0; i < d->sectors; i++) {
-		s[i] = (struct Sector) { .id = { (uint8_t) cylinder, (uint8_t) head, (uint8_t) (i + 1), 2 }, .data = from + i * 512, .size = 512, .copies = 1 };
+		const uint8_t* const data = from + i * 512;
+		// Some MSX images have a mark in place of a sector that couldn't be read, then MSX-DOS's error for it: 4
+		// for a wrong CRC, which protected disks look for. With any other the sector wasn't found.
+		bool const unread = !memcmp(data, "_ErrSec_", 8);
+		if (unread && data[8] != 4) {
+			continue;
+		}
+		s[count++] = (struct Sector) { .id = { (uint8_t) cylinder, (uint8_t) head, (uint8_t) (i + 1), 2 }, .data = data, .size = 512, .copies = 1, .badData = unread };
 	}
-	return ibmTrack(t, s, d->sectors, d->sectors < 10 ? 84 : d->sectors == 10 ? 30 : 1);
+	return ibmTrack(t, s, count, d->sectors < 10 ? 84 : d->sectors == 10 ? 30 : 1);
 }
 
 // --- .dsk, the CPC's and Spectrum +3's
@@ -485,6 +493,21 @@ static bool findSectors(struct ArqDisk* d) {
 		d->heads = heads;
 		d->cylinders = total / (perTrack * heads);
 		return true;
+	}
+	// A smaller disk in a file filled out with zeros
+	uint32_t const track = perTrack * heads;
+	if (get16(d->file + 0x0B) == 512 && perTrack >= 8 && perTrack <= 11 && (heads == 1 || heads == 2) && whole < total &&
+		!(whole % track) && whole / track >= 40 && whole / track <= ARQ_DISK_CYLINDERS) {
+		size_t at = (size_t) whole * 512;
+		while (at < d->size && !d->file[at]) {
+			at++;
+		}
+		if (at == d->size) {
+			d->sectors = perTrack;
+			d->heads = heads;
+			d->cylinders = whole / track;
+			return true;
+		}
 	}
 	for (unsigned h = 2; h >= 1; h--) {
 		for (unsigned s = 8; s <= 11; s++) {
