@@ -11,6 +11,7 @@
 
 enum { GATE = 1, SYNC = 2, RING = 4, TEST = 8, TRIANGLE = 16, SAW = 32, PULSE = 64, NOISE = 128 };
 enum { ATTACK, DECAY, RELEASE };
+enum { GATED = 4, BUSY = 8 };  // how long a gate's change takes to have all its effects; and at most anything in the envelope
 enum { NOISE_ALL = 0x7FFFFF, NOISE_OUT = 0x144A25 };  // the noise register, and its bits that go to the waveform's lines
 // How long the test bit has to be held for the noise register's bits to leak to 1: 10 seconds on the 8580
 static const uint32_t leaks[2] = { 0x8000, 0x950000 };
@@ -18,9 +19,17 @@ static const uint32_t leaks[2] = { 0x8000, 0x950000 };
 // Cycles between an envelope's steps: the data sheet's times for a whole attack, as the chip's counter has them
 static const uint16_t rates[16] = { 9, 32, 63, 95, 149, 220, 267, 313, 392, 977, 1954, 3126, 3907, 11720, 19532, 31251 };
 
-// Below each of these levels a falling envelope takes so many times as long, which makes the curve
-static unsigned slowness(unsigned level) {
-	return level > 93 ? 1 : level > 54 ? 2 : level > 26 ? 4 : level > 14 ? 8 : level > 6 ? 16 : level ? 30 : 1;
+// A falling envelope takes this many times as long once it has been at one of these levels, which makes the curve
+static unsigned slowness(unsigned level, unsigned now) {
+	switch (level) {
+	case 0: case 255: return 1;
+	case 93: return 2;
+	case 54: return 4;
+	case 26: return 8;
+	case 14: return 16;
+	case 6: return 30;
+	default: return now;
+	}
 }
 
 // --- The converters
@@ -128,7 +137,9 @@ void sidReset(struct Sid* s) {
 	for (int i = 0; i < 3; i++) {
 		// (Reset holds the noise register as the test bit does, and lets it go with a 0)
 		s->voice[i].noise = NOISE_ALL - 1;
-		s->voice[i].stage = RELEASE;
+		s->voice[i].stage = s->voice[i].times = RELEASE;
+		s->voice[i].slowness = 1;
+		s->voice[i].gated = GATED;
 		s->voice[i].idle = 1;
 		s->voice[i].phase = 0x555555;
 	}
@@ -209,12 +220,16 @@ void sidWrite(struct Sid* s, unsigned reg, uint8_t data) {
 		uint8_t const was = v->control;
 		v->control = data;
 		if ((was ^ data) & GATE) {
-			v->stage = data & GATE ? ATTACK : RELEASE;
-			v->idle = data & GATE ? 0 : v->idle;
+			v->gated = 0;
+			v->busy = BUSY;
 		}
 		if (data & TEST) {
 			v->phase = 0;
 			v->shift = 0;
+			// (The register is still on the lines as the bit is set: a triangle or saw starting over pulls them all down)
+			if (!(was & TEST) && data & NOISE && data & (TRIANGLE | SAW)) {
+				v->noise &= ~(uint32_t) NOISE_OUT;
+			}
 			v->still = was & TEST ? v->still : 0;
 		} else if (was & TEST) {
 			// The register moves on as it's let go, its new bit from what the test bit holds high
@@ -233,30 +248,67 @@ void sidWrite(struct Sid* s, unsigned reg, uint8_t data) {
 
 // --- A cycle
 
-static inline void envelope(struct SidVoice* v) {
-	unsigned const nibble = v->stage == ATTACK ? v->attack >> 4 : v->stage == DECAY ? v->attack & 15 : v->sustain & 15;
-	// The counter is looked at only for being the step's: one already past it goes all the way round
-	v->rate = (v->rate + 1) & 0x7FFF;
-	if (v->rate != rates[nibble]) {
-		return;
-	}
-	v->rate = 0;
-	if (v->stage == ATTACK) {
-		v->slow = 0;
-		if (!v->idle && ++v->level == 0xFF) {
-			v->stage = DECAY;
+// What's on its way through the envelope. The delays are those that agree with everything measured of a real chip's
+// level after its gate changes, a cycle at a time.
+static void envelopeMoves(struct SidVoice* v) {
+	v->busy--;
+	if (v->gated < GATED) {
+		bool const on = v->control & GATE;
+		switch (++v->gated) {
+		case 1:
+			// For one cycle an attack goes by the decay's times
+			v->times = on ? DECAY : v->times;
+			break;
+		case 2: v->stage = v->times = on ? ATTACK : RELEASE; break;
+		case 4:
+			// Steps already on their way go the new way
+			v->up = on;
+			v->idle = on ? 0 : v->idle;
+			break;
+		default: break;
 		}
+	}
+	if (v->fall && !--v->fall && v->control & GATE) {
+		v->times = DECAY;
+	}
+	if (v->step) {
+		v->step = 0;
+		if (v->stage == ATTACK) {
+			v->slow = 0;
+			v->move = 4;
+		} else if (++v->slow >= v->slowness) {
+			v->slow = 0;
+			if (v->stage != DECAY || v->level != (v->sustain >> 4) * 0x11) {
+				v->move = v->slowness == 1 ? 4 : 5;
+			}
+		}
+	}
+	if (!v->move || --v->move || v->idle) {
 		return;
 	}
-	if (++v->slow < slowness(v->level)) {
-		return;
+	v->level = (uint8_t) (v->level + (v->up ? 1 : -1));
+	if (v->up && v->level == 0xFF) {
+		v->up = 0;
+		v->stage = DECAY;
+		v->fall = 2;
+		v->busy = BUSY;
 	}
-	v->slow = 0;
-	if (v->idle || (v->stage == DECAY && v->level == (v->sustain >> 4) * 0x11)) {
-		return;
+	v->slowness = (uint8_t) slowness(v->level, v->slowness);
+	v->idle = !v->level;
+}
+
+static inline void envelope(struct SidVoice* v) {
+	if (v->busy) {
+		envelopeMoves(v);
 	}
-	if (!--v->level) {
-		v->idle = 1;
+	unsigned const nibble = v->times == ATTACK ? v->attack >> 4 : v->times == DECAY ? v->attack & 15 : v->sustain & 15;
+	// The counter is looked at only for being the step's: one already past it goes all the way round. It's a shift
+	// register of 15 bits, which is never all 0s but when it starts over
+	v->rate = v->rate == 0x7FFF ? 1 : v->rate + 1;
+	if (v->rate == rates[nibble]) {
+		v->rate = 0;
+		v->step = 1;
+		v->busy = BUSY;
 	}
 }
 
@@ -440,6 +492,9 @@ void sidLoaded(struct Sid* s) {
 		v->rate &= 0x7FFF, v->pulse &= 0xFFF, v->wave &= 0xFFF, v->late &= 0xFFF;
 		v->shift = v->shift > 2 ? 0 : v->shift;
 		v->stage = v->stage > RELEASE ? RELEASE : v->stage;
+		v->times = v->times > RELEASE ? RELEASE : v->times;
+		v->gated = v->gated > GATED ? GATED : v->gated;
+		v->busy = v->busy > BUSY ? BUSY : v->busy;
 	}
 	// A crafted state's levels, brought to where the sums of them fit
 	int32_t* const levels[] = { &s->low, &s->band, &s->high };

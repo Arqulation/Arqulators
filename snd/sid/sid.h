@@ -21,10 +21,13 @@ struct SidVoice {
 	uint32_t phase, noise;    // the oscillator's 24 bits, and the noise's shift register of 23
 	uint16_t frequency, pulse;
 	uint16_t rate;            // the envelope's counters: to its next step, and of steps while it falls exponentially
-	uint8_t slow;
+	uint8_t slow, slowness;
 	uint8_t control, attack, sustain;
 	uint8_t level;            // the envelope's
 	uint8_t stage, idle;      // attack, decay or release; and stopped at 0 until the next attack
+	uint8_t times, up;        // whose times the rate counter goes by, and which way a step goes: both follow the stage
+	uint8_t busy;             // cycles left of what's on its way through the envelope:
+	uint8_t gated, step, move, fall;  // since the gate changed; to a rate step's effect; to the level's; to the decay's times
 	uint8_t rose;             // the oscillator's top bit rose in this cycle
 	uint8_t shift;            // cycles until the noise register moves on
 	uint16_t wave;            // what the waveforms last gave
