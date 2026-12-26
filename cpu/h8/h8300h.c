@@ -1131,6 +1131,38 @@ void h8Power(struct H8* c, enum H8Kind kind) {
 	c->direction[H8_P8] = 0xF0, c->direction[H8_P6] = 0x80, c->direction[H8_P9] = 0xC0, c->direction[H8_PA] = 0x80;
 	restart(c);
 }
+void h8Loaded(struct H8* c, enum H8Kind kind) {
+	c->kind = (uint8_t) kind;
+	c->timers = kind == H8_3002 ? 5 : 3;
+	c->channel &= 7, c->firstChannel &= 7, c->lastChannel &= 7;
+	c->PC &= 0xFFFFFF, c->NPC &= 0xFFFFFF;
+	c->taken_irq_vector &= 63;
+	for (unsigned n = 0; n < H8_TIMERS; n++) {
+		struct H8Timer* const t = &c->timer[n];
+		if (!t->circle || t->circle > 0x10000) {
+			t->circle = 0x10000;
+		}
+	}
+	for (unsigned n = 0; n < H8_SERIALS; n++) {  // (one whose clock would stand still, or be too far off, stops)
+		struct H8Serial* const s = &c->serial[n];
+		if (s->due && ((!s->ticks && s->step <= 0) || s->due < c->clock - (1 << 24) || s->due > c->clock + (1 << 24))) {
+			s->due = 0, s->clocks = 0, s->stateIn = s->stateOut = REST;
+		}
+	}
+	for (unsigned n = 0; n < c->timers; n++) {
+		if (c->timer[n].counted > c->clock || c->timer[n].counted < c->clock - (INT64_C(1) << 40)) {
+			c->timer[n].counted = c->clock;
+		}
+		timerPlan(c, n, c->timer[n].counted);
+	}
+	if (c->dogCounted > c->clock) {
+		c->dogCounted = c->clock;
+	}
+	if (c->converted && (c->converted < c->clock - 4096 || c->converted > c->clock + 4096)) {
+		c->converted = c->clock + 1;
+	}
+	plan(c);
+}
 void h8Run(struct H8* c, const struct H8Bus* with, int64_t until) {
 	bus = with;
 	if (!firstOf[0xFFFF]) {

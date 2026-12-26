@@ -81,6 +81,7 @@ struct H8Bus {
 };
 
 void h8Power(struct H8* c, enum H8Kind kind);
+void h8Loaded(struct H8* c, enum H8Kind kind);  // after a state is put back: what could lead out of it is put right
 void h8Run(struct H8* c, const struct H8Bus* bus, int64_t until);  // `until` as clock counts
 void h8Line(struct H8* c, unsigned serial, bool level);                 // a serial line's input, at `clock`
 void h8Interrupt(struct H8* c, unsigned pin, bool on);                      // an interrupt pin, 0 to 7
