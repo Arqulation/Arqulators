@@ -96,32 +96,23 @@ static void x86fLoadEnvironment_(const struct X86eOperand* o, struct X87* f) {
 	}
 }
 
-// What a store puts in memory, unless what it met stops it; the rest of the instruction follows
-static bool x86fStored_(const struct X86eOperand* o, unsigned bytes, uint64_t data) {
-	if (!x87Stores_()) {
-		return false;
-	}
-	if (bytes == 8) {
-		x86fWrite64_(o, data);
-	} else {
-		x86eWrite_(o->segment, o->offset, bytes, (uint32_t) data);
-	}
-	return true;
+// What an instruction with an operand in memory does with it, by its opcode's low bits and ModRM's middle ones: the control ones and packed
+// decimal are neither
+enum X86fUse { X86F_OTHER, X86F_TAKES, X86F_GIVES };
+static enum X86fUse x86fUse_(unsigned all) {
+	unsigned const reg = all & 7;
+	return !(all & 010) || !reg || all == 035 || all == 075 ? X86F_TAKES : (reg & 6) == 2 || all == 037 || all == 077 ? X86F_GIVES : X86F_OTHER;
 }
-
-// Those with an operand in memory; what it takes in clocks, 0 if there is none such
-static unsigned x86fMemory_(const struct X86eOperand* o, unsigned op) {
-	unsigned const n = x86eNow_.size, reg = o->reg;
-	bool const protects = x86eProtected_();
+static unsigned x86fBytes_(unsigned all) {
+	static uint8_t const few[8] = { 4, 4, 4, 4, 8, 8, 2, 2 };
+	return all == 035 || all == 037 ? 10 : all == 075 || all == 077 ? 8 : few[all >> 3];
+}
+// Those that take a number; the clocks
+static unsigned x86fTake_(unsigned all, uint64_t low, uint32_t high) {
+	unsigned const op = all >> 3, reg = all & 7;
 	if (!(op & 1)) {
 		// ST with a number: 32 bits, a whole number of 32, 64 bits, a whole number of 16
-		struct X87Number b;
-		switch (op) {
-		case 0: b = x87OpenSingle_(x86fRead_(o, 0, 4)); break;
-		case 2: b = x87OpenInteger_((int32_t) x86fRead_(o, 0, 4)); break;
-		case 4: b = x87OpenDouble_(x86fRead64_(o)); break;
-		default: b = x87OpenInteger_((int16_t) x86fRead_(o, 0, 2)); break;
-		}
+		struct X87Number const b = op == 0 ? x87OpenSingle_((uint32_t) low) : op == 4 ? x87OpenDouble_(low) : x87OpenInteger_(op == 2 ? (int32_t) low : (int16_t) low);
 		static uint8_t const more[4] = { 0, 12, 0, 14 };
 		if ((reg & 6) == 2) {
 			x87CompareWith_(x87Needs_(0), b, false, reg & 1);
@@ -130,10 +121,8 @@ static unsigned x86fMemory_(const struct X86eOperand* o, unsigned op) {
 		x87Give_(0, x87Needs_(0) ? x87Operate_(reg, x87At_(0), b) : x87Indefinite_);
 		return (reg == 1 && op != 4 ? 11 : reg == 1 ? 14 : x87OperateTime_(reg)) + more[op >> 1];
 	}
-	unsigned const bytes = op == 1 || op == 3 ? 4 : op == 5 ? 8 : 2;
-	switch (op << 3 | reg) {
-	case 010: case 050: {
-		struct X87Number const a = op == 1 ? x87OpenSingle_(x86fRead_(o, 0, 4)) : x87OpenDouble_(x86fRead64_(o));
+	if (all == 010 || all == 050) {
+		struct X87Number const a = op == 1 ? x87OpenSingle_((uint32_t) low) : x87OpenDouble_(low);
 		struct X87Real const r = x87Has_(7) ? x87Indefinite_ : x87Load_(a);
 		// (A denormal number is there when its exception comes)
 		unsigned const small = x87Now_.met & X87_D;
@@ -142,40 +131,63 @@ static unsigned x86fMemory_(const struct X86eOperand* o, unsigned op) {
 		x87Now_.met |= small;
 		return 3;
 	}
-	case 030: case 070: x87Push_(x87Load_(x87OpenInteger_(op == 3 ? (int32_t) x86fRead_(o, 0, 4) : (int16_t) x86fRead_(o, 0, 2)))); return op == 3 ? 12 : 15;
-	case 075: x87Push_(x87Load_(x87OpenInteger_((int64_t) x86fRead64_(o)))); return 17;
-	case 012: case 013: case 052: case 053: {
-		uint64_t const data = x87Short_(x87Needs_(0), op == 5);
-		if (x86fStored_(o, bytes, data) && reg & 1) {
-			x87Pop_();
-		}
-		return op == 1 ? 7 : 8;
-	}
-	case 032: case 033: case 072: case 073: case 077: {
-		unsigned const size = reg == 7 ? 8 : bytes;
-		int64_t const data = x87Integer_(x87Needs_(0) ? x87At_(0) : x87Open_(x87Indefinite_), 8 * size);
-		if (x86fStored_(o, size, (uint64_t) data) && reg & 1) {
-			x87Pop_();
-		}
-		return 33;
-	}
-	case 035: {
-		struct X87Real r;
-		r.m = x86fRead64_(o);
-		r.se = (uint16_t) x86fRead_(o, 8, 2);
-		x87Push_(r);
+	if (all == 035) {
+		x87Push_((struct X87Real) { low, (uint16_t) high });
 		return 6;
 	}
-	case 037: {
+	x87Push_(x87Load_(x87OpenInteger_(all == 075 ? (int64_t) low : op == 3 ? (int32_t) low : (int16_t) low)));
+	return all == 075 ? 17 : op == 3 ? 12 : 15;
+}
+// Those that give one, which goes to memory unless what it met stops it (x87Stores_), and then leaves the stack (x86fGiven_)
+static unsigned x86fGive_(unsigned all, uint64_t* low, uint32_t* high) {
+	if (all == 037) {
 		struct X87Real const r = x87Needs_(0) ? x87Get_(0) : x87Indefinite_;
-		if (x87Stores_()) {
-			x86eReady_(o->segment, o->offset, 10, X86_WRITABLE);
-			x86fWrite64_(o, r.m);
-			x86fWrite_(o, 8, 2, r.se);
-			x87Pop_();
-		}
+		*low = r.m;
+		*high = r.se;
 		return 6;
 	}
+	if (all >> 3 == 1 || all >> 3 == 5) {
+		*low = x87Short_(x87Needs_(0), all >> 3 == 5);
+		return all >> 3 == 1 ? 7 : 8;
+	}
+	*low = (uint64_t) x87Integer_(x87Needs_(0) ? x87At_(0) : x87Open_(x87Indefinite_), 8 * x86fBytes_(all));
+	return 33;
+}
+static inline void x86fGiven_(unsigned all) {
+	if (all & 1) {
+		x87Pop_();
+	}
+}
+
+// Those with an operand in memory; what it takes in clocks, 0 if there is none such
+static unsigned x86fMemory_(const struct X86eOperand* o, unsigned op) {
+	unsigned const n = x86eNow_.size, all = op << 3 | o->reg, bytes = x86fBytes_(all);
+	bool const protects = x86eProtected_();
+	enum X86fUse const use = x86fUse_(all);
+	if (use == X86F_TAKES) {
+		uint64_t const low = bytes < 8 ? x86fRead_(o, 0, bytes) : x86fRead64_(o);
+		return x86fTake_(all, low, bytes == 10 ? x86fRead_(o, 8, 2) : 0);
+	}
+	if (use == X86F_GIVES) {
+		uint64_t low = 0;
+		uint32_t high = 0;
+		unsigned const clocks = x86fGive_(all, &low, &high);
+		if (!x87Stores_()) {
+			return clocks;
+		}
+		if (bytes < 8) {
+			x86eWrite_(o->segment, o->offset, bytes, (uint32_t) low);
+		} else {
+			x86eReady_(o->segment, o->offset, bytes, X86_WRITABLE);
+			x86fWrite64_(o, low);
+			if (bytes == 10) {
+				x86fWrite_(o, 8, 2, high);
+			}
+		}
+		x86fGiven_(all);
+		return clocks;
+	}
+	switch (all) {
 	case 074: {
 		uint8_t data[10];
 		for (unsigned i = 0; i < 10; i++) {
