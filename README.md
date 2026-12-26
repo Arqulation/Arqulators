@@ -142,6 +142,8 @@ layout every core's options follow, in RetroArch and in the app alike.
   includes with its sample ROM and the DSP's program ROM (`dl-1425.bin`, which isn't here) defined as macros.
   It makes the chip's own samples, 24,038 pairs a second, n at a time, the same as MAME's to the bit.
   Checked in `tests/qsoundtest.c` on ROMs the test makes, and against MAME's own as the MSM6295 is.
+- `io/mc68901`: the 68901 MFP (`arqulators-mc68901`), its pins, interrupts, timers and serial port, from SGS-Thomson's data
+  sheet, for arqM68K's Atari ST and Sharp X68000. tests/mc68901test.c checks it.
 - `io/m6522`: the 6522 VIA (`arqulators-m6522`), its ports, timers, shift register, control lines and
   interrupts, from Rockwell's data sheet, for arqCLSC's Vectrex. Each machine includes `m6522.inc` with its
   pins defined as macros; it runs a cycle at a time or many at once. arqCLSC has its own copy until it moves here.
