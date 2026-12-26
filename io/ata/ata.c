@@ -54,7 +54,8 @@ static void text(uint16_t* words, const char* from, unsigned count) {
 static void identify(struct AtaDisk* d) {
 	uint16_t* const w = d->identity;
 	w[0] = 0x045A;
-	w[1] = w[54] = (uint16_t) d->cylinders, w[3] = w[55] = (uint16_t) d->heads, w[6] = w[56] = (uint16_t) d->sectors;
+	w[1] = w[54] = (uint16_t) (d->cylinders > 0xFFFF ? 16383 : d->cylinders),  // (a bigger one says the most it can)
+		 w[3] = w[55] = (uint16_t) d->heads, w[6] = w[56] = (uint16_t) d->sectors;
 	text(w + 10, "00000000000000000000", 10);
 	text(w + 23, "1.0", 4);
 	text(w + 27, "Hard Disk", 20);
@@ -82,7 +83,7 @@ struct AtaDisk* ataOpen(const char* path, int64_t second, char* problem, size_t 
 	}
 	if (chd_get_metadata(d->chd, HARD_DISK_METADATA_TAG, 0, shape, sizeof(shape) - 1, NULL, NULL, NULL) != CHDERR_NONE
 		|| sscanf(shape, "CYLS:%u,HEADS:%u,SECS:%u,BPS:%u", &d->cylinders, &d->heads, &d->sectors, &bytes) != 4 || bytes != ATA_SECTOR
-		|| !d->cylinders || d->cylinders > 0xFFFF || !d->heads || d->heads > 16 || !d->sectors || d->sectors > 255) {
+		|| !d->cylinders || d->cylinders > 0xFFFFF || !d->heads || d->heads > 16 || !d->sectors || d->sectors > 255) {
 		snprintf(problem, size, "It isn't a hard disk's image: %s", path);
 		ataClose(d);
 		return NULL;
