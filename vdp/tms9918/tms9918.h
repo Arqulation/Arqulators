@@ -60,4 +60,15 @@ struct Tms9918 {
 	uint16_t lines;
 };
 
+// When the CPU's last access to the video RAM is done, for a machine that wants what comes of the next one being too
+// soon (TMS9918_ACCESS in tms9918.inc). Apart from the rest, so that one that doesn't has the state it had.
+struct Tms9918Access {
+	int32_t done;      // twice a clock into the frame, 1368 a line
+	uint16_t address;  // where it was
+	uint8_t kind;      // 1 a write, 2 a read, 0 none that matters now
+	uint8_t age;       // the lines until it can't any more
+	uint8_t latch;     // the byte read before the one being fetched
+	uint8_t lost;      // the frame's flag is to be cleared as it's set
+};
+
 #endif

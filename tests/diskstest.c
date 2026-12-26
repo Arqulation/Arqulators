@@ -9,6 +9,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 static int failures;
 #define CHECK(x) do { if (!(x)) { failures++; printf("line %d: %s\n", __LINE__, #x); } } while (0)
@@ -66,7 +68,7 @@ static bool start(const char* file) {
 	char path[4096];
 	name(path, file);
 	struct retro_game_info const game = { .path = path };
-	struct DisksGame const how = { "dsk|di1", 82, 2, false, insert, image, sizeof(image), false, 0, NULL };
+	struct DisksGame const how = { .extensions = "dsk|di1", .cylinders = 82, .heads = 2, .insert = insert, .blank = image, .blankSize = sizeof(image), .folders = true };
 	return disksOpen(environment, NULL, &game, &how);
 }
 
@@ -76,6 +78,38 @@ static uint8_t firstCell(void) {
 
 static void writeCell(uint8_t value) {
 	CHECK(arqDiskWrite(in, 3, 0, 1600000, &value, 8, 16000));
+}
+
+// Every sector of the disk that's in, as a controller finds them: a mark after three 4489s of cells, then bytes
+static bool sectors(uint8_t* to) {
+	unsigned seen = 0;
+	for (unsigned track = 0; track < 160; track++) {
+		const struct ArqDiskTrack* const t = arqDiskTrack(in, track / 2, track & 1);
+		uint64_t last = 0;
+		unsigned sector = 0;
+		for (uint32_t i = 0; i < 2 * t->count; i++) {
+			#define CELL(n) (t->cells[(n) % t->count / 8] >> (7 - (n) % t->count % 8) & 1u)
+			last = last << 1 | CELL(i);
+			if ((last & 0xFFFFFFFFFFFFu) != 0x448944894489u) {
+				continue;
+			}
+			uint8_t bytes[513];
+			for (unsigned b = 0; b < sizeof(bytes); b++) {
+				bytes[b] = 0;
+				for (unsigned n = 0; n < 8; n++) {
+					bytes[b] = (uint8_t) (bytes[b] << 1 | CELL(i + 2 + 16 * b + 2 * n));
+				}
+			}
+			if (bytes[0] == 0xFE) {
+				sector = bytes[3];
+			} else if (bytes[0] == 0xFB && sector >= 1 && sector <= 9) {
+				memcpy(to + (track * 9 + sector - 1) * 512, bytes + 1, 512);
+				seen++;
+				sector = 0;
+			}
+		}
+	}
+	return seen >= 1440;
 }
 
 int main(int argc, char** argv) {
@@ -143,7 +177,7 @@ int main(int argc, char** argv) {
 
 	// Three drives: the next disks are in the others, but for the one that's in the first
 	name(path, files[0]);
-	struct DisksGame const three = { "dsk", 82, 2, false, insert, NULL, 0, false, 2, insertMore };
+	struct DisksGame const three = { .extensions = "dsk", .cylinders = 82, .heads = 2, .insert = insert, .more = 2, .insertMore = insertMore };
 	CHECK(disksOpen(environment, NULL, &other, &three) && in && more[1] && more[2] && more[1] != more[2] && !more[3] && moves == 2);
 	struct ArqDisk* const second = more[1];
 	struct ArqDisk* const third = more[2];
@@ -152,6 +186,23 @@ int main(int argc, char** argv) {
 	CHECK(control.set_image_index(2) && in == third && more[1] == second && !more[2]);
 	disksDrives(1);
 	CHECK(in == third && more[1] == second && !more[2]);
+	// And the player's choice for the second
+	struct ArqDisk* const one = in;
+	CHECK(control.set_image_index(0));
+	disksBeside(1, 3);
+	CHECK(more[1] == one && in != one);
+	uint8_t* const chose = malloc(disksStateSize());
+	CHECK(chose && disksSave(chose) && control.set_image_index(2) && in == one && !more[1]);
+	disksBeside(1, DISKS_NONE);
+	CHECK(control.set_image_index(1) && !more[1] && disksLoad(chose, disksStateSize()) && in != one && more[1] == one);
+	free(chose);
+	disksBeside(1, 9);
+	CHECK(!more[1]);
+	disksDrives(2);
+	disksBeside(1, 3);
+	CHECK(more[1] == third && !more[2]);
+	disksBeside(1, 0);
+	CHECK(more[1] == second && more[2] == third && control.set_image_index(2));
 	disksDrives(9);
 	CHECK(control.set_image_index(0) && more[1] == second && more[2] == third && !more[3]);
 	CHECK(control.replace_image_index(1, NULL) && more[1] == third && !more[2]);
@@ -159,7 +210,7 @@ int main(int argc, char** argv) {
 	CHECK(!in && !more[1] && !more[2]);
 
 	// A drive with one head: both sides to choose from, one disk; and a file for each side
-	struct DisksGame const turned = { "dsk", 82, 1, true, insert, NULL, 0, false, 0, NULL };
+	struct DisksGame const turned = { .extensions = "dsk", .cylinders = 82, .heads = 1, .turns = true, .insert = insert };
 	name(path, files[2]);
 	CHECK(disksOpen(environment, NULL, &other, &turned) && disksCount() == 2 && control.get_num_images() == 2 && facing == 0);
 	CHECK(control.get_image_label(1, label, sizeof(label)) && !strcmp(label, "t (Disk 3 of 3) - side B"));
@@ -185,17 +236,73 @@ int main(int argc, char** argv) {
 		drop(sides[i]);
 	}
 	name(path, "game.rom");
-	struct DisksGame const alone = { "dsk", 82, 2, false, insert, image, sizeof(image), true, 0, NULL };
+	struct DisksGame const alone = { .extensions = "dsk", .cylinders = 82, .heads = 2, .insert = insert, .blank = image, .blankSize = sizeof(image), .blankAlone = true };
 	CHECK(disksOpen(environment, NULL, &other, &alone) && !disksCount() && control.get_num_images() == 1 && in);
 	writeCell(now);
 	disksClose();
 	CHECK(disksOpen(environment, NULL, &other, &alone) && firstCell() == now);
+	size_t const forOne = disksStateSize();
+	disksClose();
+	// Two of them, one in each drive, each with its own changes, and room in a state for both written over
+	struct DisksGame pair = alone;
+	pair.blanks = 2;
+	pair.more = 1;
+	pair.insertMore = insertMore;
+	CHECK(disksOpen(environment, NULL, &other, &pair) && !disksCount() && control.get_num_images() == 2 && in && more[1] && more[1] != in && firstCell() == now);
+	CHECK(disksStateSize() > forOne * 3 / 2);
+	disksClose();
+	// Opened with another blank disk only for a look, it keeps the first one's changes
+	static uint8_t unlike[sizeof(image)];
+	memcpy(unlike, image, sizeof(image));
+	unlike[6000] ^= 1;
+	struct DisksGame const look = { .extensions = "dsk", .cylinders = 82, .heads = 2, .insert = insert, .blank = unlike, .blankSize = sizeof(unlike), .blankAlone = true };
+	CHECK(disksOpen(environment, NULL, &other, &look) && firstCell() != now);
+	disksForget();
+	CHECK(!in && disksOpen(environment, NULL, &other, &alone) && firstCell() == now);
 	disksClose();
 	drop("game.disks");
 	for (int i = 0; i < 3; i++) {
 		drop(files[i]);
 	}
+	// A playlist's CD is left to the core
+	put("list.m3u", "game.cue\nq.dsk\n", 15);
+	put("q.dsk", image, sizeof(image));
+	name(path, "list.m3u");
+	struct DisksGame beside = three;
+	beside.others = "cue|chd";
+	put("game.cue", image, sizeof(image));
+	CHECK(disksOpen(environment, NULL, &other, &three) && disksCount() == 2);
+	disksClose();
+	CHECK(disksOpen(environment, NULL, &other, &beside) && disksCount() == 1);
+	disksClose();
+	drop("q.dsk"), drop("game.cue"), drop("list.disks");
 	drop("list.m3u"), drop("t (Disk 1 of 3).disks");
+
+	// A folder named by a playlist: a disk with its files on it
+	name(path, "files");
+	mkdir(path, 0755);
+	static uint8_t big[3000];
+	for (size_t i = 0; i < sizeof(big); i++) {
+		big[i] = (uint8_t) (i * 7);
+	}
+	put("files/autoexec.bas", big, 10), put("files/A long name.bin", big, sizeof(big)), put("files/A long name too.bin", big, 1025);
+	put("files.m3u", "files/|Mine\n", 12);
+	memset(image + 512, 0, 13 * 512);
+	image[512] = image[4 * 512] = 0xF9, image[513] = image[514] = image[4 * 512 + 1] = image[4 * 512 + 2] = 0xFF;
+	drop("files.disks");
+	CHECK(start("files.m3u") && disksCount() == 1 && in);
+	CHECK(control.get_image_label(0, label, sizeof(label)) && !strcmp(label, "Mine"));
+	static uint8_t held[80 * 2 * 9 * 512];
+	CHECK(sectors(held));
+	const uint8_t* const root = held + 7 * 512;
+	CHECK(!memcmp(root, "ALONGNAMBIN", 11) && !memcmp(root + 32, "ALONGN~1BIN", 11) && !memcmp(root + 64, "AUTOEXECBAS", 11) && !root[96]);
+	CHECK(root[26] == 2 && root[32 + 26] == 4 && root[64 + 26] == 7 && (root[29] << 8 | root[28]) == 1025);
+	// (the order is by the names: "A long name too" is first)
+	CHECK(!memcmp(held + (14 + 2 * 2) * 512, big, sizeof(big)) && !memcmp(held + (14 + 5 * 2) * 512, big, 10));
+	CHECK(held[512 + 3] == 0x03 && (held[512 + 4] & 0x0F) == 0 && (held[512 + 4] >> 4 | held[512 + 5] << 4) == 0xFFF);
+	disksClose();
+	drop("files/autoexec.bas"), drop("files/A long name.bin"), drop("files/A long name too.bin"), drop("files.m3u"), drop("files.disks");
+	rmdir(path);
 	free(before), free(after), free(again);
 	printf(failures ? "diskstest: %d failures\n" : "diskstest: all passed\n", failures);
 	return failures != 0;

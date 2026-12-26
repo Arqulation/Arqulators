@@ -89,6 +89,8 @@ static const void* const Helpers[] = {
 	sh2JitMacLSum, sh2JitCount,
 #ifdef SH2_POLL_PORTS
 	sh2JitPoll,
+#endif
+#ifdef SH2_SPINS
 	sh2JitSpin,
 #endif
 	sh2JitFetchWord,
@@ -2340,6 +2342,9 @@ static void emitPollSkip(struct Ctx* x, const struct Poll* p)
 	if (p->disp) {
 		aAddI(e, 0, 0, (int32_t) p->disp, 1);
 	}
+	movAbs(e, 12, POLL_FTCSR);
+	cmpR(e, 0, 12);
+	uint8_t* const own = bc(e, C_EQ);
 #ifdef SH2_POLL_PORTS
 	lsrI(e, 1, 0, 4);
 	movAbs(e, 12, SH2_POLL_PORTS >> 4);
@@ -2362,6 +2367,22 @@ static void emitPollSkip(struct Ctx* x, const struct Poll* p)
 #ifdef SH2_POLL_PORTS
 	patchHere(e, port);
 #endif
+	if (x->which == 1) {
+		uint8_t* const on = bc(e, C_AL);
+		patchHere(e, own);
+		// The slave waiting for its next signal, none there: the master's slow steps can end (sh2JitSpin).
+		movAbs(e, 1, (uintptr_t) &CPU[1].FRT.FTCSR);
+		aLdrb(e, 0, 1, 0);
+		tstI(e, 0, 0x80, 12);
+		uint8_t* const there = bc(e, C_NE);
+		movAbs(e, 1, (uintptr_t) &CPU[0].jit_close_until);
+		movAbs(e, 0, 0);
+		aStr(e, 0, 1, 0);
+		patchHere(e, there);
+		patchHere(e, on);
+	} else {
+		patchHere(e, own);
+	}
 	cmpR(e, RTS, RLIM);
 	movC(e, C_LT, RTS, RLIM);
 	patchHere(e, area);
@@ -2376,7 +2397,7 @@ static void emitCountRound(struct Ctx* x, uint32_t head, unsigned n)
 	callHelper(x, (const void*) sh2JitCount);
 }
 
-#ifdef SH2_POLL_PORTS
+#ifdef SH2_SPINS
 // Turbo: a wait loop of any shape, at its branch back to head: sh2JitSpin.
 static void emitSpin(struct Ctx* x, uint32_t head)
 {
@@ -2384,7 +2405,9 @@ static void emitSpin(struct Ctx* x, uint32_t head)
 	st(x, RLIM, OFF(jit_lim));
 	callHelper(x, (const void*) sh2JitSpin);
 }
+#endif
 
+#ifdef SH2_POLL_PORTS
 // A wait loop's round (Fast): sh2JitPoll with its head and the address it read, if one of the ports.
 static void emitPollRound(struct Ctx* x, const struct Poll* p, uint32_t head)
 {
@@ -2516,7 +2539,7 @@ void* backendCompile(struct Sh2* c, unsigned which, void** fast)
 			if (!Lean && !Ic && op == OP_BRA && constTarget == A && w1 == 0x0009) {
 				emitCountRound(&x, A, 16);
 			}
-#ifdef SH2_POLL_PORTS
+#ifdef SH2_SPINS
 			if (Lean && op == OP_BRA && spinLoop(constTarget, A)) {
 				emitSpin(&x, constTarget);
 			}
@@ -2658,7 +2681,9 @@ void* backendCompile(struct Sh2* c, unsigned which, void** fast)
 						emitPollRound(&x, &poll, constTarget);
 					}
 				}
-				if (Lean && !((op == OP_BF || op == OP_BT) && pollRoundShape(constTarget, A).ok) && spinLoop(constTarget, A)) {
+#endif
+#ifdef SH2_SPINS
+				if (Lean && !((op == OP_BF || op == OP_BT) && pollTaken(constTarget, A)) && spinLoop(constTarget, A)) {
 					emitSpin(&x, constTarget);
 				}
 #endif

@@ -6,11 +6,14 @@
 #include "files.h"
 
 #include <compat/strl.h>
+#include <ctype.h>
+#include <dirent.h>
 #include <file/archive_file.h>
 #include <file/file_path.h>
 #include <lists/string_list.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <zlib.h>
 
 enum { PATH = 4096, HEAD = 16 };
@@ -30,6 +33,7 @@ static struct Image images[DISKS_MOST];
 static unsigned count, ofGame, inserted;
 static bool out, turned;
 static struct ArqDisk* beside[DISKS_MORE_MOST];   // what's in the drives after the first
+static unsigned chosen[DISKS_MORE_MOST];         // and what disksBeside asked for
 static size_t room;
 static char changesPath[PATH];
 static uint32_t keptCrc;
@@ -45,6 +49,15 @@ static void put32(uint8_t* p, uint32_t v) {
 static uint32_t get32(const uint8_t* p) {
 	return p[0] | (uint32_t) p[1] << 8 | (uint32_t) p[2] << 16 | (uint32_t) p[3] << 24;
 }
+
+static struct ArqDisk* openFloppy(const uint8_t* data, size_t size, const char* name) {
+	(void) name;
+	return arqDiskOpen(data, size);
+}
+
+static const struct DisksKind floppies = {
+	openFloppy, arqDiskClose, arqDiskChanged, arqDiskChangesSize, arqDiskChangesMost, arqDiskChangesSave, arqDiskChangesLoad,
+};
 
 // Whether a choice is the first of its disk's, which stands for it where each disk counts once
 static bool owns(unsigned index) {
@@ -88,7 +101,7 @@ static bool formatted(struct ArqDisk* disk, unsigned head) {
 }
 
 static bool addImage(const uint8_t* data, size_t size, const char* path, const char* label) {
-	struct ArqDisk* const disk = data && count < DISKS_MOST ? arqDiskOpen(data, size) : NULL;
+	struct ArqDisk* const disk = data && count < DISKS_MOST ? how.kind->open(data, size, path) : NULL;
 	if (!disk) {
 		return false;
 	}
@@ -112,8 +125,139 @@ static bool addImage(const uint8_t* data, size_t size, const char* path, const c
 	return true;
 }
 
+static void addBlanks(void) {
+	for (unsigned i = 0; i < (how.blanks ? how.blanks : 1); i++) {
+		addImage(how.blank, how.blankSize, "", i ? "Another blank disk" : "Blank disk to save on");
+	}
+}
+
 static int byName(const void* a, const void* b) {
 	return strcmp(((const struct string_list_elem*) a)->data, ((const struct string_list_elem*) b)->data);
+}
+
+// --- A folder as a disk
+
+// A file's name as the disk has it, 8 and 3 capitals: what doesn't fit is cut, what it can't have is _
+static void shortName(const char* name, uint8_t to[11]) {
+	const char* const dot = strrchr(name, '.');
+	memset(to, ' ', 11);
+	for (int part = 0; part < 2; part++) {
+		const char* from = !part ? name : dot ? dot + 1 : "";
+		for (int n = 0; n < (part ? 3 : 8) && *from && (part || from != dot); from++) {
+			unsigned char const c = (unsigned char) *from;
+			if (c == ' ' || (c & 0xC0) == 0x80) {
+				continue;  // (a letter of more than one byte is one _)
+			}
+			to[8 * part + n++] = isalnum(c) || strchr("!#$%&'()-@^_`{}~", c) ? (uint8_t) toupper(c) : '_';
+		}
+	}
+}
+
+struct FolderFile {
+	char name[256];
+};
+
+static int byFileName(const void* a, const void* b) {
+	return strcmp(((const struct FolderFile*) a)->name, ((const struct FolderFile*) b)->name);
+}
+
+static void fatPut(uint8_t* fat, unsigned cluster, unsigned value) {
+	uint8_t* const p = fat + cluster * 3 / 2;
+	unsigned const both = p[0] | (unsigned) p[1] << 8;
+	unsigned const now = cluster & 1 ? (both & 0x00F) | value << 4 : (both & 0xF000) | value;
+	p[0] = (uint8_t) now, p[1] = (uint8_t) (now >> 8);
+}
+
+// The folder's files on a copy of the blank disk, in their names' order; those that don't fit are left out
+static uint8_t* folderDisk(const char* path) {
+	const uint8_t* const b = how.blank;
+	unsigned const sector = b[11] | (unsigned) b[12] << 8, each = b[13] * sector, fats = b[16], entries = b[17] | (unsigned) b[18] << 8;
+	unsigned const reserved = (b[14] | (unsigned) b[15] << 8) * sector, table = (b[22] | (unsigned) b[23] << 8) * sector;
+	size_t const root = reserved + (size_t) fats * table, data = root + entries * 32u;
+	DIR* const dir = each && data < how.blankSize ? opendir(path) : NULL;
+	uint8_t* const disk = dir ? malloc(how.blankSize) : NULL;
+	struct FolderFile* const files = disk ? calloc(entries, sizeof(*files)) : NULL;
+	unsigned found = 0, used = 0;
+	for (struct dirent* e; files && (e = readdir(dir));) {
+		if (e->d_name[0] == '.' || strlen(e->d_name) >= sizeof(files->name)) {
+			continue;
+		}
+		if (found < entries) {
+			strcpy(files[found++].name, e->d_name);
+		} else if (log_cb) {
+			log_cb(RETRO_LOG_WARN, "there's no room on the folder's disk for %s\n", e->d_name);
+		}
+	}
+	if (dir) {
+		closedir(dir);
+	}
+	if (!files) {
+		free(disk);
+		return NULL;
+	}
+	memcpy(disk, b, how.blankSize);
+	qsort(files, found, sizeof(*files), byFileName);
+	unsigned const last = (unsigned) ((how.blankSize - data) / each) + 2;
+	unsigned next = 2;
+	for (unsigned i = 0; i < found; i++) {
+		char whole[PATH];
+		struct stat about;
+		int const length = snprintf(whole, sizeof(whole), "%s/%s", path, files[i].name);
+		if (length <= 0 || length >= PATH || stat(whole, &about) || !S_ISREG(about.st_mode)) {
+			continue;
+		}
+		size_t size = 0;
+		uint8_t* const from = about.st_size > 0 && (size_t) about.st_size <= (last - next) * (size_t) each ? arqReadFile(whole, &size) : NULL;
+		if ((about.st_size && !from) || size > (last - next) * (size_t) each) {
+			if (log_cb) {
+				log_cb(RETRO_LOG_WARN, "there's no room on the folder's disk for %s\n", files[i].name);
+			}
+			free(from);
+			continue;
+		}
+		uint8_t* const entry = disk + root + used * 32;
+		uint8_t name[11];
+		shortName(files[i].name, name);
+		// The second of two that come out the same ends in ~1, and so on
+		for (unsigned n = 1, at = 0; at < used && n < 100; at++) {
+			if (!memcmp(disk + root + at * 32, name, 11)) {
+				char tail[8];
+				int const long_ = snprintf(tail, sizeof(tail), "~%u", n++);
+				int start = 8 - long_;
+				while (start > 0 && name[start - 1] == ' ') {
+					start--;
+				}
+				memcpy(name + start, tail, (size_t) long_);
+				at = (unsigned) -1;
+			}
+		}
+		memset(entry, 0, 32);
+		memcpy(entry, name, 11);
+		entry[24] = 0x21;  // (1 January 1980)
+		unsigned const clusters = (unsigned) ((size + each - 1) / each);
+		entry[26] = (uint8_t) (clusters ? next : 0), entry[27] = (uint8_t) (clusters ? next >> 8 : 0);
+		put32(entry + 28, (uint32_t) size);
+		if (clusters) {
+			memcpy(disk + data + (size_t) (next - 2) * each, from, size);
+		}
+		for (unsigned c = 0; c < clusters; c++) {
+			for (unsigned f = 0; f < fats; f++) {
+				fatPut(disk + reserved + f * table, next + c, c + 1 < clusters ? next + c + 1 : 0xFFF);
+			}
+		}
+		next += clusters;
+		used++;
+		free(from);
+	}
+	free(files);
+	return disk;
+}
+
+static unsigned addFolder(const char* path, const char* label) {
+	uint8_t* const disk = folderDisk(path);
+	bool const good = disk && addImage(disk, how.blankSize, path, label ? label : path_basename(path));
+	free(disk);
+	return good;
 }
 
 // A file, or every disk in an archive (or just the one after #); how many were added
@@ -162,7 +306,7 @@ static void addPlaylist(const char* path) {
 		char* const next = line + n + (line[n] != 0);
 		line[n] = 0;
 		line += !strncmp(line, "\xEF\xBB\xBF", 3) ? 3 : 0;
-		if (*line && *line != '#') {
+		if (*line && *line != '#' && !(how.others && hasOne(line, how.others))) {
 			char* const bar = strchr(line, '|');
 			if (bar) {
 				*bar = 0;
@@ -170,7 +314,14 @@ static void addPlaylist(const char* path) {
 			char whole[PATH];
 			size_t const folder = path_is_absolute(line) ? 0 : (size_t) (path_basename(path) - path);
 			int const length = snprintf(whole, sizeof(whole), "%.*s%s", (int) folder, path, line);
-			if (length <= 0 || length >= PATH || !addFile(whole, bar && bar[1] ? bar + 1 : NULL, false)) {
+			const char* const label = bar && bar[1] ? bar + 1 : NULL;
+			size_t const end = strlen(whole);
+			if (end > 1 && whole[end - 1] == '/') {
+				whole[end - 1] = 0;
+			}
+			struct stat about;
+			bool const isFolder = how.folders && how.blank && !stat(whole, &about) && S_ISDIR(about.st_mode);
+			if (length <= 0 || length >= PATH || !(isFolder ? addFolder(whole, label) : addFile(whole, label, false))) {
 				if (log_cb) {
 					log_cb(RETRO_LOG_WARN, "the playlist's %s isn't a disk\n", line);
 				}
@@ -224,7 +375,7 @@ static void addOthers(const char* path) {
 static size_t usedSize(void) {
 	size_t used = HEAD;
 	for (unsigned i = 0; i < count; i++) {
-		used += 4 + (owns(i) ? arqDiskChangesSize(images[i].disk) : 0);
+		used += 4 + (owns(i) ? how.kind->changesSize(images[i].disk) : 0);
 	}
 	return used;
 }
@@ -239,13 +390,13 @@ static bool save(uint8_t* p, size_t size) {
 		return false;
 	}
 	memcpy(p, stateMagic, 8);
-	put32(p + 8, inserted | (out ? 0x80000000u : 0));
+	put32(p + 8, inserted | chosen[0] << 8 | chosen[1] << 15 | chosen[2] << 22 | (out ? 0x80000000u : 0));
 	put32(p + 12, count);
 	uint8_t* at = p + HEAD;
 	for (unsigned i = 0; i < count; i++) {
-		size_t const one = owns(i) ? arqDiskChangesSize(images[i].disk) : 0;
+		size_t const one = owns(i) ? how.kind->changesSize(images[i].disk) : 0;
 		put32(at, (uint32_t) one);
-		if (one && !arqDiskChangesSave(images[i].disk, at + 4, one)) {
+		if (one && !how.kind->changesSave(images[i].disk, at + 4, one)) {
 			return false;
 		}
 		at += 4 + one;
@@ -262,7 +413,7 @@ static bool putBack(const uint8_t* p, size_t size) {
 	size_t at = HEAD;
 	for (unsigned i = 0; i < count; i++) {
 		size_t const one = size - at >= 4 ? get32(p + at) : SIZE_MAX;
-		if (one > size - at - 4 || (owns(i) ? !arqDiskChangesLoad(images[i].disk, p + at + 4, one) : one != 0)) {
+		if (one > size - at - 4 || (owns(i) ? !how.kind->changesLoad(images[i].disk, p + at + 4, one) : one != 0)) {
 			return false;
 		}
 		at += 4 + one;
@@ -290,12 +441,35 @@ static void insertNow(void) {
 	unsigned disks = 0;
 	struct ArqDisk* now[DISKS_MORE_MOST] = { NULL };
 	for (unsigned i = 0; i < count; i++) {
-		if (owns(i) && disks++ && disks <= how.more + 1 && images[i].disk != first) {
+		if (owns(i) && disks++ && disks <= how.more + 1 && !chosen[disks - 2]) {
 			now[disks - 2] = images[i].disk;
+		}
+	}
+	for (unsigned d = 0; d < how.more; d++) {
+		now[d] = !chosen[d] ? now[d] : chosen[d] <= count ? images[chosen[d] - 1].disk : NULL;
+	}
+	for (unsigned d = 0; d < DISKS_MORE_MOST; d++) {
+		bool elsewhere = now[d] == first;
+		for (unsigned e = 0; e < DISKS_MORE_MOST; e++) {
+			// (What's chosen goes before what a drive has by itself)
+			elsewhere |= e != d && now[e] == now[d] && (e < d ? !chosen[d] || chosen[e] : !chosen[d] && chosen[e]);
+		}
+		now[d] = elsewhere ? NULL : now[d];
+		if (!now[d] || now[d] != beside[d]) {
+			putBeside(d, NULL);
 		}
 	}
 	for (unsigned d = 0; d < DISKS_MORE_MOST; d++) {
 		putBeside(d, now[d]);
+	}
+}
+
+void disksBeside(unsigned drive, unsigned which) {
+	if (drive - 1 < DISKS_MORE_MOST && chosen[drive - 1] != (which & 127)) {
+		chosen[drive - 1] = which & 127;
+		if (count) {
+			insertNow();
+		}
 	}
 }
 
@@ -324,7 +498,10 @@ bool disksLoad(const void* from, size_t size) {
 	bool const good = putBack(p, size);
 	if (good) {
 		out = get32(p + 8) >> 31;
-		inserted = get32(p + 8) & 0x7FFFFFFF;
+		inserted = get32(p + 8) & 0xFF;
+		for (unsigned d = 0; d < DISKS_MORE_MOST; d++) {
+			chosen[d] = how.insertMore ? get32(p + 8) >> (8 + 7 * d) & 127 : 0;
+		}
 		inserted = inserted <= count ? inserted : 0;
 		insertNow();
 	} else {
@@ -336,7 +513,7 @@ bool disksLoad(const void* from, size_t size) {
 
 static bool anyChanged(void) {
 	for (unsigned i = 0; i < count; i++) {
-		if (images[i].disk && arqDiskChanged(images[i].disk)) {
+		if (images[i].disk && how.kind->changed(images[i].disk)) {
 			return true;
 		}
 	}
@@ -386,7 +563,7 @@ static void bringBack(void) {
 				break;
 			}
 			for (unsigned n = 0; one && n < count; n++) {
-				if (owns(n) && !arqDiskChanged(images[n].disk) && arqDiskChangesLoad(images[n].disk, p + at + 4, one)) {
+				if (owns(n) && !how.kind->changed(images[n].disk) && how.kind->changesLoad(images[n].disk, p + at + 4, one)) {
 					break;
 				}
 			}
@@ -420,6 +597,10 @@ static unsigned getIndex(void) {
 	return inserted;
 }
 
+struct ArqDisk* disksGet(unsigned index) {
+	return index < count ? images[index].disk : NULL;
+}
+
 static bool setIndex(unsigned index) {
 	inserted = index < count ? index : count;
 	insertNow();
@@ -446,7 +627,7 @@ static void dropImage(unsigned index) {
 			putBeside(d, NULL);
 		}
 	}
-	arqDiskClose(disk);
+	how.kind->close(disk);
 }
 
 static bool replace(unsigned index, const struct retro_game_info* info) {
@@ -531,12 +712,17 @@ bool disksOpen(retro_environment_t environment, retro_log_printf_t log, const st
 	environ_cb = environment;
 	log_cb = log;
 	how = *with;
+	if (!how.kind) {
+		how.kind = &floppies;
+	} else {
+		how.turns = false;
+	}
 	disksDrives(how.more);
 	const char* const path = game->path ? game->path : "";
 	const char* const hash = strchr(path, '#');
 	char first[PATH] = "";
 	if (how.blankAlone) {
-		addImage(how.blank, how.blankSize, "", "Blank disk to save on");
+		addBlanks();
 		how.blank = NULL;
 	} else if (arqHasExtension(path, "m3u")) {
 		addPlaylist(path);
@@ -558,13 +744,15 @@ bool disksOpen(retro_environment_t environment, retro_log_printf_t log, const st
 	}
 	ofGame = how.blankAlone ? 0 : count;
 	if (how.blank) {
-		addImage(how.blank, how.blankSize, "", "Blank disk to save on");
+		addBlanks();
 	}
 	// Room in a state for everything on one disk written over, or as much on several
 	for (unsigned i = 0; i < count; i++) {
-		size_t const most = !owns(i) ? 0 : arqDiskChangesMost(images[i].disk, how.cylinders, how.turns ? 2 : how.heads);
+		size_t const most = !owns(i) ? 0 : how.kind->changesMost(images[i].disk, how.cylinders, how.turns ? 2 : how.heads);
 		room = most > room ? most : room;
 	}
+	// (and on each of several blank ones, which a game may fill at once)
+	room *= how.blanks > 1 ? how.blanks : 1;
 	room += HEAD + DISKS_MOST * 64;
 	const char* folder = NULL;
 	changesPath[0] = 0;
@@ -586,17 +774,24 @@ bool disksOpen(retro_environment_t environment, retro_log_printf_t log, const st
 }
 
 void disksClose(void) {
+	if (count) {
+		keep();
+		disksForget();
+	}
+}
+
+void disksForget(void) {
 	if (!count) {
 		return;
 	}
-	keep();
 	how.insert(NULL, 0);
 	for (unsigned d = 0; d < DISKS_MORE_MOST; d++) {
 		putBeside(d, NULL);
+		chosen[d] = 0;
 	}
 	for (unsigned i = count; i--;) {
 		if (owns(i)) {
-			arqDiskClose(images[i].disk);
+			how.kind->close(images[i].disk);
 		}
 	}
 	memset(images, 0, sizeof(images));

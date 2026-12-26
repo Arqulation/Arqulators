@@ -11,6 +11,12 @@
 #include "sh2base.h"
 #include "sh2config.h"
 
+// Whether the slave's interrupt storms are skipped (sh2.c sh2SlaveStorm), which leaves out their bus
+// timings: Turbo, unless a machine says otherwise.
+#ifndef SH2_STORMS
+#define SH2_STORMS (SH2_MODE == SH2_MODE_TURBO)
+#endif
+
 // The fast map's page for an instruction fetch at A without the cache: a machine whose CPUs see
 // different code somewhere has its own in sh2config.h, and SH2_FETCH_OWN, the address bits none of
 // which are set where it does.
@@ -22,6 +28,12 @@
 // CPU decrypts its program as it fetches has its own in sh2config.h (the interpreter's only).
 #ifndef SH2_FETCH_ARRAY
 #define SH2_FETCH_ARRAY(c, A, V) (V)
+#endif
+
+// Turbo skips wait loops of any shape (sh2jit.c sh2JitSpin) on a machine with SH2_POLL_PORTS below, or with
+// SH2_SPIN_LOOPS.
+#if defined(SH2_POLL_PORTS) || defined(SH2_SPIN_LOOPS)
+#define SH2_SPINS
 #endif
 
 // A machine may have 16 bytes of ports that only a write changes, at SH2_POLL_PORTS (cache-through):
@@ -238,16 +250,22 @@ struct Sh2 {
 	void* jit_page;   // x21 while switched out
 	void* jit_mat;    // writes its pipeline state if both go back to C while it's switched out
 	void* jit_back;   // where its code goes on after the other CPU's turn
+	// Turbo's slave, back in C at its turn's end: where its code goes on if nothing changes first (these).
+	void* jit_again;
+	uint32_t jit_again_pc, jit_again_id, jit_again_if;
+	int32_t jit_again_ts;
 	uint32_t jit_snap;
 	// Balanced and Fast (the master's): where its turn ends, and the bus time held while the slave
 	// catches up on its own
 	int32_t jit_turn_until;
-	int32_t jit_close_until;  // the master's: its turns are Balanced's, and end in C, until then (sh2Signal())
+	int32_t jit_close_until;  // the master's: its turns are short ones, and end in C, until then (sh2Signal())
 	int32_t jit_bus;
 	int32_t jit_held;  // jit_bus is the master's while the slave's catch-up runs
 	int32_t jit_solo;  // the master's turns end in C (the slave in a wait loop: parked, or being checked)
 	uint32_t jit_drop;  // compiled code was written over: this CPU's native code leaves at its next boundary
 	uint32_t jit_mac;   // Turbo's compiled MAC.L: the first operand over the second read
+	const uint8_t* jit_map;  // Turbo's compiled code: the code map, or while this CPU's DMA runs one with every word marked, so its writes go the long way
+	const struct Sh2Jump* jit_jumps;  // Turbo's: this CPU's blocks by address, for a jump to one known only as it runs
 	int32_t jit_lim;    // Turbo's limit in its compiled code, for a count or wait loop's round
 };
 
@@ -289,6 +307,8 @@ int32_t sh2RunSlice(const int32_t* next_event_ts);
 // Parking the slave and skipping the master in wait loops (on by default; exact either way), and how
 // much it did: loops found and turns skipped per CPU, slave steps run to bring it up to date.
 extern bool sh2IdleOn;
+// At the start of each frame, where states are saved and loaded (Turbo).
+void sh2FrameStart(void);
 // Brings a parked slave up to date (at the end of the frame's run; whatever else reaches the slave
 // does this itself).
 void sh2ParkSync(void);
@@ -313,12 +333,16 @@ void sh2StateAction(struct Sh2* c, SH2_STATE* sm, bool load);
 // often code an SH-2 wrote over has run again changed (code that changes itself is compiled to
 // compare its instructions with memory as it runs instead).
 extern uint8_t sh2CodeMap[(SH2_JIT_RAM_MASK + 1) >> 1];
+extern uint8_t sh2CodeMapAll[((SH2_JIT_RAM_MASK + 1) >> 1) + 1];  // (Turbo's, every word marked)
 extern uint8_t sh2CodeSmc[(SH2_JIT_RAM_MASK + 1) >> 8];
 enum { SH2_CODE_SMC = 3 };
 extern void (*sh2CodeDrop)(void);
 void sh2CodeChanged(void);
 void sh2CodeLoaded(const uint16_t* before, const uint16_t* now);
 void sh2CodeWritten(uint32_t A, unsigned size);
+// Turbo, where play has to go on from a save as from loading it (at that save, and at every load): code that changes
+// itself is counted from none again.
+void sh2CodeReplay(void);
 void sh2CodeHit(uint32_t A, unsigned size);
 // The line holding A dropped from both SH-2s' caches, for a write that doesn't come from either.
 void sh2Purge(uint32_t A);

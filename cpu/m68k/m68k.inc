@@ -28,6 +28,8 @@
 //                                            must not return: it longjmps back to the machine's loop, whose
 //                                            next m68kInstruction() processes the exception. Without it bit 0
 //                                            of the address is ignored (ares's).
+//                                            With it comes m68kBusError(address, read, program), for a bus to
+//                                            call at an address nothing answers.
 // and gets m68kPower, m68kInstruction, m68kInterrupt(vector, level), the m_ helpers (m_prefetch,
 // m_readSR, m_writeSR...), and m68kLoaded to call after a save state is put back into m68k (a crafted
 // one checked, a saved one unchanged).
@@ -269,6 +271,24 @@ static __attribute__((noinline, cold)) void m_addressError(u32 address, bool rea
 	m68k.r.fault = true;
 	m68k.r.faultAddress = address;
 	m68k.r.faultStatus = (u16) (read << 4 | !instruction << 3 | m68k.r.s << 2 | (program ? 2 : 1));
+#ifdef M68K_LOOKS
+	m_between = false;
+#endif
+	M68K_ADDRESS_ERROR();
+	__builtin_unreachable();
+}
+
+// For a machine's bus that nothing answers at an address: called from its read or write. As M68K_ADDRESS_ERROR, it doesn't return
+enum { BusFault = 32 };   // (kept beside the status bits)
+static __attribute__((noinline, cold, unused)) void m68kBusError(u32 address, bool read, bool program) {
+	if (m68k.r.faulting) {
+		m68k.r.halt = true;
+	}
+	bool const instruction = !m68k.r.faulting && !m_excepting;
+	m_excepting = false;
+	m68k.r.fault = true;
+	m68k.r.faultAddress = address;
+	m68k.r.faultStatus = (u16) (BusFault | read << 4 | !instruction << 3 | m68k.r.s << 2 | (program ? 2 : 1));
 #ifdef M68K_LOOKS
 	m_between = false;
 #endif
@@ -821,8 +841,8 @@ static void m_fault(void) {
 	m_push(Long, sr << 16 | pc >> 16);
 	m_push(Word, m68k.r.ird);
 	m_push(Long, m68k.r.faultAddress);
-	m_push(Word, (m68k.r.ird & ~0x1fu) | m68k.r.faultStatus);
-	m68k.r.pc = m_readMem(Long, 0, 0, Vector_AddressError << 2);
+	m_push(Word, (m68k.r.ird & ~0x1fu) | (m68k.r.faultStatus & 0x1f));
+	m68k.r.pc = m_readMem(Long, 0, 0, (m68k.r.faultStatus & BusFault ? Vector_BusError : Vector_AddressError) << 2);
 	m_prefetch();
 	m_prefetch();
 	m68k.r.faulting = false;
@@ -885,7 +905,7 @@ static __attribute__((cold, unused)) void m68kLoaded(void) {
 	}
 	m68k.r.i &= 7;
 #ifdef M68K_FAULTS
-	m68k.r.faultStatus &= 0x1f;
+	m68k.r.faultStatus &= 0x3f;
 #endif
 }
 

@@ -169,9 +169,21 @@ GfxDevice* gfxGlCreate(const struct GfxGlOptions* options, char* error, size_t e
 	}
 	// Framebuffer fetch, the coherent kind that needs no barrier between draws.
 	d->base.caps.framebufferFetch = gglHas(d, "GL_EXT_shader_framebuffer_fetch");
+	// The barrier before a pass that fetches (gglBeginPass) isn't sent on Broadcom's V3D (Raspberry Pi 4 and 5):
+	// it doesn't need it, and it took over 1% of a game's run time there.
+	if (!gglHas(d, "GL_EXT_shader_framebuffer_fetch_non_coherent") || (renderer && !strncmp(renderer, "V3D", 3))) {
+		d->gl.FramebufferFetchBarrierEXT = NULL;
+	}
 	d->base.caps.gl = true;
 	// GLES 3.0 and GL 3.0 both have GL_DEPTH32F_STENCIL8.
 	d->base.caps.depth32fStencil = true;
+	// Clip control, where it's wanted.
+	if (d->es) {
+		d->gl.ClipControl = gglHas(d, "GL_EXT_clip_control") ? (void (*)(GLenum, GLenum)) options->getProcAddress("glClipControlEXT") : NULL;
+	} else if (d->version < 45 && !gglHas(d, "GL_ARB_clip_control")) {
+		d->gl.ClipControl = NULL;
+	}
+	d->base.caps.depthZeroToOne = options->zeroToOne && d->gl.ClipControl;
 	d->gl.GetIntegerv(GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT, &d->uniformAlign);
 	d->storageAlign = 16;
 	if (d->compute) {
@@ -288,6 +300,9 @@ void gfxGlPresent(GfxDevice* device) {
 	if (d->passOpen) {
 		gglEndPass(device);
 	}
+	// A frontend that doesn't put it back itself would show no more than our last scissor's corner of its window
+	// (RetroArch's gl driver before August 2026). Every pass turns it on again.
+	d->gl.Disable(GL_SCISSOR_TEST);
 	gglFlush(device);
 }
 

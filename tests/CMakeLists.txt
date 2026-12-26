@@ -79,12 +79,41 @@ target_compile_options(z80test PRIVATE -Wall -Wextra -Wno-unused-function -O1)
 target_link_libraries(z80test arqulators-z80)
 add_test(NAME z80-manual COMMAND z80test)
 
+# The address the Z80 has on the bus in each cycle, its internal ones too (tests/z80bus.c).
+add_executable(z80bus z80bus.c)
+set_target_properties(z80bus PROPERTIES C_STANDARD 11)
+target_compile_options(z80bus PRIVATE -Wall -Wextra -Wno-unused-function -O1)
+target_link_libraries(z80bus arqulators-z80)
+add_test(NAME z80-bus COMMAND z80bus)
+
 # The MCS-48's cycles, instructions, stack, interrupts and timer, from Intel's manual (tests/mcs48test.c).
 add_executable(mcs48test mcs48test.c)
 set_target_properties(mcs48test PROPERTIES C_STANDARD 11)
 target_compile_options(mcs48test PRIVATE -Wall -Wextra -Wno-unused-function -O1)
 target_link_libraries(mcs48test arqulators-mcs48)
 add_test(NAME mcs48-manual COMMAND mcs48test)
+
+# The V810 against NEC's manual, its bit strings against a plain way and its floating point against wider arithmetic
+# (tests/v810test.c).
+add_executable(v810test v810test.c)
+set_target_properties(v810test PROPERTIES C_STANDARD 11)
+target_compile_options(v810test PRIVATE -Wall -Wextra -Wno-unused-function -O2)
+target_link_libraries(v810test arqulators-v810 m)
+add_test(NAME v810-manual COMMAND v810test)
+
+# The V810's recompiler against its instructions, by random programs in a small machine (tests/v810jittest.c).
+add_executable(v810jittest v810jittest.c)
+set_target_properties(v810jittest PROPERTIES C_STANDARD 11)
+target_compile_options(v810jittest PRIVATE -Wall -Wextra -Wno-unused-function -O2)
+target_link_libraries(v810jittest arqulators-v810)
+add_test(NAME v810-recompiler COMMAND v810jittest)
+
+# The R800 against a turbo R's own times (tests/r800test.c).
+add_executable(r800test r800test.c)
+set_target_properties(r800test PROPERTIES C_STANDARD 11)
+target_compile_options(r800test PRIVATE -Wall -Wextra -Wno-unused-function -O1)
+target_link_libraries(r800test arqulators-z80)
+add_test(NAME r800 COMMAND r800test)
 
 # ZEXALL, the instruction exerciser whose CRCs come from a real Z80 (tests/z80zexall.c), given MAME's
 # zexall set: cmake -DARQULATORS_ZEXALL=path/to/zexall.zip. It runs 46.7 billion clocks, about a
@@ -190,6 +219,24 @@ foreach(form oplltest opllfuzz opllfuzz-vrc7)
 	target_link_libraries(${form} arqulators-opll m)
 endforeach()
 add_test(NAME opll-manual COMMAND oplltest)
+
+# The OPL (snd/opl) as a Y8950 against its Application Manual (tests/opltest.c).
+add_executable(opltest opltest.c)
+set_target_properties(opltest PROPERTIES C_STANDARD 11)
+target_compile_options(opltest PRIVATE -Wall -Wextra -Wno-unused-function -O1)
+target_link_libraries(opltest arqulators-opl m)
+add_test(NAME opl-manual COMMAND opltest)
+
+# The YM2608 (snd/opna) as a program uses it (tests/opnatest.c)
+add_executable(opnatest opnatest.c)
+target_link_libraries(opnatest arqulators-opna)
+add_test(NAME opna COMMAND opnatest)
+
+# The OPL4 (snd/opl4) against its Application Manual (tests/opl4test.c).
+add_executable(opl4test opl4test.c)
+target_link_libraries(opl4test arqulators-opl4)
+add_test(NAME opl4-manual COMMAND opl4test)
+
 add_test(NAME opll COMMAND opllfuzz 1 1000000)
 set_tests_properties(opll PROPERTIES PASS_REGULAR_EXPRESSION "1000000 140 afebf9d96d1b7a8d")
 add_test(NAME opll-vrc7 COMMAND opllfuzz-vrc7 1 1000000)
@@ -220,7 +267,40 @@ if(ARQULATORS_YMFM)
 	target_include_directories(opmlockstep PRIVATE ${ARQULATORS_YMFM}/src)
 	target_link_libraries(opmlockstep arqulators-opm)
 	add_test(NAME opm-ymfm COMMAND opmlockstep 1 8000000)
+
+	# And the YM2608's drums and samples, in the same way
+	add_executable(opnalockstep opnalockstep.cpp ${ARQULATORS_YMFM}/src/ymfm_opn.cpp ${ARQULATORS_YMFM}/src/ymfm_adpcm.cpp ${ARQULATORS_YMFM}/src/ymfm_ssg.cpp)
+	set_target_properties(opnalockstep PROPERTIES CXX_STANDARD 14)
+	target_compile_options(opnalockstep PRIVATE -Wall -Wno-unused-parameter -O2)
+	target_include_directories(opnalockstep PRIVATE ${ARQULATORS_YMFM}/src)
+	target_link_libraries(opnalockstep arqulators-opna)
+	add_test(NAME opna-ymfm COMMAND opnalockstep 1 3000000)
 endif()
+
+# Konami's SCC (snd/scc): run in stretches against a clock at a time
+# The TMS9918's dots drawn together, against its steps, on random screens (tests/tms9918test.c)
+add_executable(tms9918test tms9918test.c)
+target_link_libraries(tms9918test arqulators-tms9918)
+add_test(NAME tms9918 COMMAND tms9918test 1 400)
+
+add_executable(scctest scctest.c)
+target_link_libraries(scctest arqulators-scc)
+add_test(NAME scc COMMAND scctest 1 20000)
+
+# The 6522 VIA (io/m6522): its timers' times, runs of cycles at once against one at a time, and save states
+# (tests/m6522test.c).
+add_executable(m6522test m6522test.c)
+set_target_properties(m6522test PROPERTIES C_STANDARD 11)
+target_compile_options(m6522test PRIVATE -Wall -Wextra -O1)
+target_link_libraries(m6522test arqulators-m6522)
+add_test(NAME m6522 COMMAND m6522test 1 200000)
+
+# The ARM CPU as an ARM60 (ARM_V3, with a FIQ line): multiply cycles, FIQs, and what it hasn't got.
+add_executable(armv3test armv3test.c)
+set_target_properties(armv3test PROPERTIES C_STANDARD 11)
+target_compile_options(armv3test PRIVATE -Wall -Wextra -Wno-unused-function -O1)
+target_link_libraries(armv3test arqulators-arm)
+add_test(NAME armv3 COMMAND armv3test)
 
 # The AY-3-8910 (snd/ay8910) and AY-3-8914: Skip, which takes steps in runs, against Step taking them one at
 # a time, for a million runs between random register writes (tests/ayskip.c).
@@ -333,6 +413,17 @@ set_target_properties(lhatest PROPERTIES C_STANDARD 11)
 target_link_libraries(lhatest arqulators-lha)
 add_test(NAME lha COMMAND lhatest)
 
+# xdelta patches (tests/xdeltafuzz.c): made by xdelta3 3.0.11 from LICENSE, with each compression it
+# reads, applied and compared, then spoilt.
+add_executable(xdeltafuzz xdeltafuzz.c)
+set_target_properties(xdeltafuzz PROPERTIES C_STANDARD 11)
+target_compile_options(xdeltafuzz PRIVATE -Wall -Wextra -O1)
+target_link_libraries(xdeltafuzz arqulators-libretro)
+foreach(compression none djw lzma)
+	add_test(NAME xdelta-${compression} COMMAND xdeltafuzz ${CMAKE_CURRENT_SOURCE_DIR}/../LICENSE
+		${CMAKE_CURRENT_SOURCE_DIR}/xdelta/${compression}.xdelta ${CMAKE_CURRENT_SOURCE_DIR}/xdelta/patched.txt 2000)
+endforeach()
+
 # Floppy images: their sectors read back from the cells, writes, and spoilt files (tests/disktest.c).
 add_executable(disktest disktest.c)
 set_target_properties(disktest PROPERTIES C_STANDARD 11)
@@ -354,6 +445,28 @@ target_compile_options(diskstest PRIVATE -Wall -Wextra -O1)
 target_link_libraries(diskstest arqulators-disks arqulators-archive)
 add_test(NAME disks COMMAND diskstest ${CMAKE_CURRENT_BINARY_DIR})
 
+# A core's cassettes: playlists, a set's others, disk control and states (tests/tapestest.c).
+add_executable(tapestest tapestest.c)
+set_target_properties(tapestest PROPERTIES C_STANDARD 11)
+target_compile_options(tapestest PRIVATE -Wall -Wextra -O1)
+target_link_libraries(tapestest arqulators-tapes arqulators-archive)
+add_test(NAME tapes COMMAND tapestest ${CMAKE_CURRENT_BINARY_DIR})
+
+# The uPD765 disk controller on disks made there
+add_executable(upd765test upd765test.c)
+target_link_libraries(upd765test arqulators-floppy)
+add_test(NAME upd765 COMMAND upd765test)
+add_executable(i8271test i8271test.c)
+target_link_libraries(i8271test arqulators-floppy)
+add_test(NAME i8271 COMMAND i8271test)
+
+# Tape images and the pulses they play, and spoilt ones (tests/tapetest.c).
+add_executable(tapetest tapetest.c)
+set_target_properties(tapetest PROPERTIES C_STANDARD 11)
+target_compile_options(tapetest PRIVATE -Wall -Wextra -O1)
+target_link_libraries(tapetest arqulators-tape)
+add_test(NAME tape-images COMMAND tapetest)
+
 # The gfx tests run on the machine's Vulkan. They have their own folder because it enables C++. The tests
 # above build without C++, so arqulators-spirv is built on its own for them, while this folder builds it
 # as part of the main build.
@@ -374,3 +487,32 @@ add_executable(rp5c01test rp5c01test.c)
 set_target_properties(rp5c01test PROPERTIES C_STANDARD 11)
 target_link_libraries(rp5c01test arqulators-rp5c01)
 add_test(NAME rp5c01 COMMAND rp5c01test)
+
+# The 6845's counts, for each make of it (tests/mc6845test.c)
+add_executable(mc6845test mc6845test.c)
+target_compile_options(mc6845test PRIVATE -Wall -Wextra)
+target_link_libraries(mc6845test arqulators-mc6845)
+add_test(NAME mc6845 COMMAND mc6845test)
+
+# The Z80's CTC and DMA (tests/z80iotest.c)
+add_executable(z80iotest z80iotest.c)
+set_target_properties(z80iotest PROPERTIES C_STANDARD 11)
+target_compile_options(z80iotest PRIVATE -Wall -Wextra)
+target_link_libraries(z80iotest arqulators-z80io)
+add_test(NAME z80io COMMAND z80iotest)
+
+# The V9938 (vdp/v9938): its pictures, sprites, commands and their times, and crafted states
+add_executable(v9938test v9938test.c)
+target_link_libraries(v9938test arqulators-v9938)
+add_test(NAME v9938 COMMAND v9938test 1)
+
+# The V9990 (vdp/v9990) by its manuals: its modes, sprites, cursors, commands, interrupts, and crafted states
+add_executable(v9990test v9990test.c)
+target_link_libraries(v9990test arqulators-v9990)
+add_test(NAME v9990 COMMAND v9990test 1)
+
+# The 68901, by its data sheet
+add_executable(mc68901test mc68901test.c)
+set_target_properties(mc68901test PROPERTIES C_STANDARD 11)
+target_link_libraries(mc68901test arqulators-mc68901)
+add_test(NAME mc68901 COMMAND mc68901test)
