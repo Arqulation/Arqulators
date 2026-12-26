@@ -95,6 +95,12 @@ static void jShiftI(enum X86jOp op, int d, int a, unsigned by) {
 		xShiftI(E_, op == J_SHL ? X_SHL : op == J_SHR ? X_SHR : op == J_SAR ? X_SAR : X_ROR, 4, R(H_(d)), (int) by);
 	}
 }
+// By a register's count, 1 to 31. d isn't it
+static void jShift(enum X86jOp op, int d, int a, int by) {
+	jMov(J_T1, by);
+	jMov(d, a);
+	xShiftCl(E_, op == J_SHL ? X_SHL : op == J_SHR ? X_SHR : X_SAR, 4, R(H_(d)));
+}
 // d = the 32 bits of high:low from bit `from` on, 1 to 31. d is neither
 static void jExtract(int d, int high, int low, unsigned from) {
 	jMov(d, low);
@@ -293,11 +299,11 @@ static void jLeave(enum X86jReason why) {
 	xJmp(E_, x86j_.leave);
 }
 // To the code for the address in J_T0, if it is known; else on
-static void jLook(uint32_t view) {
+static void jLook(unsigned table, uint32_t view) {
 	xMovRR(E_, 4, RCX, RAX);
 	xAluI(E_, X_AND, 4, R(RCX), X86J_LOOKUP - 1);
 	xShiftI(E_, X_SHL, 4, R(RCX), 4);
-	jFrame1_(8, 0x03, RCX, offsetof(struct X86jFrame, lookup));
+	jFrame1_(8, 0x03, RCX, table);
 	xAluRR(E_, X_CMP, 4, M(RCX, 0), RAX);
 	uint8_t* const other = xJcc(E_, CC_NE, NULL);
 	xAluI(E_, X_CMP, 4, M(RCX, 4), (int32_t) view);

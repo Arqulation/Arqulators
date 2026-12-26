@@ -64,6 +64,8 @@ static void jShiftI(enum X86jOp op, int d, int a, unsigned by) {
 		aRorImm(E_, H_(d), H_(a), by);
 	}
 }
+// By a register's count, 1 to 31
+static void jShift(enum X86jOp op, int d, int a, int by) { aDp(E_, op == J_SHL ? A_LSLV : op == J_SHR ? A_LSRV : A_ASRV, H_(d), H_(a), H_(by), S_LSL, 0); }
 // d = the 32 bits of high:low from bit `from` on, 1 to 31
 static void jExtract(int d, int high, int low, unsigned from) { emit32(E_, 0x13800000 | (uint32_t) H_(low) << 16 | from << 10 | (uint32_t) H_(high) << 5 | H_(d)); }
 static void jExtend(int d, int s, unsigned n, bool isSigned) {
@@ -221,9 +223,14 @@ static void jLeave(enum X86jReason why) {
 	aB(E_, x86j_.leave);
 }
 // To the code for the address in J_T0, if it is known; else on
-static void jLook(uint32_t view) {
+static void jLook(unsigned table, uint32_t view) {
+	int from = JR_LOOKUP;
+	if (table != offsetof(struct X86jFrame, lookup)) {
+		from = JR_Y;
+		aLdrX(E_, from, JR_FRAME, table);
+	}
 	aAndBits(E_, JR_X, H_(J_T0), 0, (unsigned) __builtin_ctz(X86J_LOOKUP));
-	aDp(E_, A_ADD | W64, JR_X, JR_LOOKUP, JR_X, S_LSL, 4);
+	aDp(E_, A_ADD | W64, JR_X, from, JR_X, S_LSL, 4);
 	aLdpW(E_, JR_Y, JR_OTHER, JR_X, 0);
 	aDp(E_, A_SUBS, ZR, JR_Y, H_(J_T0), S_LSL, 0);
 	uint8_t* const other = aBcond(E_, C_NE, NULL);
