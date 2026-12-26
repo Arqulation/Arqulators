@@ -2,9 +2,9 @@
 # Copyright (c) 2026 Magnominus
 #
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""mkh8.py MAME-SOURCE : writes src/h8.inc, the H8/300H's instructions, out of the list in MAME's devices/cpu/h8/h8.lst and their sums in h8.cpp (BSD-3-Clause, Olivier Galibert)
+"""mkh8.py MAME-SOURCE : writes cpu/h8/h8.inc, the H8/300H's instructions, out of the list in MAME's devices/cpu/h8/h8.lst and their sums in h8.cpp (BSD-3-Clause, Olivier Galibert)
 
-An instruction is `H8_OP(name, words before the one that tells it, first word, its mask, telling words…, { … })`; src/h83007.c gives the names in them their meaning."""
+An instruction is `H8_OP(name, words before the one that tells it, first word, its mask, telling words…, { … })`; h8300h.c gives the names in them their meaning."""
 import re, sys
 
 path = sys.argv[1] + "/src/devices/cpu/h8/h8.lst"
@@ -70,10 +70,10 @@ def body(lines, first, extra):
 
 
 out = ["/* Copyright (c) Olivier Galibert", " * Copyright (c) 2026 Magnominus", " *", " * SPDX-License-Identifier: BSD-3-Clause", " *",
-	" * Written by tools/mkh8.py out of MAME's devices/cpu/h8/h8.cpp and the h8.lst beside it (BSD-3-Clause). */", "", "#ifndef ARQCADE_H8_SUMS", "#define ARQCADE_H8_SUMS"]
+	" * Written by cpu/h8/mkh8.py out of MAME's devices/cpu/h8/h8.cpp and the h8.lst beside it (BSD-3-Clause). */", "", "#ifndef ARQULATORS_H8_SUMS", "#define ARQULATORS_H8_SUMS"]
 for kind, name, takes, text in re.findall(r"^(u8|u16|u32|void) h8_device::(do_\w+|set_n\w+)\(([^)]*)\)\n\{\n(.*?)^\}", sums, re.M | re.S):
 	if not re.search(r"2_\d+$", name):
-		out.append("static %s%s(struct H83007* c, %s) {\n%s}" % (c(kind + " x")[:-1], name, c(takes), c(re.sub(r"\bc\b", "carry", text))))
+		out.append("static %s%s(struct H8* c, %s) {\n%s}" % (c(kind + " x")[:-1], name, c(takes), c(re.sub(r"\bc\b", "carry", text))))
 out += ["#endif", ""]
 for words, lines in ops:
 	v, m, skip = words[0], words[1], int(words[2])
@@ -86,5 +86,5 @@ for words, lines in ops:
 	out.append("H8_OP(%s, %d, %d, 0x%s, 0x%s, 0x%s, 0x%s, 0x%s, 0x%s, {\n%s\n})" % (name, n, skip, v[:4], m[:4], v[4:8], m[4:8], v[8:], m[8:], body(lines, n + skip, more(words))))
 for name in ("reset", "irq"):
 	out.append("H8_STATE(%s, {\n%s\n})" % (name, body(states[name], 0, 0)))
-open("src/h8.inc", "w", encoding="utf-8").write("\n".join(out) + "\n")
+open("h8.inc", "w", encoding="utf-8").write("\n".join(out) + "\n")
 print(len(ops), "instructions")

@@ -109,6 +109,9 @@ layout every core's options follow, in RetroArch and in the app alike.
   32nds of those with the volume's fraction kept (`MSM6295_FINE`); `msm6295.inc` says how they match
   MAME's levels. Checked in `tests/msm6295test.c`, and sample for sample against MAME's own when its
   source is given (`-DARQULATORS_MAME=path/to/mame`, `tests/mame`).
+- `cpu/h8`: Hitachi's H8/300H (`arqulators-h8`) as two of its chips, the H8/3007 and the H8/3002, with their memory,
+  ports, timers, serial lines, interrupts and watchdog, from arqCADE, adapted from MAME's. A library; the board keeps
+  its state and gives it its bus. `mkh8.py` writes `h8.inc`, the instructions, out of MAME's list of them.
 - `cpu/m37702`: Mitsubishi's M37702 (`arqulators-m37702`), which Namco's boards have as the C69, C70, C75 and
   C76 for the switches and the sound, with its RAM, ports, timers and converter, from arqCADE, adapted from
   MAME's M37710. The emulator includes `m37702.inc` in a file of its own and gives it its memory as page tables.
@@ -299,7 +302,7 @@ when `ARQULATORS_SPIRV_TOOL` names one.
 Licensed under the GNU General Public License, version 2 or (at your option) any later version (`LICENSE`),
 with the parts of `gb/` that follow SameBoy under its Expat license too (`LICENSES/SameBoy.txt`) and
 `cpu/m68k`, `cpu/v30`, `cpu/w65816`, `snd/opn`, `snd/sn76489` and `vdp/tms9918`, ported from ares, under ares's ISC license too (`LICENSES/ISC-ares.txt`), `snd/opll`, made from emu2413 (MIT, `LICENSES/MIT-emu2413.txt`) and ares (ISC), `snd/opm` and `snd/opl4`, ported from
-ymfm (BSD-3-Clause, `LICENSES/BSD-3-Clause-ymfm.txt`), and `cpu/m37702`, `snd/c352`, `snd/msm6295`, `snd/qsound` and `io/z80`, ported from MAME, under
+ymfm (BSD-3-Clause, `LICENSES/BSD-3-Clause-ymfm.txt`), and `cpu/h8`, `cpu/m37702`, `snd/c352`, `snd/msm6295`, `snd/qsound` and `io/z80`, ported from MAME, under
 their BSD-3-Clause license too (`LICENSES/BSD-3-Clause-MAME.txt`), except
 `libretro/vulkan/libretro_vulkan.h` (MIT, its own header), `app/stb_truetype.h`
 (public domain or MIT), `app/gfx/sgsr.frag` (BSD-3-Clause, from Qualcomm's Snapdragon Game Super Resolution:

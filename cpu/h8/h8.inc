@@ -3,11 +3,11 @@
  *
  * SPDX-License-Identifier: BSD-3-Clause
  *
- * Written by tools/mkh8.py out of MAME's devices/cpu/h8/h8.cpp and the h8.lst beside it (BSD-3-Clause). */
+ * Written by cpu/h8/mkh8.py out of MAME's devices/cpu/h8/h8.cpp and the h8.lst beside it (BSD-3-Clause). */
 
-#ifndef ARQCADE_H8_SUMS
-#define ARQCADE_H8_SUMS
-static uint8_t do_addx8(struct H83007* c, uint8_t v1, uint8_t v2) {
+#ifndef ARQULATORS_H8_SUMS
+#define ARQULATORS_H8_SUMS
+static uint8_t do_addx8(struct H8* c, uint8_t v1, uint8_t v2) {
 	uint8_t carry = c->CCR & F_C ? 1 : 0;
 	uint16_t res = v1 + v2 + carry;
 	c->CCR &= ~(F_N|F_V|F_C);
@@ -27,7 +27,7 @@ static uint8_t do_addx8(struct H83007* c, uint8_t v1, uint8_t v2) {
 		c->CCR |= F_C;
 	return res;
 }
-static uint8_t do_subx8(struct H83007* c, uint8_t v1, uint8_t v2) {
+static uint8_t do_subx8(struct H8* c, uint8_t v1, uint8_t v2) {
 	uint8_t carry = c->CCR & F_C ? 1 : 0;
 	uint16_t res = v1 - v2 - carry;
 	c->CCR &= ~(F_N|F_V|F_C);
@@ -47,7 +47,7 @@ static uint8_t do_subx8(struct H83007* c, uint8_t v1, uint8_t v2) {
 		c->CCR |= F_C;
 	return res;
 }
-static uint8_t do_inc8(struct H83007* c, uint8_t v1, uint8_t v2) {
+static uint8_t do_inc8(struct H8* c, uint8_t v1, uint8_t v2) {
 	uint8_t res = v1 + v2;
 	c->CCR &= ~(F_N|F_V|F_Z);
 	if(!res)
@@ -58,7 +58,7 @@ static uint8_t do_inc8(struct H83007* c, uint8_t v1, uint8_t v2) {
 		c->CCR |= F_V;
 	return res;
 }
-static uint16_t do_inc16(struct H83007* c, uint16_t v1, uint16_t v2) {
+static uint16_t do_inc16(struct H8* c, uint16_t v1, uint16_t v2) {
 	uint16_t res = v1 + v2;
 	c->CCR &= ~(F_N|F_V|F_Z);
 	if(!res)
@@ -69,7 +69,7 @@ static uint16_t do_inc16(struct H83007* c, uint16_t v1, uint16_t v2) {
 		c->CCR |= F_V;
 	return res;
 }
-static uint32_t do_inc32(struct H83007* c, uint32_t v1, uint32_t v2) {
+static uint32_t do_inc32(struct H8* c, uint32_t v1, uint32_t v2) {
 	uint32_t res = v1 + v2;
 	c->CCR &= ~(F_N|F_V|F_Z);
 	if(!res)
@@ -80,7 +80,7 @@ static uint32_t do_inc32(struct H83007* c, uint32_t v1, uint32_t v2) {
 		c->CCR |= F_V;
 	return res;
 }
-static uint8_t do_add8(struct H83007* c, uint8_t v1, uint8_t v2) {
+static uint8_t do_add8(struct H8* c, uint8_t v1, uint8_t v2) {
 	uint16_t res = v1 + v2;
 	c->CCR &= ~(F_N|F_V|F_Z|F_C);
 	if(true) {
@@ -99,7 +99,7 @@ static uint8_t do_add8(struct H83007* c, uint8_t v1, uint8_t v2) {
 		c->CCR |= F_C;
 	return res;
 }
-static uint16_t do_add16(struct H83007* c, uint16_t v1, uint16_t v2) {
+static uint16_t do_add16(struct H8* c, uint16_t v1, uint16_t v2) {
 	uint32_t res = v1 + v2;
 	c->CCR &= ~(F_N|F_V|F_Z|F_C);
 	if(true) {
@@ -118,7 +118,7 @@ static uint16_t do_add16(struct H83007* c, uint16_t v1, uint16_t v2) {
 		c->CCR |= F_C;
 	return res;
 }
-static uint32_t do_add32(struct H83007* c, uint32_t v1, uint32_t v2) {
+static uint32_t do_add32(struct H8* c, uint32_t v1, uint32_t v2) {
 	uint64_t res = (uint64_t) (v1) + (uint64_t) (v2);
 	c->CCR &= ~(F_N|F_V|F_Z|F_C);
 	if(true) {
@@ -137,7 +137,7 @@ static uint32_t do_add32(struct H83007* c, uint32_t v1, uint32_t v2) {
 		c->CCR |= F_C;
 	return res;
 }
-static uint8_t do_dec8(struct H83007* c, uint8_t v1, uint8_t v2) {
+static uint8_t do_dec8(struct H8* c, uint8_t v1, uint8_t v2) {
 	uint8_t res = v1 - v2;
 	c->CCR &= ~(F_N|F_V|F_Z);
 	if(!res)
@@ -148,7 +148,7 @@ static uint8_t do_dec8(struct H83007* c, uint8_t v1, uint8_t v2) {
 		c->CCR |= F_V;
 	return res;
 }
-static uint16_t do_dec16(struct H83007* c, uint16_t v1, uint16_t v2) {
+static uint16_t do_dec16(struct H8* c, uint16_t v1, uint16_t v2) {
 	uint16_t res = v1 - v2;
 	c->CCR &= ~(F_N|F_V|F_Z);
 	if(!res)
@@ -159,7 +159,7 @@ static uint16_t do_dec16(struct H83007* c, uint16_t v1, uint16_t v2) {
 		c->CCR |= F_V;
 	return res;
 }
-static uint32_t do_dec32(struct H83007* c, uint32_t v1, uint32_t v2) {
+static uint32_t do_dec32(struct H8* c, uint32_t v1, uint32_t v2) {
 	uint32_t res = v1 - v2;
 	c->CCR &= ~(F_N|F_V|F_Z);
 	if(!res)
@@ -170,7 +170,7 @@ static uint32_t do_dec32(struct H83007* c, uint32_t v1, uint32_t v2) {
 		c->CCR |= F_V;
 	return res;
 }
-static uint8_t do_sub8(struct H83007* c, uint8_t v1, uint8_t v2) {
+static uint8_t do_sub8(struct H8* c, uint8_t v1, uint8_t v2) {
 	uint16_t res = v1 - v2;
 	c->CCR &= ~(F_N|F_V|F_Z|F_C);
 	if(true) {
@@ -189,7 +189,7 @@ static uint8_t do_sub8(struct H83007* c, uint8_t v1, uint8_t v2) {
 		c->CCR |= F_C;
 	return res;
 }
-static uint16_t do_sub16(struct H83007* c, uint16_t v1, uint16_t v2) {
+static uint16_t do_sub16(struct H8* c, uint16_t v1, uint16_t v2) {
 	uint32_t res = v1 - v2;
 	c->CCR &= ~(F_N|F_V|F_Z|F_C);
 	if(true) {
@@ -208,7 +208,7 @@ static uint16_t do_sub16(struct H83007* c, uint16_t v1, uint16_t v2) {
 		c->CCR |= F_C;
 	return res;
 }
-static uint32_t do_sub32(struct H83007* c, uint32_t v1, uint32_t v2) {
+static uint32_t do_sub32(struct H8* c, uint32_t v1, uint32_t v2) {
 	uint64_t res = (uint64_t) (v1) - (uint64_t) (v2);
 	c->CCR &= ~(F_N|F_V|F_Z|F_C);
 	if(true) {
@@ -227,7 +227,7 @@ static uint32_t do_sub32(struct H83007* c, uint32_t v1, uint32_t v2) {
 		c->CCR |= F_C;
 	return res;
 }
-static uint8_t do_shal8(struct H83007* c, uint8_t v) {
+static uint8_t do_shal8(struct H8* c, uint8_t v) {
 	c->CCR &= ~(F_N|F_V|F_Z|F_C);
 	if(v & 0x80)
 		c->CCR |= F_C;
@@ -240,7 +240,7 @@ static uint8_t do_shal8(struct H83007* c, uint8_t v) {
 		c->CCR |= F_N;
 	return v;
 }
-static uint16_t do_shal16(struct H83007* c, uint16_t v) {
+static uint16_t do_shal16(struct H8* c, uint16_t v) {
 	c->CCR &= ~(F_N|F_V|F_Z|F_C);
 	if(v & 0x8000)
 		c->CCR |= F_C;
@@ -253,7 +253,7 @@ static uint16_t do_shal16(struct H83007* c, uint16_t v) {
 		c->CCR |= F_N;
 	return v;
 }
-static uint32_t do_shal32(struct H83007* c, uint32_t v) {
+static uint32_t do_shal32(struct H8* c, uint32_t v) {
 	c->CCR &= ~(F_N|F_V|F_Z|F_C);
 	if(v & 0x80000000)
 		c->CCR |= F_C;
@@ -266,7 +266,7 @@ static uint32_t do_shal32(struct H83007* c, uint32_t v) {
 		c->CCR |= F_N;
 	return v;
 }
-static uint8_t do_shar8(struct H83007* c, uint8_t v) {
+static uint8_t do_shar8(struct H8* c, uint8_t v) {
 	c->CCR &= ~(F_N|F_V|F_Z|F_C);
 	if(v & 1)
 		c->CCR |= F_C;
@@ -279,7 +279,7 @@ static uint8_t do_shar8(struct H83007* c, uint8_t v) {
 	}
 	return v;
 }
-static uint16_t do_shar16(struct H83007* c, uint16_t v) {
+static uint16_t do_shar16(struct H8* c, uint16_t v) {
 	c->CCR &= ~(F_N|F_V|F_Z|F_C);
 	if(v & 1)
 		c->CCR |= F_C;
@@ -292,7 +292,7 @@ static uint16_t do_shar16(struct H83007* c, uint16_t v) {
 	}
 	return v;
 }
-static uint32_t do_shar32(struct H83007* c, uint32_t v) {
+static uint32_t do_shar32(struct H8* c, uint32_t v) {
 	c->CCR &= ~(F_N|F_V|F_Z|F_C);
 	if(v & 1)
 		c->CCR |= F_C;
@@ -305,7 +305,7 @@ static uint32_t do_shar32(struct H83007* c, uint32_t v) {
 	}
 	return v;
 }
-static uint8_t do_shll8(struct H83007* c, uint8_t v) {
+static uint8_t do_shll8(struct H8* c, uint8_t v) {
 	c->CCR &= ~(F_N|F_V|F_Z|F_C);
 	if(v & 0x80)
 		c->CCR |= F_C;
@@ -316,7 +316,7 @@ static uint8_t do_shll8(struct H83007* c, uint8_t v) {
 		c->CCR |= F_N;
 	return v;
 }
-static uint16_t do_shll16(struct H83007* c, uint16_t v) {
+static uint16_t do_shll16(struct H8* c, uint16_t v) {
 	c->CCR &= ~(F_N|F_V|F_Z|F_C);
 	if(v & 0x8000)
 		c->CCR |= F_C;
@@ -327,7 +327,7 @@ static uint16_t do_shll16(struct H83007* c, uint16_t v) {
 		c->CCR |= F_N;
 	return v;
 }
-static uint32_t do_shll32(struct H83007* c, uint32_t v) {
+static uint32_t do_shll32(struct H8* c, uint32_t v) {
 	c->CCR &= ~(F_N|F_V|F_Z|F_C);
 	if(v & 0x80000000)
 		c->CCR |= F_C;
@@ -338,7 +338,7 @@ static uint32_t do_shll32(struct H83007* c, uint32_t v) {
 		c->CCR |= F_N;
 	return v;
 }
-static uint8_t do_shlr8(struct H83007* c, uint8_t v) {
+static uint8_t do_shlr8(struct H8* c, uint8_t v) {
 	c->CCR &= ~(F_N|F_V|F_Z|F_C);
 	if(v & 1)
 		c->CCR |= F_C;
@@ -347,7 +347,7 @@ static uint8_t do_shlr8(struct H83007* c, uint8_t v) {
 		c->CCR |= F_Z;
 	return v;
 }
-static uint16_t do_shlr16(struct H83007* c, uint16_t v) {
+static uint16_t do_shlr16(struct H8* c, uint16_t v) {
 	c->CCR &= ~(F_N|F_V|F_Z|F_C);
 	if(v & 1)
 		c->CCR |= F_C;
@@ -356,7 +356,7 @@ static uint16_t do_shlr16(struct H83007* c, uint16_t v) {
 		c->CCR |= F_Z;
 	return v;
 }
-static uint32_t do_shlr32(struct H83007* c, uint32_t v) {
+static uint32_t do_shlr32(struct H8* c, uint32_t v) {
 	c->CCR &= ~(F_N|F_V|F_Z|F_C);
 	if(v & 1)
 		c->CCR |= F_C;
@@ -365,7 +365,7 @@ static uint32_t do_shlr32(struct H83007* c, uint32_t v) {
 		c->CCR |= F_Z;
 	return v;
 }
-static uint8_t do_rotl8(struct H83007* c, uint8_t v) {
+static uint8_t do_rotl8(struct H8* c, uint8_t v) {
 	c->CCR &= ~(F_N|F_V|F_Z|F_C);
 	if(v & 0x80)
 		c->CCR |= F_C;
@@ -376,7 +376,7 @@ static uint8_t do_rotl8(struct H83007* c, uint8_t v) {
 		c->CCR |= F_N;
 	return v;
 }
-static uint16_t do_rotl16(struct H83007* c, uint16_t v) {
+static uint16_t do_rotl16(struct H8* c, uint16_t v) {
 	c->CCR &= ~(F_N|F_V|F_Z|F_C);
 	if(v & 0x8000)
 		c->CCR |= F_C;
@@ -387,7 +387,7 @@ static uint16_t do_rotl16(struct H83007* c, uint16_t v) {
 		c->CCR |= F_N;
 	return v;
 }
-static uint32_t do_rotl32(struct H83007* c, uint32_t v) {
+static uint32_t do_rotl32(struct H8* c, uint32_t v) {
 	c->CCR &= ~(F_N|F_V|F_Z|F_C);
 	if(v & 0x80000000)
 		c->CCR |= F_C;
@@ -398,7 +398,7 @@ static uint32_t do_rotl32(struct H83007* c, uint32_t v) {
 		c->CCR |= F_N;
 	return v;
 }
-static uint8_t do_rotr8(struct H83007* c, uint8_t v) {
+static uint8_t do_rotr8(struct H8* c, uint8_t v) {
 	c->CCR &= ~(F_N|F_V|F_Z|F_C);
 	if(v & 0x01)
 		c->CCR |= F_C;
@@ -409,7 +409,7 @@ static uint8_t do_rotr8(struct H83007* c, uint8_t v) {
 		c->CCR |= F_N;
 	return v;
 }
-static uint16_t do_rotr16(struct H83007* c, uint16_t v) {
+static uint16_t do_rotr16(struct H8* c, uint16_t v) {
 	c->CCR &= ~(F_N|F_V|F_Z|F_C);
 	if(v & 0x0001)
 		c->CCR |= F_C;
@@ -420,7 +420,7 @@ static uint16_t do_rotr16(struct H83007* c, uint16_t v) {
 		c->CCR |= F_N;
 	return v;
 }
-static uint32_t do_rotr32(struct H83007* c, uint32_t v) {
+static uint32_t do_rotr32(struct H8* c, uint32_t v) {
 	c->CCR &= ~(F_N|F_V|F_Z|F_C);
 	if(v & 0x00000001)
 		c->CCR |= F_C;
@@ -431,7 +431,7 @@ static uint32_t do_rotr32(struct H83007* c, uint32_t v) {
 		c->CCR |= F_N;
 	return v;
 }
-static uint8_t do_rotxl8(struct H83007* c, uint8_t v) {
+static uint8_t do_rotxl8(struct H8* c, uint8_t v) {
 	uint8_t carry = c->CCR & F_C ? 1 : 0;
 	c->CCR &= ~(F_N|F_V|F_Z|F_C);
 	if(v & 0x80)
@@ -443,7 +443,7 @@ static uint8_t do_rotxl8(struct H83007* c, uint8_t v) {
 		c->CCR |= F_N;
 	return v;
 }
-static uint16_t do_rotxl16(struct H83007* c, uint16_t v) {
+static uint16_t do_rotxl16(struct H8* c, uint16_t v) {
 	uint16_t carry = c->CCR & F_C ? 1 : 0;
 	c->CCR &= ~(F_N|F_V|F_Z|F_C);
 	if(v & 0x8000)
@@ -455,7 +455,7 @@ static uint16_t do_rotxl16(struct H83007* c, uint16_t v) {
 		c->CCR |= F_N;
 	return v;
 }
-static uint32_t do_rotxl32(struct H83007* c, uint32_t v) {
+static uint32_t do_rotxl32(struct H8* c, uint32_t v) {
 	uint32_t carry = c->CCR & F_C ? 1 : 0;
 	c->CCR &= ~(F_N|F_V|F_Z|F_C);
 	if(v & 0x80000000)
@@ -467,7 +467,7 @@ static uint32_t do_rotxl32(struct H83007* c, uint32_t v) {
 		c->CCR |= F_N;
 	return v;
 }
-static uint8_t do_rotxr8(struct H83007* c, uint8_t v) {
+static uint8_t do_rotxr8(struct H8* c, uint8_t v) {
 	uint8_t carry = c->CCR & F_C ? 1 : 0;
 	c->CCR &= ~(F_N|F_V|F_Z|F_C);
 	if(v & 0x01)
@@ -479,7 +479,7 @@ static uint8_t do_rotxr8(struct H83007* c, uint8_t v) {
 		c->CCR |= F_N;
 	return v;
 }
-static uint16_t do_rotxr16(struct H83007* c, uint16_t v) {
+static uint16_t do_rotxr16(struct H8* c, uint16_t v) {
 	uint8_t carry = c->CCR & F_C ? 1 : 0;
 	c->CCR &= ~(F_N|F_V|F_Z|F_C);
 	if(v & 0x0001)
@@ -491,7 +491,7 @@ static uint16_t do_rotxr16(struct H83007* c, uint16_t v) {
 		c->CCR |= F_N;
 	return v;
 }
-static uint32_t do_rotxr32(struct H83007* c, uint32_t v) {
+static uint32_t do_rotxr32(struct H8* c, uint32_t v) {
 	uint8_t carry = c->CCR & F_C ? 1 : 0;
 	c->CCR &= ~(F_N|F_V|F_Z|F_C);
 	if(v & 0x00000001)
@@ -503,35 +503,35 @@ static uint32_t do_rotxr32(struct H83007* c, uint32_t v) {
 		c->CCR |= F_N;
 	return v;
 }
-static void set_nzv8(struct H83007* c, uint8_t v) {
+static void set_nzv8(struct H8* c, uint8_t v) {
 	c->CCR &= ~(F_N|F_V|F_Z);
 	if(!v)
 		c->CCR |= F_Z;
 	else if((int8_t) (v) < 0)
 		c->CCR |= F_N;
 }
-static void set_nzv16(struct H83007* c, uint16_t v) {
+static void set_nzv16(struct H8* c, uint16_t v) {
 	c->CCR &= ~(F_N|F_V|F_Z);
 	if(!v)
 		c->CCR |= F_Z;
 	else if((int16_t) (v) < 0)
 		c->CCR |= F_N;
 }
-static void set_nzv32(struct H83007* c, uint32_t v) {
+static void set_nzv32(struct H8* c, uint32_t v) {
 	c->CCR &= ~(F_N|F_V|F_Z);
 	if(!v)
 		c->CCR |= F_Z;
 	else if((int32_t) (v) < 0)
 		c->CCR |= F_N;
 }
-static void set_nz16(struct H83007* c, uint16_t v) {
+static void set_nz16(struct H8* c, uint16_t v) {
 	c->CCR &= ~(F_N|F_Z);
 	if(!v)
 		c->CCR |= F_Z;
 	else if((int16_t) (v) < 0)
 		c->CCR |= F_N;
 }
-static void set_nz32(struct H83007* c, uint32_t v) {
+static void set_nz32(struct H8* c, uint32_t v) {
 	c->CCR &= ~(F_N|F_Z);
 	if(!v)
 		c->CCR |= F_Z;
