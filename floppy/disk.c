@@ -819,11 +819,11 @@ static unsigned dfsSectors(const uint8_t* p, size_t most) {
 
 static bool dfsIs(struct ArqDisk* d) {
 	enum { TRACK = 2560 };
-	unsigned const sectors = d->size >= 0x200 && d->size <= 2 * 80 * TRACK && !(d->size & 0xFF) ? dfsSectors(d->file, d->size / 256) : 0;
+	unsigned const sectors = d->size >= 0x200 && d->size < 2 * 80 * TRACK + 0x100 ? dfsSectors(d->file, d->size / 256) : 0;
 	if (!sectors) {
 		return false;
 	}
-	// Two sides have their tracks by turns, so the second side's catalogue is where the first's second track would be
+	// (Some have an odd few bytes at the end.) Two sides have their tracks by turns, so the second side's catalogue is where the first's second track would be
 	d->heads = d->size >= TRACK + 0x200 && dfsSectors(d->file + TRACK, d->size / 512) ? 2 : 1;
 	unsigned const held = (unsigned) ((d->size + TRACK * d->heads - 1) / (TRACK * d->heads)), said = (sectors + 9) / 10;
 	d->cylinders = held > said ? held : said;
