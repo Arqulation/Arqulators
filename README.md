@@ -68,6 +68,8 @@ layout every core's options follow, in RetroArch and in the app alike.
   IIGS (arqSNES has its own copy until it moves here): `w65816.h` has its registers and `w65816.inc` its
   instructions, which the emulator includes with its bus and clock defined as macros (`w65816.inc` lists
   them).
+- `cpu/x86`: Intel's 8086 and 8088 (`arqulators-x86`), for arqDOS, from Intel's manual and recordings of the chips: their
+  bus and prefetch queue run clock by clock. Each machine includes `x86.inc` with its bus.
 - `cpu/v30`: the NEC V30MZ, a port of ares's (`arqulators-v30`), for arqPCKT's WonderSwans: `v30.h` has
   its registers and `v30.inc` its instructions, which the emulator includes with its bus, its widths and
   speeds, and its clock defined as macros (`v30.inc` lists them). It does as ares's does but where NEC's
@@ -157,6 +159,8 @@ layout every core's options follow, in RetroArch and in the app alike.
 - `vdp/tms9918`: the TMS9918A and TMS9929A video chips, from arqGEN's SG-1000, a port of ares's
   (`arqulators-tms9918`), for arqMOS's CreatiVision: drawn a dot at a time into the emulator's picture,
   with 262 lines a frame or the TMS9929A's 313.
+- `io/intel`: Intel's 8237A DMA controller, 8253 and 8254 timers, 8255A ports (mode 0) and 8259A interrupt controller
+  (`arqulators-intelio`), from their data sheets, for arqDOS.
 - `io/z80`: the Z80's CTC and DMA (`arqulators-z80io`), from arqCADE, which has them after MAME's: the DMA moves a
   block at once for its arcade boards, or a byte at a time, with searches and interrupts, for arqZ80's Sharp X1 turbo.
 - `vdp/mc6845`: the 6845 CRT controller and its makes (`arqulators-mc6845`), for arqZ80's Amstrad CPC: its

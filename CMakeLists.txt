@@ -44,6 +44,12 @@ target_include_directories(arqulators-v30 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/
 add_library(arqulators-x86 INTERFACE)
 target_include_directories(arqulators-x86 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/cpu/x86)
 
+# Intel's support chips (io/intel): the 8237A DMA controller, 8253 and 8254 timers, 8255A ports and 8259A interrupt
+# controller, each with its own header.
+add_library(arqulators-intelio STATIC EXCLUDE_FROM_ALL io/intel/i8237.c io/intel/i8253.c io/intel/i8259.c)
+target_include_directories(arqulators-intelio PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/io/intel)
+set_target_properties(arqulators-intelio PROPERTIES C_STANDARD 11 POSITION_INDEPENDENT_CODE ON)
+
 # The Toshiba TLCS-900/H (cpu/tlcs900), the same way: tlcs900.h has its registers, tlcs900.inc its
 # instructions.
 add_library(arqulators-tlcs900 INTERFACE)

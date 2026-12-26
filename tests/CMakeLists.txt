@@ -442,3 +442,11 @@ add_test(NAME v9938 COMMAND v9938test 1)
 add_executable(v9990test v9990test.c)
 target_link_libraries(v9990test arqulators-v9990)
 add_test(NAME v9990 COMMAND v9990test 1)
+
+# Intel's support chips (io/intel): their data sheets' waveforms and tables, the timer run at once against a clock at a
+# time, and save states (tests/inteltest.c).
+add_executable(inteltest inteltest.c)
+set_target_properties(inteltest PROPERTIES C_STANDARD 11)
+target_compile_options(inteltest PRIVATE -Wall -Wextra -O1)
+target_link_libraries(inteltest arqulators-intelio)
+add_test(NAME intelio COMMAND inteltest 1 200000)
