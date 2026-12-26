@@ -54,7 +54,19 @@ uint16_t sh2IcArea[1024];
 // tells that code: IDLE_HOOK at the top of each such function.
 enum { IDLE_OFF, IDLE_DETECT, IDLE_ON };
 static unsigned IdleMode[2];
+// SDRAM's clocks: a line read, a write, and from a write to when it takes the next. The Saturn's, unless
+// the machine has its own (sh2config.h).
+#ifndef SH2_SDRAM_READ
+#define SH2_SDRAM_READ 7
+#define SH2_SDRAM_WRITE 2
+#define SH2_SDRAM_RECOVERY 2
+#endif
 #ifdef SH2_SYNC_WRITE
+// 1 where the slave also waits for what it reads there: the master's writes then always let it catch up,
+// or it would miss a value the master writes over within its turn.
+#ifndef SH2_SYNC_READ
+#define SH2_SYNC_READ 0
+#endif
 // The slave has written where SH2_SYNC_WRITE says (since power-on): before, no master write there
 // waits for it (syncSlave).
 static bool SlaveSyncs;
@@ -357,8 +369,8 @@ static INLINE void BSC_BusWrite(struct Sh2* c, uint32_t A, uint32_t V, unsigned 
 				if (SH7095_mem_timestamp < c->BSC.sdram_finish_time) {
 					SH7095_mem_timestamp = c->BSC.sdram_finish_time;
 				}
-				SH7095_mem_timestamp += 2;
-				c->BSC.sdram_finish_time = SH7095_mem_timestamp + 2;
+				SH7095_mem_timestamp += SH2_SDRAM_WRITE;
+				c->BSC.sdram_finish_time = SH7095_mem_timestamp + SH2_SDRAM_RECOVERY;
 			} else {
 				*SH2DMAHax += 3;
 			}
@@ -404,9 +416,9 @@ static INLINE uint32_t BSC_BusRead(struct Sh2* c, uint32_t A, unsigned size, boo
 				if (SH7095_mem_timestamp < c->BSC.sdram_finish_time) {
 					SH7095_mem_timestamp = c->BSC.sdram_finish_time;
 				}
-				SH7095_mem_timestamp += 7;
+				SH7095_mem_timestamp += SH2_SDRAM_READ;
 			} else {
-				*SH2DMAHax += 6;
+				*SH2DMAHax += SH2_SDRAM_READ - 1;
 			}
 		}
 	} else {
@@ -446,7 +458,7 @@ static NO_INLINE void ExtBusWrite(struct Sh2* c, uint32_t A, uint32_t V, unsigne
 	if (UNLIKELY(SH2_SYNC_WRITE(A))) {
 		if (c != &CPU[0]) {
 			SlaveSyncs = true;
-		} else if (SlaveSyncs) {
+		} else if (SlaveSyncs || SH2_SYNC_READ) {
 			syncSlave();
 		}
 	}
@@ -2607,6 +2619,42 @@ SPEPRecover:
 #include "sh2_ops.inc"
 #pragma GCC diagnostic pop
 }
+
+// The same step with its memory accesses called, not in line: with the whole memory map in every op the
+// step is more than twice the size of a small core's instruction cache. For a long run of steps.
+#undef MemRead8
+#undef MemRead16
+#undef MemRead32
+#undef MemRead16_I
+#undef MemRead32_I
+#undef MemWrite8
+#undef MemWrite16
+#undef MemWrite32
+#define MemRead8(A, outval) { outval = sh2JitRead8(c, (A)); }
+#define MemRead16(A, outval) { outval = sh2JitRead16(c, (A)); }
+#define MemRead32(A, outval) { outval = sh2JitRead32(c, (A)); }
+#define MemRead16_I(A, outval) { outval = sh2JitRead16I(c, (A)); }
+#define MemRead32_I(A, outval) { outval = sh2JitRead32I(c, (A)); }
+#define MemWrite8(A, V) sh2JitWrite8(c, (A), (V));
+#define MemWrite16(A, V) sh2JitWrite16(c, (A), (V));
+#define MemWrite32(A, V) sh2JitWrite32(c, (A), (V));
+static INLINE void sh2StepSmall(struct Sh2* const c)
+{
+	enum { sel = 0x100, eic = 0 };
+SPEPRecover:
+	if (UNLIKELY(timestamp >= c->FRT_WDT_NextTS)) {
+		FRT_WDT_Update(c);
+		FRT_WDT_Recalc_NET(c);
+	}
+	const uint32_t instr = (uint16_t) Pipe_ID;
+	const unsigned instr_nyb1 = (instr >> 4) & 0xF;
+	const unsigned instr_nyb2 = (instr >> 8) & 0xF;
+	(void) instr_nyb1, (void) instr_nyb2;
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-but-set-variable"
+#include "sh2_ops.inc"
+#pragma GCC diagnostic pop
+}
 #undef SH2_OPSEL
 
 static INLINE void sh2Step(struct Sh2* const c)
@@ -3027,9 +3075,9 @@ const uint8_t* sh2DecodeTab(void)
 	return InstrDecodeTab;
 }
 
-uint32_t sh2JitRead8(struct Sh2* c, uint32_t A) { return MemRead(c, A, 1, 0); }
-uint32_t sh2JitRead16(struct Sh2* c, uint32_t A) { return MemRead(c, A, 2, 0); }
-uint32_t sh2JitRead32(struct Sh2* c, uint32_t A) { return MemRead(c, A, 4, 0); }
+NO_INLINE uint32_t sh2JitRead8(struct Sh2* c, uint32_t A) { return MemRead(c, A, 1, 0); }
+NO_INLINE uint32_t sh2JitRead16(struct Sh2* c, uint32_t A) { return MemRead(c, A, 2, 0); }
+NO_INLINE uint32_t sh2JitRead32(struct Sh2* c, uint32_t A) { return MemRead(c, A, 4, 0); }
 // Balanced's instruction fetch of the 32 bits at A through the cache, for the recompiler's code.
 uint32_t sh2JitFetch(struct Sh2* c, uint32_t A)
 {
@@ -3071,8 +3119,8 @@ uint32_t sh2JitStale(struct Sh2* c, uint32_t A)
 	}
 	return 0;
 }
-uint32_t sh2JitRead16I(struct Sh2* c, uint32_t A) { return MemRead(c, A, 2, (c->CCR & CCR_CE) ? -1 : 0); }
-uint32_t sh2JitRead32I(struct Sh2* c, uint32_t A) { return MemRead(c, A, 4, (c->CCR & CCR_CE) ? -1 : 0); }
+NO_INLINE uint32_t sh2JitRead16I(struct Sh2* c, uint32_t A) { return MemRead(c, A, 2, (c->CCR & CCR_CE) ? -1 : 0); }
+NO_INLINE uint32_t sh2JitRead32I(struct Sh2* c, uint32_t A) { return MemRead(c, A, 4, (c->CCR & CCR_CE) ? -1 : 0); }
 // A write as MemWrite() and ExtBusWrite() have it, but to where the machine takes it in one step
 // (sh2config.h SH2_DIRECT_WRITE); false for any other.
 static INLINE bool directWrite(struct Sh2* c, uint32_t A, uint32_t V, unsigned size)
@@ -3102,7 +3150,7 @@ static INLINE bool directWrite(struct Sh2* c, uint32_t A, uint32_t V, unsigned s
 	return false;
 }
 
-void sh2JitWrite8(struct Sh2* c, uint32_t A, uint32_t V)
+NO_INLINE void sh2JitWrite8(struct Sh2* c, uint32_t A, uint32_t V)
 {
 	if (!directWrite(c, A, V, 1)) {
 		MemWrite(c, A, V, 1);
@@ -3110,17 +3158,71 @@ void sh2JitWrite8(struct Sh2* c, uint32_t A, uint32_t V)
 }
 
 
-void sh2JitWrite16(struct Sh2* c, uint32_t A, uint32_t V)
+NO_INLINE void sh2JitWrite16(struct Sh2* c, uint32_t A, uint32_t V)
 {
 	if (!directWrite(c, A, V, 2)) {
 		MemWrite(c, A, V, 2);
 	}
 }
 
-void sh2JitWrite32(struct Sh2* c, uint32_t A, uint32_t V)
+NO_INLINE void sh2JitWrite32(struct Sh2* c, uint32_t A, uint32_t V)
 {
 	if (!directWrite(c, A, V, 4)) {
 		MemWrite(c, A, V, 4);
+	}
+}
+
+// Turbo's writes the long way. One of the RAM comes here where compiled code was taken from: it takes the time
+// one in line does (none), or a state loaded, with other code compiled, would play on differently.
+static INLINE bool turboCodeWrite(struct Sh2* c, uint32_t A, uint32_t V, unsigned size)
+{
+#ifdef SH2_JIT_RAM
+	if ((A >> 25) != 3 || (A & (size - 1)) || c->DMA_PenaltyKludgeAmount) {
+		return false;
+	}
+#ifdef SH2_RAM_CACHED_PAGE
+	if (SH2_RAM_CACHED(A)) {
+		return false;
+	}
+#endif
+	c->park_ops++;
+	IdleDirty = 3;
+	sh2CodeWriteCpu(A, size);
+	uint8_t* const p = (uint8_t*) SH2_JIT_RAM + (A & SH2_JIT_RAM_MASK);
+	if (size == 4) {
+		const uint32_t v = V << 16 | V >> 16;
+		memcpy(p, &v, 4);
+	} else if (size == 2) {
+		const uint16_t v = (uint16_t) V;
+		memcpy(p, &v, 2);
+	} else {
+		*(uint8_t*) ((uintptr_t) p ^ 1) = (uint8_t) V;
+	}
+	return true;
+#else
+	(void) c, (void) A, (void) V, (void) size;
+	return false;
+#endif
+}
+
+void sh2TurboWrite8(struct Sh2* c, uint32_t A, uint32_t V)
+{
+	if (!turboCodeWrite(c, A, V, 1)) {
+		sh2JitWrite8(c, A, V);
+	}
+}
+
+void sh2TurboWrite16(struct Sh2* c, uint32_t A, uint32_t V)
+{
+	if (!turboCodeWrite(c, A, V, 2)) {
+		sh2JitWrite16(c, A, V);
+	}
+}
+
+void sh2TurboWrite32(struct Sh2* c, uint32_t A, uint32_t V)
+{
+	if (!turboCodeWrite(c, A, V, 4)) {
+		sh2JitWrite32(c, A, V);
 	}
 }
 
@@ -4042,6 +4144,23 @@ void sh2SpinSpan(struct Sh2* c, uint32_t lo, uint32_t hi)
 }
 #endif
 
+// Turbo: a frame starts with no wait loop known and the counts to the next tries as they are at power-on. A try
+// has the interpreter step the CPU, which moves the turns' ends a little, and none of this is in the states: a
+// state loaded would play on differently.
+void sh2FrameStart(void)
+{
+	if (SH2_MODE != SH2_MODE_TURBO) {
+		return;
+	}
+	IDLE_HOOK(&CPU[0]);
+	IDLE_HOOK(&CPU[1]);
+	idleReset();
+	JitLastPC[0] = JitLastPC[1] = 0;
+	MasterAway = 0;
+	IdleTick = 1;
+	CPU[1].jit_again = NULL;
+}
+
 static void jitIdleTick(void)
 {
 	for (unsigned w = 0; w < 2; w++) {
@@ -4128,13 +4247,16 @@ NO_INLINE bool sh2SlaveStorm(int32_t bound)
 // In turns the slave runs up to a turn behind the master, so where both CPUs program the same
 // registers (SH2_SYNC_WRITE, the machine's), the slave's writes could land after master writes
 // that came later: the master's write waits for the slave to catch up to it first, as at a turn's
-// end (not a slave in its wait loop, which has nothing to write). A slave switched out in native
+// end (not a slave in its wait loop, which has nothing to write, unless SH2_SYNC_READ). A slave switched out in native
 // code is settled first, else its native place would take it back to where it was.
 static NO_INLINE void syncSlave(void)
 {
 	static bool busy;
 	struct Sh2* const m = &CPU[0];
 	struct Sh2* const s = &CPU[1];
+	if (SH2_SYNC_READ && !busy && s->timestamp < m->timestamp && SH2_TURN()) {
+		IDLE_HOOK(s);  // (looked at for a wait loop: it may be waiting for this)
+	}
 	if (busy || IdleMode[1] || s->timestamp >= m->timestamp || !SH2_TURN()) {
 		return;
 	}
@@ -4159,7 +4281,7 @@ static NO_INLINE void syncSlave(void)
 static NO_INLINE void closeSteps(struct Sh2* m, const int32_t* next_event_ts)
 {
 	do {
-		sh2Step(m);
+		sh2StepSmall(m);
 		if (UNLIKELY(m->DMA_PenaltyKludgeAccum)) {
 			m->timestamp += m->DMA_PenaltyKludgeAccum;
 			m->DMA_PenaltyKludgeAccum = 0;

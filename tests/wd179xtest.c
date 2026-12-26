@@ -77,6 +77,72 @@ static void start(int kind) {
 	run(1000000000);
 }
 
+// A high-density .d88 of 2 cylinders, 26 sectors of 256 bytes a track: read, written, and neither at the other density
+static void highDensity(void) {
+	enum { FIRST = 0x2B0, SECTORS = 26, TRACK = SECTORS * 272, SIZE = FIRST + 4 * TRACK };
+	static uint8_t file[SIZE];
+	start(WD179X_2793);
+	memset(file, 0, FIRST);
+	file[0x1B] = 0x20;
+	for (int b = 0; b < 4; b++) {
+		file[0x1C + b] = (uint8_t) (SIZE >> 8 * b);
+		for (int n = 0; n < 4; n++) {
+			file[0x20 + n * 4 + b] = (uint8_t) ((FIRST + n * TRACK) >> 8 * b);
+		}
+	}
+	for (int n = 0; n < 4 * SECTORS; n++) {
+		uint8_t* const s = file + FIRST + n * 272;
+		uint8_t const header[16] = { (uint8_t) (n / SECTORS / 2), n / SECTORS & 1, (uint8_t) (n % SECTORS + 1), 1, SECTORS, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1 };
+		memcpy(s, header, 16);
+		for (int b = 0; b < 256; b++) {
+			s[16 + b] = (uint8_t) rnd();
+		}
+	}
+	CHECK(!arqDiskOpen(file, SIZE));
+	struct ArqDisk* const high = arqDiskOpenHigh(file, SIZE);
+	CHECK(high && arqDiskHigh(high) && !arqDiskHigh(d.disk[0]));
+	if (!high) {
+		return;
+	}
+	// The ordinary disk isn't read at high density
+	wd179xDensity(&f, true);
+	put(0, 0x00);
+	run(400000000);
+	put(2, 1);
+	CHECK(serve(0x80, NULL, 512) == 0 && get(0) & 0x10);
+	arqDiskClose(d.disk[0]);
+	d.disk[0] = high;
+	wd179xChanged(&f);
+	for (int n = 0; n < 4 * SECTORS; n++) {
+		if (!(n % (2 * SECTORS))) {
+			put(3, n / SECTORS / 2);
+			uint64_t const from = now;
+			serve(0x10, NULL, 0);
+			CHECK(!n || (now - from >= 3000000 && now - from < 3200000));   // half of 6 ms
+		}
+		wd179xSelect(&f, 0, n / SECTORS & 1);
+		put(2, n % SECTORS + 1);
+		CHECK(serve(0x80, NULL, 256) == 256 && !(get(0) & 0x3C) && !memcmp(sector, file + FIRST + n * 272 + 16, 256));
+	}
+	// Two reads of one sector are a turn of 166.7 ms apart
+	put(2, 5);
+	serve(0x80, NULL, 256);
+	uint64_t const from = now;
+	serve(0x80, NULL, 256);
+	CHECK(now - from > 166500000 && now - from < 166800000);
+	uint8_t mine[256];
+	for (int b = 0; b < 256; b++) {
+		mine[b] = (uint8_t) rnd();
+	}
+	CHECK(serve(0xA0, mine, 256) == 256 && !(get(0) & 0x7C));
+	for (int n = 0; n < SECTORS; n++) {
+		put(2, n + 1);
+		CHECK(serve(0x80, NULL, 256) == 256 && !(get(0) & 0x3C) && !memcmp(sector, n == 4 ? mine : file + FIRST + (3 * SECTORS + n) * 272 + 16, 256));
+	}
+	wd179xDensity(&f, false);
+	CHECK(serve(0x80, NULL, 256) == 0 && get(0) & 0x10);
+}
+
 static void seeks(void) {
 	start(WD179X_2793);
 	CHECK(d.disk[0] && wd179xIntrq(&f) && get(1) == 0 && get(2) == 1 && f.cylinder[0] == 0);
@@ -127,6 +193,17 @@ static void reads(void) {
 	put(2, 1);
 	CHECK(serve(0x82, NULL, 8192) == 0 && get(0) == 0x10);  // the other side's
 	CHECK(serve(0xC0, NULL, 99) == 6 && !get(0) && sector[0] == 79 && sector[1] == 1 && sector[3] == 2 && get(2) == 79);
+	// The interrupt looked at first, as TR-DOS's loop does: the ID's last byte still has its time
+	int taken = 0;
+	put(0, 0xC0);
+	for (long i = 0; i < 100000 && !wd179xIntrq(&f); i++) {
+		run(17000);
+		if (!wd179xIntrq(&f) && wd179xDrq(&f)) {
+			get(3);
+			taken++;
+		}
+	}
+	CHECK(taken == 6 && !get(0));
 	// Bytes nobody takes
 	put(2, 1);
 	CHECK(serve(0x80, NULL, 10) == 10 && (get(0) & 0x1C) == 4);
@@ -139,6 +216,38 @@ static void reads(void) {
 	d.disk[1] = NULL;
 	wd179xSelect(&f, 1, 0);
 	CHECK(serve(0x80, NULL, 1) == 0 && get(0) & 0x80);
+}
+
+// The same bytes without the waits between
+static void quick(void) {
+	start(WD179X_2793);
+	uint64_t took[2];
+	for (int q = 0; q < 2; q++) {
+		d.quick = q;
+		uint64_t const from = now;
+		for (int i = 0; i < 200; i++) {
+			int const c = (int) (rnd() % 80), s = rnd() & 1, n = 1 + (int) (rnd() % 9);
+			put(3, c);
+			serve(0x14, NULL, 0);
+			CHECK(!(get(0) & 0x98) && f.cylinder[0] == c);
+			wd179xSelect(&f, 0, (unsigned) s);
+			put(2, n);
+			if (i % 5 == 4) {
+				static uint8_t in[512];
+				for (int b = 0; b < 512; b++) {
+					in[b] = (uint8_t) rnd();
+				}
+				CHECK(serve(0xA2 | s << 3, in, 512) == 512 && !get(0));
+				memcpy(at(c, s, n), in, 512);
+			}
+			CHECK(serve(0x82 | s << 3, NULL, 8192) == 512 && !get(0) && !memcmp(sector, at(c, s, n), 512));
+		}
+		took[q] = now - from;
+	}
+	CHECK(took[1] * 4 < took[0]);
+	put(2, 2);
+	CHECK(serve(0x90 | f.side << 3, NULL, 8192) == 8 * 512 && get(0) == 0x10 && !memcmp(sector, at(get(1), f.side, 2), 8 * 512));
+	d.quick = false;
 }
 
 static void writes(void) {
@@ -264,8 +373,10 @@ static void states(void) {
 
 int main(int argc, char** argv) {
 	seed = argc > 1 ? (uint32_t) strtoul(argv[1], NULL, 0) | 1 : 1;
+	highDensity();
 	seeks();
 	reads();
+	quick();
 	writes();
 	forced();
 	states();

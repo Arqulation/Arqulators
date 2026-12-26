@@ -1,0 +1,23 @@
+# Copyright (c) 2026 Magnominus
+#
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Licensed under the GNU General Public License, version 2 or (at your option) any later version: see LICENSE.
+
+# What aarch64.cmake and armv7.cmake share, in the folder local.sh makes. ARQ_TRIPLE names the tools.
+set(CMAKE_SYSTEM_NAME Linux)
+set(CMAKE_C_COMPILER ${CMAKE_CURRENT_LIST_DIR}/bin/${ARQ_TRIPLE}-gcc)
+set(CMAKE_CXX_COMPILER ${CMAKE_CURRENT_LIST_DIR}/bin/${ARQ_TRIPLE}-g++)
+set(CMAKE_AR ${CMAKE_CURRENT_LIST_DIR}/bin/${ARQ_TRIPLE}-gcc-ar CACHE FILEPATH "")
+set(CMAKE_RANLIB ${CMAKE_CURRENT_LIST_DIR}/bin/${ARQ_TRIPLE}-gcc-ranlib CACHE FILEPATH "")
+set(CMAKE_STRIP ${CMAKE_CURRENT_LIST_DIR}/bin/${ARQ_TRIPLE}-strip CACHE FILEPATH "")
+set(CMAKE_LIBRARY_ARCHITECTURE ${ARQ_TRIPLE})
+list(APPEND CMAKE_FIND_ROOT_PATH ${CMAKE_CURRENT_LIST_DIR}/root)
+set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)
+set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)
+set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)
+set(CMAKE_FIND_ROOT_PATH_MODE_PACKAGE ONLY)
+find_program(ARQ_CCACHE ccache)
+if(ARQ_CCACHE)
+	set(CMAKE_C_COMPILER_LAUNCHER ${ARQ_CCACHE} CACHE STRING "")
+	set(CMAKE_CXX_COMPILER_LAUNCHER ${ARQ_CCACHE} CACHE STRING "")
+endif()

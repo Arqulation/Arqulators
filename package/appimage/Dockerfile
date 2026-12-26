@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Licensed under the GNU General Public License, version 2 or (at your option) any later version: see LICENSE.
 
-# The machine the AppImages are built on: Debian 11, whose glibc is old enough that they run on
+# The machine the AppImages, the release cores and the local ARM compilers (package/toolchain) come from: Debian 11, whose glibc is old enough that they run on
 # glibc 2.29 or later. Debian 11's packages are now on Debian's archive.
 FROM debian:bullseye
 RUN printf 'deb http://archive.debian.org/debian bullseye main\ndeb-src http://archive.debian.org/debian bullseye main\ndeb http://archive.debian.org/debian-security bullseye-security main\n' > /etc/apt/sources.list \
@@ -35,3 +35,7 @@ RUN mkdir /opt/appimage && cd /opt/appimage \
 	&& curl -sSfL -o runtime-x86_64 https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-x86_64 \
 	&& curl -sSfL -o runtime-aarch64 https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-aarch64 \
 	&& chmod +x appimagetool
+# The compiler for 32-bit ARM, with zlib for it, and ccache.
+RUN dpkg --add-architecture armhf && apt-get -o Acquire::Check-Valid-Until=false update \
+	&& apt-get install -y --no-install-recommends crossbuild-essential-armhf zlib1g-dev:armhf ccache git zip \
+	&& rm -rf /var/lib/apt/lists/*

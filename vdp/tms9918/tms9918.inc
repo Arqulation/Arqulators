@@ -23,6 +23,8 @@
 //                          tried on a chip that keeps up (Toshiba's T6950 does from 25 T-states on, a V9938 long
 //                          before), and look damaged on this one
 //   TMS9918_AHEAD(m)       the clocks the VDP has got ahead of the CPU, after TMS9918_SYNC
+//   TMS9918_ALL_SPRITES(m) (optional) whether Dots also draws a line's sprites past its fourth, which the chip doesn't.
+//                          Its status, collisions and state stay the chip's
 // and gets:
 //   TMS9918_NAME(Step)(m)    runs the VDP's next stage (a dot, the rest of a line or a line's start or
 //                            end) and gives the clocks it took (two a dot, 684 a line; 0 for a start or
@@ -56,7 +58,16 @@ static inline void TMS9918_NAME(Poll)(TMS9918_BUS* m) {
 	TMS9918_IRQ(m, v->irqFrame.pending && v->irqFrame.enable);
 }
 
-// The background.
+// The background. Its mode is three bits: 1 for text, 2 for multicolor and 4 for graphics 2. The manual has only one at a
+// time; what the others do was found on the chip, by Sean Young's "TMS9918A" (1999), 3.5 to 3.7. With graphics 2's, text and
+// multicolor have a pattern table for each third of the screen as it does. With text's and multicolor's together the video
+// RAM isn't shown at all, only stripes.
+
+// Graphics 2's patterns: the third of the screen is the address's bits 12-11, ANDed with the register's low two
+static inline uint32_t TMS9918_NAME(ThirdsPattern)(const struct Tms9918* v, uint32_t address, uint32_t voffset) {
+	uint32_t const patterns = v->background.io.patternTableAddress;
+	return ((address | (voffset >> 6) << 11) & ((patterns & 3u) << 11 | 0x7ff)) | TMS9918_BIT(patterns, 2) << 13;
+}
 
 static inline void TMS9918_NAME(BackgroundRun)(struct Tms9918* v, uint32_t hoffset, uint32_t voffset) {
 	v->background.color = 0;
@@ -72,7 +83,8 @@ static inline void TMS9918_NAME(BackgroundRun)(struct Tms9918* v, uint32_t hoffs
 		v->background.color = !TMS9918_BIT(TMS9918_NAME(VramRead)(v, patternAddress), index) ? color & 15 : color >> 4;
 		return;
 	}
-	case 1: {  // text 1
+	case 1:  // text 1
+	case 5: {  // text 1 in thirds
 		// 40 characters of 6 dots, 240 in all, 6 dots further in than the other modes' 256 (the data
 		// manual's horizontal timing: 19 dots of left border to their 13, 25 of right border to their 15)
 		hoffset -= 6;
@@ -81,17 +93,29 @@ static inline void TMS9918_NAME(BackgroundRun)(struct Tms9918* v, uint32_t hoffs
 		}
 		nameAddress = (((voffset >> 3) * 40 + hoffset / 6) & 0x3ff) | (uint32_t) v->background.io.nameTableAddress << 10;
 		pattern = TMS9918_NAME(VramRead)(v, nameAddress);
-		patternAddress = (voffset & 7) | pattern << 3 | (uint32_t) v->background.io.patternTableAddress << 11;
+		patternAddress = (voffset & 7) | pattern << 3;
+		patternAddress = v->io.videoMode & 4 ? TMS9918_NAME(ThirdsPattern)(v, patternAddress, voffset) :
+			patternAddress | (uint32_t) v->background.io.patternTableAddress << 11;
 		uint32_t index = (7 - hoffset % 6) & 7;
 		if (TMS9918_BIT(TMS9918_NAME(VramRead)(v, patternAddress), index)) {
 			v->background.color = v->dac.io.colorForeground;
 		}
 		return;
 	}
-	case 2: {  // multicolor
+	case 3:  // text 1 and multicolor, with graphics 2 or without: each character is 4 dots of the text's color and 2 of the backdrop
+	case 7:
+		hoffset -= 6;
+		if (hoffset < 240 && hoffset % 6 < 4) {
+			v->background.color = v->dac.io.colorForeground;
+		}
+		return;
+	case 2:  // multicolor
+	case 6: {  // multicolor in thirds
 		nameAddress = (hoffset >> 3) | (voffset >> 3) << 5 | (uint32_t) v->background.io.nameTableAddress << 10;
 		pattern = TMS9918_NAME(VramRead)(v, nameAddress);
-		patternAddress = (voffset >> 2 & 7) | pattern << 3 | (uint32_t) v->background.io.patternTableAddress << 11;
+		patternAddress = (voffset >> 2 & 7) | pattern << 3;
+		patternAddress = v->io.videoMode & 4 ? TMS9918_NAME(ThirdsPattern)(v, patternAddress, voffset) :
+			patternAddress | (uint32_t) v->background.io.patternTableAddress << 11;
 		uint8_t color = TMS9918_NAME(VramRead)(v, patternAddress);
 		v->background.color = TMS9918_BIT(hoffset, 2) ? color & 15 : color >> 4;
 		return;
@@ -104,8 +128,7 @@ static inline void TMS9918_NAME(BackgroundRun)(struct Tms9918* v, uint32_t hoffs
 		// to set them all, and programs clear some to have the thirds share a table.
 		patternAddress = (voffset & 7) | pattern << 3 | (voffset >> 6) << 11;
 		uint32_t colorAddress = patternAddress & ((v->background.io.colorTableAddress & 0x7fu) << 6 | 0x3f);
-		patternAddress &= (v->background.io.patternTableAddress & 3u) << 11 | 0x7ff;
-		patternAddress |= TMS9918_BIT(v->background.io.patternTableAddress, 2) << 13;
+		patternAddress = TMS9918_NAME(ThirdsPattern)(v, patternAddress, voffset);
 		colorAddress |= TMS9918_BIT(v->background.io.colorTableAddress, 7) << 13;
 		uint8_t color = TMS9918_NAME(VramRead)(v, colorAddress);
 		uint32_t index = (hoffset ^ 7) & 7;
@@ -163,8 +186,8 @@ static void TMS9918_NAME(SpriteSetup)(struct Tms9918* v, uint32_t voffset) {
 
 static inline void TMS9918_NAME(SpriteRun)(struct Tms9918* v, uint32_t hoffset, uint32_t voffset) {
 	v->sprite.color = 0;
-	// Text mode has no sprites.
-	if (v->io.videoMode == 1) {
+	// Text mode has no sprites, whatever it's mixed with.
+	if (v->io.videoMode & 1) {
 		return;
 	}
 	uint32_t color = 0;
@@ -270,6 +293,32 @@ static inline uint32_t TMS9918_NAME(Step)(TMS9918_BUS* m) {
 	}
 }
 
+#ifdef TMS9918_ALL_SPRITES
+// The line's sprites past its fourth, into the dots of front that have none
+static void TMS9918_NAME(MoreSprites)(struct Tms9918 const* v, uint32_t voffset, uint32_t from, uint32_t end, uint8_t* front) {
+	int const zoom = v->sprite.io.zoom, size = 8 << v->sprite.io.size;
+	uint8_t const* const at = v->vram + ((uint32_t) v->sprite.io.attributeTableAddress << 7);
+	for (int n = 0, found = 0; n < 32 && at[n * 4] != 0xd0; ++n) {
+		int const top = at[n * 4] >= 0xe0 ? at[n * 4] - 0x100 : at[n * 4];
+		int const row = ((int) voffset - top - 1) >> zoom;
+		if (row < 0 || row >= size || ++found <= 4) {
+			continue;
+		}
+		uint8_t const color = at[n * 4 + 3] & 15;
+		int const left = at[n * 4 + 1] - (at[n * 4 + 3] & 0x80 ? 32 : 0);
+		unsigned const pattern = size == 16 ? at[n * 4 + 2] & 0xfcu : at[n * 4 + 2];
+		uint8_t const* const shape = v->vram + ((uint32_t) v->sprite.io.patternTableAddress << 11 | pattern << 3 | (unsigned) row);
+		unsigned const bits = (unsigned) shape[0] << 8 | (size == 16 ? shape[16] : 0);
+		for (int i = 0; color && i < size << zoom; ++i) {
+			int const x = left + i;
+			if (x >= (int) from && x < (int) end && bits >> (15 - (i >> zoom)) & 1 && !front[x]) {
+				front[x] = color;
+			}
+		}
+	}
+}
+#endif
+
 // As many of a line's dots as the next clocks hold (from stage 1), drawn together: what Step would do for each, with a
 // character's bytes read once. Returns the clocks they take.
 static inline uint32_t TMS9918_NAME(Dots)(TMS9918_BUS* m, uint32_t clocks) {
@@ -300,9 +349,12 @@ static inline uint32_t TMS9918_NAME(Dots)(TMS9918_BUS* m, uint32_t clocks) {
 			} else if (v->io.videoMode == 2) {
 				bits = 0xf0;
 				color = TMS9918_NAME(VramRead)(v, (voffset >> 2 & 7) | pattern << 3 | patterns << 11);
+			} else if (v->io.videoMode == 6) {
+				bits = 0xf0;
+				color = TMS9918_NAME(VramRead)(v, TMS9918_NAME(ThirdsPattern)(v, (voffset >> 2 & 7) | pattern << 3, voffset));
 			} else if (v->io.videoMode == 4) {
 				uint32_t const address = (voffset & 7) | pattern << 3 | (voffset >> 6) << 11;
-				bits = TMS9918_NAME(VramRead)(v, (address & ((patterns & 3u) << 11 | 0x7ff)) | TMS9918_BIT(patterns, 2) << 13);
+				bits = TMS9918_NAME(VramRead)(v, TMS9918_NAME(ThirdsPattern)(v, address, voffset));
 				color = TMS9918_NAME(VramRead)(v, (address & ((colors & 0x7fu) << 6 | 0x3f)) | TMS9918_BIT(colors, 7) << 13);
 			}
 			for (; x < next; ++x) {
@@ -314,7 +366,7 @@ static inline uint32_t TMS9918_NAME(Dots)(TMS9918_BUS* m, uint32_t clocks) {
 	// The sprites, only where one of the line's reaches
 	int32_t first = 256, last = -1;
 	int32_t const reach = ((8 << v->sprite.io.zoom << v->sprite.io.size) - 1) & 31;
-	for (int n = 0; n < 4 && v->io.videoMode != 1; ++n) {
+	for (int n = 0; n < 4 && !(v->io.videoMode & 1); ++n) {
 		if (v->sprite.objects[n].y != 0xd0) {
 			int32_t const x = v->sprite.objects[n].x;
 			first = x < first ? x : first;
@@ -322,7 +374,7 @@ static inline uint32_t TMS9918_NAME(Dots)(TMS9918_BUS* m, uint32_t clocks) {
 		}
 	}
 	uint32_t const begin = first > (int32_t) from ? (uint32_t) first : from, stop = last + 1 < (int32_t) end ? (uint32_t) (last + 1) : end;
-	bool const sprites = first <= last && begin < stop && last >= (int32_t) from;
+	bool sprites = first <= last && begin < stop && last >= (int32_t) from;
 	if (sprites) {
 		memset(front + from, 0, count);
 		for (uint32_t x = begin; x < stop; ++x) {
@@ -331,6 +383,15 @@ static inline uint32_t TMS9918_NAME(Dots)(TMS9918_BUS* m, uint32_t clocks) {
 		}
 	}
 	v->sprite.color = sprites ? front[end - 1] : 0;
+#ifdef TMS9918_ALL_SPRITES
+	if (TMS9918_ALL_SPRITES(m) && v->sprite.objects[3].y != 0xd0 && !(v->io.videoMode & 1)) {
+		if (!sprites) {
+			memset(front + from, 0, count);
+			sprites = true;
+		}
+		TMS9918_NAME(MoreSprites)(v, voffset, from, end, front);
+	}
+#endif
 	TMS9918_DOT* const row = TMS9918_PICTURE(m) + v->dac.output;
 	uint8_t const backdrop = v->dac.io.colorBackground;
 	bool const shown = v->dac.io.displayEnable;

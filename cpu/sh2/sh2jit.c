@@ -149,9 +149,26 @@ bool WantStats;
 static uint16_t Threshold;
 
 
+
+static const struct Sh2* WordCpu;  // the CPU whose memory code is read from
+
+// Turbo: whether the slave can go on in the block it left (jit_again), its state being as it was then. Every way
+// back to it asks this first: where it checks the time would else depend on what had been compiled before, and a
+// state loaded would play on differently.
+static bool placeKept(struct Sh2* c)
+{
+	if (!c->jit_again || (c->jit_drop && !dropStands(c, c->jit_again)) || c->timestamp != c->jit_again_ts || c->PC != c->jit_again_pc || c->Pipe_ID != c->jit_again_id || c->Pipe_IF != c->jit_again_if) {
+		return false;
+	}
+	c->jit_back = c->jit_again;
+	c->jit_again = NULL;
+	WordCpu = c;
+	return true;
+}
+
 // The slave's catch-up when it has no native code to go on with (from the master's Switch stub):
 // interpreter steps as the run loop does, until it catches up (0) or there's a block for its state
-// (1, then into it through Dispatch).
+// (1, then into it through Dispatch), or it goes on in the one it left (2).
 int SlaveCatchUp(void)
 {
 	struct Sh2* const s = &CPU[1];
@@ -164,8 +181,13 @@ int SlaveCatchUp(void)
 		if (UNLIKELY(((s->Pipe_ID >> 24) | 0x80) == 0xFF) && SH2_STORMS && sh2SlaveStorm(CPU[0].timestamp)) {
 			break;
 		}
-		if (s->timestamp < s->FRT_WDT_NextTS && lookupOrCompile(s, 1, false)) {
-			return 1;
+		if (s->timestamp < s->FRT_WDT_NextTS) {
+			if (Lean && placeKept(s)) {
+				return 2;
+			}
+			if (lookupOrCompile(s, 1, false)) {
+				return 1;
+			}
 		}
 		if (!sh2HaltSkip(s, CPU[0].timestamp)) {
 			sh2StepCpu(s);
@@ -280,6 +302,7 @@ struct Blk {
 	bool live, noFetch;
 	bool byCpu;       // taken out by an SH-2's write
 	int32_t next;     // the next block in its key's list
+	const jitins* cold;  // its code out of line: a block's follows those of the blocks before
 };
 enum { BLKS = 1 << 17, BLK_HEADS = 1 << 14, SRC_POOL = 1 << 21, MEMBERS = 1 << 19, REGION_BITS = 6, REGIONS = (SH2_JIT_RAM_MASK + 1) >> REGION_BITS };
 static struct Blk Blks[BLKS];
@@ -411,6 +434,7 @@ void blockKeep(unsigned which, const struct Sh2* c, uint32_t lo, uint32_t hi, co
 	struct Blk* b = &Blks[id];
 	b->code = code;
 	b->fast = fast;
+	b->cold = ColdNext;
 	b->pc = c->PC;
 	b->pid = c->Pipe_ID;
 	b->pif = c->Pipe_IF;
@@ -556,6 +580,26 @@ static void cacheKill(unsigned which, unsigned line, unsigned words)
 	}
 }
 
+// Turbo, compiled code written over (jit_drop): whether the block with its code out of line at `at` still stands,
+// the CPU going on in it then.
+bool dropStands(struct Sh2* c, const void* at)
+{
+	int32_t lo = 0, hi = BlkCount;
+	while (lo < hi) {
+		const int32_t mid = (lo + hi) / 2;
+		if ((const void*) Blks[mid].cold <= at) {
+			lo = mid + 1;
+		} else {
+			hi = mid;
+		}
+	}
+	if (!lo || !Blks[lo - 1].live) {
+		return false;
+	}
+	c->jit_drop = 0;
+	return true;
+}
+
 // A kept block for this CPU's state whose instructions are unchanged (NULL: none).
 static void* blockAgain(const struct Sh2* c, unsigned which, void** fast)
 {
@@ -635,6 +679,7 @@ void sh2JitInit(const int32_t* next_event_ts)
 		CPU[w].jit_table = Table[w];
 		CPU[w].jit_jumps = Jumps[w];
 		CPU[w].jit_resume = NULL;
+		CPU[w].jit_again = NULL;
 		CPU[w].jit_mem_ts = &SH7095_mem_timestamp;
 		CPU[w].jit_next_event = NextEvent;
 		CPU[w].jit_held = 0;
@@ -712,7 +757,6 @@ bool smcNear(uint32_t A, uint32_t n)
 }
 
 // The CPU a block is looked up or compiled for: whose cache array area 6 is.
-static const struct Sh2* WordCpu;
 
 // The host address of the instruction word at A (compilable) for CPU which. (In a cache's data array
 // the two words of each 32 bits are the other way round, sh2.c lineIndex.)
@@ -1201,7 +1245,7 @@ bool spinLoop(uint32_t T, uint32_t B)
 }
 
 // What a read gives, if it's of something that stays as it is while this CPU's turn lasts.
-static bool spinRead(uint32_t A, unsigned size, uint32_t* v)
+static bool spinRead(unsigned which, uint32_t A, unsigned size, uint32_t* v)
 {
 	const uint32_t A27 = A & 0x07FFFFFF;
 	uint16_t word[2];
@@ -1213,7 +1257,7 @@ static bool spinRead(uint32_t A, unsigned size, uint32_t* v)
 		if ((A >> 29) <= ((A27 >> 25) == 3 ? 1u : 0u) && SH2_PLAIN(at)) {
 			word[i] = *(const uint16_t*) (SH7095_FastMap[at >> SH7095_EXT_MAP_GRAN_BITS] + at);
 		} else if ((A >> 4) == (SH2_POLL_PORTS >> 4)) {
-			word[i] = SH2_POLL_PORT(at);
+			word[i] = SH2_POLL_PORT(which, at);
 		} else if ((A >> 6) == (0xFFFFFF40u >> 6) && size > 1) {
 			word[i] = 0;  // (the user break controller's, which sh2.c doesn't have: OnChipRegRead)
 		} else {
@@ -1230,7 +1274,7 @@ static inline uint32_t spinExt(uint32_t v, unsigned size)
 }
 
 // One instruction that spinOp takes, on r (R0-R15, T, GBR).
-static bool spinStep(uint32_t* r, uint32_t pc, uint16_t w)
+static bool spinStep(unsigned which, uint32_t* r, uint32_t pc, uint16_t w)
 {
 	const unsigned n = (w >> 8) & 0xF, m = (w >> 4) & 0xF, low = w & 0xF;
 	const uint32_t a = r[n], b = r[m];
@@ -1327,7 +1371,7 @@ static bool spinStep(uint32_t* r, uint32_t pc, uint16_t w)
 		size = 1u << (n - 4), ea = r[SPIN_GBR] + (w & 0xFF) * size, to = 0;
 		break;
 	}
-	if (!spinRead(ea, size, &v)) {
+	if (!spinRead(which, ea, size, &v)) {
 		return false;
 	}
 	r[to] = spinExt(v, size);
@@ -1372,7 +1416,7 @@ void sh2JitSpin(struct Sh2* c, uint32_t head)
 				}
 				needs |= reads & ~written;
 				written |= writes;
-				spinStep(r, pc + 2, slot);
+				spinStep(c->which, r, pc + 2, slot);
 			}
 			pc = bra ? braTarget(pc, w) : pc + 4 + ((uint32_t) (int8_t) w << 1);
 			if (pc == head) {
@@ -1384,7 +1428,7 @@ void sh2JitSpin(struct Sh2* c, uint32_t head)
 			}
 			continue;
 		}
-		if (!spinOp(w, &reads, &writes, &load) || !spinStep(r, pc, w)) {
+		if (!spinOp(w, &reads, &writes, &load) || !spinStep(c->which, r, pc, w)) {
 			return;
 		}
 		needs |= reads & ~written;
@@ -1450,6 +1494,7 @@ struct Entry* lookupOrCompile(struct Sh2* c, unsigned which, bool mayFlush)
 		if (!en->code) {
 			if (!chunkRoom(true)) {
 				StatFlushes++;
+				CPU[0].jit_again = CPU[1].jit_again = NULL;
 				chunkAt(CodeBlocks);
 				tablesClear();
 				codeMapClear();
@@ -1482,6 +1527,21 @@ static __attribute__((cold, noinline)) void turboPending(struct Sh2* c)
 }
 #endif
 
+#if defined(__aarch64__)
+extern void* ResumeStub[2];
+
+// Turbo, from the Dispatch stub: where to go in the block for this CPU's state, which the table doesn't hold
+// (NULL: out to the run loop).
+void* dispatchMiss(struct Sh2* c)
+{
+	if (c->timestamp >= c->FRT_WDT_NextTS || c->EPending) {
+		return NULL;
+	}
+	const struct Entry* const en = lookupOrCompile(c, c->which, false);
+	return !en ? NULL : en->fast ? en->fast : en->code;
+}
+#endif
+
 static inline __attribute__((always_inline)) bool jitRun(struct Sh2* c, unsigned which, bool mayFlush, const bool turbo)
 {
 	if (UNLIKELY(c->timestamp >= c->FRT_WDT_NextTS)) {
@@ -1498,6 +1558,22 @@ static inline __attribute__((always_inline)) bool jitRun(struct Sh2* c, unsigned
 	if (turbo && UNLIKELY(c->EPending)) {
 		turboPending(c);
 		return false;
+	}
+	if (turbo && which) {
+		// The slave goes on in the block its turn ended in, not in a copy compiled from there: with short
+		// turns there would be one for nearly every instruction, and the caches hold few.
+		void* code = ResumeStub[1];
+		if (!placeKept(c)) {
+			const struct Entry* const en = lookupOrCompile(c, which, mayFlush);
+			if (!en) {
+				noteInterp(c);
+				return false;
+			}
+			code = en->code;
+		}
+		StatRuns++;
+		EnterStub(c, code);
+		return true;
 	}
 #endif
 	struct Entry* en = lookupOrCompile(c, which, mayFlush);
@@ -1548,6 +1624,14 @@ void sh2JitSettle(struct Sh2* c)
 	if (c->jit_resume) {
 		if (c->jit_mat) {
 			((void (*)(struct Sh2*, uint32_t)) c->jit_mat)(c, c->jit_snap);
+		}
+		if (Lean && c == &CPU[1]) {
+			// (Its place kept, as the Exit stub does.)
+			c->jit_again = c->jit_back;
+			c->jit_again_pc = c->PC;
+			c->jit_again_id = c->Pipe_ID;
+			c->jit_again_if = c->Pipe_IF;
+			c->jit_again_ts = c->timestamp;
 		}
 		c->jit_resume = NULL;
 	}

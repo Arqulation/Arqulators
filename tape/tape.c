@@ -441,6 +441,134 @@ static bool readCas(struct ArqTape* t) {
 	return t->count != 0;
 }
 
+static bool oneBlock(struct ArqTape* t, size_t at, uint64_t samples, uint32_t rate) {
+	uint64_t const have = (uint64_t) (t->size - at) * 8;
+	uint32_t room = 0;
+	struct ArqTapeBlock* const b = samples && have ? add(t, &room, ARQ_TAPE_DIRECT, 0) : NULL;
+	if (!b) {
+		return false;
+	}
+	samples = samples < have ? samples : have;
+	b->at = (uint32_t) at;
+	b->size = (uint32_t) ((samples + 7) / 8);
+	b->lastBits = (uint8_t) ((samples - 1) % 8 + 1);
+	b->zero = 1;
+	t->hz = rate;
+	return t->samples = true;
+}
+
+// The X1's .tap: samples of a bit each, from the highest, after how many there are a second; or after a header of 40 bytes
+// that has a name, that number and how many there are in all.
+static bool isRate(uint32_t rate) {
+	return rate == 8000 || rate == 11025 || rate == 16000 || rate == 22050 || rate == 24000 || rate == 32000 || rate == 44100 || rate == 48000;
+}
+
+static bool sharpIs(const uint8_t* p, size_t size) {
+	return size > 40 && isRate(le(p + (memcmp(p, "TAPE", 4) ? 0 : 28), 4));
+}
+
+static bool readSharp(struct ArqTape* t) {
+	bool const headed = !memcmp(t->file, "TAPE", 4);
+	return oneBlock(t, headed ? 40 : 4, headed ? le(t->file + 32, 4) : UINT64_MAX, le(t->file + (headed ? 28 : 0), 4));
+}
+
+// A .wav's first channel, as the levels a computer makes of it: they turn only well past the middle, so noise doesn't
+static bool readWav(struct ArqTape* t) {
+	uint32_t channels = 0, rate = 0, bits = 0;
+	for (size_t at = 12; at + 8 <= t->size;) {
+		const uint8_t* const p = t->file + at;
+		uint32_t const wanted = le(p + 4, 4);
+		size_t const have = t->size - at - 8, size = wanted < have ? wanted : have;
+		if (!memcmp(p, "fmt ", 4) && size >= 16) {
+			bool const plain = le(p + 8, 2) == 1;
+			channels = plain ? le(p + 10, 2) : 0;
+			rate = le(p + 12, 4);
+			bits = le(p + 22, 2);
+		} else if (!memcmp(p, "data", 4)) {
+			if (!channels || channels > 8 || rate < 4000 || rate > 192000 || (bits != 8 && bits != 16)) {
+				return false;
+			}
+			size_t const each = (size_t) channels * bits / 8, samples = size / each;
+			// (In the file's place: each byte written is behind what is still to be read)
+			bool level = false;
+			uint8_t byte = 0;
+			for (size_t i = 0; i < samples; i++) {
+				const uint8_t* const s = p + 8 + i * each;
+				int const value = bits == 8 ? (s[0] - 128) * 256 : (int16_t) le(s, 2);
+				level = level ? value > -1000 : value > 1000;
+				byte = (uint8_t) (byte << 1 | level);
+				if (i % 8 == 7 || i + 1 == samples) {
+					t->file[i / 8] = (uint8_t) (byte << (7 - i % 8));
+				}
+			}
+			return oneBlock(t, 0, samples, rate);
+		}
+		at += 8 + (size_t) wanted + (wanted & 1);
+	}
+	return false;
+}
+
+// A .t88: tags of a number, a length and what's in them. Tones and bytes begin with when they start and how long they last
+enum { NEC_HZ = 4800, T88_HEADER = 24, T88_TIMES = 8, T88_DATA = 12 };
+enum { T88_END = 0, T88_SILENCE = 0x100, T88_BYTES, T88_SPACE, T88_MARK };
+
+static bool readT88(struct ArqTape* t) {
+	uint32_t room = 0;
+	t->hz = NEC_HZ;
+	t->serial = true;
+	for (size_t at = T88_HEADER; at + 4 <= t->size;) {
+		const uint8_t* const p = t->file + at + 4;
+		unsigned const tag = le(p - 4, 2);
+		size_t const size = le(p - 2, 2);
+		if (tag == T88_END || size > t->size - at - 4) {
+			break;
+		}
+		bool const bytes = tag == T88_BYTES && size > T88_DATA;
+		if (bytes || ((tag == T88_SILENCE || tag == T88_SPACE || tag == T88_MARK) && size >= T88_TIMES)) {
+			struct ArqTapeBlock* const b = add(t, &room, bytes ? ARQ_TAPE_SERIAL : tag == T88_SILENCE ? ARQ_TAPE_SILENCE : ARQ_TAPE_TONE, 0);
+			if (!b) {
+				return false;
+			}
+			b->pilotPulses = le(p + 4, 4);
+			b->number = tag == T88_MARK;
+			if (bytes) {
+				b->at = (uint32_t) (at + 4 + T88_DATA);
+				b->size = (uint32_t) (size - T88_DATA);
+				b->number = p[11] & 1 ? 44 : 88;
+				b->pilotPulses = b->size * (uint32_t) b->number;
+			}
+		}
+		at += 4 + size;
+	}
+	return t->count != 0;
+}
+
+// A .cmt has only the bytes, and nothing to know it by but how such tapes start: a BASIC program's header, ten times D3 and
+// its name, the monitor's $$$ and a name, or one of its files: 3A, an address and the sum of the two,
+// and the first block's own 3A
+static bool cmtIs(const uint8_t* p, size_t size) {
+	return size >= 16 && ((p[0] == 0xD3 && !memcmp(p, p + 1, 9)) || !memcmp(p, "$$$", 3) || (p[0] == 0x3A && !((p[1] + p[2] + p[3]) & 0xFF) && p[4] == 0x3A));
+}
+
+static bool readCmt(struct ArqTape* t) {
+	uint32_t room = 0;
+	struct ArqTapeBlock* const b = add(t, &room, ARQ_TAPE_SERIAL, 0);
+	if (b) {
+		b->size = (uint32_t) t->size;
+		t->hz = NEC_HZ;
+		t->serial = true;
+	}
+	return b;
+}
+
+uint32_t arqTapeSamples(const struct ArqTape* t) {
+	return t && t->samples ? (t->blocks[0].size - 1) * 8 + t->blocks[0].lastBits : 0;
+}
+
+bool arqTapeSample(const struct ArqTape* t, uint32_t which) {
+	return which < arqTapeSamples(t) && t->file[t->blocks[0].at + which / 8] >> (7 - which % 8) & 1;
+}
+
 struct ArqTape* arqTapeOpen(const uint8_t* data, size_t size) {
 	if (!data || size < 3 || size > UINT32_MAX / 2) {
 		return NULL;
@@ -455,7 +583,9 @@ struct ArqTape* arqTapeOpen(const uint8_t* data, size_t size) {
 	t->hz = ARQ_TAPE_HZ;
 	bool const tzx = size > 10 && !memcmp(data, "ZXTape!\x1A", 8), cas = size > 8 && !memcmp(data, casMark, 8);
 	bool const waves = size > WAVE_HEADER && (!memcmp(data, "C64-TAPE-RAW", 12) || !memcmp(data, "C16-TAPE-RAW", 12));
-	if (!(tzx ? readTzx(t) : cas ? readCas(t) : waves ? readWaves(t) : readTap(t))) {
+	bool const wav = size > 44 && !memcmp(data, "RIFF", 4) && !memcmp(data + 8, "WAVE", 4);
+	bool const t88 = size > T88_HEADER && !memcmp(data, "PC-8801 Tape Image(T88)", T88_HEADER);
+	if (!(t88 ? readT88(t) : cmtIs(data, size) ? readCmt(t) : wav ? readWav(t) : sharpIs(data, size) ? readSharp(t) : tzx ? readTzx(t) : cas ? readCas(t) : waves ? readWaves(t) : readTap(t))) {
 		arqTapeClose(t);
 		return NULL;
 	}

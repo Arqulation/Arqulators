@@ -244,6 +244,10 @@ struct Sh2 {
 	void* jit_page;   // x21 while switched out
 	void* jit_mat;    // writes its pipeline state if both go back to C while it's switched out
 	void* jit_back;   // where its code goes on after the other CPU's turn
+	// Turbo's slave, back in C at its turn's end: where its code goes on if nothing changes first (these).
+	void* jit_again;
+	uint32_t jit_again_pc, jit_again_id, jit_again_if;
+	int32_t jit_again_ts;
 	uint32_t jit_snap;
 	// Balanced and Fast (the master's): where its turn ends, and the bus time held while the slave
 	// catches up on its own
@@ -297,6 +301,8 @@ int32_t sh2RunSlice(const int32_t* next_event_ts);
 // Parking the slave and skipping the master in wait loops (on by default; exact either way), and how
 // much it did: loops found and turns skipped per CPU, slave steps run to bring it up to date.
 extern bool sh2IdleOn;
+// At the start of each frame, where states are saved and loaded (Turbo).
+void sh2FrameStart(void);
 // Brings a parked slave up to date (at the end of the frame's run; whatever else reaches the slave
 // does this itself).
 void sh2ParkSync(void);

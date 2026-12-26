@@ -204,6 +204,37 @@ int main(void) {
 	check("its bytes read", after.byte, 0);
 	arqTapeClose(pair);
 
+	// Sharp's samples, after their rate or a header, and recordings
+	uint8_t sharp[60] = { 0x40, 0x1F };
+	sharp[4] = 0xA0, sharp[59] = 1;
+	struct ArqTape* s = arqTapeOpen(sharp, sizeof(sharp));
+	check("samples", s && s->samples && s->hz == 8000, 1);
+	check("as many as bits", arqTapeSamples(s), 56 * 8);
+	check("their levels", arqTapeSample(s, 0) * 8 + arqTapeSample(s, 1) * 4 + arqTapeSample(s, 2) * 2 + arqTapeSample(s, 447), 11);
+	check("none past the end", arqTapeSample(s, 448), 0);
+	arqTapeClose(s);
+	memcpy(sharp, "TAPEname", 9);
+	sharp[28] = 0x40, sharp[29] = 0x1F, sharp[32] = 13, sharp[41] = 8;
+	s = arqTapeOpen(sharp, sizeof(sharp));
+	check("a header's count", arqTapeSamples(s), 13);
+	check("its last sample", arqTapeSample(s, 12), 1);
+	uint32_t lasts;
+	uint8_t up;
+	struct ArqTapeAt spot;
+	arqTapeSeek(&spot, 0);
+	unsigned pulses = 0;
+	while (s && arqTapeNext(s, &spot, false, &lasts, &up) == ARQ_TAPE_PULSE) {
+		pulses += lasts;
+	}
+	check("the same as pulses, and the last edge", pulses, 13 + 8);
+	arqTapeClose(s);
+	uint8_t wav[64] = { 'R', 'I', 'F', 'F', 56, 0, 0, 0, 'W', 'A', 'V', 'E', 'f', 'm', 't', ' ', 16, 0, 0, 0, 1, 0, 2, 0, 0x44, 0xAC, 0, 0,
+		0, 0, 0, 0, 4, 0, 16, 0, 'd', 'a', 't', 'a', 20, 0, 0, 0, 0, 0x40, 0, 0, 0xFF, 0xFF, 0, 0x40, 0, 0xC0, 0, 0x40, 1, 0, 0, 0, 0, 0x20 };
+	s = arqTapeOpen(wav, sizeof(wav));
+	check("a recording", s && s->samples && s->hz == 44100 && arqTapeSamples(s) == 5, 1);
+	check("its levels", arqTapeSample(s, 0) * 16 + arqTapeSample(s, 1) * 8 + arqTapeSample(s, 2) * 4 + arqTapeSample(s, 3) * 2 + arqTapeSample(s, 4), 25);
+	arqTapeClose(s);
+
 	// Spoilt images: an image of every block, some of its bytes changed and its end cut off
 	static const uint8_t whole[] = { TZX,
 		0x10, 1, 0, 2, 0, 0xFF, 1, 0x11, 9, 0, 9, 0, 9, 0, 5, 0, 6, 0, 4, 0, 8, 1, 0, 2, 0, 0, 3, 4, 0x24, 2, 0,
@@ -233,6 +264,11 @@ int main(void) {
 			image[12 + dice() % (sizeof(c64) - 12)] = (uint8_t) dice();
 			size = size > sizeof(c64) ? sizeof(c64) : size;
 		}
+		if (round % 11 == 10) {
+			memcpy(image, round & 1 ? wav : sharp, sizeof(wav) < sizeof(sharp) ? sizeof(wav) : sizeof(sharp));
+			image[dice() % 60] = (uint8_t) dice();
+			size = size > 60 ? 60 : size;
+		}
 		struct ArqTape* const t = arqTapeOpen(image, size);
 		if (!t) {
 			continue;
@@ -258,6 +294,34 @@ int main(void) {
 			}
 		}
 		arqTapeClose(t);
+	}
+	// NEC's
+	static const uint8_t t88[] = { 'P', 'C', '-', '8', '8', '0', '1', ' ', 'T', 'a', 'p', 'e', ' ', 'I', 'm', 'a', 'g', 'e', '(', 'T', '8', '8', ')', 0,
+		1, 0, 2, 0, 0, 1, 0, 1, 8, 0, 0, 0, 0, 0, 100, 0, 0, 0, 3, 1, 8, 0, 100, 0, 0, 0, 0xE0, 1, 0, 0,
+		1, 1, 15, 0, 0x44, 2, 0, 0, 132, 0, 0, 0, 3, 0, 0xCC, 1, 0xD3, 0x55, 0xAA, 2, 1, 8, 0, 0, 0, 0, 0, 7, 0, 0, 0, 0, 0, 0, 0 };
+	struct ArqTape* nec = arqTapeOpen(t88, sizeof(t88));
+	check("a .t88", nec && nec->serial && nec->hz == 4800 ? nec->count : 0, 4);
+	if (nec && nec->count == 4) {
+		const struct ArqTapeBlock* const b = nec->blocks;
+		check("its silence", b[0].kind == ARQ_TAPE_SILENCE ? b[0].pilotPulses : 0, 100);
+		check("its tone", b[1].kind == ARQ_TAPE_TONE && b[1].number ? b[1].pilotPulses : 0, 480);
+		check("its bytes", b[2].kind == ARQ_TAPE_SERIAL && b[2].size == 3 && b[2].number == 44 ? nec->file[b[2].at + 1] : 0, 0x55);
+		check("its other tone", b[3].kind == ARQ_TAPE_TONE && !b[3].number ? b[3].pilotPulses : 0, 7);
+		struct ArqTapeAt at;
+		uint32_t clocks;
+		uint8_t level;
+		arqTapeSeek(&at, 0);
+		check("it plays no pulses", arqTapeNext(nec, &at, false, &clocks, &level), ARQ_TAPE_END);
+	}
+	arqTapeClose(nec);
+	for (size_t size = 25; size < sizeof(t88); size++) {
+		arqTapeClose(arqTapeOpen(t88, size));
+	}
+	static const uint8_t cmts[3][16] = { { 0xD3, 0xD3, 0xD3, 0xD3, 0xD3, 0xD3, 0xD3, 0xD3, 0xD3, 0xD3, 'A' }, { '$', '$', '$', 'A' }, { 0x3A, 0x90, 0, 0x70, 0x3A } };
+	for (int i = 0; i < 3; i++) {
+		nec = arqTapeOpen(cmts[i], 16);
+		check("a .cmt", nec && nec->serial && nec->count == 1 && !nec->blocks[0].number ? nec->blocks[0].size : 0, 16);
+		arqTapeClose(nec);
 	}
 	check("some spoilt images open", opened > 5000, 1);
 	printf("%d checks, %d failed\n", checks, failures);

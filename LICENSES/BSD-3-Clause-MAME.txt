@@ -9,6 +9,10 @@ cpu/m37702:
 snd/c352:
   src/devices/sound/c352.cpp, c352.h            Copyright R. Belmont, superctr
 
+io/z80:
+  src/devices/machine/z80ctc.cpp                Copyright Wilbert Pol
+  src/devices/machine/z80dma.cpp                Copyright Couriersud
+
 snd/msm6295:
   src/devices/sound/okim6295.cpp, okim6295.h    Copyright Mirko Buffoni, Aaron Giles
   src/devices/sound/okiadpcm.cpp, okiadpcm.h    Copyright Andrew Gardner, Aaron Giles
