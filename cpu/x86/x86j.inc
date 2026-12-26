@@ -1923,9 +1923,15 @@ static int x86jBlocks_(void) {
 	return (int) why;
 }
 
-static __attribute__((unused)) void x86jRun(void) {
-	if (!x86j_.ready && (x86j_.failed || !x86jStart_())) {
+// Whether it can be: the first time, room for the code is asked for
+static bool x86jReady(void) {
+	if (!x86j_.ready && !x86j_.failed && !x86jStart_()) {
 		x86j_.failed = true;
+	}
+	return x86j_.ready;
+}
+static __attribute__((unused)) void x86jRun(void) {
+	if (!x86jReady()) {
 		x86eRun();
 		return;
 	}
@@ -1956,6 +1962,7 @@ static inline void x86jWritten(uint32_t at, uint32_t n) { (void) at; (void) n; }
 static inline void x86jForget(void) { }
 static inline void x86jForgetWrites(void) { }
 static inline void x86jEnd(void) { }
+static inline bool x86jReady(void) { return false; }
 static inline uint8_t* x86jPages(void) { return NULL; }
 static __attribute__((unused)) void x86jRun(void) { x86eRun(); }
 #endif
