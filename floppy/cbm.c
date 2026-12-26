@@ -179,7 +179,7 @@ static bool g64Track(const uint8_t* file, size_t size, unsigned half, struct Arq
 // nothing. The gaps can be heard otherwise the second time, so the length that is clearly the best will do. start is after the first
 // sync and the turn goes on to the end of that sync the second time; again is where the file's first byte comes again.
 static uint32_t nibTurn(const uint8_t* b, unsigned speed, uint32_t* start, uint32_t* again) {
-	enum { COMPARED = 800, WRONG = 8, HOPELESS = -400, ENOUGH = 8, CLEAR = 24 };
+	enum { COMPARED = 800, WRONG = 8, TOGETHER = 5, HOPELESS = -400, ENOUGH = 8, CLEAR = 24 };
 	uint32_t const usual = cbmTurn(speed), least = usual - usual / 20;
 	uint32_t const most = usual + usual / 20 < NIB_TRACK - 32 ? usual + usual / 20 : NIB_TRACK - 32;
 	uint32_t from = 0;
@@ -191,7 +191,7 @@ static uint32_t nibTurn(const uint8_t* b, unsigned speed, uint32_t* start, uint3
 	int32_t bestScore = HOPELESS, nextScore = HOPELESS;
 	for (uint32_t length = least; length <= most; length++) {
 		int32_t score = 0;
-		uint32_t end = from + length;
+		uint32_t end = from + length, wrong = 0;
 		for (uint32_t one = 0, two = length; one < COMPARED && two < NIB_TRACK; one++, two++) {
 			if (b[one] == 0xFF && b[two] == 0xFF) {
 				while (one + 1 < COMPARED && b[one + 1] == 0xFF) {
@@ -204,12 +204,14 @@ static uint32_t nibTurn(const uint8_t* b, unsigned speed, uint32_t* start, uint3
 					end = two + 1;
 				}
 			} else if (b[one] != b[two]) {
-				score -= WRONG;
+				// (A gap where writing stopped is heard another way all along: that's one thing wrong, not a hundred)
+				score -= wrong++ < TOGETHER ? WRONG : 0;
 				if (score <= HOPELESS) {
 					break;
 				}
 			} else {
 				score += one > 4 && b[one] != b[one - 5] && b[one] != b[one - 1];
+				wrong = 0;
 			}
 		}
 		if (score > bestScore) {
@@ -349,6 +351,30 @@ static void nibPatches(struct ArqDiskTrack* t) {
 	}
 }
 
+// Filler of one byte for long, a few odd ones, then filler of another: writing stopped there and began again. A drive comes out of such a
+// place some cells early or late, not the same each time, and what follows, up to a sync, is in step with its bytes only now and then. A
+// protection without syncs waits for the turn when it is.
+static void nibJoins(struct ArqDiskTrack* t) {
+	enum { FILLER = 64, ODD = 8, AROUND = 8 };
+	const uint8_t* const b = t->cells;
+	uint32_t const size = t->count / 8;
+	uint32_t ended = 0;  // where the last filler did, 0 before any
+	uint8_t was = 0;
+	for (uint32_t n = 0; n < size;) {
+		uint32_t end = n + 1;
+		while (end < size && b[end] == b[n]) {
+			end++;
+		}
+		if (end - n >= FILLER) {
+			if (ended && n - ended <= ODD && b[n] != was) {
+				setWeak(t, (ended - AROUND) * 8, (n + AROUND) * 8);
+			}
+			ended = end, was = b[n];
+		}
+		n = end;
+	}
+}
+
 static const uint8_t* nibFind(const uint8_t* file, size_t size, unsigned half, unsigned* speed) {
 	for (unsigned n = 0; 0x11 + n * 2 < NIB_HEAD && NIB_HEAD + (size_t) (n + 1) * NIB_TRACK <= size; n++) {
 		if (file[0x10 + n * 2] == half + 2) {
@@ -416,6 +442,7 @@ static bool nibTrack(const uint8_t* file, size_t size, unsigned half, struct Arq
 	}
 	nibWeak(out, b, start, again, lost);
 	nibPatches(out);
+	nibJoins(out);
 	return true;
 }
 

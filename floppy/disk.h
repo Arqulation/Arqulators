@@ -74,6 +74,8 @@ bool arqDiskHigh(const struct ArqDisk* disk);
 struct ArqDisk* arqDiskOpenAcorn(const uint8_t* data, size_t size);
 // Commodore's 1541's: .d64, .g64 and .nib, whose cylinders are half tracks (cbm.h).
 struct ArqDisk* arqDiskOpenCommodore(const uint8_t* data, size_t size);
+// Whether it's an image of a whole surface, as those made of an original are (.g64 and .nib), and not of the sectors' bytes alone.
+bool arqDiskSurface(const struct ArqDisk* disk);
 // The same from sectors alone, in order of cylinder, head and number (from 1), 128 bytes << code each. NULL when it isn't
 // a whole number of cylinders.
 struct ArqDisk* arqDiskOpenSectors(const uint8_t* data, size_t size, unsigned heads, unsigned sectors, unsigned code);

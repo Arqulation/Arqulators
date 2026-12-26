@@ -1154,6 +1154,8 @@ static bool isCommodore(struct ArqDisk* d) {
 
 struct ArqDisk* arqDiskOpenCommodore(const uint8_t* data, size_t size) { return openAs(data, size, isCommodore, NULL); }
 
+bool arqDiskSurface(const struct ArqDisk* d) { return d->cbm == CBM_G64 || d->cbm == CBM_NIB; }
+
 bool arqDiskHigh(const struct ArqDisk* d) { return d->high; }
 
 static bool wholeCylinders(struct ArqDisk* d) {
