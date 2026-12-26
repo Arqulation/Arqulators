@@ -3984,6 +3984,12 @@ static INLINE bool pollTimed(uint32_t A)
 
 void sh2JitPoll(struct Sh2* c, uint32_t head, uint32_t A)
 {
+#ifdef SH2_POLL_TIMED_WORD
+	if (SH2_MODE == SH2_MODE_TURBO && pollTimed(A)) {
+		sh2JitSpin(c, head);
+		return;
+	}
+#endif
 	const unsigned w = c->which;
 	__typeof__(&PollRound[0]) const P = &PollRound[w];
 	const int32_t at = c->timestamp, other = CPU[w ^ 1].timestamp, D = at - P->at;
