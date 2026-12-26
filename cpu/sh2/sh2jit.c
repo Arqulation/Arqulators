@@ -1097,7 +1097,7 @@ static bool pollRepeats(uint32_t T, uint32_t B)
 // loop's head, one round is worked out from the registers and memory as they are: if it comes back to the
 // head, the CPU's time goes on to its limit. The loop's next round is run by its code as always, so the
 // registers a round leaves needn't be written.
-enum { SPIN_T = 16, SPIN_GBR, SPIN_OPS = 96, SPIN_ROUND = 64, SPIN_SPAN = 0x1000 };
+enum { SPIN_T = 16, SPIN_GBR, SPIN_REGS, SPIN_OPS = 96, SPIN_ROUND = 64, SPIN_SPAN = 0x1000 };
 
 // What an instruction that only uses registers (R0-R15, T, GBR), or also reads memory, reads and writes;
 // false for any other.
@@ -1318,6 +1318,91 @@ static inline uint32_t spinExt(uint32_t v, unsigned size)
 	return size == 1 ? (uint32_t) (int8_t) v : size == 2 ? (uint32_t) (int16_t) v : v;
 }
 
+// The rounds worked out last for each CPU that came back to their heads: another with the same code, the same
+// values in the registers it needs and the same from each of its reads, in order, comes back too.
+enum { SPIN_READS = 12, SPIN_SEEN = 4, SPIN_PIECES = 6 };
+struct SpinSeen {
+	uint32_t head, needs, lo, hi;
+	unsigned reads, words, pieces;  // (pieces: 0 with nothing seen)
+	uint32_t r[SPIN_REGS];
+	struct { uint32_t at, size, value; } read[SPIN_READS];
+	struct { uint32_t pc; unsigned words; uintptr_t host; } piece[SPIN_PIECES];  // the code, straight on
+	uint16_t code[2 * SPIN_ROUND];  // (a round's most: each step a word and its slot's)
+};
+static struct SpinSeen SpinSeen[2][SPIN_SEEN];
+static struct SpinSeen* SpinNote;  // the one being worked out
+
+static bool spinNoted(unsigned which, uint32_t A, unsigned size, uint32_t* v)
+{
+	struct SpinSeen* const s = SpinNote;
+	if (!spinRead(which, A, size, v)) {
+		return false;
+	}
+	if (s->reads < SPIN_READS) {
+		s->read[s->reads].at = A;
+		s->read[s->reads].size = size;
+		s->read[s->reads].value = *v;
+	}
+	s->reads++;
+	return true;
+}
+
+// The word of code at pc, the next of the round.
+static uint16_t spinCode(unsigned which, uint32_t pc)
+{
+	struct SpinSeen* const s = SpinNote;
+	const uintptr_t host = wordHost(which, pc);
+	const uint16_t w = *(const uint16_t*) host;
+	const unsigned n = s->pieces;
+	if (n && n <= SPIN_PIECES && s->piece[n - 1].host + 2 * s->piece[n - 1].words == host && s->piece[n - 1].pc + 2 * s->piece[n - 1].words == pc) {
+		s->piece[n - 1].words++;
+	} else {
+		if (n < SPIN_PIECES) {
+			s->piece[n].pc = pc;
+			s->piece[n].words = 1;
+			s->piece[n].host = host;
+		}
+		s->pieces = n + 1;
+	}
+	s->code[s->words++] = w;
+	return w;
+}
+
+static uint32_t spinReg(const struct Sh2* c, unsigned n)
+{
+	return n < 16 ? c->R[n] : n == SPIN_T ? c->SR & 1 : c->GBR;
+}
+
+static bool spinAgain(const struct Sh2* c, const struct SpinSeen* s, uint32_t head)
+{
+	SpinSignal = false;
+	if (s->head != head || !s->pieces) {
+		return false;
+	}
+	for (uint32_t m = s->needs; m; m &= m - 1) {
+		const unsigned n = (unsigned) __builtin_ctz(m);
+		if (spinReg(c, n) != s->r[n]) {
+			return false;
+		}
+	}
+	for (unsigned i = 0; i < s->reads; i++) {
+		uint32_t v;
+		if (!spinRead(c->which, s->read[i].at, s->read[i].size, &v) || v != s->read[i].value) {
+			return false;
+		}
+	}
+	const uint16_t* code = s->code;
+	for (unsigned i = 0; i < s->pieces; i++) {
+		const unsigned words = s->piece[i].words;
+		if (wordHost(c->which, s->piece[i].pc) != s->piece[i].host || wordHost(c->which, s->piece[i].pc + 2 * (words - 1)) != s->piece[i].host + 2 * (words - 1) ||
+		    memcmp((const void*) s->piece[i].host, code, 2 * words)) {
+			return false;
+		}
+		code += words;
+	}
+	return true;
+}
+
 // One instruction that spinOp takes, on r (R0-R15, T, GBR).
 static bool spinStep(unsigned which, uint32_t* r, uint32_t pc, uint16_t w)
 {
@@ -1416,34 +1501,55 @@ static bool spinStep(unsigned which, uint32_t* r, uint32_t pc, uint16_t w)
 		size = 1u << (n - 4), ea = r[SPIN_GBR] + (w & 0xFF) * size, to = 0;
 		break;
 	}
-	if (!spinRead(which, ea, size, &v)) {
+	if (!spinNoted(which, ea, size, &v)) {
 		return false;
 	}
 	r[to] = spinExt(v, size);
 	return true;
 }
 
+// The round just looked at comes back to its head: on to the turn's limit.
+static void spinSkip(struct Sh2* c, uint32_t lo, uint32_t hi)
+{
+	if (SpinSignal && c == &CPU[1] && !(c->FRT.FTCSR & 0x80)) {
+		// The slave done with what it was last signalled for: no list of the master's is being read as it's
+		// filled (sh2.c closeSteps).
+		CPU[0].jit_close_until = c->timestamp;
+	}
+	c->timestamp = c->jit_lim;
+	sh2SpinSpan(c, lo, hi);
+}
+
 // At the branch back to head (spinLoop took it), before the branch's delay slot. The code may have been
 // written over since: what a round reads and writes is looked at again.
 void sh2JitSpin(struct Sh2* c, uint32_t head)
 {
-	uint32_t r[SPIN_GBR + 1];
+	const unsigned which = c->which;
+	uint32_t r[SPIN_REGS];
 	uint32_t needs = 0, written = 0, reads, writes, pc = head, lo = head, hi = head;
 	bool load;
 	if (c->timestamp >= c->jit_lim) {
 		return;
 	}
+	struct SpinSeen* const s = &SpinSeen[which][(head >> 1 ^ head >> 4) & (SPIN_SEEN - 1)];
+	if (spinAgain(c, s, head)) {
+		spinSkip(c, s->lo, s->hi);
+		return;
+	}
 	SpinSignal = false;
-	memcpy(r, c->R, 16 * sizeof(r[0]));
-	r[SPIN_T] = c->SR & 1;
-	r[SPIN_GBR] = c->GBR;
+	for (unsigned n = 0; n < SPIN_REGS; n++) {
+		r[n] = s->r[n] = spinReg(c, n);
+	}
+	SpinNote = s;
+	s->head = head;
+	s->reads = s->words = s->pieces = 0;
 	for (unsigned i = 0; i < SPIN_ROUND; i++) {
 		if (!compilableAddr(pc) || !compilableAddr(pc + 2)) {
-			return;
+			break;
 		}
 		lo = pc < lo ? pc : lo;
 		hi = pc > hi ? pc : hi;
-		const uint16_t w = *(const uint16_t*) wordHost(c->which, pc);
+		const uint16_t w = spinCode(which, pc);
 		const bool bra = (w >> 12) == 0xA;
 		if (bra || (w & 0xF900) == 0x8900) {
 			bool taken = true;
@@ -1456,35 +1562,35 @@ void sh2JitSpin(struct Sh2* c, uint32_t head)
 				continue;
 			}
 			if (bra || (w & 0x0400)) {
-				const uint16_t slot = *(const uint16_t*) wordHost(c->which, pc + 2);
-				if (!spinSlotOp(slot, &reads, &writes, &load) || !spinStep(c->which, r, pc + 2, slot)) {
-					return;
+				const uint16_t slot = spinCode(which, pc + 2);
+				if (!spinSlotOp(slot, &reads, &writes, &load) || !spinStep(which, r, pc + 2, slot)) {
+					break;
 				}
 				needs |= reads & ~written;
 				written |= writes;
 			}
 			pc = bra ? braTarget(pc, w) : pc + 4 + ((uint32_t) (int8_t) w << 1);
 			if (pc == head) {
-				if (!(needs & written)) {
-					if (SpinSignal && c == &CPU[1] && !(c->FRT.FTCSR & 0x80)) {
-						// The slave done with what it was last signalled for: no list of the master's is being
-						// read as it's filled (sh2.c closeSteps).
-						CPU[0].jit_close_until = c->timestamp;
-					}
-					c->timestamp = c->jit_lim;
-					sh2SpinSpan(c, lo, hi);
+				if (needs & written) {
+					break;
 				}
+				s->needs = needs, s->lo = lo, s->hi = hi;
+				if (s->reads > SPIN_READS || s->pieces > SPIN_PIECES) {
+					s->pieces = 0;
+				}
+				spinSkip(c, lo, hi);
 				return;
 			}
 			continue;
 		}
-		if (!spinOp(w, &reads, &writes, &load) || !spinStep(c->which, r, pc, w)) {
-			return;
+		if (!spinOp(w, &reads, &writes, &load) || !spinStep(which, r, pc, w)) {
+			break;
 		}
 		needs |= reads & ~written;
 		written |= writes;
 		pc += 2;
 	}
+	s->pieces = 0;
 }
 #endif
 
