@@ -31,9 +31,10 @@ struct Wd179xDrives {
 
 struct Wd179x {
 	// The board's
-	uint8_t drive, side, motor, high;   // high: wd179xDensity
+	uint8_t drive, side, motor;
 	// The drives'
 	uint8_t cylinder[2];
+	uint8_t high;               // wd179xDensity. (In what was a gap, so states from before it still load)
 	uint32_t angle;             // how far the disks have turned from the index hole, in nanoseconds
 	uint32_t spinning;          // their speed, as how long the motor takes to bring them to it
 	struct ArqDiskAt at;
