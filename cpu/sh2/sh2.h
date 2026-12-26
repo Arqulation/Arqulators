@@ -30,6 +30,12 @@
 #define SH2_FETCH_ARRAY(c, A, V) (V)
 #endif
 
+// Turbo skips wait loops of any shape (sh2jit.c sh2JitSpin) on a machine with SH2_POLL_PORTS below, or with
+// SH2_SPIN_LOOPS.
+#if defined(SH2_POLL_PORTS) || defined(SH2_SPIN_LOOPS)
+#define SH2_SPINS
+#endif
+
 // A machine may have 16 bytes of ports that only a write changes, at SH2_POLL_PORTS (cache-through):
 // in Fast, a wait loop on one goes round only as often as it must (sh2JitPoll). So may a work RAM that
 // only the CPUs write while a slice runs (their DMA between slices), where A & SH2_POLL_RAM_MASK is

@@ -979,7 +979,7 @@ bool countLoopShape(uint32_t T, uint32_t B, bool slot, unsigned* n)
 	return dts + adds == 1 && tsts == adds;
 }
 
-#ifdef SH2_POLL_PORTS
+#ifdef SH2_SPINS
 struct Poll pollRoundShape(uint32_t T, uint32_t B)
 {
 	struct Poll p = { false, 0, 0 };
@@ -1032,7 +1032,7 @@ struct Poll pollRoundShape(uint32_t T, uint32_t B)
 }
 #endif
 
-#ifdef SH2_POLL_PORTS
+#ifdef SH2_SPINS
 // Whether every round of a loop pollRoundShape took does the same while the word it reads stays: no
 // instruction reads a register that the loop writes, but for what the same round wrote before.
 static bool pollRepeats(uint32_t T, uint32_t B)
@@ -1089,7 +1089,7 @@ static bool pollRepeats(uint32_t T, uint32_t B)
 }
 #endif
 
-#ifdef SH2_POLL_PORTS
+#ifdef SH2_SPINS
 // ---- Turbo's wait loops of any shape
 //
 // A round that writes no memory and reads no register another round wrote does the same each time, until
@@ -1193,6 +1193,12 @@ static bool spinOp(uint16_t w, uint32_t* reads, uint32_t* writes, bool* load)
 	return false;
 }
 
+// The same for a delay slot (one that reads by its PC, the target's there, isn't taken).
+static bool spinSlotOp(uint16_t w, uint32_t* reads, uint32_t* writes, bool* load)
+{
+	return (w & 0xB000) != 0x9000 && spinOp(w, reads, writes, load);
+}
+
 struct Spin {
 	uint32_t head, needs, written;
 	unsigned ops;
@@ -1224,9 +1230,9 @@ static void spinWalk(struct Spin* s, uint32_t pc, uint32_t written, uint32_t nee
 				needs |= (1u << SPIN_T) & ~written;
 				wants = needs;
 			}
-			bool ok = true;
+			bool ok = true, slotLoad = false;
 			if (slot) {
-				ok = spinOp(wordAt(pc + 2), &reads, &writes, &loads) && !loads;
+				ok = spinSlotOp(wordAt(pc + 2), &reads, &writes, &slotLoad);
 				wants |= ok ? reads & ~after : 0;
 				after |= ok ? writes : 0;
 			}
@@ -1236,10 +1242,11 @@ static void spinWalk(struct Spin* s, uint32_t pc, uint32_t written, uint32_t nee
 					return;
 				}
 				pc = to, written = after, needs = wants;
+				load |= slotLoad;
 				continue;
 			}
 			if (ok) {
-				spinWalk(s, to, after, wants, load, false);
+				spinWalk(s, to, after, wants, load | slotLoad, false);
 			}
 			pc += 2;
 			continue;
@@ -1264,6 +1271,9 @@ bool spinLoop(uint32_t T, uint32_t B)
 	return s.back && s.load && s.ops < SPIN_OPS && !(s.needs & s.written);
 }
 
+// Whether the round worked out looked for the other CPU's signal.
+static bool SpinSignal;
+
 // What a read gives, if it's of something that stays as it is while this CPU's turn lasts.
 static bool spinRead(unsigned which, uint32_t A, unsigned size, uint32_t* v)
 {
@@ -1272,12 +1282,27 @@ static bool spinRead(unsigned which, uint32_t A, unsigned size, uint32_t* v)
 	if (A & (size - 1)) {
 		return false;
 	}
+	if (A == POLL_FTCSR) {
+		SpinSignal = true;
+		*v = CPU[which].FRT.FTCSR;
+		return true;
+	}
 	for (unsigned i = 0; i < (size == 4 ? 2 : 1); i++) {
 		const uint32_t at = (A27 & ~1u) + 2 * i;
-		if ((A >> 29) <= ((A27 >> 25) == 3 ? 1u : 0u) && SH2_PLAIN(at)) {
+		if (SH2_RAM_CACHED(A)) {
+			return false;  // (each CPU's own cache's)
+		}
+#ifdef SH2_POLL_RAM2
+		const bool ram = (A27 >> 25) == 3 || (A27 >> 20) == SH2_POLL_RAM2;
+#else
+		const bool ram = (A27 >> 25) == 3;
+#endif
+		if ((A >> 29) <= (ram ? 1u : 0u) && SH2_PLAIN(at)) {
 			word[i] = *(const uint16_t*) (SH7095_FastMap[at >> SH7095_EXT_MAP_GRAN_BITS] + at);
+#ifdef SH2_POLL_PORTS
 		} else if ((A >> 4) == (SH2_POLL_PORTS >> 4)) {
 			word[i] = SH2_POLL_PORT(which, at);
+#endif
 		} else if ((A >> 6) == (0xFFFFFF40u >> 6) && size > 1) {
 			word[i] = 0;  // (the user break controller's, which sh2.c doesn't have: OnChipRegRead)
 		} else {
@@ -1408,6 +1433,7 @@ void sh2JitSpin(struct Sh2* c, uint32_t head)
 	if (c->timestamp >= c->jit_lim) {
 		return;
 	}
+	SpinSignal = false;
 	memcpy(r, c->R, 16 * sizeof(r[0]));
 	r[SPIN_T] = c->SR & 1;
 	r[SPIN_GBR] = c->GBR;
@@ -1431,16 +1457,20 @@ void sh2JitSpin(struct Sh2* c, uint32_t head)
 			}
 			if (bra || (w & 0x0400)) {
 				const uint16_t slot = *(const uint16_t*) wordHost(c->which, pc + 2);
-				if (!spinOp(slot, &reads, &writes, &load) || load) {
+				if (!spinSlotOp(slot, &reads, &writes, &load) || !spinStep(c->which, r, pc + 2, slot)) {
 					return;
 				}
 				needs |= reads & ~written;
 				written |= writes;
-				spinStep(c->which, r, pc + 2, slot);
 			}
 			pc = bra ? braTarget(pc, w) : pc + 4 + ((uint32_t) (int8_t) w << 1);
 			if (pc == head) {
 				if (!(needs & written)) {
+					if (SpinSignal && c == &CPU[1] && !(c->FRT.FTCSR & 0x80)) {
+						// The slave done with what it was last signalled for: no list of the master's is being
+						// read as it's filled (sh2.c closeSteps).
+						CPU[0].jit_close_until = c->timestamp;
+					}
 					c->timestamp = c->jit_lim;
 					sh2SpinSpan(c, lo, hi);
 				}
@@ -1461,7 +1491,7 @@ void sh2JitSpin(struct Sh2* c, uint32_t head)
 struct Poll pollSkipLoop(uint32_t T, uint32_t B)
 {
 	struct Poll p = pollLoop(T, B);
-#ifdef SH2_POLL_PORTS
+#ifdef SH2_SPINS
 	if (!p.ok) {
 		p = pollRoundShape(T, B);
 		p.ok = p.ok && pollRepeats(T, B);
@@ -1469,6 +1499,17 @@ struct Poll pollSkipLoop(uint32_t T, uint32_t B)
 #endif
 	return p;
 }
+
+#ifdef SH2_SPINS
+bool pollTaken(uint32_t T, uint32_t B)
+{
+#ifdef SH2_POLL_PORTS
+	return pollRoundShape(T, B).ok;
+#else
+	return pollSkipLoop(T, B).ok;
+#endif
+}
+#endif
 
 static void noteInterp(const struct Sh2* c)
 {
