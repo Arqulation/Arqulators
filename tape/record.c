@@ -51,7 +51,65 @@ void arqRecordClear(struct ArqTapeRecord* r) {
 	r->changes++;
 }
 
+// Sharp's header: TAPE, a name, whether it's protected, the kind (1), and four numbers: how many samples there are a second and in all,
+// and where the tape stands. A byte has 8 of them, the first the highest bit
+enum { SHARP = 40, SHARP_KIND = 27, SHARP_HZ = 28, SHARP_COUNT = 32 };
+
+static bool sharp(const uint8_t* image, size_t size) {
+	return size >= SHARP && !memcmp(image, "TAPE", 4) && get(image + SHARP_HZ, 4) >= 8000 && get(image + SHARP_HZ, 4) <= 48000 && (get(image + SHARP_COUNT, 4) + 7ull) / 8 == size - SHARP;
+}
+
+void arqRecordClearSamples(struct ArqTapeRecord* r, uint32_t hz) {
+	memset(r->image, 0, SHARP);
+	memcpy(r->image, "TAPE", 4);
+	r->image[SHARP_KIND] = 1;
+	put(r->image + SHARP_HZ, hz, 4);
+	r->size = SHARP;
+	r->changes++;
+}
+
+uint32_t arqRecordHz(const struct ArqTapeRecord* r) {
+	return !memcmp(r->image, "TAPE", 4) ? get(r->image + SHARP_HZ, 4) : 0;
+}
+
+uint32_t arqRecordSamples(const struct ArqTapeRecord* r) {
+	return arqRecordHz(r) ? get(r->image + SHARP_COUNT, 4) : 0;
+}
+
+uint32_t arqRecordMost(const struct ArqTapeRecord* r) {
+	return arqRecordHz(r) ? (r->room - SHARP) * 8 : 0;
+}
+
+bool arqRecordSample(const struct ArqTapeRecord* r, uint32_t which) {
+	return which < arqRecordSamples(r) && r->image[SHARP + which / 8] << which % 8 & 0x80;
+}
+
+void arqRecordLevel(struct ArqTapeRecord* r, uint32_t which, bool level) {
+	if (which >= arqRecordMost(r)) {
+		return;
+	}
+	if (which >= arqRecordSamples(r)) {
+		uint32_t const size = SHARP + which / 8 + 1;
+		memset(r->image + r->size, 0, size - r->size);
+		r->size = size;
+		put(r->image + SHARP_COUNT, which + 1, 4);
+	}
+	uint8_t* const at = &r->image[SHARP + which / 8];
+	uint8_t const bit = (uint8_t) (0x80 >> which % 8);
+	*at = level ? *at | bit : *at & (uint8_t) ~bit;
+	r->changes++;
+}
+
 bool arqRecordOpen(struct ArqTapeRecord* r, const uint8_t* data, size_t size) {
+	if (arqRecordHz(r)) {
+		if (!sharp(data, size) || size > r->room) {
+			return false;
+		}
+		memcpy(r->image, data, size);
+		r->size = (uint32_t) size;
+		r->changes++;
+		return true;
+	}
 	if (size < HEADER || memcmp(data, header, HEADER)) {
 		return false;
 	}
@@ -69,10 +127,13 @@ bool arqRecordOpen(struct ArqTapeRecord* r, const uint8_t* data, size_t size) {
 }
 
 bool arqRecordGood(const struct ArqTapeRecord* r) {
-	return r->size >= HEADER && r->size <= r->room && !memcmp(r->image, header, HEADER);
+	return r->size >= HEADER && r->size <= r->room && (sharp(r->image, r->size) || !memcmp(r->image, header, HEADER));
 }
 
 bool arqRecordEmpty(const struct ArqTapeRecord* r) {
+	if (arqRecordHz(r)) {
+		return !arqRecordSamples(r);
+	}
 	for (size_t at = HEADER, after; (after = next(r->image, r->size, at)) != 0; at = after) {
 		if (isBlock(r->image + at)) {
 			return false;
@@ -167,10 +228,11 @@ void arqRecordByte(struct ArqTapeRecord* r, uint8_t byte, unsigned clocks) {
 }
 
 uint8_t* arqRecordFile(const struct ArqTapeRecord* r, size_t* size) {
-	uint8_t* const file = calloc(1, (size_t) r->size + TAG);
+	size_t const all = (size_t) r->size + (arqRecordHz(r) ? 0 : TAG);
+	uint8_t* const file = calloc(1, all);
 	if (file) {
 		memcpy(file, r->image, r->size);
-		*size = (size_t) r->size + TAG;
+		*size = all;
 	}
 	return file;
 }
