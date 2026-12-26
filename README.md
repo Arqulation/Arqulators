@@ -86,6 +86,8 @@ layout every core's options follow, in RetroArch and in the app alike.
 - `snd/opna`: Yamaha's YM2608 (`arqulators-opna`) on `snd/opn`'s FM part, for arqZ80's PC-88, from arqCADE: its drums, its
   samples and their memory, after ymfm's, beside which `tests/opnalockstep.cpp` runs it. A library; the PSG's registers are
   passed on to the emulator, which has one (`snd/ay8910`).
+- `snd/opnb`: Yamaha's YM2610 and YM2610B (`arqulators-opnb`) on `snd/opn`'s FM part, from arqCADE: its seven channels of samples and
+  its timers. The PSG is the emulator's to run (`snd/ay8910`).
 - `snd/opll`: Yamaha's OPLL (`arqulators-opll`), for arqGEN's Master System and arqNES's VRC7 and karaoke
   boards: as the YM2413, or with six voices and its own instruments as the VRC7's (`OPLL_VOICES`,
   `OPLL_ROM`). `opll.h` has its state and `opll.inc` its steps, which the emulator includes with the
@@ -305,7 +307,7 @@ when `ARQULATORS_SPIRV_TOOL` names one.
 
 Licensed under the GNU General Public License, version 2 or (at your option) any later version (`LICENSE`),
 with the parts of `gb/` that follow SameBoy under its Expat license too (`LICENSES/SameBoy.txt`) and
-`cpu/m68k`, `cpu/v30`, `cpu/w65816`, `snd/opn`, `snd/sn76489` and `vdp/tms9918`, ported from ares, under ares's ISC license too (`LICENSES/ISC-ares.txt`), `snd/opll`, made from emu2413 (MIT, `LICENSES/MIT-emu2413.txt`) and ares (ISC), `snd/opm`, `snd/opl4` and `snd/opna`, ported from
+`cpu/m68k`, `cpu/v30`, `cpu/w65816`, `snd/opn`, `snd/sn76489` and `vdp/tms9918`, ported from ares, under ares's ISC license too (`LICENSES/ISC-ares.txt`), `snd/opll`, made from emu2413 (MIT, `LICENSES/MIT-emu2413.txt`) and ares (ISC), `snd/opm`, `snd/opl4`, `snd/opna` and `snd/opnb` (by way of Geolith, BSD-3-Clause, `LICENSES/BSD-3-Clause-Geolith.txt`), ported from
 ymfm (BSD-3-Clause, `LICENSES/BSD-3-Clause-ymfm.txt`), and `cpu/h8`, `cpu/m37702`, `snd/c352`, `snd/msm6295`, `snd/qsound` and `io/z80`, ported from MAME, under
 their BSD-3-Clause license too (`LICENSES/BSD-3-Clause-MAME.txt`), except
 `libretro/vulkan/libretro_vulkan.h` (MIT, its own header), `app/stb_truetype.h`

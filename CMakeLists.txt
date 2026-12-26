@@ -113,6 +113,13 @@ set_target_properties(arqulators-opna PROPERTIES C_STANDARD 11 POSITION_INDEPEND
 target_compile_options(arqulators-opna PRIVATE -Wall -Wextra)
 target_link_libraries(arqulators-opna PUBLIC arqulators-opn m)
 
+# The YM2610 and YM2610B (snd/opnb), the same way.
+add_library(arqulators-opnb STATIC snd/opnb/opnb.c)
+target_include_directories(arqulators-opnb PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/snd/opnb)
+set_target_properties(arqulators-opnb PROPERTIES C_STANDARD 11 POSITION_INDEPENDENT_CODE ON)
+target_compile_options(arqulators-opnb PRIVATE -Wall -Wextra)
+target_link_libraries(arqulators-opnb PUBLIC arqulators-opn m)
+
 # The OPL4 (snd/opl4), the YMF278B with a YMF262 (OPL3) in it: a library, whose state is the machine's.
 add_library(arqulators-opl4 STATIC snd/opl4/ymf262.c snd/opl4/ymf278b.c)
 target_include_directories(arqulators-opl4 PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/snd/opl4)
