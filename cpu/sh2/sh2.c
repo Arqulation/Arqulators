@@ -54,6 +54,13 @@ uint16_t sh2IcArea[1024];
 // tells that code: IDLE_HOOK at the top of each such function.
 enum { IDLE_OFF, IDLE_DETECT, IDLE_ON };
 static unsigned IdleMode[2];
+// SDRAM's clocks: a line read, a write, and from a write to when it takes the next. The Saturn's, unless
+// the machine has its own (sh2config.h).
+#ifndef SH2_SDRAM_READ
+#define SH2_SDRAM_READ 7
+#define SH2_SDRAM_WRITE 2
+#define SH2_SDRAM_RECOVERY 2
+#endif
 #ifdef SH2_SYNC_WRITE
 // 1 where the slave also waits for what it reads there: the master's writes then always let it catch up,
 // or it would miss a value the master writes over within its turn.
@@ -362,8 +369,8 @@ static INLINE void BSC_BusWrite(struct Sh2* c, uint32_t A, uint32_t V, unsigned 
 				if (SH7095_mem_timestamp < c->BSC.sdram_finish_time) {
 					SH7095_mem_timestamp = c->BSC.sdram_finish_time;
 				}
-				SH7095_mem_timestamp += 2;
-				c->BSC.sdram_finish_time = SH7095_mem_timestamp + 2;
+				SH7095_mem_timestamp += SH2_SDRAM_WRITE;
+				c->BSC.sdram_finish_time = SH7095_mem_timestamp + SH2_SDRAM_RECOVERY;
 			} else {
 				*SH2DMAHax += 3;
 			}
@@ -409,9 +416,9 @@ static INLINE uint32_t BSC_BusRead(struct Sh2* c, uint32_t A, unsigned size, boo
 				if (SH7095_mem_timestamp < c->BSC.sdram_finish_time) {
 					SH7095_mem_timestamp = c->BSC.sdram_finish_time;
 				}
-				SH7095_mem_timestamp += 7;
+				SH7095_mem_timestamp += SH2_SDRAM_READ;
 			} else {
-				*SH2DMAHax += 6;
+				*SH2DMAHax += SH2_SDRAM_READ - 1;
 			}
 		}
 	} else {
