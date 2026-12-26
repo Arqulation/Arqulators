@@ -125,6 +125,12 @@ static bool addImage(const uint8_t* data, size_t size, const char* path, const c
 	return true;
 }
 
+static void addBlanks(void) {
+	for (unsigned i = 0; i < (how.blanks ? how.blanks : 1); i++) {
+		addImage(how.blank, how.blankSize, "", i ? "Another blank disk" : "Blank disk to save on");
+	}
+}
+
 static int byName(const void* a, const void* b) {
 	return strcmp(((const struct string_list_elem*) a)->data, ((const struct string_list_elem*) b)->data);
 }
@@ -300,7 +306,7 @@ static void addPlaylist(const char* path) {
 		char* const next = line + n + (line[n] != 0);
 		line[n] = 0;
 		line += !strncmp(line, "\xEF\xBB\xBF", 3) ? 3 : 0;
-		if (*line && *line != '#') {
+		if (*line && *line != '#' && !(how.others && hasOne(line, how.others))) {
 			char* const bar = strchr(line, '|');
 			if (bar) {
 				*bar = 0;
@@ -716,7 +722,7 @@ bool disksOpen(retro_environment_t environment, retro_log_printf_t log, const st
 	const char* const hash = strchr(path, '#');
 	char first[PATH] = "";
 	if (how.blankAlone) {
-		addImage(how.blank, how.blankSize, "", "Blank disk to save on");
+		addBlanks();
 		how.blank = NULL;
 	} else if (arqHasExtension(path, "m3u")) {
 		addPlaylist(path);
@@ -738,7 +744,7 @@ bool disksOpen(retro_environment_t environment, retro_log_printf_t log, const st
 	}
 	ofGame = how.blankAlone ? 0 : count;
 	if (how.blank) {
-		addImage(how.blank, how.blankSize, "", "Blank disk to save on");
+		addBlanks();
 	}
 	// Room in a state for everything on one disk written over, or as much on several
 	for (unsigned i = 0; i < count; i++) {

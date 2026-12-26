@@ -242,6 +242,13 @@ int main(int argc, char** argv) {
 	disksClose();
 	CHECK(disksOpen(environment, NULL, &other, &alone) && firstCell() == now);
 	disksClose();
+	// Two of them, one in each drive, each with its own changes
+	struct DisksGame pair = alone;
+	pair.blanks = 2;
+	pair.more = 1;
+	pair.insertMore = insertMore;
+	CHECK(disksOpen(environment, NULL, &other, &pair) && !disksCount() && control.get_num_images() == 2 && in && more[1] && more[1] != in && firstCell() == now);
+	disksClose();
 	// Opened with another blank disk only for a look, it keeps the first one's changes
 	static uint8_t unlike[sizeof(image)];
 	memcpy(unlike, image, sizeof(image));
@@ -255,6 +262,18 @@ int main(int argc, char** argv) {
 	for (int i = 0; i < 3; i++) {
 		drop(files[i]);
 	}
+	// A playlist's CD is left to the core
+	put("list.m3u", "game.cue\nq.dsk\n", 15);
+	put("q.dsk", image, sizeof(image));
+	name(path, "list.m3u");
+	struct DisksGame beside = three;
+	beside.others = "cue|chd";
+	put("game.cue", image, sizeof(image));
+	CHECK(disksOpen(environment, NULL, &other, &three) && disksCount() == 2);
+	disksClose();
+	CHECK(disksOpen(environment, NULL, &other, &beside) && disksCount() == 1);
+	disksClose();
+	drop("q.dsk"), drop("game.cue"), drop("list.disks");
 	drop("list.m3u"), drop("t (Disk 1 of 3).disks");
 
 	// A folder named by a playlist: a disk with its files on it

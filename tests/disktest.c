@@ -742,6 +742,12 @@ static void d88Disk(void) {
 	}
 	struct ArqDisk* d = arqDiskOpen(f, SIZE);
 	check("a .d88 opens", d && arqDiskKind(d) == ARQ_DISK_D88 && arqDiskHeads(d) == 2 && arqDiskCylinders(d) == 3, 1);
+	// A name too long for its place goes on after it
+	f[0x11] = 'x';
+	struct ArqDisk* const named = arqDiskOpen(f, SIZE);
+	check("a .d88 with a long name opens", named && arqDiskKind(named) == ARQ_DISK_D88, 1);
+	arqDiskClose(named);
+	f[0x11] = 0;
 	int bad = 0;
 	for (unsigned s = 0; d && s < 16; s++) {
 		struct Found const a = find(arqDiskTrack(d, 0, 1), (uint8_t) (s + 1), 256, 1);
