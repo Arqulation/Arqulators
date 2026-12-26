@@ -452,6 +452,31 @@ static NO_INLINE uint32_t ExtBusRead(struct Sh2* c, uint32_t A, unsigned size, b
 static NO_INLINE void syncSlave(void);
 #endif
 
+static INLINE uint32_t typeMask(unsigned size)
+{
+	return size == 4 ? 0xFFFFFFFF : size == 2 ? 0xFFFF : 0xFF;
+}
+
+#ifdef SH2_DIRECT_WRITE
+// The bus's part of a write to where the machine takes it in one step (sh2config.h SH2_DIRECT_WRITE).
+static INLINE void directBusWrite(struct Sh2* c, uint32_t A, uint32_t V, unsigned size)
+{
+	c->park_ops++;
+	IdleDirty = 3;
+	int32_t t = MAX(SH7095_mem_timestamp, c->timestamp);
+	c->DMA_PenaltyKludgeAccum += c->DMA_PenaltyKludgeAmount;
+	t += (t == c->BSC.last_mem_time) & c->BSC.last_mem_type;
+	const uint32_t shift = ((A & 3) ^ (4 - size)) << 3;
+	SH7095_DB = (SH7095_DB & ~(typeMask(size) << shift)) | V << shift;
+	t = SH2_DIRECT_WRITE_AT(A, V, size, t);
+	SH7095_mem_timestamp = t;
+	c->BSC.last_mem_addr = A & 0x07FFFFFF;
+	c->BSC.last_mem_type = 0;
+	c->BSC.last_mem_time = t;
+	c->write_finish_timestamp = t;
+}
+#endif
+
 static NO_INLINE void ExtBusWrite(struct Sh2* c, uint32_t A, uint32_t V, unsigned size)
 {
 #ifdef SH2_SYNC_WRITE
@@ -461,6 +486,13 @@ static NO_INLINE void ExtBusWrite(struct Sh2* c, uint32_t A, uint32_t V, unsigne
 		} else if (SlaveSyncs || SH2_SYNC_READ) {
 			syncSlave();
 		}
+	}
+#endif
+#ifdef SH2_DIRECT_WRITE
+	// (Through the cache too: its line is brought up to date by now, and the bus takes the write the same.)
+	if (SH2_DIRECT_WRITE(A | 0x20000000) && !Sync) {
+		directBusWrite(c, A, V, size);
+		return;
 	}
 #endif
 	c->park_ops++;
@@ -1911,11 +1943,6 @@ static INLINE uint32_t FetchLine(struct Sh2* c, uint32_t A)
 	return FetchLineLookup(c, A);
 }
 
-static INLINE uint32_t typeMask(unsigned size)
-{
-	return size == 4 ? 0xFFFFFFFF : size == 2 ? 0xFFFF : 0xFF;
-}
-
 // MemRead's regions 2 to 7: the cache's purge, address and data arrays, and the on-chip registers.
 static NO_INLINE uint32_t cacheRegRead(struct Sh2* c, uint32_t A, uint32_t unmasked_A, unsigned size)
 {
@@ -3129,19 +3156,7 @@ static INLINE bool directWrite(struct Sh2* c, uint32_t A, uint32_t V, unsigned s
 	if (SH2_DIRECT_WRITE(A) && !(A & (size - 1)) && !Sync) {
 		V &= typeMask(size);
 		c->MA_until = MAX(MAX(c->MA_until, c->timestamp + 1), c->write_finish_timestamp + 1);
-		c->park_ops++;
-		IdleDirty = 3;
-		int32_t t = MAX(SH7095_mem_timestamp, c->timestamp);
-		c->DMA_PenaltyKludgeAccum += c->DMA_PenaltyKludgeAmount;
-		t += (t == c->BSC.last_mem_time) & c->BSC.last_mem_type;
-		const uint32_t shift = ((A & 3) ^ (4 - size)) << 3;
-		SH7095_DB = (SH7095_DB & ~(typeMask(size) << shift)) | V << shift;
-		t = SH2_DIRECT_WRITE_AT(A, V, size, t);
-		SH7095_mem_timestamp = t;
-		c->BSC.last_mem_addr = A & 0x07FFFFFF;
-		c->BSC.last_mem_type = 0;
-		c->BSC.last_mem_time = t;
-		c->write_finish_timestamp = t;
+		directBusWrite(c, A, V, size);
 		return true;
 	}
 #else

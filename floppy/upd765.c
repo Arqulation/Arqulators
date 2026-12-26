@@ -43,6 +43,11 @@ static unsigned head(const struct Upd765* f) {
 	return f->command[1] >> 2 & 1;
 }
 
+// The command is for a drive past the two there can be
+static bool absent(const struct Upd765* f, const struct Upd765Drives* d) {
+	return d->four && (f->command[1] & 2);
+}
+
 static bool ready(const struct Upd765* f, const struct Upd765Drives* d, unsigned drive) {
 	return f->spinning >= READY_TIME && d->heads[drive] && d->disk[drive];
 }
@@ -624,7 +629,7 @@ static void seek(struct Upd765* f, const struct Upd765Drives* d, bool recalibrat
 	drive->seeking = 1;
 	drive->recalibrating = recalibrate;
 	drive->ended = 0;
-	if (!ready(f, d, n)) {
+	if (absent(f, d) || !ready(f, d, n)) {
 		drive->steps = 0;
 		drive->ended = 1;
 		drive->st0 = (uint8_t) (ST0_ABNORMAL | ST0_SEEK_END | ST0_NOT_READY | (f->command[1] & 3));   // (the head's bit is always 0 after a seek)
@@ -674,8 +679,8 @@ static void execute(struct Upd765* f, const struct Upd765Drives* d) {
 		f->load = f->command[2] >> 1;
 		return;
 	case 0x04:
-		f->st3 = (uint8_t) ((f->command[1] & 7) | (d->heads[n] > 1 ? 0x08 : 0) | (d->heads[n] && !f->drives[n].cylinder ? 0x10 : 0) |
-			(ready(f, d, n) ? 0x20 : 0) | (d->heads[n] && (d->protect[n] || !d->disk[n]) ? 0x40 : 0));
+		f->st3 = absent(f, d) ? f->command[1] & 7 : (uint8_t) ((f->command[1] & 7) | (d->heads[n] > 1 ? 0x08 : 0) |
+			(d->heads[n] && !f->drives[n].cylinder ? 0x10 : 0) | (ready(f, d, n) ? 0x20 : 0) | (d->heads[n] && (d->protect[n] || !d->disk[n]) ? 0x40 : 0));
 		f->result[0] = f->st3;
 		tell(f, 1);
 		return;
@@ -686,7 +691,7 @@ static void execute(struct Upd765* f, const struct Upd765Drives* d) {
 	}
 	f->st1 = f->st2 = 0;
 	transfer(f, d, modes[code]);
-	if (!ready(f, d, n)) {
+	if (absent(f, d) || !ready(f, d, n)) {
 		finish(f, ST0_ABNORMAL | ST0_NOT_READY);
 	}
 }

@@ -4,8 +4,8 @@
 #ifndef ARQULATORS_TAPE_RECORD_H
 #define ARQULATORS_TAPE_RECORD_H
 
-// A tape a computer records its bytes on, kept as NEC's .t88 image, which arqTapeOpen reads back. What it holds is image's first size
-// bytes, which a save state needs, and nothing else.
+// A tape a computer records on, kept as an image that arqTapeOpen reads back: its bytes, as NEC's .t88, or its output's level, so many
+// times a second, as Sharp's .tap. What it holds is image's first size bytes, which a save state needs, and nothing else.
 //
 // The library is arqulators-tape.
 
@@ -23,7 +23,9 @@ struct ArqTapeRecord {
 
 // Nothing on it. The room is for an image of at least 256 bytes.
 void arqRecordClear(struct ArqTapeRecord* r);
-// What a .t88 has; false when it isn't one or there's no room for it, and then it's as it was.
+// The same for one of samples
+void arqRecordClearSamples(struct ArqTapeRecord* r, uint32_t hz);
+// What an image of the same kind has; false when it isn't one or there's no room for it, and then it's as it was.
 bool arqRecordOpen(struct ArqTapeRecord* r, const uint8_t* data, size_t size);
 // Whether an image's size and header are right, after a save state has put them back.
 bool arqRecordGood(const struct ArqTapeRecord* r);
@@ -33,7 +35,14 @@ void arqRecordCut(struct ArqTapeRecord* r, uint32_t block, uint32_t byte);
 // At its end: the tone between bytes, so many clocks of it, and a byte, 44 clocks long (1200 baud) or 88 (600). Full, it takes no more.
 void arqRecordTone(struct ArqTapeRecord* r, uint32_t clocks);
 void arqRecordByte(struct ArqTapeRecord* r, uint8_t byte, unsigned clocks);
-// The image as a file, which ends with a mark; *size is its size. The caller frees it.
+// One of samples: how many it has a second, 0 for one of bytes; how many it has, and has room for; the level of one, 0 past the last;
+// and that recorded, over what was there. Past the last, those between are 0s.
+uint32_t arqRecordHz(const struct ArqTapeRecord* r);
+uint32_t arqRecordSamples(const struct ArqTapeRecord* r);
+uint32_t arqRecordMost(const struct ArqTapeRecord* r);
+bool arqRecordSample(const struct ArqTapeRecord* r, uint32_t which);
+void arqRecordLevel(struct ArqTapeRecord* r, uint32_t which, bool level);
+// The image as a file, which for NEC's ends with a mark; *size is its size. The caller frees it.
 uint8_t* arqRecordFile(const struct ArqTapeRecord* r, size_t* size);
 
 #endif

@@ -37,6 +37,10 @@ target_include_directories(arqulators-h8 PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/cpu/
 set_target_properties(arqulators-h8 PROPERTIES C_STANDARD 11 POSITION_INDEPENDENT_CODE ON)
 target_compile_options(arqulators-h8 PRIVATE -Wall -Wextra)
 
+# Panasonic's MN10200 (cpu/mn10200): mn10200.h has its state, mn10200.inc its instructions.
+add_library(arqulators-mn10200 INTERFACE)
+target_include_directories(arqulators-mn10200 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/cpu/mn10200)
+
 # The 65C816 (cpu/w65816), the same way: w65816.h has its registers, w65816.inc its instructions.
 add_library(arqulators-w65816 INTERFACE)
 target_include_directories(arqulators-w65816 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/cpu/w65816)
@@ -45,6 +49,11 @@ target_include_directories(arqulators-w65816 INTERFACE ${CMAKE_CURRENT_SOURCE_DI
 # instructions.
 add_library(arqulators-mcs48 INTERFACE)
 target_include_directories(arqulators-mcs48 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/cpu/mcs48)
+
+# NEC's V810 (cpu/v810), the same way: v810.h has its registers, v810.inc its instructions, and v810jit.inc the recompiler
+# that a machine may have too.
+add_library(arqulators-v810 INTERFACE)
+target_include_directories(arqulators-v810 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/cpu/v810)
 
 # The NEC V30MZ (cpu/v30), the same way: v30.h has its registers, v30.inc its instructions.
 add_library(arqulators-v30 INTERFACE)
@@ -112,6 +121,28 @@ target_include_directories(arqulators-opna PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/sn
 set_target_properties(arqulators-opna PROPERTIES C_STANDARD 11 POSITION_INDEPENDENT_CODE ON)
 target_compile_options(arqulators-opna PRIVATE -Wall -Wextra)
 target_link_libraries(arqulators-opna PUBLIC arqulators-opn m)
+
+# The YM2610 and YM2610B (snd/opnb), the same way.
+add_library(arqulators-opnb STATIC snd/opnb/opnb.c)
+target_include_directories(arqulators-opnb PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/snd/opnb)
+set_target_properties(arqulators-opnb PROPERTIES C_STANDARD 11 POSITION_INDEPENDENT_CODE ON)
+target_compile_options(arqulators-opnb PRIVATE -Wall -Wextra)
+target_link_libraries(arqulators-opnb PUBLIC arqulators-opn m)
+
+# Zoom's ZSG-2 (snd/zsg2) and Texas Instruments' TMS57002 (snd/tms57002), the same way: Taito's Zoom sound boards.
+add_library(arqulators-zoom STATIC snd/zsg2/zsg2.c snd/tms57002/tms57002.c)
+target_include_directories(arqulators-zoom PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/snd/zsg2 ${CMAKE_CURRENT_SOURCE_DIR}/snd/tms57002)
+set_target_properties(arqulators-zoom PROPERTIES C_STANDARD 11 POSITION_INDEPENDENT_CODE ON)
+target_compile_options(arqulators-zoom PRIVATE -Wall -Wextra)
+
+# Yamaha's YMF271 (snd/ymf271) and YMZ280B (snd/ymz280b), the same way.
+foreach(chip ymf271 ymz280b)
+	add_library(arqulators-${chip} STATIC snd/${chip}/${chip}.c)
+	target_include_directories(arqulators-${chip} PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/snd/${chip})
+	set_target_properties(arqulators-${chip} PROPERTIES C_STANDARD 11 POSITION_INDEPENDENT_CODE ON)
+	target_compile_options(arqulators-${chip} PRIVATE -Wall -Wextra -ffp-contract=off)
+	target_link_libraries(arqulators-${chip} PUBLIC m)
+endforeach()
 
 # The OPL4 (snd/opl4), the YMF278B with a YMF262 (OPL3) in it: a library, whose state is the machine's.
 add_library(arqulators-opl4 STATIC snd/opl4/ymf262.c snd/opl4/ymf278b.c)

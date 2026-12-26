@@ -78,6 +78,21 @@ target_compile_options(mcs48test PRIVATE -Wall -Wextra -Wno-unused-function -O1)
 target_link_libraries(mcs48test arqulators-mcs48)
 add_test(NAME mcs48-manual COMMAND mcs48test)
 
+# The V810 against NEC's manual, its bit strings against a plain way and its floating point against wider arithmetic
+# (tests/v810test.c).
+add_executable(v810test v810test.c)
+set_target_properties(v810test PROPERTIES C_STANDARD 11)
+target_compile_options(v810test PRIVATE -Wall -Wextra -Wno-unused-function -O2)
+target_link_libraries(v810test arqulators-v810 m)
+add_test(NAME v810-manual COMMAND v810test)
+
+# The V810's recompiler against its instructions, by random programs in a small machine (tests/v810jittest.c).
+add_executable(v810jittest v810jittest.c)
+set_target_properties(v810jittest PROPERTIES C_STANDARD 11)
+target_compile_options(v810jittest PRIVATE -Wall -Wextra -Wno-unused-function -O2)
+target_link_libraries(v810jittest arqulators-v810)
+add_test(NAME v810-recompiler COMMAND v810jittest)
+
 # The R800 against a turbo R's own times (tests/r800test.c).
 add_executable(r800test r800test.c)
 set_target_properties(r800test PROPERTIES C_STANDARD 11)

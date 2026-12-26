@@ -22,6 +22,8 @@ struct Upd765Drives {
 	uint8_t apart[2];           // the image's cylinders to each of its steps: 2 for a 40-track disk's image made by an
 	                            // 80-track drive, 0 or 1 for others
 	uint8_t between[2];         // its steps to each of the image's cylinders: 2 for a 40-track disk in an 80-track drive, 0 or 1 for others
+	bool four;                  // both of the chip's drive-select lines are wired, so units 2 and 3 are drives that aren't
+	                            // there. Without it only the first is, and they're drives 0 and 1 again
 	bool unpolled;              // the chip isn't told when a drive becomes ready or stops being, so it reports no change of that
 	bool quick;                 // not as the machine is: its waits, for the motor, the head and the wanted sector to
 	                            // come round, take a sixteenth of their time. A sector's bytes come at their own pace
