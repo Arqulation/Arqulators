@@ -751,14 +751,15 @@ static void fmCrc(struct Writer* w, bool bad) {
 	fmCells(w, (uint8_t) crc, 0);
 }
 
-static bool fmTrack(struct ArqDiskTrack* t, const struct Sector* sectors, unsigned count, uint32_t most) {
-	enum { TURN = CELLS / 32, HEADER = 16, FIELDS = 6 + 5 + 2 + 11, DATA = 6 + 1 + 2 };
+static bool fmTrack(struct ArqDiskTrack* t, const struct Sector* sectors, unsigned count, uint32_t most, uint32_t cells) {
+	uint32_t const turn = cells / 32;
+	enum { HEADER = 16, FIELDS = 6 + 5 + 2 + 11, DATA = 6 + 1 + 2 };
 	uint32_t need = HEADER;
 	for (unsigned i = 0; i < count; i++) {
 		need += FIELDS + (sectors[i].data ? DATA + sectors[i].size : 0);
 	}
-	uint32_t const spare = need < TURN && count ? (TURN - need) / count : 0, gap = spare < 4 ? 4 : spare > most ? most : spare;
-	uint32_t const room = (need + gap * count + TURN) * 32;
+	uint32_t const spare = need < turn && count ? (turn - need) / count : 0, gap = spare < 4 ? 4 : spare > most ? most : spare;
+	uint32_t const room = (need + gap * count + turn) * 32;
 	struct Writer w;
 	if (room > CELLS_MOST || !writerStart(&w, room)) {
 		return false;
@@ -789,7 +790,7 @@ static bool fmTrack(struct ArqDiskTrack* t, const struct Sector* sectors, unsign
 		}
 		fmFill(&w, 0xFF, gap);
 	}
-	while (w.at + 32 <= CELLS) {
+	while (w.at + 32 <= cells) {
 		fmCells(&w, 0xFF, 0);
 	}
 	return writerEnd(&w, t, 0, 0);
@@ -839,7 +840,7 @@ static bool dfsTrack(struct ArqDisk* d, struct ArqDiskTrack* t, unsigned cylinde
 		size_t const at = ((size_t) (cylinder * d->heads + head) * 10 + i) * 256;
 		s[i] = (struct Sector) { .id = { (uint8_t) cylinder, 0, (uint8_t) i, 1 }, .data = at + 256 <= d->size ? d->file + at : none, .size = 256 };
 	}
-	return fmTrack(t, s, 10, 21);
+	return fmTrack(t, s, 10, 21, CELLS);
 }
 
 // The sectors of a track that starts at p; how many, or -1 for a file that ends too soon. *next is what follows.
@@ -930,7 +931,7 @@ static bool fsdTrack(struct ArqDisk* d, struct ArqDiskTrack* t, unsigned cylinde
 	for (int i = 0; i < count; i++) {
 		gap = s[i].data && s[i].size < 128u << (s[i].id[3] & 7) ? 9 : gap;
 	}
-	return count > 0 && fmTrack(t, s, (unsigned) count, gap);
+	return count > 0 && fmTrack(t, s, (unsigned) count, gap, CELLS);
 }
 
 // --- .d88, the Japanese computers': where each track is, by cylinder and head, then its sectors as they were read, each
@@ -978,6 +979,7 @@ static bool d88TrackMade(struct ArqDisk* d, struct ArqDiskTrack* t, unsigned cyl
 	struct Sector s[D88_SECTORS];
 	unsigned const stored = at ? get16(d->file + at + 4) : 0;
 	unsigned count = 0;
+	bool single = false;
 	for (unsigned i = 0; i < stored && count < D88_SECTORS && at + D88_SECTOR <= d->size; i++) {
 		const uint8_t* const e = d->file + at;
 		uint32_t const size = get16(e + 14), left = (uint32_t) (d->size - at - D88_SECTOR);
@@ -986,8 +988,12 @@ static bool d88TrackMade(struct ArqDisk* d, struct ArqDiskTrack* t, unsigned cyl
 		if (size > left) {
 			break;
 		}
-		// (Single density, whose marks a double-density controller doesn't see, or no ID)
-		if (e[6] & 0x40 || ended == D88_NO_ID) {
+		if (ended == D88_NO_ID) {
+			continue;
+		}
+		// Single density, as a high-density disk's first track may be. The two aren't on one track: it's as its first sector is
+		single = count ? single : e[6] & 0x40;
+		if (single != (bool) (e[6] & 0x40)) {
 			continue;
 		}
 		s[count++] = (struct Sector) {
@@ -995,7 +1001,8 @@ static bool d88TrackMade(struct ArqDisk* d, struct ArqDiskTrack* t, unsigned cyl
 			.deleted = e[7] & 0x10, .badId = ended == D88_BAD_ID, .badData = ended == D88_BAD_DATA,
 		};
 	}
-	return count && ibmTrack(t, s, count, 54, d->high ? CELLS_HIGH : CELLS);
+	uint32_t const cells = d->high ? CELLS_HIGH : CELLS;
+	return count && (single ? fmTrack(t, s, count, 27, cells) : ibmTrack(t, s, count, 54, cells));
 }
 
 static bool identify(struct ArqDisk* d) {
