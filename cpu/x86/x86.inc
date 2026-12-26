@@ -47,6 +47,7 @@ static inline void x86Decide_(bool fetch) {
 }
 
 static void x86Tick_(unsigned queue) {
+	x86.tested = x86.test;
 	X86_CLOCK(x86.t ? x86.cycle : X86_IDLE, x86.t, queue);
 	(void) queue;
 	x86.seen = (uint8_t) (x86.seen << 2 | x86.nmi << 1 | x86.irq);
@@ -123,9 +124,10 @@ static void x86Tick_(unsigned queue) {
 	}
 }
 
-// A fetch about to start, but not yet on the bus, gives way
+// A fetch about to start, or a halt cycle, but not yet on the bus, gives way
 static inline void x86Drop_(void) {
-	if (x86.t == 1 && x86.cycle == X86_FETCH) {
+	x86.halting = 0;
+	if (x86.t == 1 && (x86.cycle == X86_FETCH || x86.cycle == X86_HALT)) {
 		x86.t = 0;
 		x86.rested = 1;
 	}
@@ -843,7 +845,7 @@ static __attribute__((unused)) void x86Instruction(void) {
 	}
 	if (x86.halted) {
 		x86Work_(1);
-		if (!x86.halting && !x86.t) {
+		if (!x86.halting) {
 			x86End_(x86.tracing, x86.flags);
 			x86.suspended = !x86.due;
 		}
@@ -1015,8 +1017,17 @@ static __attribute__((unused)) void x86Instruction(void) {
 		x86CallFar_(cs, ip);
 		break;
 	}
-	case 0x9b:   // WAIT, for TEST; an interrupt comes in between, and then it waits again
-		x86Work_(3);
+	case 0x9b:   // WAIT, for TEST, looked at every 5 clocks; an interrupt comes in between, and then it waits again
+		while (x86.tested) {
+			x86Work_(5);
+			if (x86NmiSeen_() || x86IrqSeen_(x86.flags) || x86.tracing) {
+				x86Go_(x86.ip - 1, 3);
+				break;
+			}
+		}
+		if (!x86.flushed) {
+			x86Work_(3);
+		}
 		break;
 	case 0x9c: x86Work_(4); x86Push_(x86.flags); break;
 	case 0x9d: x86Work_(1); x86.flags = (x86Pop_() & X86_FLAGS_KEPT) | X86_FLAGS_ONES; break;
@@ -1245,6 +1256,7 @@ static __attribute__((cold, unused)) void x86Loaded(void) {
 	x86.irq = x86.irq != 0;
 	x86.nmi = x86.nmi != 0;
 	x86.test = x86.test != 0;
+	x86.tested = x86.tested != 0;
 	x86.due = x86.due <= X86_INTR ? x86.due : X86_NOTHING;
 	x86.flushed = x86.flushed != 0;
 	x86.waited = x86.waited <= 4 ? x86.waited : 0;

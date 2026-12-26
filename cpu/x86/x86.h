@@ -39,6 +39,7 @@ struct X86 {
 	uint8_t irq;          // the INTR line
 	uint8_t nmi;          // an edge on NMI, not yet taken
 	uint8_t test;         // the TEST line, high: WAIT waits (an 8087 is busy)
+	uint8_t tested;       // TEST as it was in the last clock
 	uint8_t due;          // what comes before the next instruction: enum X86Due
 	uint8_t seen;         // INTR and NMI as they were in the last clocks, two bits a clock, the latest lowest
 	// The bus unit: what it has fetched ahead, and the bus cycle it is in
@@ -60,7 +61,8 @@ struct X86 {
 	uint8_t flushed;      // the queue was emptied in the last clock
 	uint8_t trapped;      // the instruction that ended began with TF set, and its trap hasn't come yet
 	uint8_t tracing;      // TF, as the next instruction begins with it
+	uint8_t reserved[3];
 };
-_Static_assert(sizeof(struct X86) == 112, "struct X86 has no padding");
+_Static_assert(sizeof(struct X86) == 116, "struct X86 has no padding");
 
 #endif
