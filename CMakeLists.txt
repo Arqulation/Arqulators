@@ -130,6 +130,15 @@ target_include_directories(arqulators-zoom PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/sn
 set_target_properties(arqulators-zoom PROPERTIES C_STANDARD 11 POSITION_INDEPENDENT_CODE ON)
 target_compile_options(arqulators-zoom PRIVATE -Wall -Wextra)
 
+# Yamaha's YMF271 (snd/ymf271) and YMZ280B (snd/ymz280b), the same way.
+foreach(chip ymf271 ymz280b)
+	add_library(arqulators-${chip} STATIC snd/${chip}/${chip}.c)
+	target_include_directories(arqulators-${chip} PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/snd/${chip})
+	set_target_properties(arqulators-${chip} PROPERTIES C_STANDARD 11 POSITION_INDEPENDENT_CODE ON)
+	target_compile_options(arqulators-${chip} PRIVATE -Wall -Wextra -ffp-contract=off)
+	target_link_libraries(arqulators-${chip} PUBLIC m)
+endforeach()
+
 # The OPL4 (snd/opl4), the YMF278B with a YMF262 (OPL3) in it: a library, whose state is the machine's.
 add_library(arqulators-opl4 STATIC snd/opl4/ymf262.c snd/opl4/ymf278b.c)
 target_include_directories(arqulators-opl4 PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/snd/opl4)
