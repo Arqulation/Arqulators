@@ -37,6 +37,7 @@ static uint8_t* StubExit;
 static uint8_t* StubDispatch;
 static uint8_t* StubExitLazy[2];  // rax: the state writer
 static uint8_t* StubExitMem[2];
+static uint8_t* StubLinkMiss[2];
 static uint8_t* StubBoundary[2];  // called: rax the state writer or 0; returns to the compare
 static uint8_t* StubSwitch[2];    // from Boundary: rax the state writer or 0, where to go on at [rsp]
 static uint8_t* StubResume[2];
@@ -54,7 +55,7 @@ static uint8_t* StubIcTry[2];
 static const void* const Helpers[] = {
 	sh2JitRead8, sh2JitRead16, sh2JitRead32, sh2JitRead16I, sh2JitRead32I,
 	sh2JitWrite8, sh2JitWrite16, sh2JitWrite32, sh2JitMacL, sh2JitLdcSr, sh2JitMacW, sh2JitFetch, sh2JitFetchIf, sh2JitStale,
-	sh2JitMacLSum, sh2JitCount,
+	sh2JitMacLSum, sh2JitCount, sh2TurboWrite8, sh2TurboWrite16, sh2TurboWrite32,
 #ifdef SH2_POLL_PORTS
 	sh2JitPoll,
 #endif
@@ -315,6 +316,8 @@ void backendStubs(void)
 	xRet(e);
 
 	// Dispatch: into the block for rbx's state (written in memory), else Exit.
+	uint8_t* toMiss[4];
+	unsigned nMiss = 0;
 	StubDispatch = e->p;
 	xLoad(e, 4, RAX, CPU_AT(PC));
 	xMovRR(e, 4, RCX, RAX);
@@ -329,13 +332,13 @@ void backendStubs(void)
 	xShiftI(e, X_SHL, 4, R(RCX), 5);
 	xAluRM(e, X_ADD, 8, RCX, CPU_AT(jit_table));
 	xAluRM(e, X_CMP, 4, RAX, M(RCX, (int32_t) offsetof(struct Entry, pc)));
-	toExit[nExit++] = xJcc(e, CC_NE, NULL);
+	toMiss[nMiss++] = xJcc(e, CC_NE, NULL);
 	xLoad(e, 4, RDX, CPU_AT(Pipe_ID));
 	xAluRM(e, X_CMP, 4, RDX, M(RCX, (int32_t) offsetof(struct Entry, pipe_id)));
-	toExit[nExit++] = xJcc(e, CC_NE, NULL);
+	toMiss[nMiss++] = xJcc(e, CC_NE, NULL);
 	xLoad(e, 4, RDX, CPU_AT(Pipe_IF));
 	xAluRM(e, X_CMP, 4, RDX, M(RCX, (int32_t) offsetof(struct Entry, pipe_if)));
-	toExit[nExit++] = xJcc(e, CC_NE, NULL);
+	toMiss[nMiss++] = xJcc(e, CC_NE, NULL);
 	xLoad(e, 4, RDX, CPU_AT(timestamp));
 	xAluRM(e, X_CMP, 4, RDX, CPU_AT(FRT_WDT_NextTS));
 	toExit[nExit++] = xJcc(e, CC_GE, NULL);
@@ -348,9 +351,26 @@ void backendStubs(void)
 	}
 	xLoad(e, 8, RAX, M(RCX, (int32_t) offsetof(struct Entry, code)));
 	xTest(e, 8, R(RAX), RAX);
-	toExit[nExit++] = xJcc(e, CC_E, NULL);
+	toMiss[nMiss++] = xJcc(e, CC_E, NULL);
 	xStoreI(e, 4, CPU_AT(jit_drop), 0);
 	xJmpR(e, RAX);
+	if (Lean) {
+		// (Turbo: a block not in the table, which holds one a slot, is found or compiled from here: leaving
+		// for it would end the turn early, and so the timing would hang on what had run before.)
+		for (unsigned i = 0; i < nMiss; i++) {
+			patchHere(e, toMiss[i]);
+		}
+		xMovRR(e, 8, RDI, RC);
+		xMovI64(e, RAX, (uint64_t) (uintptr_t) dispatchMiss);
+		xCallR(e, RAX);
+		xTest(e, 8, R(RAX), RAX);
+		toExit[nExit++] = xJcc(e, CC_E, NULL);
+		xJmpR(e, RAX);
+	} else {
+		for (unsigned i = 0; i < nMiss; i++) {
+			toExit[nExit++] = toMiss[i];
+		}
+	}
 
 	// IcWay (rax, rcx, rdx, rdi and r11 are free here).
 	{
@@ -419,6 +439,14 @@ void backendStubs(void)
 		StubExitMem[w] = e->p;
 		emitWriteBack(e, w);
 		toExit[nExit++] = xJmp(e, NULL);
+		// LinkMiss: the same for a link whose block the table doesn't hold. (Turbo: the Dispatch stub finds or
+		// compiles it.)
+		StubLinkMiss[w] = StubExitMem[w];
+		if (Lean) {
+			StubLinkMiss[w] = e->p;
+			emitWriteBack(e, w);
+			xJmp(e, StubDispatch);
+		}
 	}
 
 	// Resume: a CPU's registers again after the other's turn, then on where it left (jit_back).
@@ -509,8 +537,22 @@ void backendStubs(void)
 		StubBoundary[w] = e->p;
 		uint8_t* out[8];
 		unsigned nout = 0;
-		xAluI(e, X_CMP, 4, CPU_AT(jit_drop), 0);
-		out[nout++] = xJcc(e, CC_NE, NULL);
+		uint8_t* dropped = NULL;
+		if (!Lean) {
+			xAluI(e, X_CMP, 4, CPU_AT(jit_drop), 0);
+			out[nout++] = xJcc(e, CC_NE, NULL);
+		} else if (w == 1) {
+			// (Here only for code written over, not for its time: it stays its turn.)
+			xAluI(e, X_CMP, 4, CPU_AT(jit_drop), 0);
+			uint8_t* const none = xJcc(e, CC_E, NULL);
+			xMovI64(e, RDX, (uintptr_t) other(1));
+			xAluRM(e, X_CMP, 4, RTS, M(RDX, (int32_t) OFF(timestamp)));
+			uint8_t* const late = xJcc(e, CC_GE, NULL);
+			xAluRM(e, X_CMP, 4, RTS, CPU_AT(FRT_WDT_NextTS));
+			dropped = xJcc(e, CC_L, NULL);
+			patchHere(e, none);
+			patchHere(e, late);
+		}
 		if (w == 0 && Turn) {
 			xLoad(e, 4, RCX, CPU_AT(DMA_PenaltyKludgeAccum));
 			xTest(e, 4, R(RCX), RCX);
@@ -568,8 +610,38 @@ void backendStubs(void)
 			xJmp(e, StubSwitch[1]);
 		}
 		if (w == 0) {
+			if (Lean) {
+				xAluI(e, X_CMP, 4, CPU_AT(jit_drop), 0);
+				dropped = xJcc(e, CC_NE, NULL);
+			}
 			emitLimit(e, 0);
 			xRet(e);
+		}
+		if (Lean) {
+			// Compiled code was written over. On in this block if it wasn't this one's, else into the block for
+			// the state here: in both without leaving, so what else is compiled changes no timing.
+			patchHere(e, dropped);
+			xPush(e, RAX);  // (which aligns the stack)
+			emitWriteBack(e, w);
+			xMovRR(e, 8, RDI, RC);
+			xLoad(e, 8, RSI, M(RSP, 8));
+			xMovI64(e, RAX, (uint64_t) (uintptr_t) dropStands);
+			xCallR(e, RAX);
+			xPop(e, RDX);
+			xAluI(e, X_AND, 4, R(RAX), 0xFF);
+			uint8_t* const gone = xJcc(e, CC_E, NULL);
+			emitReload(e, w);
+			xRet(e);
+			patchHere(e, gone);
+			xStoreI(e, 4, CPU_AT(jit_drop), 0);
+			xAluI(e, X_ADD, 8, R(RSP), 8);
+			xTest(e, 8, R(RDX), RDX);
+			uint8_t* const written = xJcc(e, CC_E, NULL);
+			xMovRR(e, 8, RDI, RC);
+			xMovRR(e, 4, RSI, RSNAP);
+			xCallR(e, RDX);
+			patchHere(e, written);
+			xJmp(e, StubDispatch);
 		}
 		for (unsigned i = 0; i < nout; i++) {
 			patchHere(e, out[i]);
@@ -1166,7 +1238,7 @@ static void emitThunksCold(struct Ctx* x)
 	struct Emitter* e = &x->e;
 	// The block's memory-state exits.
 	uint8_t* const memTramp = e->p;
-	xJmp(e, StubExitMem[x->which]);
+	xJmp(e, StubLinkMiss[x->which]);
 	for (unsigned i = 0; i < x->nmemExits; i++) {
 		patchTo(x->memExits[i], memTramp);
 	}
@@ -1458,11 +1530,10 @@ static void emitWbRead(struct Ctx* x, unsigned n, unsigned size)
 // MemWriteN(ea in esi, value in edx)
 static void emitWrite(struct Ctx* x, unsigned size)
 {
-	const void* const fn = size == 1 ? (const void*) sh2JitWrite8 : size == 2 ? (const void*) sh2JitWrite16 : (const void*) sh2JitWrite32;
 	if (Lean) {
-		emitRamAccess(x, size, true, fn);
+		emitRamAccess(x, size, true, size == 1 ? (const void*) sh2TurboWrite8 : size == 2 ? (const void*) sh2TurboWrite16 : (const void*) sh2TurboWrite32);
 	} else {
-		callHelper(x, fn);
+		callHelper(x, size == 1 ? (const void*) sh2JitWrite8 : size == 2 ? (const void*) sh2JitWrite16 : (const void*) sh2JitWrite32);
 	}
 }
 
