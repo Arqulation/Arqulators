@@ -142,13 +142,18 @@ static inline void x86eStore_(uint32_t at, unsigned n, uint32_t data) {
 static uint32_t x86eOwnLoad_(uint32_t at, unsigned n) { return x86eCarefulLoad_(at, n, false, false); }
 static void x86eOwnStore_(uint32_t at, unsigned n, uint32_t data) { x86eCarefulStore_(at, n, data, false); }
 
+// Bytes that will be written, over a page's end or not
+static void x86eMapAll_(uint32_t at, unsigned n, bool user) {
+	x86eMap_(at, true, user);
+	if ((at & 0xfff) + n > 0x1000) {
+		x86eMap_((at + n) & 0xfffff000, true, user);
+	}
+}
 // Whether it can be written, all but doing it
 static inline void x86eReady_(unsigned segment, uint32_t offset, unsigned n, unsigned rights) {
 	x86eCheck_(segment, offset, n, rights);
 	if (__builtin_expect(x86.care & X86_PAGED, 0)) {
-		uint32_t const at = x86.base[segment] + offset;
-		x86eMap_(at, true, x86.cpl == 3);
-		x86eMap_(at + n - 1, true, x86.cpl == 3);
+		x86eMapAll_(x86.base[segment] + offset, n, x86.cpl == 3);
 	}
 }
 static inline uint32_t x86eRead_(unsigned segment, uint32_t offset, unsigned n) {
@@ -419,10 +424,8 @@ static void x86eTask_(uint32_t selector, struct X86eDescriptor d, enum X86pSwitc
 		x86pRefuse_(X86P_TS, selector, outside);
 	}
 	// (Both have to be there: once it has begun it can't go back)
-	x86eMap_(x86.tss, true, false);
-	x86eMap_(x86.tss + (was ? 103 : 41), true, false);
-	x86eMap_(d.base, true, false);
-	x86eMap_(d.base + (wide ? 103 : 43), true, false);
+	x86eMapAll_(x86.tss, was ? 104 : 42, false);
+	x86eMapAll_(d.base, wide ? 104 : 44, false);
 	uint16_t const from = x86.tr;
 	unsigned n = was ? 4 : 2;
 	uint32_t at = x86.tss + (was ? 0x20 : 14);
@@ -554,8 +557,7 @@ static struct X86eStack x86eInner_(unsigned level, unsigned count, unsigned n, u
 		if (!x86eInside_(s.d.limit, x86eRights_(&s.d), offset, n)) {
 			x86pRefuse_(X86P_SS, s.selector, outside);
 		}
-		x86eMap_(s.d.base + offset, true, false);
-		x86eMap_(s.d.base + offset + n - 1, true, false);
+		x86eMapAll_(s.d.base + offset, n, false);
 	}
 	return s;
 }
