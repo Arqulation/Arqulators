@@ -445,9 +445,11 @@ static void turboHelper(struct Ctx* x, const void* fn, const struct Regs* snap, 
 	}
 }
 
-// 32 bits at a by the Div stub: a branch for when it's not the division unit's, or more than it does. Its
-// registers are none of the SH-2's, so nothing is written back.
-static a64ins* turboDiv(struct Ctx* x, struct Ea a, int val, int dst)
+static const void* turboFn(unsigned size, bool write, bool data);
+
+// An access at a by a stub that does some of them: a branch for when it's not one. Its registers are none of the
+// SH-2's, so nothing is written back.
+static a64ins* turboStub(struct Ctx* x, a64ins* stub, struct Ea a, int val, int dst)
 {
 	struct A64* const e = &x->e;
 	if (a.known) {
@@ -458,12 +460,18 @@ static a64ins* turboDiv(struct Ctx* x, struct Ea a, int val, int dst)
 	if (val >= 0 && val != 2) {
 		a64_mov_w(e, 2, val);
 	}
-	a64_patch(a64_bl(e), StubDiv[val >= 0]);
+	a64_patch(a64_bl(e), stub);
 	a64ins* const no = (a64_bcond)(e, A64_NE);
 	if (dst > 0) {
 		a64_mov_w(e, dst, 0);
 	}
 	return no;
+}
+
+// 32 bits of the division unit's.
+static a64ins* turboDiv(struct Ctx* x, struct Ea a, int val, int dst)
+{
+	return turboStub(x, StubDiv[val >= 0], a, val, dst);
 }
 
 // The same out of line, from the main path's branches in `from`, then back to where the main path goes on.
@@ -483,6 +491,18 @@ static a64ins* turboSlow(struct Ctx* x, const void* fn, a64ins* const* from, uns
 		a64_add_w_imm(&x->e, RTS, RTS, tsPend);
 	}
 	a64ins* done = NULL;
+#ifdef SH2_WINDOW
+	a64ins* written = NULL;
+	for (unsigned k = 0; k < 3; k++) {
+		if (fn == turboFn(1u << k, true, true) && !a.known) {
+			a64ins* const no = turboStub(x, StubWindow[x->which][k], a, val, dst);
+			written = (a64_b)(&x->e);
+			(a64_patch)(no, x->e.p);
+			a.reg = 1;
+			val = 2;
+		}
+	}
+#endif
 	if (fn == (const void*) sh2JitRead32 || (fn == (const void*) sh2TurboWrite32 && !a.known)) {
 		a64ins* const no = turboDiv(x, a, val, dst);
 		done = (a64_b)(&x->e);
@@ -494,6 +514,11 @@ static a64ins* turboSlow(struct Ctx* x, const void* fn, a64ins* const* from, uns
 	if (done) {
 		(a64_patch)(done, x->e.p);
 	}
+#ifdef SH2_WINDOW
+	if (written) {
+		(a64_patch)(written, x->e.p);
+	}
+#endif
 	if (tsPend) {
 		a64_sub_w_imm(&x->e, RTS, RTS, tsPend);
 	}

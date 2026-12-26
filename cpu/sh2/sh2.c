@@ -74,6 +74,10 @@ static bool SlaveSyncs;
 // A loop's code may have changed (bit 0 the master's, 1 the slave's): set by bus accesses (the SH-2s'
 // and their DMA's) and at the start of each slice (after events).
 static uint8_t IdleDirty;
+uint8_t* sh2IdleDirtyAt(void)
+{
+	return &IdleDirty;
+}
 static void idleHook(struct Sh2* c);
 static void idleReset(void);
 static bool idleQuietIRL(struct Sh2* c, unsigned level);

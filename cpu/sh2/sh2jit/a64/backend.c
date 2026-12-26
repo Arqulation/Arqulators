@@ -52,6 +52,9 @@ static a64ins* StubBoundary[2];  // a boundary's slow path: x9 the state writer 
 static a64ins* StubResume[2];
 void* ResumeStub[2];
 static a64ins* StubDiv[2];       // Turbo's: the division unit's register at w1 read into w0, or (1) written with w2
+#ifdef SH2_WINDOW
+static a64ins* StubWindow[2][3];  // Turbo's: a write of w2 at w1, of 1, 2 or 4 bytes
+#endif
 static a64ins* StubJump[2];      // Turbo's: a jump to w2 that found no block (jumpSeen), or the limit reached
 // Ic: w1 a line's address; w0 = 0 when a way of its set holds it as memory does (sh2.h ic_way), the
 // lookup then done (the LRU bits, ic_ok, ic_k, ic_ptr); 1 otherwise.
@@ -789,6 +792,139 @@ void backendStubs(void)
 		a64_cmp_w(e, 9, WZR);
 		a64_ret(e);
 	}
+
+#ifdef SH2_WINDOW
+	// Window: a write to where the machine takes them as plain memory (sh2config.h SH2_WINDOW), as sh2.c
+	// MemWrite() and directBusWrite() have it, the limit brought in as the helper's way back would. "Not
+	// equal" when it's something else, and nothing has been done. (x0, x9-x12 and x15-x17.)
+	for (unsigned w = 0; Lean && w < 2; w++) {
+		for (unsigned k = 0; k < 3; k++) {
+			const unsigned size = 1u << k;
+			a64ins* fail[8];
+			unsigned nfail = 0;
+			StubWindow[w][k] = e->p;
+			a64_and_w_imm(e, 9, 1, ~0x20000000u);
+			a64_lsr_w_imm(e, 9, 9, 25);
+			a64_cmp_w_imm(e, 9, 0x04000000 >> 25);
+			fail[nfail++] = a64_bcond(e, A64_NE);
+			// (Through the cache: not if one of its lines may hold it, which the write brings up to date.)
+			a64ins* const past = a64_tbnz(e, 1, 29);
+			a64_ubfm_w(e, 9, 1, 4, 9);
+			a64_add_x_lsl(e, 16, RC, 9, 6);
+			a64_add_x_lsl(e, 16, 16, 9, 4);
+			a64_mov_x_imm(e, 10, OFF(Cache) + offsetof(struct Sh2CacheEntry, Tag));
+			a64_add_x(e, 16, 16, 10);
+			a64_and_w_imm(e, 9, 1, 0x1FFFFC00);
+			a64_ldp_w(e, 10, 11, 16, 0);
+			a64_ldp_w(e, 12, 15, 16, 8);
+			a64_cmp_w(e, 9, 10);
+			a64_ccmp_w(e, 9, 11, 4, A64_NE);
+			a64_ccmp_w(e, 9, 12, 4, A64_NE);
+			a64_ccmp_w(e, 9, 15, 4, A64_NE);
+			fail[nfail++] = a64_bcond(e, A64_EQ);
+			a64_patch(past, e->p);
+			if (size > 1) {
+				a64_tst_w_imm(e, 1, size - 1);
+				fail[nfail++] = a64_bcond(e, A64_NE);
+			}
+			a64_mov_x_imm(e, 16, (uintptr_t) &SH2_WINDOW);
+			a64_ldr_x(e, 17, 16, 0);
+			fail[nfail++] = a64_cbz_x(e, 17);
+			// (Zero bytes don't always go through.)
+			if (size == 1) {
+				a64_tst_w_imm(e, 2, 0xFF);
+				fail[nfail++] = a64_bcond(e, A64_EQ);
+			} else {
+				a64ins* const plain = a64_tbz(e, 1, 17);
+				a64_mov_w_imm(e, 9, size == 2 ? 0x0101 : 0x01010101);
+				a64_mov_w(e, 10, 2);
+				if (size == 2) {
+					a64_uxth_w(e, 10, 2);
+				}
+				a64_sub_w(e, 9, 10, 9);
+				a64_mvn_w(e, 10, 10);
+				a64_and_w(e, 9, 9, 10);
+				a64_tst_w_imm(e, 9, 0x80808080);
+				fail[nfail++] = a64_bcond(e, A64_NE);
+				a64_patch(plain, e->p);
+			}
+			// w15: when the bus takes it.
+			a64_ldr_w(e, 11, 16, 8);
+			a64_cmp_w(e, RMEM, RTS);
+			a64_csel_w(e, 15, RMEM, RTS, A64_GT);
+			a64_ldr_w(e, 12, RC, OFF(BSC.last_mem_time));
+			a64_ldr_w(e, 10, RC, OFF(BSC.last_mem_type));
+			a64_cmp_w(e, 15, 12);
+			a64_csel_w(e, 10, 10, WZR, A64_EQ);
+			a64_and_w_imm(e, 10, 10, 1);
+			a64_add_w(e, 15, 15, 10);
+			a64_cmp_w(e, 15, 11);
+			fail[nfail++] = a64_bcond(e, A64_LT);
+			a64_ldr_w(e, 9, RC, OFF(DMA_PenaltyKludgeAmount));
+			fail[nfail++] = a64_cbnz_w(e, 9);
+
+			// The write, and what the data lines hold after it.
+			a64_mov_x_imm(e, 16, (uintptr_t) &SH7095_DB);
+			a64_ubfm_w(e, 9, 1, 0, 16);
+			if (size == 4) {
+				a64_str_w(e, 2, 16, 0);
+				a64_ror_w_imm(e, 10, 2, 16);
+				a64_str_w_reg(e, 10, 17, 9);
+			} else if (size == 2) {
+				a64_strh_w_reg(e, 2, 17, 9);
+				a64_and_w_imm(e, 9, 1, 2);
+				a64_eor_w_imm(e, 9, 9, 2);
+				a64_strh_w_reg(e, 2, 16, 9);
+			} else {
+				a64_eor_w_imm(e, 9, 9, 1);
+				a64_strb_w_reg(e, 2, 17, 9);
+				a64_and_w_imm(e, 9, 1, 3);
+				a64_eor_w_imm(e, 9, 9, 3);
+				a64_strb_w_reg(e, 2, 16, 9);
+			}
+			a64_ldr_w(e, 9, RC, OFF(park_ops));
+			a64_add_w_imm(e, 9, 9, 1);
+			a64_str_w(e, 9, RC, OFF(park_ops));
+			a64_mov_x_imm(e, 16, (uintptr_t) sh2IdleDirtyAt());
+			a64_mov_w_imm(e, 9, 3);
+			a64_strb_w(e, 9, 16, 0);
+
+			// The CPU goes on once its last access and the write before this one are over.
+			a64_ldr_w(e, 10, RC, OFF(MA_until));
+			a64_add_w_imm(e, RTS, RTS, 1);
+			a64_cmp_w(e, RTS, 10);
+			a64_csel_w(e, RTS, 10, RTS, A64_LT);
+			a64_ldr_w(e, 10, RC, OFF(write_finish_timestamp));
+			a64_add_w_imm(e, 10, 10, 1);
+			a64_cmp_w(e, RTS, 10);
+			a64_csel_w(e, RTS, 10, RTS, A64_LT);
+			a64_str_w(e, RTS, RC, OFF(MA_until));
+			a64_add_w_imm(e, RMEM, 15, size == 4 ? 2 * SH2_WINDOW_TIME : SH2_WINDOW_TIME);
+			a64_str_w(e, RMEM, RMEMP, 0);
+			a64_str_w(e, RMEM, RC, OFF(write_finish_timestamp));
+			a64_str_w(e, RMEM, RC, OFF(BSC.last_mem_time));
+			a64_and_w_imm(e, 9, 1, 0x07FFFFFF);
+			a64_str_w(e, 9, RC, OFF(BSC.last_mem_addr));
+			a64_str_w(e, WZR, RC, OFF(BSC.last_mem_type));
+			a64_str_w(e, RLIM, RC, OFF(jit_lim));
+			if (w == 0) {
+				a64_ldr_x(e, 16, RC, OFF(jit_next_event));
+				a64_ldr_w(e, 12, 16, 0);
+				a64_movz_w(e, 9, 0x8000, 1);
+				a64_cmp_w(e, RMEM, 12);
+				a64_csel_w(e, RLIM, 9, RLIM, A64_GE);
+			}
+			a64_cmp_w(e, WZR, WZR);
+			a64_ret(e);
+			for (unsigned i = 0; i < nfail; i++) {
+				a64_patch(fail[i], e->p);
+			}
+			a64_mov_w_imm(e, 9, 1);
+			a64_cmp_w(e, 9, WZR);
+			a64_ret(e);
+		}
+	}
+#endif
 
 	for (unsigned w = 0; Lean && w < 2; w++) {
 		StubJump[w] = e->p;
