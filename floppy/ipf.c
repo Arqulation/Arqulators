@@ -238,6 +238,16 @@ static void fit(struct Fill* fills, unsigned count, uint32_t bits, bool backward
 	}
 }
 
+// Whether some of a stream has no length of its own
+static bool grows(const struct Fill* fills, unsigned count) {
+	for (unsigned i = 0; i < count; i++) {
+		if (!fills[i].given) {
+			return true;
+		}
+	}
+	return false;
+}
+
 static void fillGap(struct Layer* l, const struct Fill* fills, unsigned count, bool backward) {
 	for (unsigned i = 0; i < count; i++) {
 		const struct Fill* const f = &fills[i];
@@ -264,8 +274,9 @@ static bool blockGap(struct Layer* l, const uint8_t* data, uint32_t size, const 
 		backward[backwards++] = (struct Fill) { &byte, 8, 0, false };
 	}
 	// How far the forward one goes: they grow together until they meet, unless one of them has a length to keep
-	uint32_t const f = fillsBits(forward, forwards), b = fillsBits(backward, backwards);
-	uint32_t ahead = f + b < bits ? f + (bits - f - b) / 2 : f < bits ? f : bits;
+	uint32_t const f = fillsBits(forward, forwards), b = fillsBits(backward, backwards), spare = f + b < bits ? bits - f - b : 0;
+	bool const fg = grows(forward, forwards), bg = grows(backward, backwards);
+	uint32_t ahead = !spare ? (f < bits ? f : bits) : f + (fg == bg ? spare / 2 : fg ? spare : 0);
 	ahead = !forwards ? 0 : !backwards ? bits : ahead;
 	if (forwards) {
 		fit(forward, forwards, ahead, false);

@@ -461,8 +461,10 @@ static uint8_t* ipfImage(uint32_t density, uint32_t start) {
 			static const uint8_t gap[] = { 0x21, 192, 0x22, 8, 0x4E, 0, 0x21, 64, 0x22, 8, 0x00, 0 };
 			uint32_t const gapCells = 40000 + b;
 			big(h + 8, n), big(h + 12, 1), big(h + 16, 1), big(h + 20, 3);
-			memcpy(area + n, gap, sizeof(gap));
-			n += sizeof(gap);
+			// (The second track's forward one has no length: all the room there is, is its)
+			static const uint8_t open[] = { 0x22, 8, 0x4E, 0, 0x21, 64, 0x22, 8, 0x00, 0 };
+			memcpy(area + n, t ? open : gap, t ? sizeof(open) : sizeof(gap));
+			n += t ? sizeof(open) : sizeof(gap);
 			big(h + 28, n);
 			area[n] = 0x21, area[n + 1] = 6;
 			memcpy(area + n + 2, sync, 6);
@@ -525,6 +527,13 @@ static void ipfDisk(void) {
 			}
 			check("the gap after", byteAt(bits, at + 178 * 16) == 0x4E || at + 178 * 16 >= count, 1);
 			free(bits);
+			const struct ArqDiskTrack* const second = arqDiskTrack(d, 1, 0);
+			uint8_t* const others = readBits(second, 1, &count);
+			uint32_t const sync = start % second->count;
+			if (sync >= 144) {
+				check("a gap's end keeps its length", cells(others, sync - 128) == 0xAAAA && cells(others, sync - 144) != 0xAAAA, 1);
+			}
+			free(others);
 			check("weak bytes", arqDiskTrack(d, 1, 0)->weak != NULL && find(arqDiskTrack(d, 1, 0), 1, 128, 1).dataGood, 1);
 			arqDiskClose(d);
 			free(image);
