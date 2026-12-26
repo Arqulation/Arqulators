@@ -26,6 +26,17 @@ target_include_directories(arqulators-z80 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/
 add_library(arqulators-m6502 INTERFACE)
 target_include_directories(arqulators-m6502 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/cpu/m6502)
 
+# Mitsubishi's M37702 (cpu/m37702), Namco's C69 to C76, the same way: m37702.h has its state, m37702.inc its
+# instructions.
+add_library(arqulators-m37702 INTERFACE)
+target_include_directories(arqulators-m37702 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/cpu/m37702)
+
+# Hitachi's H8/300H (cpu/h8), as the H8/3007 and the H8/3002: a library, whose state is the board's.
+add_library(arqulators-h8 STATIC cpu/h8/h8300h.c)
+target_include_directories(arqulators-h8 PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/cpu/h8)
+set_target_properties(arqulators-h8 PROPERTIES C_STANDARD 11 POSITION_INDEPENDENT_CODE ON)
+target_compile_options(arqulators-h8 PRIVATE -Wall -Wextra)
+
 # The 65C816 (cpu/w65816), the same way: w65816.h has its registers, w65816.inc its instructions.
 add_library(arqulators-w65816 INTERFACE)
 target_include_directories(arqulators-w65816 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/cpu/w65816)
@@ -90,6 +101,17 @@ target_include_directories(arqulators-m6522 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR
 # Oki's MSM6295 ADPCM chip (snd/msm6295), the same way: msm6295.h has its state, msm6295.inc its steps.
 add_library(arqulators-msm6295 INTERFACE)
 target_include_directories(arqulators-msm6295 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/snd/msm6295)
+
+# Namco's C352 (snd/c352), the same way: c352.h has its state, c352.inc its steps.
+add_library(arqulators-c352 INTERFACE)
+target_include_directories(arqulators-c352 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/snd/c352)
+
+# The YM2608 (snd/opna) on the OPN's FM part, without its PSG: a library, whose state is the machine's.
+add_library(arqulators-opna STATIC snd/opna/opna.c snd/opna/deltat.c)
+target_include_directories(arqulators-opna PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/snd/opna)
+set_target_properties(arqulators-opna PROPERTIES C_STANDARD 11 POSITION_INDEPENDENT_CODE ON)
+target_compile_options(arqulators-opna PRIVATE -Wall -Wextra)
+target_link_libraries(arqulators-opna PUBLIC arqulators-opn m)
 
 # The OPL4 (snd/opl4), the YMF278B with a YMF262 (OPL3) in it: a library, whose state is the machine's.
 add_library(arqulators-opl4 STATIC snd/opl4/ymf262.c snd/opl4/ymf278b.c)
@@ -158,14 +180,15 @@ if(NOT TARGET ZLIB::ZLIB)
 endif()
 
 # Floppy disk images (floppy): .ipf, .adf, .st, .trd, .scl, .d88 and .dsk as the cells a drive's head reads; Western Digital's
-# controllers (wd179x.h) and NEC's uPD765 (upd765.h), which read them.
-add_library(arqulators-floppy STATIC EXCLUDE_FROM_ALL floppy/disk.c floppy/ipf.c floppy/wd179x.c floppy/upd765.c)
+# controllers (wd179x.h), NEC's uPD765 (upd765.h) and Intel's 8271 (i8271.h), which
+# read them.
+add_library(arqulators-floppy STATIC EXCLUDE_FROM_ALL floppy/disk.c floppy/ipf.c floppy/wd179x.c floppy/upd765.c floppy/i8271.c)
 target_include_directories(arqulators-floppy PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/floppy)
 target_link_libraries(arqulators-floppy PRIVATE arqulators-common)
 set_target_properties(arqulators-floppy PROPERTIES C_STANDARD 11 POSITION_INDEPENDENT_CODE ON)
 
-# Cassette images (tape): .tap, .tzx, .cdt and .cas as the pulses a computer's tape input hears.
-add_library(arqulators-tape STATIC EXCLUDE_FROM_ALL tape/tape.c)
+# Cassette images (tape): .tap, .tzx, .cdt, .cas and .uef as the pulses a computer's tape input hears.
+add_library(arqulators-tape STATIC EXCLUDE_FROM_ALL tape/tape.c tape/record.c)
 target_include_directories(arqulators-tape PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/tape)
 target_link_libraries(arqulators-tape PRIVATE ZLIB::ZLIB)
 set_target_properties(arqulators-tape PROPERTIES C_STANDARD 11 POSITION_INDEPENDENT_CODE ON)

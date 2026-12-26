@@ -99,6 +99,18 @@ int main(void) {
 	PLAYS("stop if 48K, on another", false, "0:7x2 ", TZX, 0x12, 7, 0, 1, 0, 0x2A, 0, 0, 0, 0, 0x12, 7, 0, 1, 0);
 	PLAYS("level", false, "1:7 ", TZX, 0x2B, 1, 0, 0, 0, 1, 0x12, 7, 0, 1, 0);
 	PLAYS("text and a block to come", false, "0:7 1:3500 ", TZX, 0x30, 2, 'h', 'i', 0x7F, 2, 0, 0, 0, 1, 2, 0x12, 7, 0, 1, 0);
+#define UEF 'U', 'E', 'F', ' ', 'F', 'i', 'l', 'e', '!', 0, 10, 0
+	// Acorn's: a byte is a 0, its bits and a 1; a 0 two pulses of 1458 clocks and a 1 four of 729
+	PLAYS("UEF tone and byte", false, "0:729x6 0:1458x2 0:729x4 0:1458x12 0:729x8 ", UEF, 0x10, 1, 2, 0, 0, 0, 3, 0, 0, 1, 1, 0, 0, 0, 0x81);
+	PLAYS("UEF 7 bits, even parity", false, "0:1458x2 0:729x4 0:1458x12 0:729x8 ", UEF, 4, 1, 4, 0, 0, 0, 7, 'E', 1, 0x81);
+	PLAYS("UEF even parity, made when that meant odd", false, "0:1458x2 0:729x4 0:1458x14 0:729x4 ", UEF, 0, 0, 14, 0, 0, 0, 'M', 'a', 'k', 'e', 'U', 'E', 'F', ' ', 'V', '1', '.', '9', '.', 0,
+		4, 1, 4, 0, 0, 0, 7, 'E', 1, 0x81);
+	PLAYS("UEF 8 bits, two stops", false, "0:1458x18 0:729x8 ", UEF, 4, 1, 4, 0, 0, 0, 8, 'N', 2, 0);
+	PLAYS("UEF gaps", false, "0:3500 0:346500 0:3500 0:1746500 ", UEF, 0x12, 1, 2, 0, 0, 0, 240, 0, 0x16, 1, 4, 0, 0, 0, 0, 0, 0, 0x3F);
+	PLAYS("UEF at 600", false, "0:1458x2 ", UEF, 0x13, 1, 4, 0, 0, 0, 0, 0, 0x16, 0x44, 0x10, 1, 2, 0, 0, 0, 1, 0);
+	PLAYS("UEF cycles from half of one", false, "0:729 1:1458x2 1:729x2 1:3500 ", UEF, 0x14, 1, 6, 0, 0, 0, 3, 0, 0, 'P', 'W', 0xA0);
+	PLAYS("UEF 300 baud", false, "0:1458x72 0:729x16 ", UEF, 0x17, 1, 2, 0, 0, 0, 0x2C, 1, 0, 1, 1, 0, 0, 0, 0);
+	PLAYS("UEF cut short", false, "0:729x2 ", UEF, 0x10, 1, 2, 0, 0, 0, 1, 0, 0, 1, 9);
 	PLAYS("nothing to play", false, "none", TZX, 0x30, 2, 'h', 'i');
 
 	// CSW: at half of 3.5 MHz a sample is two clocks; a 0 comes before a long run
@@ -106,6 +118,23 @@ int main(void) {
 	PLAYS("CSW", false, "0:6 1:8 0:512 1:3500 ", TZX, 0x18, 17, 0, 0, 0, 0, 0, HALF_RATE, 1, 3, 0, 0, 0, 3, 4, 0, 0, 1, 0, 0);
 	PLAYS("CSW whose times add up", false, "0:79x2 0:80 1:79x2 1:80 ", TZX, 0x18, 16, 0, 0, 0, 0, 0, 0x44, 0xAC, 0, 1, 6, 0, 0, 0, 1, 1, 1, 1, 1, 1);
 	PLAYS("CSW packed in a way to come", false, "0:7 1:3500 ", TZX, 0x18, 11, 0, 0, 0, 0, 0, HALF_RATE, 3, 1, 0, 0, 0, 3, 0x12, 7, 0, 1, 0);
+	// A .uef packed as two gzip files end to end, and cut short
+	static const uint8_t uef[] = { UEF, 0x10, 1, 2, 0, 0, 0, 3, 0, 0, 1, 1, 0, 0, 0, 0x81 };
+	uint8_t gz[200];
+	size_t gzSize = 0;
+	for (unsigned from = 0; from < sizeof(uef); from += 15) {
+		z_stream z = { .next_in = (uint8_t*) uef + from, .avail_in = sizeof(uef) - from < 15 ? sizeof(uef) - from : 15 };
+		deflateInit2(&z, 9, Z_DEFLATED, 16 + MAX_WBITS, 8, Z_DEFAULT_STRATEGY);
+		z.next_out = gz + gzSize;
+		z.avail_out = (uInt) (sizeof(gz) - gzSize);
+		deflate(&z, Z_FINISH);
+		gzSize += z.total_out;
+		deflateEnd(&z);
+	}
+	play(gz, gzSize, false);
+	check("UEF packed in two", strcmp(played, "0:729x6 0:1458x2 0:729x4 0:1458x12 0:729x8 "), 0);
+	play(gz, gzSize - 8, false);
+	check("UEF packed and cut short", strcmp(played, "0:729x6 0:1458x2 0:729x4 0:1458x12 0:729x8 "), 0);
 	uint8_t packed[200] = { TZX, 0x18, 0, 0, 0, 0, 1, 0, HALF_RATE, 2, 100 }, runs[100];
 	memset(runs, 5, sizeof(runs));
 	uLongf room = sizeof(packed) - 25;

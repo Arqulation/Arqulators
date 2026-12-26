@@ -75,6 +75,7 @@ void sh2CodeWritten(uint32_t A, unsigned size)
 
 uint8_t sh2CacheCode[2][256];
 static void (*CacheKill)(unsigned which, unsigned line, unsigned words);
+static bool CodeRewritten;  // an SH-2 wrote over compiled code since the last sh2CodeReplay()
 
 void sh2CacheCodeWritten(unsigned which, unsigned line, unsigned words)
 {
@@ -510,6 +511,7 @@ static void codeKill(uint32_t A, unsigned size, bool cpu)
 		for (int32_t m = RegionHeads[r]; m >= 0; m = Members[m].next) {
 			struct Blk* b = &Blks[Members[m].blk];
 			if (b->live && (blkUses(b, w0) || blkUses(b, w1))) {
+				CodeRewritten |= cpu;
 				blkKill(b, cpu);
 				blkCount(b, -1);
 				any = true;
@@ -598,6 +600,24 @@ bool dropStands(struct Sh2* c, const void* at)
 	}
 	c->jit_drop = 0;
 	return true;
+}
+
+// (The code that compares its instructions with memory as it runs takes other times than the rest, and what a page
+// has counted isn't in the states. The compiled code itself stays, to be found again.)
+void sh2CodeReplay(void)
+{
+	if (!Lean || !CodeRewritten) {
+		return;
+	}
+	CodeRewritten = false;
+	memset(sh2CodeSmc, 0, sizeof(sh2CodeSmc));
+	for (int32_t i = 0; i < BlkCount; i++) {
+		struct Blk* const b = &Blks[i];
+		if (b->live && !b->noFetch && SH2_JIT_IN_RAM(b->lo)) {
+			blkKill(b, false);
+		}
+		b->byCpu = false;
+	}
 }
 
 // A kept block for this CPU's state whose instructions are unchanged (NULL: none).
@@ -1570,16 +1590,27 @@ static __attribute__((cold, noinline)) void turboPending(struct Sh2* c)
 
 #if defined(__aarch64__)
 extern void* ResumeStub[2];
+#endif
 
+#if defined(__aarch64__) || defined(__x86_64__)
 // Turbo, from the Dispatch stub: where to go in the block for this CPU's state, which the table doesn't hold
 // (NULL: out to the run loop).
 void* dispatchMiss(struct Sh2* c)
 {
-	if (c->timestamp >= c->FRT_WDT_NextTS || c->EPending) {
+	if (c->timestamp >= c->FRT_WDT_NextTS) {
+		return NULL;
+	}
+#if defined(__aarch64__)
+	if (c->EPending) {
 		return NULL;
 	}
 	const struct Entry* const en = lookupOrCompile(c, c->which, false);
 	return !en ? NULL : en->fast ? en->fast : en->code;
+#else
+	// (Into it as Dispatch goes into one the table has: by its way in from C, whatever is pending.)
+	const struct Entry* const en = lookupOrCompile(c, c->which, false);
+	return en ? en->code : NULL;
+#endif
 }
 #endif
 
@@ -1679,6 +1710,10 @@ void sh2JitSettle(struct Sh2* c)
 }
 
 #else
+
+void sh2CodeReplay(void)
+{
+}
 
 void sh2JitInit(const int32_t* next_event_ts)
 {

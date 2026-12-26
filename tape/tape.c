@@ -26,6 +26,15 @@ static uint32_t le(const uint8_t* p, unsigned bytes) {
 	return v;
 }
 
+// Kansas City's frame, an MSX's
+static void setFrame(struct ArqTapeBlock* b, unsigned bits, unsigned parity, unsigned stops, unsigned slowed) {
+	b->bits = (uint8_t) bits, b->parity = (uint8_t) parity, b->stops = (uint8_t) stops, b->slowed = (uint8_t) slowed;
+}
+
+static unsigned frameBits(const struct ArqTapeBlock* b) {
+	return 1u + b->bits + (b->parity != 0) + b->stops;
+}
+
 static struct ArqTapeBlock* add(struct ArqTape* t, uint32_t* room, unsigned kind, unsigned id) {
 	if (t->count == *room) {
 		uint32_t const more = *room ? *room * 2 : 32;
@@ -215,6 +224,7 @@ static bool readKansas(struct ArqTape* t, struct ArqTapeBlock* b, const uint8_t*
 	b->zero = (uint16_t) le(p + 10, 2), b->one = (uint16_t) le(p + 12, 2);
 	if (zeros == 2 && ones == 4 && (frame & 0xFD) == 0x54) {
 		b->kind = ARQ_TAPE_FRAMED;
+		setFrame(b, 8, 0, 2, 1);
 		b->id = msxHeader(p + 16, size - 16);
 		b->at = (uint32_t) (at + 16), b->size = (uint32_t) (size - 16);
 		return true;
@@ -427,6 +437,7 @@ static bool readCas(struct ArqTape* t) {
 			if (!b) {
 				return false;
 			}
+			setFrame(b, 8, 0, 2, 1);
 			b->id = msxHeader(t->file + at, end - at);
 			b->pilot = MSX_ONE, b->zero = MSX_ZERO, b->one = MSX_ONE;
 			b->pilotPulses = b->id || t->count == 1 ? MSX_LONG : MSX_SHORT;
@@ -437,6 +448,197 @@ static bool readCas(struct ArqTape* t) {
 			}
 		}
 		at = end + sizeof(casMark);
+	}
+	return t->count != 0;
+}
+
+// Acorn's .uef: chunks of tones, bytes, gaps and single cycles, the whole of it often packed as gzip does
+
+enum { ACORN_BASE = 1200, UEF_HEADER = 12, UEF_MOST = 1 << 26 };
+
+static bool unpack(struct ArqTape* t) {
+	z_stream z = { .next_in = t->file, .avail_in = (uInt) t->size };
+	if (inflateInit2(&z, 16 + MAX_WBITS) != Z_OK) {
+		return false;
+	}
+	uint8_t* out = NULL;
+	size_t room = 0, size = 0;
+	for (int result = Z_OK; result == Z_OK && size < UEF_MOST;) {
+		if (size == room) {
+			size_t const more = room ? room * 2 : 1 << 16;
+			uint8_t* const grown = realloc(out, more);
+			if (!grown) {
+				break;
+			}
+			out = grown;
+			room = more;
+		}
+		z.next_out = out + size;
+		z.avail_out = (uInt) (room - size);
+		result = inflate(&z, Z_NO_FLUSH);
+		size = room - z.avail_out;
+		if (result == Z_STREAM_END && z.avail_in) {
+			result = inflateReset(&z);  // some are more than one, end to end
+		}
+	}
+	inflateEnd(&z);
+	// (One cut short plays as far as it goes)
+	if (!out || size <= UEF_HEADER || memcmp(out, "UEF File!", 10)) {
+		free(out);
+		return false;
+	}
+	free(t->file);
+	t->file = out;
+	t->size = size;
+	return true;
+}
+
+static float number32(const uint8_t* p) {
+	uint32_t const bits = le(p, 4);
+	float f;
+	memcpy(&f, &bits, sizeof(f));
+	return f;
+}
+
+static struct ArqTapeBlock* addTone(struct ArqTape* t, uint32_t* room, uint32_t cycles, unsigned length) {
+	struct ArqTapeBlock* const b = add(t, room, ARQ_TAPE_DATA, 0);
+	if (b) {
+		b->pilot = (uint16_t) length;
+		b->pilotPulses = 2 * cycles;
+	}
+	return b;
+}
+
+static bool addGap(struct ArqTape* t, uint32_t* room, double seconds) {
+	struct ArqTapeBlock* const b = add(t, room, ARQ_TAPE_PAUSE, 0);
+	if (b) {
+		// (No time at all would stop the tape)
+		b->pause = seconds > 0.001 ? seconds < 3600 ? (uint32_t) (seconds * 1000) : 3600000 : 1;
+	}
+	return b != NULL;
+}
+
+static bool readUef(struct ArqTape* t) {
+	if (t->file[0] == 0x1F && !unpack(t)) {
+		return false;
+	}
+	uint32_t room = 0;
+	float base = ACORN_BASE;
+	unsigned slowed = 1;
+	bool swapped = false;
+	size_t next;
+	for (size_t at = UEF_HEADER; t->size - at >= 6; at = next) {
+		unsigned const id = le(t->file + at, 2);
+		size_t size = le(t->file + at + 2, 4);
+		at += 6;
+		size = size < t->size - at ? size : t->size - at;
+		next = at + size;
+		const uint8_t* const p = t->file + at;
+		unsigned const zero = (unsigned) (ARQ_TAPE_HZ / (2 * base)), one = (unsigned) (ARQ_TAPE_HZ / (4 * base));
+		struct ArqTapeBlock* b = NULL;
+		switch (id) {
+		case 0x0000:
+			// MakeUEF took odd parity for even before its version 2.4
+			if (size >= 13 && !memcmp(p, "MakeUEF V", 9) && p[10] == '.') {
+				swapped = p[9] < '2' || (p[9] == '2' && p[11] < '4' && (p[12] < '0' || p[12] > '9'));
+			}
+			continue;
+		case 0x0104:
+			if (size < 3) {
+				continue;
+			}
+			// fall through
+		case 0x0100: {
+			unsigned const head = id == 0x0104 ? 3 : 0;
+			int const stops = head ? (int8_t) p[2] : 1;
+			unsigned const parity = head ? p[1] == 'O' ? 1 : p[1] == 'E' ? 2 : 0 : 0;
+			if (!(b = add(t, &room, ARQ_TAPE_FRAMED, 0))) {
+				return false;
+			}
+			setFrame(b, head && p[0] < 8 && p[0] ? p[0] : 8, parity && swapped ? 3 - parity : parity, stops == 2 || stops == -2 ? 2 : 1, slowed);
+			b->zero = (uint16_t) zero, b->one = (uint16_t) one;
+			b->at = (uint32_t) (at + head), b->size = (uint32_t) (size - head);
+			break;
+		}
+		case 0x0102: case 0x0114: {
+			// Single bits, or single cycles: a 1's is the fast one. Its first and last pulses may be half of one
+			bool const cycles = id == 0x0114;
+			unsigned const head = cycles ? 5 : 1;
+			if (size < head) {
+				continue;
+			}
+			uint32_t const held = (uint32_t) (size - head) * 8;
+			uint32_t count = cycles ? le(p, 3) : held > p[0] ? held - p[0] : 0;
+			count = count < held ? count : held;
+			uint32_t const from = t->pulseCount;
+			for (uint32_t i = 0; i < count; i++) {
+				bool const bit = p[head + i / 8] >> (cycles ? 7 - i % 8 : i % 8) & 1;
+				unsigned pulses = cycles ? 2 : bit ? 4 : 2;
+				pulses -= cycles && ((!i && p[3] == 'P') || (i + 1 == count && p[4] == 'P' && count > 1));
+				while (pulses--) {
+					if (!addPulse(t, EDGE, bit ? one : zero)) {
+						return false;
+					}
+				}
+			}
+			if (t->pulseCount != from) {
+				if (!(b = add(t, &room, ARQ_TAPE_DECODED, 0))) {
+					return false;
+				}
+				b->at = from, b->size = t->pulseCount - from;
+			}
+			break;
+		}
+		case 0x0110:
+			if (size >= 2 && !addTone(t, &room, le(p, 2), one)) {
+				return false;
+			}
+			break;
+		case 0x0111: {
+			// A tone with the byte AA in it
+			if (size < 4) {
+				continue;
+			}
+			// (Some files have the two tones the wrong way round, with none for the computer to find what follows by)
+			uint32_t const first = le(p, 2), second = le(p + 2, 2), before = second ? first : 0, after = second ? second : first;
+			uint32_t const from = t->pulseCount;
+			for (unsigned i = 0; i < 10; i++) {
+				bool const bit = i == 9 || (i && !(i & 1));
+				for (unsigned pulses = bit ? 4 : 2; pulses--;) {
+					if (!addPulse(t, EDGE, bit ? one : zero)) {
+						return false;
+					}
+				}
+			}
+			if (!addTone(t, &room, before, one) || !(b = add(t, &room, ARQ_TAPE_DECODED, 0))) {
+				return false;
+			}
+			b->at = from, b->size = t->pulseCount - from;
+			if (!addTone(t, &room, after, one)) {
+				return false;
+			}
+			break;
+		}
+		case 0x0112:
+			if (size >= 2 && !addGap(t, &room, le(p, 2) / (2.0 * base))) {
+				return false;
+			}
+			break;
+		case 0x0116:
+			if (size >= 4 && !addGap(t, &room, number32(p))) {
+				return false;
+			}
+			break;
+		case 0x0113:
+			if (size >= 4 && number32(p) >= 300 && number32(p) <= 9600) {
+				base = number32(p);
+			}
+			break;
+		case 0x0117:
+			slowed = size >= 2 && le(p, 2) == 300 ? 4 : 1;
+			break;
+		default: break;  // what's about the tape and not on it, or other machines'
+		}
 	}
 	return t->count != 0;
 }
@@ -582,10 +784,11 @@ struct ArqTape* arqTapeOpen(const uint8_t* data, size_t size) {
 	t->size = size;
 	t->hz = ARQ_TAPE_HZ;
 	bool const tzx = size > 10 && !memcmp(data, "ZXTape!\x1A", 8), cas = size > 8 && !memcmp(data, casMark, 8);
+	bool const uef = size > 12 && (!memcmp(data, "UEF File!", 10) || (data[0] == 0x1F && data[1] == 0x8B));
 	bool const waves = size > WAVE_HEADER && (!memcmp(data, "C64-TAPE-RAW", 12) || !memcmp(data, "C16-TAPE-RAW", 12));
 	bool const wav = size > 44 && !memcmp(data, "RIFF", 4) && !memcmp(data + 8, "WAVE", 4);
 	bool const t88 = size > T88_HEADER && !memcmp(data, "PC-8801 Tape Image(T88)", T88_HEADER);
-	if (!(t88 ? readT88(t) : cmtIs(data, size) ? readCmt(t) : wav ? readWav(t) : sharpIs(data, size) ? readSharp(t) : tzx ? readTzx(t) : cas ? readCas(t) : waves ? readWaves(t) : readTap(t))) {
+	if (!(t88 ? readT88(t) : cmtIs(data, size) ? readCmt(t) : wav ? readWav(t) : sharpIs(data, size) ? readSharp(t) : tzx ? readTzx(t) : cas ? readCas(t) : uef ? readUef(t) : waves ? readWaves(t) : readTap(t))) {
 		arqTapeClose(t);
 		return NULL;
 	}
@@ -661,8 +864,8 @@ void arqTapeLoaded(const struct ArqTape* t, struct ArqTapeAt* at) {
 	const struct ArqTapeBlock* const b = &t->blocks[at->block];
 	bool const framed = b->kind == ARQ_TAPE_FRAMED;
 	at->level &= 1;
-	at->half &= framed ? 3 : 1;
-	at->bit = framed ? at->bit % 11 : at->bit & 7;
+	at->half = framed ? at->half % (4 * b->slowed) : at->half & 1;
+	at->bit = framed ? at->bit % frameBits(b) : at->bit & 7;
 	if (at->stage > STAGE_PAUSE || at->byte > b->size || at->loopBlock >= count) {
 		arqTapeSeek(at, at->block);
 	}
@@ -799,10 +1002,18 @@ enum ArqTapeEvent arqTapeNext(const struct ArqTape* t, struct ArqTapeAt* at, boo
 				*level = high;
 				return ARQ_TAPE_PULSE;
 			} else if (b->kind == ARQ_TAPE_FRAMED) {
-				bool const one = at->bit > 8 || (at->bit && t->file[b->at + at->byte] >> (at->bit - 1) & 1);
-				if (++at->half >= (one ? 4 : 2)) {
+				uint8_t const byte = t->file[b->at + at->byte];
+				bool one = at->bit != 0;
+				if (at->bit && at->bit <= b->bits) {
+					one = byte >> (at->bit - 1) & 1;
+				} else if (at->bit == b->bits + 1 && b->parity) {
+					uint8_t ones = byte & ((1u << b->bits) - 1);
+					ones ^= ones >> 4, ones ^= ones >> 2, ones ^= ones >> 1;
+					one = (ones & 1) ^ (b->parity & 1);
+				}
+				if (++at->half >= (one ? 4 : 2) * b->slowed) {
 					at->half = 0;
-					if (++at->bit == 11) {
+					if (++at->bit == frameBits(b)) {
 						at->bit = 0;
 						at->byte++;
 					}

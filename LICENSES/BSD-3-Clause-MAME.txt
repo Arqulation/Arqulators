@@ -2,6 +2,17 @@ Parts of Arqulators are ported from MAME 0.289 (https://github.com/mamedev/mame,
 f34f02505e32c1993c6a782b6814232cbfc74e36), whose files each name their copyright holders. These are the
 files used, all under the BSD-3-Clause license below:
 
+cpu/h8:
+  src/devices/cpu/h8/h8.cpp, h8.lst, h83002.cpp, h83006.cpp, h8_adc.cpp, h8_intc.cpp, h8_port.cpp, h8_sci.cpp,
+  h8_timer16.cpp, h8_watchdog.cpp               Copyright Olivier Galibert
+
+cpu/m37702:
+  src/devices/cpu/m37710/m37710.cpp, m37710.h, m37710cm.h, m37710il.h, m37710op.h
+                                                Copyright R. Belmont, Karl Stenerud
+
+snd/c352:
+  src/devices/sound/c352.cpp, c352.h            Copyright R. Belmont, superctr
+
 io/z80:
   src/devices/machine/z80ctc.cpp                Copyright Wilbert Pol
   src/devices/machine/z80dma.cpp                Copyright Couriersud

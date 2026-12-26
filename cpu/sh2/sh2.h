@@ -340,6 +340,9 @@ extern void (*sh2CodeDrop)(void);
 void sh2CodeChanged(void);
 void sh2CodeLoaded(const uint16_t* before, const uint16_t* now);
 void sh2CodeWritten(uint32_t A, unsigned size);
+// Turbo, where play has to go on from a save as from loading it (at that save, and at every load): code that changes
+// itself is counted from none again.
+void sh2CodeReplay(void);
 void sh2CodeHit(uint32_t A, unsigned size);
 // The line holding A dropped from both SH-2s' caches, for a write that doesn't come from either.
 void sh2Purge(uint32_t A);
