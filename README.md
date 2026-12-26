@@ -95,6 +95,8 @@ layout every core's options follow, in RetroArch and in the app alike.
   its timers. The PSG is the emulator's to run (`snd/ay8910`).
 - `cpu/mn10200`, `snd/zsg2` and `snd/tms57002`: Panasonic's MN10200 (`arqulators-mn10200`), and Zoom's ZSG-2 and Texas Instruments'
   TMS57002 (`arqulators-zoom`), the parts of Taito's Zoom sound boards, for arqPSX, adapted from MAME's.
+- `cpu/adsp21xx`: Analog Devices' ADSP-2105 and 2181 signal processors (`arqulators-adsp21xx`), from arqCADE, with the 2181's interrupts,
+  ports, overlays and instructions added by its manual, for arqPSX. The board does the serial ports, the timer and the byte memory's DMA.
 - `snd/ymf271` and `snd/ymz280b`: Yamaha's YMF271 (`arqulators-ymf271`), FM voices and samples, and YMZ280B (`arqulators-ymz280b`), eight
   channels of samples, from arqCADE, after MAME's. The machine hands them the time and gets their samples.
 - `snd/opll`: Yamaha's OPLL (`arqulators-opll`), for arqGEN's Master System and arqNES's VRC7 and karaoke
@@ -319,7 +321,7 @@ when `ARQULATORS_SPIRV_TOOL` names one.
 Licensed under the GNU General Public License, version 2 or (at your option) any later version (`LICENSE`),
 with the parts of `gb/` that follow SameBoy under its Expat license too (`LICENSES/SameBoy.txt`) and
 `cpu/m68k`, `cpu/v30`, `cpu/w65816`, `snd/opn`, `snd/sn76489` and `vdp/tms9918`, ported from ares, under ares's ISC license too (`LICENSES/ISC-ares.txt`), `snd/opll`, made from emu2413 (MIT, `LICENSES/MIT-emu2413.txt`) and ares (ISC), `snd/opm`, `snd/opl4`, `snd/opna` and `snd/opnb` (by way of Geolith, BSD-3-Clause, `LICENSES/BSD-3-Clause-Geolith.txt`), ported from
-ymfm (BSD-3-Clause, `LICENSES/BSD-3-Clause-ymfm.txt`), and `cpu/h8`, `cpu/m37702`, `cpu/mn10200`, `snd/c352`, `snd/tms57002`, `snd/ymf271`, `snd/ymz280b`, `snd/zsg2`, `snd/msm6295`, `snd/qsound`, `io/ata` and `io/z80`, ported from MAME, under
+ymfm (BSD-3-Clause, `LICENSES/BSD-3-Clause-ymfm.txt`), and `cpu/h8`, `cpu/m37702`, `cpu/mn10200`, `cpu/adsp21xx`, `snd/c352`, `snd/tms57002`, `snd/ymf271`, `snd/ymz280b`, `snd/zsg2`, `snd/msm6295`, `snd/qsound`, `io/ata` and `io/z80`, ported from MAME, under
 their BSD-3-Clause license too (`LICENSES/BSD-3-Clause-MAME.txt`), except
 `libretro/vulkan/libretro_vulkan.h` (MIT, its own header), `app/stb_truetype.h`
 (public domain or MIT), `app/gfx/sgsr.frag` (BSD-3-Clause, from Qualcomm's Snapdragon Game Super Resolution:

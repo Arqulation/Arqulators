@@ -41,6 +41,12 @@ target_compile_options(arqulators-h8 PRIVATE -Wall -Wextra)
 add_library(arqulators-mn10200 INTERFACE)
 target_include_directories(arqulators-mn10200 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/cpu/mn10200)
 
+# Analog Devices' ADSP-2105 and 2181 (cpu/adsp21xx).
+add_library(arqulators-adsp21xx STATIC cpu/adsp21xx/adsp21xx.c)
+target_include_directories(arqulators-adsp21xx PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/cpu/adsp21xx)
+set_target_properties(arqulators-adsp21xx PROPERTIES C_STANDARD 11 POSITION_INDEPENDENT_CODE ON)
+target_compile_options(arqulators-adsp21xx PRIVATE -Wall -Wextra)
+
 # The 65C816 (cpu/w65816), the same way: w65816.h has its registers, w65816.inc its instructions.
 add_library(arqulators-w65816 INTERFACE)
 target_include_directories(arqulators-w65816 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/cpu/w65816)
