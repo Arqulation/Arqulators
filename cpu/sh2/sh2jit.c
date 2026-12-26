@@ -328,6 +328,31 @@ static unsigned cacheLine(uint32_t A)
 	return ((A >> 10) & 3) << 6 | ((A >> 4) & 0x3F);
 }
 
+// Turbo: the cartridge's ROM (sh2config.h SH2_JIT_ROM), which no write reaches: code from it is compiled as it
+// stands. (The machine calls sh2CodeChanged() if it changes it all the same.)
+bool codeFixed(uint32_t A)
+{
+#ifdef SH2_JIT_ROM
+	return Lean && A < 0x40000000 && (A & 0x1FFFFFFF) - SH2_JIT_ROM < SH2_JIT_ROM_SIZE;
+#else
+	(void) A;
+	return false;
+#endif
+}
+
+// Whether the words from A to A + n are ones compiled code can take as they are: a write over them takes it out,
+// or there's none.
+bool codeKnown(uint32_t A, uint32_t n)
+{
+	return (SH2_JIT_IN_RAM(A) && SH2_JIT_IN_RAM(A + n) && !smcNear(A, n)) || (codeFixed(A) && codeFixed(A + n));
+}
+
+// The same of a literal, read in no more time than the ROM's in the cache.
+bool literalKnown(uint32_t L)
+{
+	return ((L >> 25) == 3 && !SH2_RAM_CACHED(L) && !smcNear(L, 4)) || (L < 0x20000000 && codeFixed(L) && codeFixed(L + 2));
+}
+
 static void cacheWord(unsigned which, uint32_t a)
 {
 	sh2CacheCode[which][cacheLine(a)] |= 1u << ((a >> 1) & 7);
@@ -394,7 +419,7 @@ static void blkCount(const struct Blk* b, int d)
 		}
 		return;
 	}
-	for (uint32_t a = b->lo; a <= b->hi; a += 2) {
+	for (uint32_t a = b->lo; !codeFixed(b->lo) && a <= b->hi; a += 2) {
 		blkCountWord(a, d);
 	}
 	for (unsigned i = 0; i < b->nmarks; i++) {
@@ -408,7 +433,7 @@ static bool blkUses(const struct Blk* b, uint32_t off)
 	if (off < b->slo || off > b->shi) {
 		return false;
 	}
-	if (((off - b->lo) & SH2_JIT_RAM_MASK) <= ((b->hi - b->lo) & SH2_JIT_RAM_MASK)) {
+	if (!codeFixed(b->lo) && ((off - b->lo) & SH2_JIT_RAM_MASK) <= ((b->hi - b->lo) & SH2_JIT_RAM_MASK)) {
 		return true;
 	}
 	for (unsigned i = 0; i < b->nmarks; i++) {
@@ -431,6 +456,17 @@ static void blkJoin(int32_t id, uint32_t a)
 
 void blockKeep(unsigned which, const struct Sh2* c, uint32_t lo, uint32_t hi, const uint32_t* marks, unsigned nmarks, bool noFetch, void* code, void* fast)
 {
+	// (The ROM's words need no marks.)
+	uint32_t kept[2 * BLOCK_MAX + 8];
+	unsigned n = 0;
+	for (unsigned i = 0; i < nmarks; i++) {
+		if (!codeFixed(marks[i])) {
+			kept[n++] = marks[i];
+		}
+	}
+	marks = kept;
+	nmarks = n;
+	const bool fixed = codeFixed(lo);
 	const int32_t id = BlkCount++;
 	struct Blk* b = &Blks[id];
 	b->code = code;
@@ -444,7 +480,10 @@ void blockKeep(unsigned which, const struct Sh2* c, uint32_t lo, uint32_t hi, co
 	b->src = SrcUsed;
 	b->slo = lo & 0xFFFFE;
 	b->shi = hi & 0xFFFFE;
-	if (b->shi < b->slo) {
+	if (fixed) {
+		b->slo = 0xFFFFE;
+		b->shi = 0;
+	} else if (b->shi < b->slo) {
 		b->slo = 0;
 		b->shi = 0xFFFFE;
 	}
@@ -468,7 +507,7 @@ void blockKeep(unsigned which, const struct Sh2* c, uint32_t lo, uint32_t hi, co
 	BlkHeads[BLK_HASH(which, b->pc)] = id;
 	if (noFetch) {
 		// (With the word past the last instruction, a delay slot or what the end's state carries.)
-		for (uint32_t a = lo; a <= hi; a += 2) {
+		for (uint32_t a = lo; !fixed && a <= hi; a += 2) {
 			blkJoin(id, a);
 		}
 		for (unsigned i = 0; i < nmarks; i++) {
@@ -533,7 +572,7 @@ void jumpSeen(struct Sh2* c, uint32_t target)
 	c->Pipe_ID = w | (uint32_t) Decode[w] << 24;
 	c->Pipe_IF = sh2JitFetchWord(c, target + 2);
 	const struct Entry* en = &Table[c->which][TABLE_INDEX(c->PC)];
-	if (en->fast && en->pc == c->PC && en->pipe_id == c->Pipe_ID && en->pipe_if == c->Pipe_IF && SH2_JIT_IN_RAM(target) && noFetchAt(target)) {
+	if (en->fast && en->pc == c->PC && en->pipe_id == c->Pipe_ID && en->pipe_if == c->Pipe_IF && (SH2_JIT_IN_RAM(target) || codeFixed(target)) && noFetchAt(target)) {
 		Jumps[c->which][JUMP_INDEX(target)] = (struct Sh2Jump) { target, en->fast };
 	}
 }
@@ -542,7 +581,7 @@ void jumpSeen(struct Sh2* c, uint32_t target)
 bool noFetchAt(uint32_t A0)
 {
 	// (Code an SH-2 keeps writing over gets the compare back; a cache's array has no compare.)
-	return (SH2_JIT_IN_RAM(A0) && !smcNear(A0, BLOCK_MAX * 2 + 8)) || (A0 >> 29) == 6;
+	return (SH2_JIT_IN_RAM(A0) && !smcNear(A0, BLOCK_MAX * 2 + 8)) || (codeFixed(A0) && codeFixed(A0 + BLOCK_MAX * 2 + 8)) || (A0 >> 29) == 6;
 }
 
 // The words of a line of a cache's data array (as sh2.h sh2CacheCode) that a block taken from it uses.
@@ -633,15 +672,17 @@ static void* blockAgain(const struct Sh2* c, unsigned which, void** fast)
 		for (uint32_t a = b->lo; same && a <= b->hi; a += 2) {
 			same = *src++ == wordAt(a);
 		}
+		uint32_t at = b->lo;
 		for (unsigned k = 0; same && k < b->nmarks; k++, src += 2) {
 			same = src[1] == wordAt(src[0]);
+			at = same || !codeFixed(at) ? at : src[0];
 		}
 		if (!same) {
 			// (An SH-2 wrote other instructions over it and they run: code that changes itself, by
 			// 256 bytes as sh2CodeSmc counts it.)
 			if (b->byCpu) {
 				b->byCpu = false;
-				uint8_t* const n = &sh2CodeSmc[(b->lo & SH2_JIT_RAM_MASK) >> 8];
+				uint8_t* const n = &sh2CodeSmc[(at & SH2_JIT_RAM_MASK) >> 8];
 				*n += *n < 255;
 			}
 			continue;
