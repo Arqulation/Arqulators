@@ -923,6 +923,14 @@ static void store(struct H8* c, uint32_t at, uint8_t data) {
 		bus->write(at, data);
 	}
 }
+static void storeWord(struct H8* c, uint32_t at, uint16_t data) {
+	if (bus->writeWord && at > bus->romMask && (c->kind == H8_3002 ? at < SMALL_RAM_AT : !own(at) && (at < RAM_AT || at >= RAM_END))) {
+		bus->writeWord(at, data);
+	} else {
+		store(c, at, (uint8_t) (data >> 8));
+		store(c, at + 1, (uint8_t) data);
+	}
+}
 static uint8_t read8(struct H8* c, uint32_t at) {
 	c->clock += 2;
 	uint8_t const data = load(c, at & 0xFFFFFF);
@@ -948,16 +956,14 @@ static void write16(struct H8* c, uint32_t at, uint16_t data) {
 	at &= 0xFFFFFE;
 	if (c->kind == H8_3002) {
 		if (at < SMALL_RAM_END || !smallWrite16(c, at, data)) {
-			store(c, at, (uint8_t) (data >> 8));
-			store(c, at + 1, (uint8_t) data);
+			storeWord(c, at, data);
 		}
 	} else if (at >= 0xFFFF68 && at < 0xFFFF80) {
 		timerWrite(c, at, data, 0xFFFF);
 	} else if (at == 0xFFFF8C) {
 		dogWrite(c, data);
 	} else {
-		store(c, at, (uint8_t) (data >> 8));
-		store(c, at + 1, (uint8_t) data);
+		storeWord(c, at, data);
 	}
 	catchUp(c);
 }

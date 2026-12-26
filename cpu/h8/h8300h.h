@@ -74,6 +74,7 @@ struct H8Bus {
 	uint8_t (*in)(enum H8Port port);
 	void (*out)(enum H8Port port, uint8_t data);
 	// The rest may be left out:
+	void (*writeWord)(uint32_t at, uint16_t data);  // (left out, a word goes as two bytes, the upper one first)
 	uint16_t (*analog)(unsigned channel);          // the converter's inputs, 10 bits
 	void (*sent)(unsigned serial, bool level);     // a serial line's output, and the clock beside it
 	void (*clocked)(unsigned serial, bool level);
