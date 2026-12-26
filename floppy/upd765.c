@@ -540,6 +540,9 @@ static void writeByte(struct Upd765* f, const struct Upd765Drives* d, uint32_t t
 	case SEGMENT_DATA:
 		if (format) {
 			byte = f->command[5];
+		} else if (f->ending == 2) {
+			byte = f->data;
+			f->ending = 1;
 		} else if (f->ending || f->moved >= wantedBytes(f)) {
 			byte = 0;
 		} else {
@@ -740,7 +743,8 @@ uint8_t upd765Status(const struct Upd765* f) {
 
 void upd765Tc(struct Upd765* f) {
 	if (f->phase == PHASE_EXECUTION) {
-		f->ending = 1;
+		// A byte that the CPU has given and the disk hasn't come to yet is still written
+		f->ending = f->step == STEP_WRITE && f->mode == MODE_WRITE && f->request == REQUEST_NONE && f->moved < wantedBytes(f) ? 2 : 1;
 		f->request = REQUEST_NONE;
 	}
 }
