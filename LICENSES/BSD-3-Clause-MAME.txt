@@ -2,6 +2,13 @@ Parts of Arqulators are ported from MAME 0.289 (https://github.com/mamedev/mame,
 f34f02505e32c1993c6a782b6814232cbfc74e36), whose files each name their copyright holders. These are the
 files used, all under the BSD-3-Clause license below:
 
+cpu/m37702:
+  src/devices/cpu/m37710/m37710.cpp, m37710.h, m37710cm.h, m37710il.h, m37710op.h
+                                                Copyright R. Belmont, Karl Stenerud
+
+snd/c352:
+  src/devices/sound/c352.cpp, c352.h            Copyright R. Belmont, superctr
+
 snd/msm6295:
   src/devices/sound/okim6295.cpp, okim6295.h    Copyright Mirko Buffoni, Aaron Giles
   src/devices/sound/okiadpcm.cpp, okiadpcm.h    Copyright Andrew Gardner, Aaron Giles

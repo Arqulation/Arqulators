@@ -26,6 +26,11 @@ target_include_directories(arqulators-z80 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/
 add_library(arqulators-m6502 INTERFACE)
 target_include_directories(arqulators-m6502 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/cpu/m6502)
 
+# Mitsubishi's M37702 (cpu/m37702), Namco's C69 to C76, the same way: m37702.h has its state, m37702.inc its
+# instructions.
+add_library(arqulators-m37702 INTERFACE)
+target_include_directories(arqulators-m37702 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/cpu/m37702)
+
 # Intel's MCS-48 (cpu/mcs48), the 8048 family, the same way: mcs48.h has its registers, mcs48.inc its
 # instructions.
 add_library(arqulators-mcs48 INTERFACE)
@@ -81,6 +86,10 @@ target_include_directories(arqulators-m6522 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR
 # Oki's MSM6295 ADPCM chip (snd/msm6295), the same way: msm6295.h has its state, msm6295.inc its steps.
 add_library(arqulators-msm6295 INTERFACE)
 target_include_directories(arqulators-msm6295 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/snd/msm6295)
+
+# Namco's C352 (snd/c352), the same way: c352.h has its state, c352.inc its steps.
+add_library(arqulators-c352 INTERFACE)
+target_include_directories(arqulators-c352 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/snd/c352)
 
 # Capcom's QSound (snd/qsound), the same way: qsound.h has its state, qsound.inc its steps.
 add_library(arqulators-qsound INTERFACE)
