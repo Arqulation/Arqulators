@@ -47,7 +47,7 @@ static unsigned side(const struct Upd765* f, const struct Upd765Drives* d) {
 
 // The image's cylinder that its head is over
 static unsigned under(const struct Upd765* f, const struct Upd765Drives* d, unsigned drive) {
-	return f->drives[drive].cylinder * (d->apart[drive] ? d->apart[drive] : 1u);
+	return f->drives[drive].cylinder * (d->apart[drive] ? d->apart[drive] : 1u) / (d->between[drive] ? d->between[drive] : 1u);
 }
 
 static const struct ArqDiskTrack* track(const struct Upd765* f, const struct Upd765Drives* d) {
@@ -58,8 +58,13 @@ static const struct ArqDiskTrack* track(const struct Upd765* f, const struct Upd
 	return arqDiskTrack(d->disk[drive], under(f, d, drive), side(f, d));
 }
 
-static uint32_t ticks(const struct Upd765Drives* d, uint32_t milliseconds) {
-	return (uint32_t) ((uint64_t) milliseconds * 1000000 * 8000000 / (d->clock ? d->clock : 4000000));
+// At high density its clock is twice as fast, and the disk turns 6 times where it did 5: by the disk's time, all takes 3/5 as long
+static inline uint32_t chipTime(const struct Upd765* f, uint32_t time) {
+	return f->high ? time / 5 * 3 : time;
+}
+
+static uint32_t ticks(const struct Upd765* f, const struct Upd765Drives* d, uint32_t milliseconds) {
+	return chipTime(f, (uint32_t) ((uint64_t) milliseconds * 1000000 * 8000000 / (d->clock ? d->clock : 4000000)));
 }
 
 static uint16_t crcOf(uint16_t crc, uint8_t byte) {
@@ -74,12 +79,17 @@ static uint32_t sizeOf(unsigned n) {
 	return 128u << (n < 8 ? n : 8);
 }
 
+void upd765Density(struct Upd765* f, bool high) {
+	f->high = high;
+}
+
 void upd765Reset(struct Upd765* f) {
-	uint8_t const motor = f->motor;
+	uint8_t const motor = f->motor, high = f->high;
 	uint32_t const angle = f->angle, spinning = f->spinning, random = f->at.random;
 	uint8_t const cylinders[2] = { f->drives[0].cylinder, f->drives[1].cylinder };
 	memset(f, 0, sizeof(*f));
 	f->motor = motor;
+	f->high = high;
 	f->angle = angle;
 	f->spinning = spinning;
 	f->at.random = random ? random : 1;
@@ -204,7 +214,7 @@ static void idRead(struct Upd765* f) {
 		f->segment = SEGMENT_GAP_2;
 		f->segmentLeft = 0;
 		f->chunkBytes = 0;
-		f->wait = BYTE_TIME;
+		f->wait = chipTime(f, BYTE_TIME);
 		f->moved = 0;
 		f->request = REQUEST_WRITE;
 		return;
@@ -382,7 +392,7 @@ static void flush(struct Upd765* f, const struct Upd765Drives* d) {
 		return;
 	}
 	unsigned const drive = unit(f);
-	uint32_t const cells = f->chunkBytes * 8u, time = cells * CELL_TIME;
+	uint32_t const cells = f->chunkBytes * 8u, time = chipTime(f, cells * CELL_TIME);
 	if (d->disk[drive]) {
 		arqDiskWrite(d->disk[drive], under(f, d, drive), side(f, d), f->written, f->chunk, cells, time);
 	}
@@ -509,7 +519,7 @@ static void beginWrite(struct Upd765* f) {
 	f->chunkBytes = 0;
 	f->written = 0;
 	f->last = 0;
-	f->wait = BYTE_TIME;
+	f->wait = chipTime(f, BYTE_TIME);
 }
 
 static void headDown(struct Upd765* f, const struct Upd765Drives* d) {
@@ -528,7 +538,7 @@ static void transfer(struct Upd765* f, const struct Upd765Drives* d, unsigned mo
 	f->mode = (uint8_t) mode;
 	f->phase = PHASE_EXECUTION;
 	f->step = STEP_HEAD;
-	f->wait = f->loaded ? 0 : ticks(d, 2u * (f->load ? f->load : 128));
+	f->wait = f->loaded ? 0 : ticks(f, d, 2u * (f->load ? f->load : 128));
 	f->holes = f->sawId = f->ending = f->deleted = 0;
 	f->request = REQUEST_NONE;
 	if (mode == MODE_WRITE) {
@@ -559,7 +569,7 @@ static void seek(struct Upd765* f, const struct Upd765Drives* d, bool recalibrat
 	if (recalibrate) {
 		drive->present = 77;
 	}
-	drive->stepIn = ticks(d, 16u - f->stepRate);
+	drive->stepIn = ticks(f, d, 16u - f->stepRate);
 	if (!drive->steps || (recalibrate && !drive->cylinder)) {
 		drive->steps = 0;
 		drive->present = drive->target;
@@ -685,7 +695,7 @@ static void runSeek(struct Upd765* f, const struct Upd765Drives* d, struct Upd76
 			return;
 		}
 		time -= drive->stepIn;
-		drive->stepIn = ticks(d, 16u - f->stepRate);
+		drive->stepIn = ticks(f, d, 16u - f->stepRate);
 		drive->steps--;
 		if (drive->target > drive->present) {
 			drive->present++;
@@ -744,7 +754,7 @@ static uint32_t runTransfer(struct Upd765* f, const struct Upd765Drives* d, uint
 			return time;
 		}
 		time = f->wait;
-		f->wait = BYTE_TIME;
+		f->wait = chipTime(f, BYTE_TIME);
 		writeByte(f, d, time);
 		return time;
 	}
@@ -754,13 +764,14 @@ static uint32_t runTransfer(struct Upd765* f, const struct Upd765Drives* d, uint
 	if (f->at.cell == UINT32_MAX) {
 		arqDiskSeek(t, &f->at, f->angle);
 	}
+	unsigned const same = arqDiskHigh(d->disk[unit(f)]) == (bool) f->high;
 	uint32_t at = f->angle;
 	while (f->phase == PHASE_EXECUTION && f->step != STEP_WRITE && f->at.cell != UINT32_MAX) {
 		uint32_t ends = arqDiskTime(t, f->at.zone, f->at.cell + 1);
 		if (ends > f->angle + time) {
 			return time;
 		}
-		unsigned const bit = arqDiskNext(t, &f->at, &ends);
+		unsigned const bit = arqDiskNext(t, &f->at, &ends) & same;   // (cells of the other density don't look like any)
 		at = ends;
 		readCell(f, bit);
 		if (ends == ARQ_DISK_TURN) {
@@ -785,6 +796,7 @@ static uint32_t cellsFor(const struct Upd765* f, const struct Upd765Drives* d) {
 }
 
 void upd765Run(struct Upd765* f, const struct Upd765Drives* d, uint32_t time) {
+	time += f->high ? time / 5 : 0;
 	while (time) {
 		// Never past more than one index hole at once
 		bool const waits = f->phase == PHASE_EXECUTION && (f->step == STEP_HEAD || f->step == STEP_ID || f->step == STEP_INDEX);
@@ -797,7 +809,7 @@ void upd765Run(struct Upd765* f, const struct Upd765Drives* d, uint32_t time) {
 				finish(f, ST0_ABNORMAL | ST0_NOT_READY);
 			} else {
 				part = runTransfer(f, d, part);
-				f->loaded = ticks(d, 16u * (f->unload ? f->unload : 16));
+				f->loaded = ticks(f, d, 16u * (f->unload ? f->unload : 16));
 			}
 		} else {
 			f->loaded -= f->loaded < part ? f->loaded : part;
@@ -833,6 +845,7 @@ void upd765Changed(struct Upd765* f, const struct Upd765Drives* d) {
 }
 
 void upd765Loaded(struct Upd765* f, const struct Upd765Drives* d) {
+	f->high &= 1;
 	f->angle %= ARQ_DISK_TURN;
 	f->written %= ARQ_DISK_TURN;
 	f->spinning = f->spinning < FULL_SPEED ? f->spinning : FULL_SPEED;

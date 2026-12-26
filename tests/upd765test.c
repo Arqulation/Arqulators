@@ -224,6 +224,80 @@ static void others(void) {
 	arqDiskClose(disk);
 }
 
+// A high-density .d88 of 2 cylinders, 26 sectors of 256 bytes a track: read, written and formatted, neither density at the other's rate,
+// and an ordinary disk in a drive of 80 tracks
+static void highDensity(void) {
+	enum { FIRST = 0x2B0, SECTORS = 26, SIDE = SECTORS * 272, SIZE = FIRST + 4 * SIDE };
+	static uint8_t file[SIZE];
+	file[0x1B] = 0x20;
+	for (unsigned b = 0; b < 4; b++) {
+		file[0x1C + b] = (uint8_t) (SIZE >> 8 * b);
+		for (unsigned n = 0; n < 4; n++) {
+			file[0x20 + n * 4 + b] = (uint8_t) ((FIRST + n * SIDE) >> 8 * b);
+		}
+	}
+	for (unsigned n = 0; n < 4 * SECTORS; n++) {
+		uint8_t const header[16] = { (uint8_t) (n / SECTORS / 2), n / SECTORS & 1, (uint8_t) (n % SECTORS + 1), 1, SECTORS, [15] = 1 };
+		memcpy(file + FIRST + n * 272, header, 16);
+		for (unsigned b = 0; b < 256; b++) {
+			file[FIRST + n * 272 + 16 + b] = (uint8_t) (b * 7 ^ n * 29);
+		}
+	}
+	open();
+	COMMAND(0x03, 0xDF, 0x03);
+	upd765Density(&f, true);
+	COMMAND(0x4A, 0);
+	check("an ordinary disk at high density", result[0] & 0xC0, 0x40);
+	upd765Density(&f, false);
+	d.between[0] = 2;
+	f.drives[0].cylinder = 2;
+	COMMAND(0x4A, 0);
+	check("its cylinder 1 under an 80-track drive's 2", result[3], 1);
+	f.drives[0].cylinder = 0;
+	d.between[0] = 0;
+	arqDiskClose(d.disk[0]);
+	d.disk[0] = arqDiskOpenHigh(file, SIZE);
+	check("a high-density disk", d.disk[0] != NULL, 1);
+	d.heads[0] = 2;
+	upd765Changed(&f, &d);
+	COMMAND(0x4A, 0);
+	check("it, at double density", result[0] & 0xC0, 0x40);
+	upd765Density(&f, true);
+	for (unsigned s = 0; s < 4; s++) {
+		static uint8_t read[9] = { 0x46, 0, 0, 0, 1, 1, SECTORS, 14, 0xFF };
+		read[1] = (uint8_t) (s << 2 & 4), read[2] = (uint8_t) (s >> 1), read[3] = s & 1;
+		f.drives[0].cylinder = f.drives[0].present = (uint8_t) (s >> 1);
+		upd765Changed(&f, &d);
+		command(9, read);
+		check("a track of it", count, SECTORS * 256);
+		unsigned wrong = 0;
+		for (unsigned b = 0; b < SECTORS * 256; b++) {
+			wrong += got[b] != file[FIRST + (s * SECTORS + b / 256) * 272 + 16 + b % 256];
+		}
+		check("wrong bytes of it", wrong, 0);
+	}
+	static uint8_t mine[256 + SECTORS * 4];
+	for (unsigned b = 0; b < 256; b++) {
+		mine[b] = (uint8_t) (b * 13 + 5);
+	}
+	give = mine;
+	COMMAND(0x45, 4, 1, 1, 5, 1, 5, 14, 0xFF);
+	check("a sector written", count, 256);
+	COMMAND(0x46, 4, 1, 1, 4, 1, 6, 14, 0xFF);
+	check("read back", !memcmp(got + 256, mine, 256) && got[0] == file[FIRST + (3 * SECTORS + 3) * 272 + 16] && got[512] == file[FIRST + (3 * SECTORS + 5) * 272 + 16], 1);
+	for (unsigned n = 0; n < SECTORS; n++) {
+		mine[n * 4] = 1, mine[n * 4 + 1] = 0, mine[n * 4 + 2] = (uint8_t) (n + 1), mine[n * 4 + 3] = 1;
+	}
+	COMMAND(0x4D, 0, 1, SECTORS, 54, 0x40);
+	check("a track formatted", count, SECTORS * 4);
+	COMMAND(0x46, 0, 1, 0, 1, 1, SECTORS, 14, 0xFF);
+	check("and read", count == SECTORS * 256 && got[0] == 0x40 && got[SECTORS * 256 - 1] == 0x40, 1);
+	upd765Density(&f, false);
+	d.heads[0] = 1;
+	arqDiskClose(d.disk[0]);
+	d.disk[0] = NULL;
+}
+
 int main(void) {
 	build();
 	open();
@@ -448,6 +522,8 @@ int main(void) {
 	check("still seeking", steps && steps - f.drives[1].steps <= 1, 1);
 	arqDiskClose(d.disk[1]);
 	arqDiskClose(d.disk[0]);
+	d.disk[0] = d.disk[1] = NULL;
+	highDensity();
 	check("states loaded otherwise than saved", spoilt, 0);
 	printf("%d checks, %d failed\n", checks, failures);
 	return failures != 0;
