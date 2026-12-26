@@ -9,8 +9,8 @@
 #include <stdint.h>
 
 // Intel's x86 family: its registers. Its instructions are in x86.inc, which a machine includes after defining
-// its bus (x86.inc lists what), so the compiler inlines the bus into the CPU. The registers are 32 bits wide and
-// the segments have their bases beside them for the 386 and later; so far the 8086 and 8088 are here.
+// its bus (x86.inc lists what), so the compiler inlines the bus into the CPU. That one is the 8086 and 8088, a clock at a
+// time; x86p.inc has the later ones with their protection, an instruction at a time. So far it has the 80286.
 
 _Static_assert(__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__, "the byte registers are the word registers' halves");
 
@@ -25,6 +25,10 @@ enum {
 enum X86Cycle { X86_IDLE, X86_FETCH, X86_READ, X86_WRITE, X86_IN, X86_OUT, X86_ACK, X86_HALT };
 
 enum X86Due { X86_NOTHING, X86_TRAP, X86_NMI, X86_INTR };
+
+// What a segment may be used for
+enum X86Rights { X86_READABLE = 1, X86_WRITABLE = 2, X86_DOWN = 4, X86_CODE = 8 };
+enum { X86_PE = 1, X86_MP = 2, X86_EM = 4, X86_TS = 8 };   // the machine status word
 
 struct X86 {
 	uint32_t r[8];        // AX CX DX BX SP BP SI DI
@@ -62,7 +66,17 @@ struct X86 {
 	uint8_t trapped;      // the instruction that ended began with TF set, and its trap hasn't come yet
 	uint8_t tracing;      // TF, as the next instruction begins with it
 	uint8_t reserved[3];
+	// From the 80286 on: what the segments' descriptors said, and the system's registers
+	uint32_t limit[6];    // the last offset there is, or with X86_DOWN the last there isn't
+	uint8_t rights[6];    // enum X86Rights
+	uint8_t cpl;          // the privilege level
+	uint8_t shut;         // a fault came while a double one was delivered: nothing until a reset
+	uint32_t cr0;         // the 80286's machine status word
+	uint32_t gdt, idt;    // the tables' bases
+	uint16_t gdtLimit, idtLimit;
+	uint16_t ldtr, tr;    // the selectors
+	uint32_t ldt, ldtLimit, tss, tssLimit;
 };
-_Static_assert(sizeof(struct X86) == 116, "struct X86 has no padding");
+_Static_assert(sizeof(struct X86) == 116 + 24 + 8 + 4 + 8 + 8 + 16, "struct X86 has no padding");
 
 #endif
