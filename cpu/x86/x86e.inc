@@ -2049,53 +2049,57 @@ static void x86eStopHere_(void) {
 	}
 }
 
+// The next instruction, or what comes before it
+static inline __attribute__((always_inline)) void x86eStep_(void) {
+	uint8_t const inhibit = x86.inhibit;
+	x86.inhibit = 0;
+	if (__builtin_expect(x86.shut, 0)) {
+		if (!x86.nmi) {
+			X86P_DOZE();
+			return;
+		}
+		x86.shut = 0;
+	}
+	if (__builtin_expect((x86.trapped || x86.nmi || x86.irq) && inhibit != 1, 0)) {
+		x86pFirst_ = x86.ip;
+		if (x86.trapped) {
+			x86.dr[6] |= x86.trapped & 1 ? 0x4000 : 0;
+			x86.trapped = 0;
+			x86eInterrupt_(X86P_DB, x86.ip, X86P_HARDWARE);
+			x86eClocks_(33, 26);
+			return;
+		}
+		if (x86.nmi) {
+			x86.nmi = x86.halted = 0;
+			x86eInterrupt_(X86P_NMI_VECTOR, x86.ip, X86P_HARDWARE);
+			x86eClocks_(33, 29);
+			return;
+		}
+		if (x86.flags & X86_IF && !inhibit) {
+			x86.halted = 0;
+			x86eInterrupt_(X86P_ACKNOWLEDGE(), x86.ip, X86P_HARDWARE);
+			x86eClocks_(33, 37);
+			return;
+		}
+	}
+	if (x86.halted) {
+		X86P_DOZE();
+		return;
+	}
+	x86.trapped = x86.flags >> 8 & 1;
+	x86eNow_.resumed = x86.flags & X86_RF;
+	if (__builtin_expect(x86.care & X86_WATCHED, 0) && !x86eNow_.resumed) {
+		x86eStopHere_();
+	}
+	x86.flags &= ~(uint32_t) X86_RF;
+	x86eInstruction_();
+}
 static __attribute__((unused)) void x86eRun(void) {
 	if (setjmp(x86pOut_)) {
 		x86eDeliver_();
 	}
 	while (X86P_MORE) {
-		uint8_t const inhibit = x86.inhibit;
-		x86.inhibit = 0;
-		if (__builtin_expect(x86.shut, 0)) {
-			if (!x86.nmi) {
-				X86P_DOZE();
-				continue;
-			}
-			x86.shut = 0;
-		}
-		if (__builtin_expect((x86.trapped || x86.nmi || x86.irq) && inhibit != 1, 0)) {
-			x86pFirst_ = x86.ip;
-			if (x86.trapped) {
-				x86.dr[6] |= x86.trapped & 1 ? 0x4000 : 0;
-				x86.trapped = 0;
-				x86eInterrupt_(X86P_DB, x86.ip, X86P_HARDWARE);
-				x86eClocks_(33, 26);
-				continue;
-			}
-			if (x86.nmi) {
-				x86.nmi = x86.halted = 0;
-				x86eInterrupt_(X86P_NMI_VECTOR, x86.ip, X86P_HARDWARE);
-				x86eClocks_(33, 29);
-				continue;
-			}
-			if (x86.flags & X86_IF && !inhibit) {
-				x86.halted = 0;
-				x86eInterrupt_(X86P_ACKNOWLEDGE(), x86.ip, X86P_HARDWARE);
-				x86eClocks_(33, 37);
-				continue;
-			}
-		}
-		if (x86.halted) {
-			X86P_DOZE();
-			continue;
-		}
-		x86.trapped = x86.flags >> 8 & 1;
-		x86eNow_.resumed = x86.flags & X86_RF;
-		if (__builtin_expect(x86.care & X86_WATCHED, 0) && !x86eNow_.resumed) {
-			x86eStopHere_();
-		}
-		x86.flags &= ~(uint32_t) X86_RF;
-		x86eInstruction_();
+		x86eStep_();
 	}
 }
 

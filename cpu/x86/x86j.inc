@@ -1,0 +1,1961 @@
+/* Copyright (c) 2026 Magnominus
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later */
+
+// A recompiler for x86e.inc's 80386 and 80486, for the machine that includes this after it: x86jRun does what x86eRun does, to the clock.
+// Besides what x86e.inc asks for, the machine defines
+//   X86J_RAM, X86J_RAM_SIZE          the host's address of the memory, and its size; X86J_IS_RAM(at): there is some at this address
+//   X86J_LINES                       the address lines let through, as a mask
+//   X86J_LEFT()                      the clocks that can pass with nothing happening that the CPU could see, less than 1 << 30
+//   X86J_SLACK                       more clocks than any access of four bytes takes besides the instruction's own
+//   X86J_TOUCHED(page)               a page of 4 KB is about to be written, for as long as x86jForgetWrites isn't called
+// and calls x86jWritten when anything but compiled code writes to a page x86jHasCode says has some.
+//
+// How it stays exact: a block of compiled code runs only when nothing can happen before it ends, and anything out of the ordinary (a fault, an
+// instruction it doesn't know, a device that could need more time than there is) leaves it before the instruction, which x86e.inc then
+// runs. So compiled code only ever does what is plain, and there is one place that says what the rest does.
+//
+// Written with emit/'s generators through the few operations in x86j-a64.h and x86j-x64.h. The program's registers have the host's for good. Its
+// flags are worked out only when something looks at them: until then the operands are kept, where they are if nothing overwrites them.
+
+#if (defined(__x86_64__) || defined(__aarch64__)) && defined(__linux__)
+#define X86J_HERE 1
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <stddef.h>
+#if defined(__aarch64__)
+#include "a64/emit.h"
+#else
+#include "x64/emit.h"
+#endif
+
+enum {
+	X86J_CODE = 32 << 20, X86J_BLOCKS = 1 << 16, X86J_HASH = 1 << 15, X86J_LOOKUP = 1 << 14, X86J_MOST = 32, X86J_VIEWS = 1 << 10,
+	X86J_COST = 160,                 // the clocks a block may take, but for its last instruction
+	X86J_ROOM = 48 << 10,            // of code memory, more than any block takes
+	X86J_AFTER = 6,                  // times a place is come to before it is compiled
+	X86J_UNSTABLE = 24,              // times an instruction is rewritten before it is left to the interpreter
+};
+// Registers as the backends know them: the program's eight, three to work with, and the flags' operands (a, b, a result, a step's result)
+enum { J_T0 = 8, J_T1, J_T2, J_A, J_B, J_R, J_S };
+enum X86jOp { J_ADD, J_SUB, J_AND, J_OR, J_XOR, J_SHL, J_SHR, J_SAR, J_ROR };
+enum X86jCond { J_EQ, J_NE, J_LO, J_HS, J_LS, J_HI, J_LT, J_GE, J_LE, J_GT };                    // (each pair is one and its opposite)
+enum { J_CALL_READ, J_CALL_WRITE, J_CALL_MODIFY, J_CALL_SETTLE };
+enum X86jReason { J_LINK = 1, J_LOOK, J_BAIL, J_SHORT };
+// Where flags come from: HELD ones are in Frame.flags
+enum X86jKind { J_HELD, J_ADDED, J_CARRIED, J_SUBBED, J_BORROWED, J_LOGIC, J_SHLED, J_SHRED, J_SARED, J_TIMES, J_MULTIPLIED, J_SHLDED, J_SHRDED, J_DYNAMIC = 15 };
+enum { J_STEP_NONE, J_STEP_UP, J_STEP_DOWN, J_STEP_DYNAMIC = 15 };
+
+struct X86jEntry { uint32_t ip, view; void* code; };
+// What compiled code reads and writes, at the start of the code memory so that it is near
+struct X86jFrame {
+	uint8_t *ram, *readable, *writable;       // and a byte for each page there could be: 0, it can just be read or written
+	struct X86jEntry* lookup;
+	uint32_t at, how, data;                   // a helper's operands, and what it read
+	uint32_t to;                              // where a call goes, meanwhile
+	uint32_t site;                            // the jump that a link is wanted for, from the start of the code
+	uint32_t r[8];
+	uint32_t a, b, c, s;
+	uint32_t kind;                            // the flags', and above it a step's: INC and DEC leave the carry as it was
+	int32_t left;
+	uint32_t ip, view, flags;
+	uint32_t base[6], selector[6];
+	uint32_t last[6][3];                      // where an operand of 1, 2 and 4 bytes may start at most
+};
+
+struct X86jBlock {
+	uint32_t ip, view, at, size;              // where it starts, in what the code segment and the mode were, by its physical address, and its bytes
+	uint8_t *entry, *stale;
+	int32_t hash, page[2];                    // the next in each list
+	struct { uint16_t at, size; } loose[4];   // the fields that aren't in the code
+	uint16_t cost;
+	uint8_t looseCount;
+	bool dead;
+};
+
+struct X86jView { uint32_t mode, base, limit, lines; };
+enum { J_BIG = 1, J_BIG_STACK = 2, J_LATER = 4, J_SEGMENTS = 8 };
+enum { J_FLAT, J_REAL, J_LIMITED, J_NOWHERE };   // of a segment, with from bit 2 on whether it can be read and written
+
+static struct X86jFrame* x86jFrame_;
+static struct {
+	uint8_t *code, *next, *end, *start;
+	void *enter, *leave;
+	struct X86jBlock* blocks;
+	int32_t count, hash[X86J_HASH];
+	uint8_t seen[1 << 16];
+	uint32_t pages;                           // of the memory
+	int32_t* pageBlocks;
+	uint8_t* hasCode;                         // for each page
+	uint8_t** baked;                          // a bit for each byte compiled as it was
+	uint8_t** rewritten;                      // and how often it has been written since
+	struct X86jView views[X86J_VIEWS];
+	uint32_t viewCount, view, lines;
+	uint8_t about[6 * 4 * 2 + 6 + 2];         // the segments the view and the frame are for
+	int32_t from;                             // the clocks there were when `left` was last set
+	bool failed, ready, fresh;                // (fresh: a jump has just been made, or a block left)
+} x86j_;
+
+// --- Emitting
+
+struct X86jPlace { enum { J_NONE, J_OWN, J_REG, J_CONST } how; int reg; uint32_t value; };
+struct X86jFlags {
+	uint8_t kind, n, count;
+	uint8_t step, stepSize;
+	struct X86jPlace a, b, r, s;
+};
+struct X86jInst {
+	uint32_t ip, at, imm, disp;
+	uint16_t op;                              // 0x100 more for those after 0Fh
+	uint8_t length, prefixes, size, n;
+	uint8_t mode, reg, rm, segment, scale;
+	int8_t base, index, over;
+	uint8_t immAt, immSize, dispAt, dispSize;
+	bool narrow, memory, looseImm, looseDisp; // (16-bit addresses; fields the program rewrites, to be read when it runs)
+	uint16_t cost;                            // the most clocks it takes, its prefixes' with them
+	uint8_t less;                             // and how many fewer when it doesn't jump
+};
+struct X86jCold { enum { J_COLD_READ, J_COLD_WRITE, J_COLD_MODIFY, J_COLD_BAIL } what; uint8_t *site, *back; int d, address, data; uint32_t how; int inst; struct X86jFlags flags; };
+struct X86jLink { uint8_t* site; uint32_t ip; };
+static struct {
+	struct Emitter e;
+	struct X86jInst insts[X86J_MOST];
+	struct X86jCold cold[X86J_MOST * 8];
+	struct X86jLink links[4];
+	unsigned count, colds, linkCount, now;
+	uint32_t before[X86J_MOST + 1], cost, mode, next, limit, view;
+	struct X86jFlags flags;
+} j_;
+
+#if defined(__aarch64__)
+#include "x86j-a64.h"
+#else
+#include "x86j-x64.h"
+#endif
+
+static struct X86jPlace const x86jNone_ = { J_NONE, 0, 0 };
+static inline struct X86jPlace x86jIn_(int reg) { return (struct X86jPlace) { J_REG, reg, 0 }; }
+static inline struct X86jPlace x86jOwn_(int reg) { return (struct X86jPlace) { J_OWN, reg, 0 }; }
+static inline struct X86jPlace x86jConst_(uint32_t value) { return (struct X86jPlace) { J_CONST, 0, value }; }
+
+static void x86jMove_(int own, struct X86jPlace* p) {
+	if (p->how == J_REG) {
+		jMov(own, p->reg);
+	} else if (p->how == J_CONST) {
+		jMovI(own, p->value);
+	} else {
+		return;
+	}
+	*p = x86jOwn_(own);
+}
+static void x86jPark_(struct X86jFlags* f) {
+	x86jMove_(J_A, &f->a);
+	x86jMove_(J_B, &f->b);
+	x86jMove_(J_R, &f->r);
+	x86jMove_(J_S, &f->s);
+}
+// A register of the program's is about to change: what the flags still need of it is moved
+static void x86jLosing_(int reg) {
+	struct X86jFlags* const f = &j_.flags;
+	if (f->a.how == J_REG && f->a.reg == reg) {
+		x86jMove_(J_A, &f->a);
+	}
+	if (f->b.how == J_REG && f->b.reg == reg) {
+		x86jMove_(J_B, &f->b);
+	}
+	if (f->r.how == J_REG && f->r.reg == reg) {
+		x86jMove_(J_R, &f->r);
+	}
+	if (f->s.how == J_REG && f->s.reg == reg) {
+		x86jMove_(J_S, &f->s);
+	}
+}
+static inline unsigned x86jLog_(unsigned n) { return n >> 1; }
+static uint32_t x86jKindOf_(const struct X86jFlags* f) {
+	return f->kind | x86jLog_(f->n) << 4 | (f->a.how == J_NONE) << 6 | (uint32_t) f->count << 7 | (uint32_t) (f->step | x86jLog_(f->stepSize) << 4) << 16;
+}
+// Leaves the kind for whoever comes next; what isn't known here is there already
+static void x86jKind_(const struct X86jFlags* f) {
+	uint32_t const kind = x86jKindOf_(f);
+	if (f->kind != J_DYNAMIC) {
+		jStoreI(offsetof(struct X86jFrame, kind), 4, kind);
+	} else if (f->step != J_STEP_DYNAMIC) {
+		jStoreI(offsetof(struct X86jFrame, kind) + 2, 2, kind >> 16);
+	}
+}
+static void x86jHeld_(void) { j_.flags = (struct X86jFlags) { .kind = J_HELD, .n = 1, .stepSize = 1 }; }
+
+// Works out the flags from what the frame has (called from compiled code, and after it)
+static bool x86jSettle_(void) {
+	struct X86jFrame* const f = x86jFrame_;
+	uint32_t const kind = f->kind, step = kind >> 16;
+	if (!kind) {
+		return false;
+	}
+	unsigned const n = 1u << (kind >> 4 & 3), count = kind >> 7 & 31;
+	uint32_t const mask = x86pMask_(n), b = f->b & mask;
+	uint32_t const what = kind & 15;
+	uint32_t const a = (kind & 64 && what == J_ADDED ? f->c - b : kind & 64 && what == J_SUBBED ? f->c + b : f->a) & mask;
+	uint32_t const was = x86.flags;
+	x86.flags = f->flags;
+	switch (what) {
+	case J_ADDED: x86pAdd_(a, b, 0, n); break;
+	case J_SUBBED: x86pSub_(a, b, 0, n); break;
+	case J_CARRIED: x86pAdd_(a, b, (f->c - a - b) & 1, n); break;
+	case J_BORROWED: x86pSub_(a, b, (a - b - f->c) & 1, n); break;
+	case J_LOGIC: x86pLogic_(f->c, n); break;
+	case J_SHLED: x86eShift_(4, a, count, n); break;
+	case J_SHRED: x86eShift_(5, a, count, n); break;
+	case J_SARED: x86eShift_(7, a, count, n); break;
+	case J_TIMES: x86eMultiplyShort_(a, b, n); break;
+	case J_MULTIPLIED: x86eMultiplyFlags_(a, b, false, n, !((uint64_t) a * b >> 8 * n)); break;
+	case J_SHLDED: x86eShiftDouble_(false, a, b, count, n); break;
+	case J_SHRDED: x86eShiftDouble_(true, a, b, count, n); break;
+	default: break;
+	}
+	if (step & 15) {
+		bool const down = (step & 15) == J_STEP_DOWN;
+		unsigned const m = 1u << (step >> 4 & 3);
+		x86pStep_((down ? f->s + 1 : f->s - 1) & x86pMask_(m), down, m);
+	}
+	f->flags = x86.flags;
+	x86.flags = was;
+	f->kind = 0;
+	return false;
+}
+
+// --- Loads and stores: the helpers for what isn't plain memory. True: the interpreter is to do it
+
+static bool x86jBaked_(uint32_t at, unsigned n) {
+	for (unsigned i = 0; i < n; i++) {
+		uint32_t const page = (at + i) >> 12, place = (at + i) & 0xfff;
+		if (page < x86j_.pages && x86j_.baked[page] && x86j_.baked[page][place >> 3] >> (place & 7) & 1) {
+			return true;
+		}
+	}
+	return false;
+}
+static inline bool x86jPlain_(uint32_t at, unsigned n) { return X86J_IS_RAM(at) && X86J_IS_RAM(at + n - 1) && at + n - 1 >= at && !((at | (at + n - 1)) & ~X86J_LINES) && !((at ^ (at + n - 1)) & 0xfff00000); }
+
+// Writes to a page can go ahead from now on: nothing has to know of them. (Its number is of an operand's last byte; the first may be in the one before)
+static void x86jOpen_(uint32_t page) {
+	uint32_t const at = page << 12;
+	if (!page || page == 0x100 || page >= x86j_.pages || !x86jPlain_(at, 1) || !x86jPlain_(at - 3, 1) || x86j_.hasCode[page] || (x86j_.hasCode[page - 1] && x86jBaked_(at - 3, 3))) {
+		return;
+	}
+	X86J_TOUCHED(page);
+	X86J_TOUCHED(page - 1);
+	x86jFrame_->writable[page] = 0;
+}
+
+// The time as it is at an access: `rest` is what the block has left from there. Whether there is enough for a device's
+static bool x86jSync_(uint32_t rest) {
+	struct X86jFrame* const f = x86jFrame_;
+	int32_t const left = f->left + (int32_t) rest;
+	if (left - X86J_SLACK <= (int32_t) rest) {
+		return false;
+	}
+	x86pSpend_((unsigned) (x86j_.from - left));
+	x86j_.from = left;
+	return true;
+}
+static void x86jSynced_(uint32_t rest) {
+	x86j_.from = (int32_t) X86J_LEFT();
+	x86jFrame_->left = x86j_.from - (int32_t) rest;
+}
+enum { J_STRICT = 8 };                        // (another access is to come: a device isn't to be read twice)
+static bool x86jRead_(void) {
+	struct X86jFrame* const f = x86jFrame_;
+	uint32_t const at = f->at, rest = f->how >> 4;
+	unsigned const n = f->how & 7;
+	bool const plain = x86jPlain_(at, n);
+	if (!plain && (f->how & J_STRICT || at + n - 1 < at || !x86jSync_(rest))) {
+		return true;
+	}
+	f->data = x86ePhysicalLoad_(at, n);
+	if (!plain) {
+		x86jSynced_(rest);
+	}
+	return false;
+}
+static bool x86jModify_(void) {
+	uint32_t const at = x86jFrame_->at;
+	unsigned const n = x86jFrame_->how & 7;
+	if (!x86jPlain_(at, n) || x86jBaked_(at, n)) {
+		return true;
+	}
+	x86jOpen_((at + n - 1) >> 12);
+	X86J_TOUCHED(at >> 12);
+	X86J_TOUCHED((at + n - 1) >> 12);
+	return false;
+}
+static bool x86jWrite_(void) {
+	struct X86jFrame* const f = x86jFrame_;
+	uint32_t const at = f->at, rest = f->how >> 4;
+	unsigned const n = f->how & 7;
+	if (x86jPlain_(at, n)) {
+		if (x86jModify_()) {
+			return true;
+		}
+		memcpy(X86J_RAM + at, &f->data, n);
+		return false;
+	}
+	if (at + n - 1 < at || !x86jSync_(rest)) {
+		return true;
+	}
+	x86ePhysicalStore_(at, n, f->data & x86pMask_(n));
+	x86jSynced_(rest);
+	return false;
+}
+
+static struct X86jCold* x86jLater_(int what, uint8_t* site) {
+	struct X86jCold* const c = &j_.cold[j_.colds++];
+	*c = (struct X86jCold) { .what = what, .site = site, .inst = (int) j_.now, .flags = j_.flags };
+	return c;
+}
+static uint32_t x86jRest_(void) { return j_.cost - j_.before[j_.now] - (j_.mode & J_LATER ? j_.insts[j_.now].prefixes : 0); }
+static void x86jBailIf_(uint8_t* site) { x86jLater_(J_COLD_BAIL, site); }
+
+static void x86jLoad_(int d, int address, unsigned n, bool strict) {
+	struct X86jCold* const c = x86jLater_(J_COLD_READ, jCheck(address, n, offsetof(struct X86jFrame, readable)));
+	jRawLoad(d, address, n);
+	c->d = d;
+	c->address = address;
+	c->how = n | (strict ? J_STRICT : 0) | x86jRest_() << 4;
+	c->back = j_.e.p;
+}
+static void x86jStore_(int address, int s, unsigned n) {
+	struct X86jCold* const c = x86jLater_(J_COLD_WRITE, jCheck(address, n, offsetof(struct X86jFrame, writable)));
+	jRawStore(address, s, n);
+	c->data = s;
+	c->address = address;
+	c->how = n | x86jRest_() << 4;
+	c->back = j_.e.p;
+}
+// For what is read and then written: from here on it can be done with jRawLoad and jRawStore
+static int x86jBoth_(int address, unsigned n) {
+	struct X86jCold* const c = x86jLater_(J_COLD_MODIFY, jCheck(address, n, offsetof(struct X86jFrame, writable)));
+	c->address = address;
+	c->how = n;
+	c->back = j_.e.p;
+	return address;
+}
+
+static inline unsigned x86jClass_(uint32_t mode, unsigned segment) { return mode >> (J_SEGMENTS + 4 * segment) & 15; }
+// From a segment and an offset to an address, with the segment's checks
+static int x86jLinear_(unsigned segment, int offset, unsigned n) {
+	unsigned const kind = x86jClass_(j_.mode, segment) & 3;
+	if (kind == J_FLAT) {
+		return offset;
+	}
+	if (kind == J_REAL) {
+		if (n > 1) {
+			x86jBailIf_(jBranchI(J_HI, offset, 0x10000 - n));
+		}
+	} else {
+		jLoadFrame(J_T1, offsetof(struct X86jFrame, last) + 4 * (3 * segment + x86jLog_(n)));
+		x86jBailIf_(jBranch(J_HI, offset, J_T1));
+	}
+	jAddFrame(J_T0, offset, offsetof(struct X86jFrame, base) + 4 * segment);
+	return J_T0;
+}
+// The bytes of an instruction that the program keeps rewriting, as they are when it runs
+static void x86jField_(int d, const struct X86jInst* i, unsigned at, unsigned size, bool isSigned) {
+	jLoadAt(d, i->at + at, size);
+	if (size < 4 && isSigned) {
+		jExtend(d, d, size, true);
+	}
+}
+static int x86jOffset_(const struct X86jInst* i) {
+	int const d = J_T0;
+	int from = -1;
+	if (i->base >= 0) {
+		from = i->base;
+	}
+	if (i->index >= 0) {
+		if (from < 0) {
+			jShiftI(J_SHL, d, i->index, i->scale);
+		} else {
+			jAddShifted(d, from, i->index, i->scale);
+		}
+		from = d;
+	}
+	if (i->looseDisp) {
+		x86jField_(J_T1, i, i->dispAt, i->dispSize, true);
+		if (from < 0) {
+			jMov(d, J_T1);
+		} else {
+			jOp(J_ADD, d, from, J_T1);
+		}
+		from = d;
+	} else if (from < 0) {
+		jMovI(d, i->narrow ? i->disp & 0xffff : i->disp);
+		return d;
+	} else if (i->disp) {
+		jOpI(J_ADD, d, from, i->disp);
+		from = d;
+	}
+	if (i->narrow) {
+		jExtend(d, from, 2, false);
+		from = d;
+	}
+	return from;
+}
+static int x86jAddress_(const struct X86jInst* i, unsigned n) { return x86jLinear_(i->segment, x86jOffset_(i), n); }
+
+// --- The program's registers
+
+// One's value, with nothing above it: in the register itself or in d
+static int x86jGet_(int d, unsigned reg, unsigned n) {
+	if (n == 4) {
+		return (int) reg;
+	}
+	if (n == 1 && reg > 3) {
+		jHigh(d, (int) reg - 4);
+	} else {
+		jExtend(d, (int) reg, n, false);
+	}
+	return d;
+}
+static void x86jSet_(unsigned reg, unsigned n, int from) {
+	int const g = n == 1 ? (int) reg & 3 : (int) reg;
+	x86jLosing_(g);
+	if (n == 4) {
+		jMov(g, from);
+	} else {
+		jInsert(g, from, n == 1 && reg > 3 ? 8 : 0, 8 * n);
+	}
+}
+static void x86jSetI_(unsigned reg, unsigned n, uint32_t value) {
+	if (n == 4) {
+		x86jLosing_((int) reg);
+		jMovI((int) reg, value);
+	} else {
+		jMovI(J_T2, value & x86pMask_(n));
+		x86jSet_(reg, n, J_T2);
+	}
+}
+// An immediate operand: a constant, or what the program has put there by now, in d
+static struct X86jPlace x86jImmediate_(const struct X86jInst* i, int d, unsigned n) {
+	if (!i->looseImm) {
+		return x86jConst_(i->imm & x86pMask_(n));
+	}
+	x86jField_(d, i, i->immAt, i->immSize, true);
+	if (n < 4) {
+		jExtend(d, d, n, false);
+	}
+	return x86jIn_(d);
+}
+
+// --- Conditions
+
+struct X86jTest { bool always, yes; enum X86jCond cond; int x, y; uint32_t value; };   // y -1: with the value
+static struct X86jTest x86jCompare_(enum X86jCond cond, int x, struct X86jPlace y) {
+	return (struct X86jTest) { .cond = cond, .x = x, .y = y.how == J_CONST ? -1 : y.reg, .value = y.value };
+}
+static struct X86jTest x86jZero_(enum X86jCond cond, int x) { return x86jCompare_(cond, x, x86jConst_(0)); }
+static int x86jRegister_(struct X86jPlace p, int d) {
+	if (p.how == J_CONST) {
+		jMovI(d, p.value);
+		return d;
+	}
+	if (p.reg == J_S) {
+		jMov(d, J_S);
+		return d;
+	}
+	return p.reg;
+}
+static void x86jSettleNow_(void) {
+	x86jPark_(&j_.flags);
+	x86jKind_(&j_.flags);
+	jCall(J_CALL_SETTLE);
+	x86jHeld_();
+}
+// A value moved up so that its sign is the register's; for constants too
+static struct X86jPlace x86jUp_(struct X86jPlace p, unsigned n, int d) {
+	unsigned const by = 32 - 8 * n;
+	if (p.how == J_CONST) {
+		p.value <<= by;
+	} else if (by || p.reg == J_S) {
+		int const from = x86jRegister_(p, d);
+		if (by) {
+			jShiftI(J_SHL, d, from, by);
+		}
+		return x86jIn_(by ? d : from);
+	}
+	return p;
+}
+static bool x86jConditionOf_(unsigned c, struct X86jTest* t) {
+	struct X86jFlags* const f = &j_.flags;
+	unsigned const what = c >> 1 & 7, n = f->n;
+	enum { O, B, Z, BE, S, P, L, LE };
+	bool const stepped = f->step == J_STEP_UP || f->step == J_STEP_DOWN;
+	if (stepped && what != B) {
+		unsigned const m = f->stepSize, up = 32 - 8 * m;
+		if (what == Z) {
+			*t = x86jZero_(J_EQ, x86jRegister_(f->s, J_T1));
+			return true;
+		}
+		if (what == S) {
+			*t = x86jZero_(J_LT, x86jRegister_(x86jUp_(f->s, m, J_T1), J_T1));
+			return true;
+		}
+		if (what == L || what == LE) {
+			bool const down = f->step == J_STEP_DOWN;
+			jOpI(J_ADD, J_T1, x86jRegister_(f->s, J_T1), down ? 1 : ~0u);
+			if (up) {
+				jShiftI(J_SHL, J_T1, J_T1, up);
+			}
+			*t = x86jCompare_(what == L ? J_LT : J_LE, J_T1, x86jConst_((down ? 1 : ~0u) << up));
+			return true;
+		}
+		return false;
+	}
+	if (f->step != J_STEP_NONE && !stepped) {
+		return false;
+	}
+	switch (f->kind) {
+	case J_HELD: {
+		static uint16_t const masks[] = { X86_OF, X86_CF, X86_ZF, X86_CF | X86_ZF, X86_SF, X86_PF };
+		jLoadFrame(J_T1, offsetof(struct X86jFrame, flags));
+		if (what < L) {
+			jAndI(J_T1, J_T1, masks[what]);
+		} else {
+			jShiftI(J_SHR, J_T2, J_T1, 4);       // the overflow, at the sign's place
+			jOp(J_XOR, J_T2, J_T2, J_T1);
+			jAndI(J_T2, J_T2, X86_SF);
+			if (what == LE) {
+				jAndI(J_T1, J_T1, X86_ZF);
+				jOp(J_OR, J_T1, J_T1, J_T2);
+			} else {
+				jMov(J_T1, J_T2);
+			}
+		}
+		*t = x86jZero_(J_NE, J_T1);
+		return true;
+	}
+	case J_SUBBED: {
+		if (what == O || what == P) {
+			return false;
+		}
+		if (f->a.how == J_NONE && (what == Z || what == S)) {
+			*t = x86jZero_(what == Z ? J_EQ : J_LT, x86jRegister_(what == Z ? f->r : x86jUp_(f->r, n, J_T1), J_T1));
+			return true;
+		}
+		struct X86jPlace a = f->a;
+		if (a.how == J_NONE) {
+			if (f->b.how == J_CONST) {
+				jOpI(J_ADD, J_T1, x86jRegister_(f->r, J_T1), f->b.value);
+			} else {
+				jOp(J_ADD, J_T1, x86jRegister_(f->r, J_T1), f->b.reg);
+			}
+			if (n < 4) {
+				jExtend(J_T1, J_T1, n, false);
+			}
+			a = x86jIn_(J_T1);
+		}
+		if (what == S) {
+			int const x = x86jRegister_(a, J_T1);
+			if (f->b.how == J_CONST) {
+				jOpI(J_ADD, J_T1, x, -f->b.value);
+			} else {
+				jOp(J_SUB, J_T1, x, f->b.reg);
+			}
+			*t = x86jZero_(J_LT, x86jRegister_(x86jUp_(x86jIn_(J_T1), n, J_T1), J_T1));
+			return true;
+		}
+		if (what == L || what == LE) {
+			int const x = x86jRegister_(x86jUp_(a, n, J_T1), J_T1);
+			*t = x86jCompare_(what == L ? J_LT : J_LE, x, x86jUp_(f->b, n, J_T2));
+			return true;
+		}
+		*t = x86jCompare_(what == Z ? J_EQ : what == B ? J_LO : J_LS, x86jRegister_(a, J_T1), f->b);
+		return true;
+	}
+	case J_ADDED: {
+		if (what != Z && what != S && what != B) {
+			return false;
+		}
+		struct X86jPlace r = f->r;
+		if (r.how == J_NONE) {
+			int const x = x86jRegister_(f->a, J_T1);
+			if (f->b.how == J_CONST) {
+				jOpI(J_ADD, J_T1, x, f->b.value);
+			} else {
+				jOp(J_ADD, J_T1, x, f->b.reg);
+			}
+			if (n < 4) {
+				jExtend(J_T1, J_T1, n, false);
+			}
+			r = x86jIn_(J_T1);
+		}
+		*t = what == B ? x86jCompare_(J_LO, x86jRegister_(r, J_T1), f->b)
+			: x86jZero_(what == Z ? J_EQ : J_LT, x86jRegister_(what == Z ? r : x86jUp_(r, n, J_T1), J_T1));
+		return true;
+	}
+	case J_CARRIED: case J_BORROWED: case J_SHLED: case J_SHRED: case J_SARED: case J_LOGIC:
+		if (what == Z || what == S) {
+			*t = x86jZero_(what == Z ? J_EQ : J_LT, x86jRegister_(what == Z ? f->r : x86jUp_(f->r, n, J_T1), J_T1));
+			return true;
+		}
+		if (f->kind == J_LOGIC) {
+			if (what == O || what == B) {
+				*t = (struct X86jTest) { .always = true };
+				return true;
+			}
+			if (what == P) {
+				return false;
+			}
+			*t = what == BE ? x86jZero_(J_EQ, x86jRegister_(f->r, J_T1)) : x86jZero_(what == L ? J_LT : J_LE, x86jRegister_(x86jUp_(f->r, n, J_T1), J_T1));
+			return true;
+		}
+		if (what == B && f->count <= 8 * n && f->kind != J_CARRIED && f->kind != J_BORROWED) {
+			unsigned const bit = f->kind == J_SHLED ? 8 * n - f->count : f->count - 1u;
+			int const a = x86jRegister_(f->a, J_T1);
+			jShiftI(J_SHR, J_T1, a, bit);
+			jAndI(J_T1, J_T1, 1);
+			*t = x86jZero_(J_NE, J_T1);
+			return true;
+		}
+		return false;
+	default: return false;
+	}
+}
+static struct X86jTest x86jCondition_(unsigned c) {
+	struct X86jTest t;
+	if (!x86jConditionOf_(c, &t)) {
+		x86jSettleNow_();
+		x86jConditionOf_(c, &t);
+	}
+	if (c & 1) {
+		t.yes = !t.yes;
+		t.cond ^= 1;
+	}
+	return t;
+}
+// The condition as 0 or 1
+static struct X86jPlace x86jTruth_(unsigned c, int d) {
+	struct X86jTest const t = x86jCondition_(c);
+	if (t.always) {
+		return x86jConst_(t.yes);
+	}
+	if (t.y < 0) {
+		jTruthI(d, t.cond, t.x, t.value);
+	} else {
+		jTruth(d, t.cond, t.x, t.y);
+	}
+	return x86jIn_(d);
+}
+
+// --- Reading instructions. What isn't here ends a block, and is the interpreter's
+
+static inline bool x86jCan_(unsigned segment, unsigned rights) {
+	unsigned const c = x86jClass_(j_.mode, segment);
+	return (c & 3) != J_NOWHERE && (c >> 2 & rights) == rights;
+}
+static inline uint8_t const* x86jCode_(uint32_t at) { return X86J_RAM + at; }
+// How often the bytes of a field have been rewritten
+static unsigned x86jRewrites_(uint32_t at, unsigned n) {
+	unsigned most = 0;
+	for (unsigned i = 0; i < n; i++) {
+		uint8_t const* const of = x86j_.rewritten[(at + i) >> 12];
+		unsigned const times = of ? of[(at + i) & 0xfff] : 0;
+		most = times > most ? times : most;
+	}
+	return most;
+}
+
+struct X86jReader { uint32_t at; unsigned done, most; bool over; };
+static uint32_t x86jNext_(struct X86jReader* r, unsigned n) {
+	uint32_t data = 0;
+	if (r->done + n > r->most) {
+		r->over = true;
+		return 0;
+	}
+	memcpy(&data, x86jCode_(r->at + r->done), n);
+	r->done += n;
+	return data;
+}
+static uint32_t x86jNextSigned_(struct X86jReader* r, unsigned n) {
+	uint32_t const data = x86jNext_(r, n);
+	return n == 1 ? (uint32_t) (int32_t) (int8_t) data : n == 2 ? (uint32_t) (int32_t) (int16_t) data : data;
+}
+static void x86jReadModRm_(struct X86jInst* i, struct X86jReader* r) {
+	uint32_t const byte = x86jNext_(r, 1);
+	unsigned size = 0, segment = X86_DS;
+	i->mode = (uint8_t) (byte >> 6);
+	i->reg = byte >> 3 & 7;
+	i->rm = byte & 7;
+	i->memory = i->mode != 3;
+	if (!i->memory) {
+		return;
+	}
+	if (i->narrow) {
+		static int8_t const bases[] = { X86_BX, X86_BX, X86_BP, X86_BP, X86_SI, X86_DI, X86_BP, X86_BX };
+		static int8_t const indexes[] = { X86_SI, X86_DI, X86_SI, X86_DI, -1, -1, -1, -1 };
+		bool const none = !i->mode && i->rm == 6;
+		i->base = none ? -1 : bases[i->rm];
+		i->index = indexes[i->rm];
+		size = none || i->mode == 2 ? 2 : i->mode;
+		segment = i->base == X86_BP ? X86_SS : X86_DS;
+	} else {
+		unsigned base = i->rm;
+		if (base == 4) {
+			uint32_t const sib = x86jNext_(r, 1);
+			base = sib & 7;
+			i->scale = (uint8_t) (sib >> 6);
+			i->index = (sib >> 3 & 7) == 4 ? -1 : (int8_t) (sib >> 3 & 7);
+			if (i->index < 0 && !(j_.mode & J_LATER) && i->scale) {
+				r->over = true;          // (the 80386's multiplied base)
+			}
+		}
+		bool const none = !i->mode && base == 5;
+		i->base = none ? -1 : (int8_t) base;
+		size = none || i->mode == 2 ? 4 : i->mode;
+		segment = i->base == X86_BP || i->base == X86_SP ? X86_SS : X86_DS;
+	}
+	i->segment = i->over >= 0 ? (uint8_t) i->over : (uint8_t) segment;
+	if (size) {
+		i->dispAt = (uint8_t) r->done;
+		i->dispSize = (uint8_t) size;
+		i->disp = x86jNextSigned_(r, size);
+	}
+}
+
+enum X86jShape { J_ENDS, J_GOES, J_JUMPS };      // the block ends before it, goes on after it, or ends with it
+static void x86jTime_(struct X86jInst* i, unsigned reg, unsigned memory, unsigned laterReg, unsigned laterMemory) {
+	bool const later = j_.mode & J_LATER;
+	i->cost = (uint16_t) (i->memory ? (later ? laterMemory : memory) : later ? laterReg : reg);
+}
+static void x86jClocks_(struct X86jInst* i, unsigned first, unsigned later) { x86jTime_(i, first, first, later, later); }
+static void x86jReadImm_(struct X86jInst* i, struct X86jReader* r, unsigned n) {
+	i->immAt = (uint8_t) r->done;
+	i->immSize = (uint8_t) n;
+	i->imm = x86jNextSigned_(r, n);
+}
+static enum X86jShape x86jRead1_(struct X86jInst* i, uint32_t ip, uint32_t at) {
+	bool const wide = j_.mode & J_BIG;
+	uint32_t const room = j_.limit - ip;
+	struct X86jReader r = { .at = at, .most = room < X86E_LENGTH ? room + 1 : X86E_LENGTH };
+	while (r.most && !x86jPlain_(at, r.most)) {
+		r.most--;
+	}
+	*i = (struct X86jInst) { .ip = ip, .at = at, .over = -1, .base = -1, .index = -1, .size = wide ? 4 : 2, .narrow = !wide };
+	uint32_t op;
+	for (;; i->prefixes++) {
+		op = x86jNext_(&r, 1);
+		if (r.over) {
+			return J_ENDS;
+		}
+		if ((op & 0xe7) == 0x26) {
+			i->over = (int8_t) (op >> 3 & 3);
+		} else if (op == 0x66) {
+			i->size = wide ? 2 : 4;
+		} else if (op == 0x67) {
+			i->narrow = wide;
+		} else if (op == 0x64 || op == 0x65) {
+			i->over = (int8_t) (X86_FS + (op & 1));
+		} else {
+			break;
+		}
+	}
+	unsigned const size = i->size;
+	unsigned n = i->n = (uint8_t) (op & 1 ? size : 1);
+	enum X86jShape shape = J_GOES;
+	unsigned need = 0;                        // of the operand in memory: to be read, written
+	if (op == 0x0f) {
+		op = 0x100 | x86jNext_(&r, 1);
+		switch (op) {
+		case 0x180 ... 0x18f:
+			x86jReadImm_(i, &r, size);
+			x86jClocks_(i, 9, 3);
+			i->less = j_.mode & J_LATER ? 2 : 6;
+			shape = J_JUMPS;
+			break;
+		case 0x190 ... 0x19f: x86jReadModRm_(i, &r); i->n = 1; need = X86_WRITABLE; x86jTime_(i, 4, 5, 4, 4); break;
+		case 0x1a4: case 0x1ac:
+			x86jReadModRm_(i, &r);
+			i->n = (uint8_t) size;
+			i->imm = x86jNext_(&r, 1) & 31;
+			if (i->memory || size != 4 || !i->imm) {
+				return J_ENDS;
+			}
+			x86jClocks_(i, 3, 2);
+			break;
+		case 0x1af:
+			x86jReadModRm_(i, &r);
+			i->n = (uint8_t) size;
+			need = X86_READABLE;
+			if (size != 4) {
+				return J_ENDS;
+			}
+			x86jTime_(i, 37, 40, 41, 41);
+			break;
+		case 0x1b6: case 0x1b7: case 0x1be: case 0x1bf: x86jReadModRm_(i, &r); i->n = op & 1 ? 2 : 1; need = X86_READABLE; x86jTime_(i, 3, 6, 3, 3); break;
+		case 0x1c8 ... 0x1cf:
+			if (!(j_.mode & J_LATER) || size != 4) {
+				return J_ENDS;
+			}
+			x86jClocks_(i, 1, 1);
+			break;
+		default: return J_ENDS;
+		}
+	} else if (op < 0x40 && (op & 7) < 6) {
+		if ((op & 7) > 3) {
+			x86jReadImm_(i, &r, n);
+			x86jClocks_(i, 2, 1);
+		} else {
+			bool const compare = op >> 3 == 7;
+			x86jReadModRm_(i, &r);
+			need = op & 2 || compare ? X86_READABLE : X86_READABLE | X86_WRITABLE;
+			x86jTime_(i, 2, op & 2 ? 6 : compare ? 5 : 7, 1, op & 2 || compare ? 2 : 3);
+		}
+	} else {
+		switch (op) {
+		case 0x40 ... 0x4f: case 0x50 ... 0x57: case 0xb0 ... 0xbf: case 0xa8: case 0xa9: case 0x68: case 0x6a:
+			x86jClocks_(i, 2, 1);
+			if (op >= 0xb0) {
+				i->n = (uint8_t) (op & 8 ? size : 1);
+				x86jReadImm_(i, &r, i->n);
+			} else if (op >= 0xa8) {
+				x86jReadImm_(i, &r, n);
+			} else if (op >= 0x68) {
+				x86jReadImm_(i, &r, op & 2 ? 1 : size);
+			}
+			break;
+		case 0x58 ... 0x5f: x86jClocks_(i, 4, 1); break;
+		case 0x69: case 0x6b: {
+			x86jReadModRm_(i, &r);
+			i->n = (uint8_t) size;
+			x86jReadImm_(i, &r, op & 2 ? 1 : size);
+			need = X86_READABLE;
+			if (size != 4) {
+				return J_ENDS;
+			}
+			unsigned const time = x86eMultiplyTime_(i->imm, true, 4);     // (as this processor has it)
+			x86jTime_(i, time, time + 3, time, time);
+			break;
+		}
+		case 0x70 ... 0x7f:
+			x86jReadImm_(i, &r, 1);
+			x86jClocks_(i, 9, 3);
+			i->less = j_.mode & J_LATER ? 2 : 6;
+			shape = J_JUMPS;
+			break;
+		case 0x80 ... 0x83:
+			x86jReadModRm_(i, &r);
+			x86jReadImm_(i, &r, op == 0x83 ? 1 : n);
+			need = i->reg == 7 ? X86_READABLE : X86_READABLE | X86_WRITABLE;
+			x86jTime_(i, 2, i->reg == 7 ? 5 : 7, 1, i->reg == 7 ? 2 : 3);
+			break;
+		case 0x84: case 0x85: x86jReadModRm_(i, &r); need = X86_READABLE; x86jTime_(i, 2, 5, 1, 2); break;
+		case 0x86: case 0x87: x86jReadModRm_(i, &r); need = X86_READABLE | X86_WRITABLE; x86jTime_(i, 3, 5, 3, 5); break;
+		case 0x88: case 0x89: x86jReadModRm_(i, &r); need = X86_WRITABLE; x86jClocks_(i, 2, 1); break;
+		case 0x8a: case 0x8b: x86jReadModRm_(i, &r); need = X86_READABLE; x86jTime_(i, 2, 4, 1, 1); break;
+		case 0x8d:
+			x86jReadModRm_(i, &r);
+			if (!i->memory) {
+				return J_ENDS;
+			}
+			x86jClocks_(i, 2, 1);
+			break;
+		case 0x90 ... 0x97: x86jClocks_(i, 3, op == 0x90 ? 1 : 3); break;
+		case 0x98: x86jClocks_(i, 3, 3); break;
+		case 0x99: x86jClocks_(i, 2, 3); break;
+		case 0xa0 ... 0xa3:
+			i->memory = true;
+			i->segment = i->over >= 0 ? (uint8_t) i->over : X86_DS;
+			i->dispAt = (uint8_t) r.done;
+			i->dispSize = i->narrow ? 2 : 4;
+			i->disp = x86jNext_(&r, i->dispSize);
+			need = op & 2 ? X86_WRITABLE : X86_READABLE;
+			x86jClocks_(i, op & 2 ? 2 : 4, 1);
+			break;
+		case 0xc0: case 0xc1: case 0xd0: case 0xd1:
+			x86jReadModRm_(i, &r);
+			i->imm = (op < 0xd0 ? x86jNext_(&r, 1) : 1) & 31;
+			need = X86_READABLE | X86_WRITABLE;
+			if (i->reg < 4 || !i->imm) {
+				return J_ENDS;
+			}
+			x86jTime_(i, 3, 7, op < 0xd0 ? 2 : 3, 4);
+			break;
+		case 0xc2: case 0xc3: i->imm = op & 1 ? 0 : x86jNext_(&r, 2); x86jClocks_(i, 12, 5); shape = J_JUMPS; break;
+		case 0xc6: case 0xc7:
+			x86jReadModRm_(i, &r);
+			x86jReadImm_(i, &r, n);
+			need = X86_WRITABLE;
+			if (i->reg) {
+				return J_ENDS;
+			}
+			x86jClocks_(i, 2, 1);
+			break;
+		case 0xc9: x86jClocks_(i, 4, 5); break;
+		case 0xe2:
+			x86jReadImm_(i, &r, 1);
+			x86jClocks_(i, 13, 7);
+			i->less = j_.mode & J_LATER ? 1 : 0;
+			shape = J_JUMPS;
+			break;
+		case 0xe8: case 0xe9: case 0xeb: x86jReadImm_(i, &r, op & 2 ? 1 : size); x86jClocks_(i, 9, 3); shape = J_JUMPS; break;
+		case 0xf6: case 0xf7:
+			x86jReadModRm_(i, &r);
+			if (i->reg < 2) {
+				x86jReadImm_(i, &r, n);
+				need = X86_READABLE;
+				x86jTime_(i, 2, 5, 1, 2);
+			} else if (i->reg < 4) {
+				need = X86_READABLE | X86_WRITABLE;
+				x86jTime_(i, 2, 6, 1, 3);
+			} else if (i->reg < 6 && n == 4) {
+				unsigned const least = i->reg & 1 ? 31 : 32;
+				need = X86_READABLE;
+				x86jTime_(i, 6 + least, 9 + least, 10 + least, 10 + least);
+			} else {
+				return J_ENDS;
+			}
+			break;
+		case 0xf5: case 0xf8: case 0xf9: case 0xfc: case 0xfd: x86jClocks_(i, 2, 2); break;
+		case 0xfe: case 0xff:
+			x86jReadModRm_(i, &r);
+			if (i->reg < 2) {
+				need = X86_READABLE | X86_WRITABLE;
+				x86jTime_(i, 2, 6, 1, 3);
+			} else if (n == 1 || (i->reg != 2 && i->reg != 4 && i->reg != 6)) {
+				return J_ENDS;
+			} else {
+				need = X86_READABLE;
+				if (i->reg == 6) {
+					x86jTime_(i, 2, 5, 4, 4);
+				} else {
+					x86jTime_(i, 9, 12, 5, 5);
+					shape = J_JUMPS;
+				}
+			}
+			break;
+		default: return J_ENDS;
+		}
+	}
+	i->op = (uint16_t) op;
+	i->length = (uint8_t) r.done;
+	if (r.over || (i->memory && need && !x86jCan_(i->segment, need))) {
+		return J_ENDS;
+	}
+	bool const pushes = (op >= 0x50 && op < 0x58) || op == 0x68 || op == 0x6a || op == 0xe8 || (op == 0xff && (i->reg == 2 || i->reg == 6));
+	bool const pops = (op >= 0x58 && op < 0x60) || op == 0xc2 || op == 0xc3 || op == 0xc9;
+	if ((pushes && !x86jCan_(X86_SS, X86_WRITABLE)) || (pops && !x86jCan_(X86_SS, X86_READABLE))) {
+		return J_ENDS;
+	}
+	if (j_.mode & J_LATER) {
+		i->cost = (uint16_t) (i->cost + i->prefixes);
+	}
+	return shape;
+}
+
+// --- Compiling them
+
+static void x86jLink_(uint32_t ip) {
+	j_.links[j_.linkCount++] = (struct X86jLink) { jJump(NULL), ip };
+}
+static void x86jDone_(void) {
+	x86jPark_(&j_.flags);
+	x86jKind_(&j_.flags);
+}
+static void x86jFind_(void) {
+	jLook(j_.view);
+	jStoreFrame(offsetof(struct X86jFrame, ip), J_T0);
+	jLeave(J_LOOK);
+}
+// An address reached by a jump that isn't written in the program
+static void x86jInCode_(int to, unsigned size) {
+	if (j_.limit != 0xffffffff && !(size == 2 && j_.limit >= 0xffff)) {
+		x86jBailIf_(jBranchI(J_HI, to, j_.limit));
+	}
+}
+static uint32_t x86jTarget_(const struct X86jInst* i) { return (i->ip + i->length + i->imm) & (i->size == 2 ? 0xffff : 0xffffffff); }
+
+static int x86jStack_(uint32_t more, unsigned n) {
+	int at = X86_SP;
+	if (more) {
+		jOpI(J_ADD, J_T0, X86_SP, more);
+		at = J_T0;
+	}
+	if (!(j_.mode & J_BIG_STACK)) {
+		jExtend(J_T0, at, 2, false);
+		at = J_T0;
+	}
+	return x86jLinear_(X86_SS, at, n);
+}
+static void x86jMoveStack_(uint32_t by) {
+	if (j_.mode & J_BIG_STACK) {
+		x86jLosing_(X86_SP);
+		jOpI(J_ADD, X86_SP, X86_SP, by);
+	} else {
+		jOpI(J_ADD, J_T2, X86_SP, by);
+		x86jSet_(X86_SP, 2, J_T2);
+	}
+}
+static void x86jPush_(int from, unsigned n) {
+	x86jStore_(x86jStack_(-n, n), from, n);
+	x86jMoveStack_(-n);
+}
+static void x86jApply_(enum X86jOp op, int d, int a, struct X86jPlace b) {
+	if (b.how == J_CONST) {
+		jOpI(op, d, a, b.value);
+	} else {
+		jOp(op, d, a, b.reg);
+	}
+}
+
+// ADD OR ADC SBB AND SUB XOR CMP, and TEST as 8, of a register or memory with b, which is a constant, a register of the program's or J_B
+static void x86jAlu_(unsigned op, bool memory, int address, unsigned reg, struct X86jPlace b, struct X86jPlace carry, unsigned n) {
+	static uint8_t const ops[] = { J_ADD, J_OR, J_ADD, J_SUB, J_AND, J_SUB, J_XOR, J_SUB, J_AND };
+	enum X86jOp const o = (enum X86jOp) ops[op];
+	bool const adds = o == J_ADD, logic = o != J_ADD && o != J_SUB, keeps = op < 7, carries = carry.how == J_REG;
+	struct X86jFlags f = { .kind = (uint8_t) (logic ? J_LOGIC : carries ? (adds ? J_CARRIED : J_BORROWED) : adds ? J_ADDED : J_SUBBED), .n = (uint8_t) n, .stepSize = 1, .b = b };
+	if (carry.how == J_CONST && carry.value) {
+		jMovI(J_T2, 1);
+		carry = x86jIn_(J_T2);
+		f.kind = adds ? J_CARRIED : J_BORROWED;
+	}
+	bool const withCarry = carry.how == J_REG;
+	if (b.how == J_REG && b.reg == J_B) {
+		f.b = x86jOwn_(J_B);
+	}
+	if (!memory && n == 4) {
+		int const g = (int) reg;
+		if (op == 7) {
+			f.a = x86jIn_(g);
+			j_.flags = f;
+			return;
+		}
+		if (op == 8) {
+			f.b = x86jNone_;
+			if (b.how == J_REG && b.reg == g) {
+				f.r = x86jIn_(g);
+			} else {
+				x86jApply_(o, J_R, g, b);
+				f.r = x86jOwn_(J_R);
+			}
+			j_.flags = f;
+			return;
+		}
+		if (!logic && b.how == J_REG && b.reg == g) {
+			jMov(J_B, g);
+			b = x86jIn_(J_B);
+			f.b = x86jOwn_(J_B);
+		}
+		if (withCarry) {
+			jMov(J_A, g);
+			f.a = x86jOwn_(J_A);
+		}
+		x86jApply_(o, g, g, b);
+		if (withCarry) {
+			jOp(o, g, g, carry.reg);
+		}
+		f.r = x86jIn_(g);
+		if (logic) {
+			f.b = x86jNone_;
+		}
+		j_.flags = f;
+		return;
+	}
+	if (memory) {
+		if (keeps || address >= 0) {
+			jRawLoad(J_A, address, n);
+		}
+	} else {
+		x86jGet_(J_A, reg, n);
+	}
+	f.a = x86jOwn_(J_A);
+	if (op == 7) {
+		j_.flags = f;
+		return;
+	}
+	x86jApply_(o, J_R, J_A, b);
+	if (withCarry) {
+		jOp(o, J_R, J_R, carry.reg);
+	}
+	if (n < 4 && !logic) {
+		jExtend(J_R, J_R, n, false);
+	}
+	f.r = x86jOwn_(J_R);
+	if (logic) {
+		f.a = f.b = x86jNone_;
+	}
+	j_.flags = f;
+	if (keeps) {
+		if (memory) {
+			jRawStore(address, J_R, n);
+		} else {
+			x86jSet_(reg, n, J_R);
+		}
+	}
+}
+static struct X86jPlace x86jCarry_(unsigned op) { return op == 2 || op == 3 ? x86jTruth_(2, J_T2) : x86jConst_(0); }
+static struct X86jPlace x86jSource_(unsigned reg, unsigned n) { return x86jIn_(x86jGet_(J_B, reg, n)); }
+
+static void x86jShift1_(const struct X86jInst* i) {
+	static uint8_t const kinds[] = { J_SHLED, J_SHRED, J_SHLED, J_SARED }, ops[] = { J_SHL, J_SHR, J_SHL, J_SAR };
+	unsigned const n = i->n, which = i->reg & 3;
+	int const address = i->memory ? x86jBoth_(x86jAddress_(i, n), n) : 0;
+	struct X86jFlags const f = { .kind = kinds[which], .n = (uint8_t) n, .count = (uint8_t) i->imm, .stepSize = 1, .a = x86jOwn_(J_A), .r = x86jOwn_(J_R) };
+	if (i->memory) {
+		jRawLoad(J_A, address, n);
+	} else {
+		jMov(J_A, x86jGet_(J_A, i->rm, n));
+	}
+	int from = J_A;
+	if (which == 3 && n < 4) {
+		jExtend(J_R, J_A, n, true);
+		from = J_R;
+	}
+	jShiftI((enum X86jOp) ops[which], J_R, from, i->imm);
+	if (n < 4) {
+		jExtend(J_R, J_R, n, false);
+	}
+	j_.flags = f;
+	if (i->memory) {
+		jRawStore(address, J_R, n);
+	} else {
+		x86jSet_(i->rm, n, J_R);
+	}
+}
+static void x86jStep1_(const struct X86jInst* i, bool memory, unsigned reg, unsigned n, bool down) {
+	int const address = memory ? x86jBoth_(x86jAddress_(i, n), n) : 0;
+	uint32_t const by = down ? ~0u : 1;
+	struct X86jFlags* const f = &j_.flags;
+	f->step = J_STEP_NONE;
+	f->s = x86jNone_;
+	if (!memory && n == 4) {
+		x86jLosing_((int) reg);
+		jOpI(J_ADD, (int) reg, (int) reg, by);
+		f->s = x86jIn_((int) reg);
+	} else {
+		if (memory) {
+			jRawLoad(J_T2, address, n);
+		} else {
+			x86jGet_(J_T2, reg, n);
+		}
+		jOpI(J_ADD, J_T2, J_T2, by);
+		if (n < 4) {
+			jExtend(J_T2, J_T2, n, false);
+		}
+		if (memory) {
+			jRawStore(address, J_T2, n);
+		} else {
+			x86jSet_(reg, n, J_T2);
+		}
+		jMov(J_S, J_T2);
+		f->s = x86jOwn_(J_S);
+	}
+	f->step = down ? J_STEP_DOWN : J_STEP_UP;
+	f->stepSize = (uint8_t) n;
+}
+static void x86jTimes_(const struct X86jInst* i, struct X86jPlace by, bool timed) {
+	jMov(J_A, i->op == 0x1af ? (int) i->reg : i->memory ? J_T0 : (int) i->rm);
+	x86jMove_(J_B, &by);
+	if (timed) {
+		jRefundBits(J_B, true);
+	}
+	j_.flags = (struct X86jFlags) { .kind = J_TIMES, .n = 4, .stepSize = 1, .a = x86jOwn_(J_A), .b = x86jOwn_(J_B) };
+	jMul(J_T2, J_A, J_B);
+	x86jSet_(i->reg, 4, J_T2);
+}
+
+static void x86jEmit1_(const struct X86jInst* i) {
+	uint32_t const op = i->op;
+	unsigned const n = i->n, size = i->size;
+	if (op < 0x40) {
+		unsigned const which = op >> 3;
+		struct X86jPlace const carry = x86jCarry_(which);
+		if ((op & 7) > 3) {
+			x86jAlu_(which, false, 0, X86_AX, x86jImmediate_(i, J_B, n), carry, n);
+		} else if (op & 2) {
+			if (i->memory) {
+				x86jLoad_(J_B, x86jAddress_(i, n), n, false);
+				x86jAlu_(which, false, 0, i->reg, x86jIn_(J_B), carry, n);
+			} else {
+				x86jAlu_(which, false, 0, i->reg, x86jSource_(i->rm, n), carry, n);
+			}
+		} else if (i->memory && which == 7) {
+			x86jLoad_(J_A, x86jAddress_(i, n), n, false);
+			x86jAlu_(which, true, -1, 0, x86jSource_(i->reg, n), carry, n);
+		} else {
+			int const address = i->memory ? x86jBoth_(x86jAddress_(i, n), n) : 0;
+			x86jAlu_(which, i->memory, address, i->rm, x86jSource_(i->reg, n), carry, n);
+		}
+		return;
+	}
+	switch (op) {
+	case 0x40 ... 0x4f: x86jStep1_(i, false, op & 7, size, op & 8); break;
+	case 0x50 ... 0x57: x86jPush_((int) op & 7, size); break;
+	case 0x58 ... 0x5f:
+		x86jLoad_(J_T2, x86jStack_(0, size), size, false);
+		if (j_.mode & J_BIG_STACK) {
+			x86jLosing_(X86_SP);
+			jOpI(J_ADD, X86_SP, X86_SP, size);
+		} else {
+			jOpI(J_ADD, J_T0, X86_SP, size);
+			x86jSet_(X86_SP, 2, J_T0);
+		}
+		x86jSet_(op & 7, size, J_T2);
+		break;
+	case 0x68: case 0x6a:
+		jMovI(J_T2, i->imm);
+		if (i->looseImm) {
+			x86jField_(J_T2, i, i->immAt, i->immSize, true);
+		}
+		x86jPush_(J_T2, size);
+		break;
+	case 0x69: case 0x6b:
+		if (i->memory) {
+			x86jLoad_(J_T0, x86jAddress_(i, 4), 4, false);
+		}
+		x86jTimes_(i, x86jConst_(i->imm), false);
+		break;
+	case 0x70 ... 0x7f: case 0x180 ... 0x18f: {
+		struct X86jTest const t = x86jCondition_(op);
+		x86jDone_();
+		if (t.always) {
+			if (!t.yes) {
+				jRefund(i->less);
+			}
+			x86jLink_(t.yes ? x86jTarget_(i) : j_.next);
+			break;
+		}
+		uint8_t* const site = t.y < 0 ? jBranchI(t.cond, t.x, t.value) : jBranch(t.cond, t.x, t.y);
+		jRefund(i->less);
+		x86jLink_(j_.next);
+		jHere(site);
+		x86jLink_(x86jTarget_(i));
+		break;
+	}
+	case 0x80 ... 0x83: {
+		struct X86jPlace const carry = x86jCarry_(i->reg);
+		if (i->memory && i->reg == 7) {
+			x86jLoad_(J_A, x86jAddress_(i, n), n, false);
+			x86jAlu_(7, true, -1, 0, x86jImmediate_(i, J_B, n), carry, n);
+		} else {
+			int const address = i->memory ? x86jBoth_(x86jAddress_(i, n), n) : 0;
+			x86jAlu_(i->reg, i->memory, address, i->rm, x86jImmediate_(i, J_B, n), carry, n);
+		}
+		break;
+	}
+	case 0x84: case 0x85: case 0xa8: case 0xa9: case 0xf6: case 0xf7:
+		if (op >= 0xf6 && i->reg > 1) {
+			if (i->reg > 3) {
+				bool const isSigned = i->reg & 1;
+				if (i->memory) {
+					x86jLoad_(J_B, x86jAddress_(i, 4), 4, false);
+				} else {
+					jMov(J_B, i->rm);
+				}
+				jMov(J_A, X86_AX);
+				jRefundBits(J_B, isSigned);
+				j_.flags = (struct X86jFlags) { .kind = isSigned ? J_TIMES : J_MULTIPLIED, .n = 4, .stepSize = 1, .a = x86jOwn_(J_A), .b = x86jOwn_(J_B) };
+				jMulWide(J_T0, J_T2, J_A, J_B, isSigned);
+				x86jSet_(X86_AX, 4, J_T0);
+				x86jSet_(X86_DX, 4, J_T2);
+				break;
+			}
+			int const address = i->memory ? x86jBoth_(x86jAddress_(i, n), n) : 0;
+			bool const negates = i->reg == 3;
+			int const from = negates ? J_B : J_T2;
+			if (i->memory) {
+				jRawLoad(from, address, n);
+			} else {
+				jMov(from, x86jGet_(from, i->rm, n));
+			}
+			if (negates) {
+				jMovI(J_R, 0);
+				jOp(J_SUB, J_R, J_R, J_B);
+				if (n < 4) {
+					jExtend(J_R, J_R, n, false);
+				}
+				j_.flags = (struct X86jFlags) { .kind = J_SUBBED, .n = (uint8_t) n, .stepSize = 1, .b = x86jOwn_(J_B), .r = x86jOwn_(J_R) };
+			} else {
+				jNot(J_T2, J_T2);
+			}
+			if (i->memory) {
+				jRawStore(address, negates ? J_R : J_T2, n);
+			} else {
+				x86jSet_(i->rm, n, negates ? J_R : J_T2);
+			}
+			break;
+		}
+		if (i->memory) {
+			x86jLoad_(J_A, x86jAddress_(i, n), n, false);
+		}
+		x86jAlu_(8, i->memory, -1, op < 0xa8 || op >= 0xf6 ? i->rm : X86_AX, op < 0xa8 ? x86jSource_(i->reg, n) : x86jImmediate_(i, J_B, n), x86jConst_(0), n);
+		break;
+	case 0x86: case 0x87:
+		if (i->memory) {
+			int const address = x86jBoth_(x86jAddress_(i, n), n);
+			jRawLoad(J_T2, address, n);
+			jRawStore(address, x86jGet_(J_T1, i->reg, n), n);
+			x86jSet_(i->reg, n, J_T2);
+		} else {
+			jMov(J_T2, x86jGet_(J_T2, i->rm, n));
+			jMov(J_T1, x86jGet_(J_T1, i->reg, n));
+			x86jSet_(i->rm, n, J_T1);
+			x86jSet_(i->reg, n, J_T2);
+		}
+		break;
+	case 0x88: case 0x89:
+		if (i->memory) {
+			int const from = x86jGet_(J_T2, i->reg, n == 1 && i->reg > 3 ? 1 : 4);
+			x86jStore_(x86jAddress_(i, n), from, n);
+		} else {
+			x86jSet_(i->rm, n, x86jGet_(J_T2, i->reg, n));
+		}
+		break;
+	case 0x8a: case 0x8b:
+		if (!i->memory) {
+			x86jSet_(i->reg, n, x86jGet_(J_T2, i->rm, n));
+		} else {
+			x86jLoad_(J_T2, x86jAddress_(i, n), n, false);
+			x86jSet_(i->reg, n, J_T2);
+		}
+		break;
+	case 0x8d: x86jSet_(i->reg, size, jWorking(J_T2, x86jOffset_(i), size)); break;
+	case 0x90: break;
+	case 0x91 ... 0x97:
+		jMov(J_T2, x86jGet_(J_T2, X86_AX, size));
+		jMov(J_T1, x86jGet_(J_T1, op & 7, size));
+		x86jSet_(X86_AX, size, J_T1);
+		x86jSet_(op & 7, size, J_T2);
+		break;
+	case 0x98:
+		jExtend(J_T2, X86_AX, size / 2, true);
+		x86jSet_(X86_AX, size, J_T2);
+		break;
+	case 0x99:
+		if (size == 2) {
+			jExtend(J_T2, X86_AX, 2, true);
+		} else {
+			jMov(J_T2, X86_AX);
+		}
+		jShiftI(J_SAR, J_T2, J_T2, 31);
+		x86jSet_(X86_DX, size, J_T2);
+		break;
+	case 0xa0: case 0xa1:
+		x86jLoad_(J_T2, x86jAddress_(i, n), n, false);
+		x86jSet_(X86_AX, n, J_T2);
+		break;
+	case 0xa2: case 0xa3: x86jStore_(x86jAddress_(i, n), X86_AX, n); break;
+	case 0xb0 ... 0xbf: {
+		struct X86jPlace const p = x86jImmediate_(i, J_T2, n);
+		if (p.how == J_CONST) {
+			x86jSetI_(op & 7, n, p.value);
+		} else {
+			x86jSet_(op & 7, n, J_T2);
+		}
+		break;
+	}
+	case 0xc0: case 0xc1: case 0xd0: case 0xd1: x86jShift1_(i); break;
+	case 0xc2: case 0xc3:
+		x86jLoad_(J_T0, x86jStack_(0, size), size, false);
+		x86jInCode_(J_T0, size);
+		x86jMoveStack_(size + i->imm);
+		x86jDone_();
+		x86jFind_();
+		break;
+	case 0xc6: case 0xc7:
+		if (i->memory) {
+			jMovI(J_T2, i->imm);
+			if (i->looseImm) {
+				x86jField_(J_T2, i, i->immAt, i->immSize, false);
+			}
+			x86jStore_(x86jAddress_(i, n), J_T2, n);
+		} else {
+			x86jSetI_(i->rm, n, i->imm);
+		}
+		break;
+	case 0xc9: {
+		int at = X86_BP;
+		if (!(j_.mode & J_BIG_STACK)) {
+			jExtend(J_T0, X86_BP, 2, false);
+			at = J_T0;
+		}
+		x86jLoad_(J_T2, x86jLinear_(X86_SS, at, size), size, false);
+		jOpI(J_ADD, J_T0, X86_BP, size);
+		x86jSet_(X86_SP, j_.mode & J_BIG_STACK ? 4 : 2, J_T0);
+		x86jSet_(X86_BP, size, J_T2);
+		break;
+	}
+	case 0xe2: {
+		x86jDone_();
+		x86jLosing_(X86_CX);
+		unsigned const wide = i->narrow ? 2 : 4;
+		jOpI(J_ADD, J_T1, X86_CX, ~0u);
+		x86jSet_(X86_CX, wide, J_T1);
+		x86jDone_();
+		if (wide == 2) {
+			jExtend(J_T1, J_T1, 2, false);
+		}
+		uint8_t* const site = jBranchI(J_NE, J_T1, 0);
+		if (i->less) {
+			jRefund(i->less);
+		}
+		x86jLink_(j_.next);
+		jHere(site);
+		x86jLink_(x86jTarget_(i));
+		break;
+	}
+	case 0xe8:
+		jMovI(J_T2, j_.next);
+		x86jPush_(J_T2, size);
+		x86jDone_();
+		x86jLink_(x86jTarget_(i));
+		break;
+	case 0xe9: case 0xeb: x86jDone_(); x86jLink_(x86jTarget_(i)); break;
+	case 0xf5: case 0xf8: case 0xf9:
+		x86jSettleNow_();
+		if (op != 0xf5) {
+			jChangeFrame(J_AND, offsetof(struct X86jFrame, flags), ~(uint32_t) X86_CF);
+		}
+		if (op != 0xf8) {
+			jChangeFrame(J_XOR, offsetof(struct X86jFrame, flags), X86_CF);
+		}
+		break;
+	case 0xfc: jChangeFrame(J_AND, offsetof(struct X86jFrame, flags), ~(uint32_t) X86_DF); break;
+	case 0xfd: jChangeFrame(J_OR, offsetof(struct X86jFrame, flags), X86_DF); break;
+	case 0xfe: case 0xff:
+		if (i->reg < 2) {
+			x86jStep1_(i, i->memory, i->rm, n, i->reg);
+			break;
+		}
+		if (i->memory) {
+			x86jLoad_(J_T0, x86jAddress_(i, size), size, i->reg != 4);
+		} else {
+			jMov(J_T0, x86jGet_(J_T0, i->rm, size));
+		}
+		if (i->reg == 6) {
+			jMov(J_T2, J_T0);
+			x86jPush_(J_T2, size);
+			break;
+		}
+		x86jInCode_(J_T0, size);
+		if (i->reg == 2) {
+			jStoreFrame(offsetof(struct X86jFrame, to), J_T0);
+			jMovI(J_T2, j_.next);
+			x86jPush_(J_T2, size);
+			jLoadFrame(J_T0, offsetof(struct X86jFrame, to));
+		}
+		x86jDone_();
+		x86jFind_();
+		break;
+	case 0x190 ... 0x19f: {
+		struct X86jPlace p = x86jTruth_(op, J_T2);
+		x86jMove_(J_T2, &p);
+		if (i->memory) {
+			x86jStore_(x86jAddress_(i, 1), J_T2, 1);
+		} else {
+			x86jSet_(i->rm, 1, J_T2);
+		}
+		if (j_.mode & J_LATER) {
+			if (!i->memory) {
+				jOpI(J_XOR, J_T2, J_T2, 1);
+			}
+			jRefundBy(J_T2);
+		}
+		break;
+	}
+	case 0x1a4: case 0x1ac: {
+		bool const right = op & 8;
+		jMov(J_A, i->rm);
+		jMov(J_B, i->reg);
+		if (right) {
+			jExtract(J_R, J_B, J_A, i->imm);
+		} else {
+			jExtract(J_R, J_A, J_B, 32 - i->imm);
+		}
+		j_.flags = (struct X86jFlags) { .kind = right ? J_SHRDED : J_SHLDED, .n = 4, .count = (uint8_t) i->imm, .stepSize = 1, .a = x86jOwn_(J_A), .b = x86jOwn_(J_B), .r = x86jOwn_(J_R) };
+		x86jSet_(i->rm, 4, J_R);
+		break;
+	}
+	case 0x1af:
+		if (i->memory) {
+			x86jLoad_(J_B, x86jAddress_(i, 4), 4, false);
+		}
+		x86jTimes_(i, i->memory ? x86jOwn_(J_B) : x86jIn_(i->rm), true);
+		break;
+	case 0x1b6: case 0x1b7: case 0x1be: case 0x1bf: {
+		if (i->memory) {
+			x86jLoad_(J_T2, x86jAddress_(i, n), n, false);
+		} else {
+			x86jGet_(J_T2, i->rm, n);
+		}
+		if (op & 8) {
+			jExtend(J_T2, J_T2, n, true);
+		}
+		x86jSet_(i->reg, size, J_T2);
+		break;
+	}
+	default:                                  // BSWAP
+		x86jLosing_((int) op & 7);
+		jSwap((int) op & 7);
+		break;
+	}
+}
+
+static void x86jLeaveAt_(uint32_t ip, enum X86jReason why) {
+	jStoreI(offsetof(struct X86jFrame, ip), 4, ip);
+	jLeave(why);
+}
+static void x86jColds_(void) {
+	for (unsigned k = 0; k < j_.colds; k++) {
+		struct X86jCold* const c = &j_.cold[k];
+		struct X86jInst const* const i = &j_.insts[c->inst];
+		jHere(c->site);
+		if (c->what != J_COLD_BAIL) {
+			jStoreFrame(offsetof(struct X86jFrame, at), c->address);
+			jStoreI(offsetof(struct X86jFrame, how), 4, c->how);
+			if (c->what == J_COLD_WRITE) {
+				jStoreFrame(offsetof(struct X86jFrame, data), c->data);
+			}
+			jCall(c->what == J_COLD_READ ? J_CALL_READ : c->what == J_COLD_WRITE ? J_CALL_WRITE : J_CALL_MODIFY);
+			uint8_t* const no = jRefused();
+			if (c->what == J_COLD_READ) {
+				jLoadFrame(c->d, offsetof(struct X86jFrame, data));
+			}
+			jJump(c->back);
+			jHere(no);
+		}
+		x86jPark_(&c->flags);
+		x86jKind_(&c->flags);
+		jRefund(j_.cost - j_.before[c->inst]);
+		x86jLeaveAt_(i->ip, J_BAIL);
+	}
+}
+
+// --- The blocks
+
+static bool x86jBakes_(const struct X86jBlock* b, uint32_t at) {
+	uint32_t const place = at - b->at;
+	if (place >= b->size) {
+		return false;
+	}
+	for (unsigned i = 0; i < b->looseCount; i++) {
+		if (place - b->loose[i].at < b->loose[i].size) {
+			return false;
+		}
+	}
+	return true;
+}
+static void x86jBake_(const struct X86jBlock* b, uint32_t page) {
+	for (uint32_t at = b->at; at < b->at + b->size; at++) {
+		if (at >> 12 == page && x86jBakes_(b, at)) {
+			x86j_.baked[page][(at & 0xfff) >> 3] |= (uint8_t) (1u << (at & 7));
+		}
+	}
+}
+static void x86jForgetWrites(void) {
+	if (x86j_.ready) {
+		memset(x86jFrame_->writable, 1, 1 << 20);
+	}
+}
+static void x86jForget(void) {
+	if (!x86j_.ready) {
+		return;
+	}
+	for (uint32_t page = 0; page < x86j_.pages; page++) {
+		x86j_.pageBlocks[page] = -1;
+		x86j_.hasCode[page] = 0;
+		if (x86j_.baked[page]) {
+			memset(x86j_.baked[page], 0, 512);
+			memset(x86j_.rewritten[page], 0, 4096);
+		}
+	}
+	memset(x86j_.hash, 0xff, sizeof(x86j_.hash));
+	memset(x86j_.seen, 0, sizeof(x86j_.seen));
+	memset(x86jFrame_->lookup, 0, X86J_LOOKUP * sizeof(struct X86jEntry));
+	x86j_.count = 0;
+	x86j_.viewCount = 1;
+	x86j_.next = x86j_.start;
+	memset(x86j_.about, 0xff, sizeof(x86j_.about));
+	x86jForgetWrites();
+}
+// Those it says it of, a byte for each: they stay where they are until x86jEnd
+static inline uint8_t* x86jPages(void) { return x86j_.ready ? x86j_.hasCode : NULL; }
+static inline bool x86jHasCode(uint32_t page) { return x86j_.ready && page < x86j_.pages && x86j_.hasCode[page]; }
+
+static inline uint32_t x86jHash_(uint32_t ip, uint32_t view) { return (ip * 0x9e3779b1u ^ view * 0x85ebca6bu) >> 17; }
+static void x86jKill_(int32_t index) {
+	struct X86jBlock* const b = &x86j_.blocks[index];
+	b->dead = true;
+	jDivert(b->entry, b->stale);
+	jFlush(b->entry, b->entry + 8);
+	int32_t* at = &x86j_.hash[x86jHash_(b->ip, b->view)];
+	while (*at != index) {
+		at = &x86j_.blocks[*at].hash;
+	}
+	*at = b->hash;
+	struct X86jEntry* const e = &x86jFrame_->lookup[b->ip & (X86J_LOOKUP - 1)];
+	if (e->ip == b->ip && e->view == b->view) {
+		e->view = 0;
+	}
+}
+// Which of a block's lists is this page's
+static inline int32_t* x86jListed_(struct X86jBlock* b, uint32_t page) { return &b->page[page != b->at >> 12]; }
+static __attribute__((noinline)) void x86jWritten(uint32_t at, uint32_t n) {
+	for (uint32_t page = at >> 12; page <= (at + n - 1) >> 12; page++) {
+		if (!x86jHasCode(page)) {
+			continue;
+		}
+		uint32_t const from = page << 12 > at ? page << 12 : at, to = at + n < (page + 1) << 12 ? at + n : (page + 1) << 12;
+		if (n <= 4 && !x86jBaked_(from, to - from)) {
+			continue;
+		}
+		for (uint32_t i = from; i < to; i++) {
+			uint8_t* const times = &x86j_.rewritten[page][i & 0xfff];
+			*times += *times < 255 && x86j_.baked[page][(i & 0xfff) >> 3] >> (i & 7) & 1;
+		}
+		memset(x86j_.baked[page], 0, 512);
+		int32_t* link = &x86j_.pageBlocks[page];
+		while (*link >= 0) {
+			int32_t const index = *link;
+			struct X86jBlock* const b = &x86j_.blocks[index];
+			for (uint32_t i = from > b->at ? from : b->at; !b->dead && i < to && i < b->at + b->size; i++) {
+				if (x86jBakes_(b, i)) {
+					x86jKill_(index);
+				}
+			}
+			if (b->dead) {
+				*link = *x86jListed_(b, page);
+			} else {
+				x86jBake_(b, page);
+				link = x86jListed_(b, page);
+			}
+		}
+		x86j_.hasCode[page] = x86j_.pageBlocks[page] >= 0;
+	}
+}
+
+static int32_t x86jFindBlock_(uint32_t ip) {
+	int32_t index = x86j_.hash[x86jHash_(ip, x86j_.view)];
+	while (index >= 0 && (x86j_.blocks[index].ip != ip || x86j_.blocks[index].view != x86j_.view)) {
+		index = x86j_.blocks[index].hash;
+	}
+	return index;
+}
+static int32_t x86jCompile_(uint32_t ip) {
+	if (x86j_.count == X86J_BLOCKS || x86j_.end - x86j_.next < X86J_ROOM) {
+		x86jForget();
+		return -2;
+	}
+	struct X86jView const v = x86j_.views[x86j_.view];
+	memset(&j_.flags, 0, sizeof(j_.flags));
+	j_.count = j_.colds = j_.linkCount = j_.now = 0;
+	j_.mode = v.mode;
+	j_.limit = v.limit;
+	j_.view = x86j_.view;
+	j_.cost = 0;
+	j_.next = ip;
+	struct X86jBlock b = { .ip = ip, .view = x86j_.view, .at = v.base + ip };
+	enum X86jShape shape = J_GOES;
+	while (shape == J_GOES && j_.count < X86J_MOST && j_.cost < X86J_COST) {
+		struct X86jInst* const i = &j_.insts[j_.count];
+		uint32_t const at = v.base + j_.next;
+		if (j_.next > j_.limit) {
+			shape = J_ENDS;
+			break;
+		}
+		shape = x86jRead1_(i, j_.next, at);
+		if (shape == J_ENDS) {
+			break;
+		}
+		// The bytes that change: an operand can be read when it runs, but not an opcode
+		bool const plain = i->immSize && shape != J_JUMPS && !(i->op == 0x69 || i->op == 0x6b) && !((i->op == 0xc6 || i->op == 0xc7) && !i->memory);
+		i->looseImm = plain && x86jRewrites_(at + i->immAt, i->immSize) > 1 && b.looseCount < 3;
+		i->looseDisp = i->dispSize && x86jRewrites_(at + i->dispAt, i->dispSize) > 1 && b.looseCount < 3;
+		unsigned most = 0;
+		for (unsigned n = 0; n < i->length; n++) {
+			if (!(i->looseImm && n - i->immAt < i->immSize) && !(i->looseDisp && n - i->dispAt < i->dispSize)) {
+				unsigned const times = x86jRewrites_(at + n, 1);
+				most = times > most ? times : most;
+			}
+		}
+		if (most >= X86J_UNSTABLE) {
+			shape = J_ENDS;
+			break;
+		}
+		uint32_t const place = at - b.at;
+		if (i->looseImm) {
+			b.loose[b.looseCount].at = (uint16_t) (place + i->immAt);
+			b.loose[b.looseCount++].size = i->immSize;
+		}
+		if (i->looseDisp) {
+			b.loose[b.looseCount].at = (uint16_t) (place + i->dispAt);
+			b.loose[b.looseCount++].size = i->dispSize;
+		}
+		if (shape == J_JUMPS && i->immSize && x86jTarget_(i) > j_.limit) {
+			b.looseCount = (uint8_t) (b.looseCount - i->looseDisp);
+			shape = J_ENDS;
+			break;
+		}
+		j_.before[j_.count++] = j_.cost;
+		j_.cost += i->cost;
+		j_.next += i->length;
+	}
+	if (!j_.count) {
+		return -1;
+	}
+	b.size = j_.next - ip;
+	b.cost = (uint16_t) j_.cost;
+	j_.e = (struct Emitter) { x86j_.next, x86j_.next, x86j_.end };
+	b.entry = j_.e.p;
+	uint8_t* const few = jCharge(j_.cost);
+	j_.flags = (struct X86jFlags) { .kind = J_DYNAMIC, .n = 1, .step = J_STEP_DYNAMIC, .stepSize = 1, .a = x86jOwn_(J_A), .b = x86jOwn_(J_B), .r = x86jOwn_(J_R), .s = x86jOwn_(J_S) };
+	uint32_t const end = j_.next;
+	for (unsigned k = 0; k < j_.count; k++) {
+		j_.now = k;
+		j_.next = j_.insts[k].ip + j_.insts[k].length;
+		x86jEmit1_(&j_.insts[k]);
+	}
+	if (shape != J_JUMPS) {
+		x86jDone_();
+		if (shape == J_GOES) {
+			x86jLink_(end);
+		} else {
+			x86jLeaveAt_(end, J_BAIL);
+		}
+	}
+	x86jColds_();
+	for (unsigned k = 0; k < j_.linkCount; k++) {
+		jHere(j_.links[k].site);
+		jStoreI(offsetof(struct X86jFrame, site), 4, (uint32_t) (j_.links[k].site - x86j_.code));
+		x86jLeaveAt_(j_.links[k].ip, J_LINK);
+	}
+	jHere(few);
+	jRefund(j_.cost);
+	x86jLeaveAt_(ip, J_SHORT);
+	b.stale = j_.e.p;
+	x86jLeaveAt_(ip, J_LOOK);
+	if (j_.e.p > j_.e.end) {
+		x86jForget();
+		return -2;
+	}
+	jFlush(x86j_.next, j_.e.p);
+	x86j_.next = (uint8_t*) (((uintptr_t) j_.e.p + 15) & ~(uintptr_t) 15);
+
+	int32_t const index = x86j_.count++;
+	int32_t* const hash = &x86j_.hash[x86jHash_(ip, b.view)];
+	b.hash = *hash;
+	*hash = index;
+	b.page[0] = b.page[1] = -1;
+	for (uint32_t page = b.at >> 12, last = (b.at + b.size - 1) >> 12; page <= last; page++) {
+		if (!x86j_.baked[page]) {
+			x86j_.baked[page] = calloc(1, 512);
+			x86j_.rewritten[page] = calloc(1, 4096);
+			if (!x86j_.baked[page] || !x86j_.rewritten[page]) {
+				abort();
+			}
+		}
+		*x86jListed_(&b, page) = x86j_.pageBlocks[page];
+		x86j_.pageBlocks[page] = index;
+		x86j_.hasCode[page] = 1;
+		x86jBake_(&b, page);
+		x86jFrame_->writable[page] = x86jFrame_->writable[page + 1] = 1;
+	}
+	x86j_.blocks[index] = b;
+	return index;
+}
+
+// --- Running
+
+static bool x86jStart_(void) {
+	size_t const frame = (sizeof(struct X86jFrame) + 4095) & ~(size_t) 4095;
+	x86j_.pages = X86J_RAM_SIZE >> 12;
+	x86j_.code = mmap(NULL, X86J_CODE, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	if (x86j_.code == MAP_FAILED) {
+		x86j_.code = NULL;
+		return false;
+	}
+	x86jFrame_ = (struct X86jFrame*) (void*) x86j_.code;
+	x86j_.end = x86j_.code + X86J_CODE;
+	x86jFrame_->readable = malloc((1 << 20) + 1);
+	x86jFrame_->writable = malloc((1 << 20) + 1);
+	x86jFrame_->lookup = calloc(X86J_LOOKUP, sizeof(struct X86jEntry));
+	x86j_.blocks = malloc(X86J_BLOCKS * sizeof(struct X86jBlock));
+	x86j_.pageBlocks = malloc(x86j_.pages * sizeof(int32_t));
+	x86j_.hasCode = calloc(x86j_.pages + 1, 1);
+	x86j_.baked = calloc(x86j_.pages, sizeof(uint8_t*));
+	x86j_.rewritten = calloc(x86j_.pages, sizeof(uint8_t*));
+	if (!x86jFrame_->readable || !x86jFrame_->writable || !x86jFrame_->lookup || !x86j_.blocks || !x86j_.pageBlocks || !x86j_.hasCode || !x86j_.baked || !x86j_.rewritten) {
+		return false;
+	}
+	x86jFrame_->ram = X86J_RAM;
+	x86jFrame_->readable[1 << 20] = x86jFrame_->writable[1 << 20] = 1;
+	x86j_.lines = 0;
+	j_.e = (struct Emitter) { x86j_.code, x86j_.code + frame, x86j_.end };
+	static bool (*const helpers[])(void) = { x86jRead_, x86jWrite_, x86jModify_, x86jSettle_ };
+	void* at[4];
+	memcpy(at, helpers, sizeof(at));
+	jStubs(at);
+	jFlush(x86j_.code + frame, j_.e.p);
+	x86j_.start = (uint8_t*) (((uintptr_t) j_.e.p + 63) & ~(uintptr_t) 63);
+	x86j_.ready = true;
+	x86jForget();
+	return true;
+}
+static __attribute__((unused)) void x86jEnd(void) {
+	if (x86jFrame_) {
+		free(x86jFrame_->readable);
+		free(x86jFrame_->writable);
+		free(x86jFrame_->lookup);
+	}
+	for (uint32_t page = 0; page < x86j_.pages && x86j_.baked && x86j_.rewritten; page++) {
+		free(x86j_.baked[page]);
+		free(x86j_.rewritten[page]);
+	}
+	free(x86j_.blocks);
+	free(x86j_.pageBlocks);
+	free(x86j_.hasCode);
+	free(x86j_.baked);
+	free(x86j_.rewritten);
+	if (x86j_.code) {
+		munmap(x86j_.code, X86J_CODE);
+	}
+	memset(&x86j_, 0, sizeof(x86j_));
+	x86jFrame_ = NULL;
+}
+
+// What the code is compiled for: found again only when a segment, the mode or the address lines are others
+static bool x86jView_(void) {
+	uint8_t about[sizeof(x86j_.about)];
+	memcpy(about, x86.base, 24);
+	memcpy(about + 24, x86.limit, 24);
+	memcpy(about + 48, x86.rights, 6);
+	about[54] = x86.model;
+	about[55] = (uint8_t) (X86J_LINES >> 20 & 1);
+	if (!memcmp(about, x86j_.about, sizeof(about))) {
+		return true;
+	}
+	struct X86jFrame* const f = x86jFrame_;
+	uint32_t const x86jLines = X86J_LINES;
+	if (x86jLines != x86j_.lines) {
+		x86j_.lines = x86jLines;
+		for (uint32_t page = 0; page < 1 << 20; page++) {
+			uint32_t const at = page << 12;
+			f->readable[page] = !(page != 0x100 && page < x86j_.pages && X86J_IS_RAM(at) && X86J_IS_RAM(at + 4092) && at + 4095 < X86J_RAM_SIZE && !(at & ~x86jLines));
+		}
+		x86jForgetWrites();
+	}
+	struct X86jView v = { .base = x86.base[X86_CS], .limit = x86.limit[X86_CS], .lines = x86jLines };
+	v.mode = (x86.rights[X86_CS] & X86_BIG ? J_BIG : 0) | (x86.rights[X86_SS] & X86_BIG ? J_BIG_STACK : 0) | (x86.model == X86_486 ? J_LATER : 0);
+	for (unsigned s = 0; s < 6; s++) {
+		uint32_t const limit = x86.limit[s];
+		unsigned const kind = x86.rights[s] & X86_DOWN || limit < 3 ? J_NOWHERE : limit == 0xffffffff && !x86.base[s] ? J_FLAT : limit == 0xffff ? J_REAL : J_LIMITED;
+		v.mode |= (kind | (x86.rights[s] & 3u) << 2) << (J_SEGMENTS + 4 * s);
+		f->base[s] = x86.base[s];
+		for (unsigned n = 0; n < 3; n++) {
+			f->last[s][n] = limit - ((1u << n) - 1);
+		}
+	}
+	uint32_t view = 1;
+	while (view < x86j_.viewCount && memcmp(&x86j_.views[view], &v, sizeof(v))) {
+		view++;
+	}
+	if (view == X86J_VIEWS) {
+		x86jForget();
+		view = 1;
+	}
+	if (view == x86j_.viewCount) {
+		x86j_.views[x86j_.viewCount++] = v;
+	}
+	x86j_.view = view;
+	memcpy(x86j_.about, about, sizeof(about));
+	return true;
+}
+
+// From a block to the next for as long as there is one, and why it ended; 0 when nothing was done
+static int x86jBlocks_(void) {
+	struct X86jFrame* const f = x86jFrame_;
+	x86jView_();
+	int32_t index = x86jFindBlock_(x86.ip);
+	if (index < 0) {
+		uint8_t* const seen = &x86j_.seen[(x86.ip ^ x86.base[X86_CS] ^ x86j_.view << 7) & 0xffff];
+		if (*seen < X86J_AFTER) {
+			++*seen;
+			return 0;
+		}
+		index = x86jCompile_(x86.ip);
+		if (index < 0) {
+			return 0;
+		}
+	}
+	x86j_.from = (int32_t) X86J_LEFT();
+	if (x86j_.from < x86j_.blocks[index].cost) {
+		return 0;
+	}
+	memcpy(f->r, x86.r, sizeof(f->r));
+	f->flags = x86.flags;
+	f->kind = 0;
+	f->left = x86j_.from;
+	enum X86jReason why;
+	for (;;) {
+		struct X86jBlock const* const b = &x86j_.blocks[index];
+		f->lookup[b->ip & (X86J_LOOKUP - 1)] = (struct X86jEntry) { b->ip, b->view, b->entry };
+		enum X86jReason (*enter)(void*);
+		memcpy(&enter, &x86j_.enter, sizeof(enter));
+		why = enter(b->entry);
+		if (why != J_LINK && why != J_LOOK) {
+			break;
+		}
+		index = x86jFindBlock_(f->ip);
+		if (index < 0) {
+			break;
+		}
+		if (why == J_LINK) {
+			uint8_t* const site = x86j_.code + f->site;
+			jPatch(site, x86j_.blocks[index].entry);
+			jFlush(site, site + 4);
+		}
+	}
+	x86jSettle_();
+	memcpy(x86.r, f->r, sizeof(f->r));
+	x86.flags = f->flags;
+	x86.ip = f->ip;
+	x86pSpend_((unsigned) (x86j_.from - f->left));
+	return (int) why;
+}
+
+static __attribute__((unused)) void x86jRun(void) {
+	if (!x86j_.ready && (x86j_.failed || !x86jStart_())) {
+		x86j_.failed = true;
+		x86eRun();
+		return;
+	}
+	if (setjmp(x86pOut_)) {
+		x86eDeliver_();
+		x86j_.fresh = true;
+	}
+	while (X86P_MORE) {
+		if (x86j_.fresh && !(x86.inhibit | x86.shut | x86.halted | x86.trapped | x86.nmi | x86.care) &&
+				!(x86.irq && x86.flags & X86_IF) && !(x86.flags & (X86_TF | X86_RF | X86_VM))) {
+			int const why = x86jBlocks_();
+			if (why == J_LINK || why == J_LOOK) {
+				continue;
+			}
+			x86j_.fresh = why;
+		}
+		uint32_t const ip = x86.ip, base = x86.base[X86_CS];
+		bool const after = x86j_.fresh;
+		x86eStep_();
+		// (After a block what it left is run, and then the next may follow)
+		x86j_.fresh = after || x86.ip - ip > X86E_LENGTH || x86.ip == ip || x86.base[X86_CS] != base;
+	}
+}
+#else
+#define X86J_HERE 0
+static inline bool x86jHasCode(uint32_t page) { (void) page; return 0; }
+static inline void x86jWritten(uint32_t at, uint32_t n) { (void) at; (void) n; }
+static inline void x86jForget(void) { }
+static inline void x86jForgetWrites(void) { }
+static inline void x86jEnd(void) { }
+static inline uint8_t* x86jPages(void) { return NULL; }
+static __attribute__((unused)) void x86jRun(void) { x86eRun(); }
+#endif
