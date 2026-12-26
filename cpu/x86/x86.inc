@@ -7,6 +7,9 @@
 //   X86_READ8(address), X86_READ16(address)  memory, by 20-bit addresses; a word may start at an odd one, but never
 //   X86_WRITE8(address, data), X86_WRITE16   runs past the end of memory
 //   X86_IN8(port), X86_IN16(port), X86_OUT8(port, data), X86_OUT16(port, data)
+//   X86_WIDE                                 whether the bus has 16 bits (an 8086) or 8 (an 8088)
+//   X86_CLOCK(cycle, t, queue)               a clock passes: enum X86Cycle, its T-state (0 idle), what the queue did
+//   X86_WAITS(cycle)                         how many wait states a cycle takes
 //   X86_ACKNOWLEDGE()                        the interrupt controller's vector for the INTR taken
 // and gets x86Power, x86Instruction (one instruction with its prefixes, or the interrupt due before it), x86Nmi (an edge on the
 // NMI line) and x86Loaded, to call after a save state is put back. The INTR line is x86.irq.
@@ -14,8 +17,8 @@
 // Written from Intel's 8086 Family User's Manual (9800722-03). What the manual leaves undefined (flags, opcodes with no
 // name) follows what the chip was measured to do: SingleStepTests' 8086 v2 set and its notes.
 //
-// Not here yet: the bus unit and its queue, so no instruction takes time, and one that changes the code right after it is
-// seen to at once, where the chip has already fetched the old bytes.
+// Its timing is theirs too, clock for clock, from the same recordings of an 8086 and an 8088. An access of the machine's comes in
+// its cycle's T3 or T4; X86_CLOCK is called at the start of every clock, and may change x86.irq and x86.test.
 
 typedef uint16_t x86u16 __attribute__((may_alias));
 #define X86_R16(n) (*(x86u16*) &x86.r[n])
@@ -392,12 +395,12 @@ static inline bool x86IrqSeen_(uint32_t flags) { return x86.seen >> (2 * X86_IRQ
 
 // What comes before the next instruction, decided as one ends; trap: whether it began with TF set; flags: with the IF that counts
 static inline void x86End_(bool trap, uint32_t flags) {
-	// (A trap comes last, and isn't forgotten when another goes first. After STI only INTR has to wait)
+	// (A trap comes last, and isn't forgotten when another goes first: TF set by now is enough then. After STI only INTR has to wait)
 	x86.barred = x86.inhibit == 1;
 	x86.held = x86.inhibit == 2;
-	x86.trapped = trap && x86.inhibit != 1;
+	x86.trapped = (trap || x86.flags & X86_TF) && x86.inhibit != 1;
 	x86.due = x86.inhibit == 1 ? X86_NOTHING : x86NmiSeen_() ? X86_NMI : x86IrqSeen_(flags) && !x86.inhibit ? X86_INTR :
-		x86.trapped ? X86_TRAP : X86_NOTHING;
+		trap ? X86_TRAP : X86_NOTHING;
 	x86.inhibit = 0;
 	x86.waited = x86.flushed;
 }
@@ -448,12 +451,15 @@ static void x86Due_(void) {
 	x86.waited = 0;
 	x86Work_(lead);
 	if (due == X86_INTR) {
-		x86Cycle_(X86_ACK, false);
+		// (An 8086 does the two one by one, an 8088 as a word's halves)
+		x86Cycle_(X86_ACK, !X86_WIDE_);
 		x86.suspended = 1;
-		x86Work_(2);
-		x86Cycle_(X86_ACK, false);
+		if (X86_WIDE_) {
+			x86Work_(2);
+			x86Cycle_(X86_ACK, false);
+		}
 		vector = (uint8_t) X86_ACKNOWLEDGE();
-		x86Work_(1);
+		x86Work_(X86_WIDE_ ? 1 : 4);
 	} else {
 		x86.nmi = due == X86_NMI ? 0 : x86.nmi;
 	}
@@ -705,8 +711,9 @@ static void x86String_(uint8_t op, uint8_t repeat, int over) {
 		}
 		x86Work_(between);
 		if (x86NmiSeen_() || x86.tracing || x86IrqSeen_(x86.flags)) {
+			x86Work_(1);
 			x86Suspend_();
-			x86Work_(4);
+			x86Work_(3);
 			x86.ip = (x86.ip - 2) & 0xffff;
 			x86Flush_();
 			return;
@@ -1225,9 +1232,9 @@ static __attribute__((unused)) void x86Instruction(void) {
 	case 0xfe: case 0xff: x86Group5_(word, over); break;
 	default: break;   // (the prefixes: not here)
 	}
-	// Flags from the stack: IRET's TF traps at once; POPF's come in the last clock, too late for an interrupt right after it and
-	// for the next instruction to begin with TF
-	x86End_(trap || (op == 0xcf && x86.flags & X86_TF), op == 0x9d ? before : x86.flags);
+	// Flags from the stack: POPF's come in the last clock, too late for an interrupt right after it and for the next instruction
+	// to begin with TF
+	x86End_(trap, op == 0x9d ? before : x86.flags);
 	x86.tracing = ((op == 0x9d ? before : x86.flags) & X86_TF) != 0;
 }
 
