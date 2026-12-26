@@ -19,6 +19,12 @@ struct Upd765Drives {
 	uint8_t heads[2];           // how many the drive has: 0 without a drive
 	uint8_t side[2];            // in a drive with one head, the side of the disk that's to it
 	uint8_t cylinders;          // how far its head goes
+	uint8_t apart[2];           // the image's cylinders to each of its steps: 2 for a 40-track disk's image made by an
+	                            // 80-track drive, 0 or 1 for others
+	uint8_t between[2];         // its steps to each of the image's cylinders: 2 for a 40-track disk in an 80-track drive, 0 or 1 for others
+	bool unpolled;              // the chip isn't told when a drive becomes ready or stops being, so it reports no change of that
+	bool quick;                 // not as the machine is: its waits, for the motor, the head and the wanted sector to
+	                            // come round, take a sixteenth of their time. A sector's bytes come at their own pace
 	uint32_t clock;             // the chip's, in Hz (4 MHz for double density): its step and head times go by it
 };
 
@@ -54,12 +60,16 @@ struct Upd765 {
 	uint8_t synced, bits, field[6], fields, holes, sawId, deleted, sectorsLeft, last, ending;
 	uint8_t scanMet, segment;
 	uint8_t chunk[1024];
+	uint8_t high;               // upd765Density
+	uint8_t half;               // of a cell in single density, which is two of the disk's: the first
 };
 
 void upd765Reset(struct Upd765* f);
 // Runs it for some nanoseconds.
 void upd765Run(struct Upd765* f, const struct Upd765Drives* d, uint32_t time);
 void upd765Motor(struct Upd765* f, bool on);
+// High density: disks of 1-microsecond cells at 360 turns a minute, and the chip's clock twice as fast as in struct Upd765Drives.
+void upd765Density(struct Upd765* f, bool high);
 // The main status register, and the data register.
 uint8_t upd765Status(const struct Upd765* f);
 uint8_t upd765Read(struct Upd765* f);

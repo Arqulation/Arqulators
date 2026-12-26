@@ -18,6 +18,11 @@ enum {
 	M6522_T1 = 0x40, M6522_IRQ = 0x80
 };
 
+// The shift register's mode (ACR bits 4-2): disabled; in under T2, phase 2 or CB1; out free-running at
+// T2's rate; out under T2, phase 2 or CB1
+enum { M6522_SR_OFF, M6522_SR_IN_T2, M6522_SR_IN_PHI2, M6522_SR_IN_CB1, M6522_SR_FREE, M6522_SR_OUT_T2,
+	M6522_SR_OUT_PHI2, M6522_SR_OUT_CB1 };
+
 struct M6522 {
 	// The output registers, the data direction registers (1 an output), and the input latches (what the
 	// ports held at CA1's or CB1's last active edge, used with latching on)

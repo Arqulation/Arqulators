@@ -244,6 +244,10 @@ struct Sh2 {
 	void* jit_page;   // x21 while switched out
 	void* jit_mat;    // writes its pipeline state if both go back to C while it's switched out
 	void* jit_back;   // where its code goes on after the other CPU's turn
+	// Turbo's slave, back in C at its turn's end: where its code goes on if nothing changes first (these).
+	void* jit_again;
+	uint32_t jit_again_pc, jit_again_id, jit_again_if;
+	int32_t jit_again_ts;
 	uint32_t jit_snap;
 	// Balanced and Fast (the master's): where its turn ends, and the bus time held while the slave
 	// catches up on its own
@@ -297,6 +301,8 @@ int32_t sh2RunSlice(const int32_t* next_event_ts);
 // Parking the slave and skipping the master in wait loops (on by default; exact either way), and how
 // much it did: loops found and turns skipped per CPU, slave steps run to bring it up to date.
 extern bool sh2IdleOn;
+// At the start of each frame, where states are saved and loaded (Turbo).
+void sh2FrameStart(void);
 // Brings a parked slave up to date (at the end of the frame's run; whatever else reaches the slave
 // does this itself).
 void sh2ParkSync(void);
@@ -328,6 +334,9 @@ extern void (*sh2CodeDrop)(void);
 void sh2CodeChanged(void);
 void sh2CodeLoaded(const uint16_t* before, const uint16_t* now);
 void sh2CodeWritten(uint32_t A, unsigned size);
+// Turbo, where play has to go on from a save as from loading it (at that save, and at every load): code that changes
+// itself is counted from none again.
+void sh2CodeReplay(void);
 void sh2CodeHit(uint32_t A, unsigned size);
 // The line holding A dropped from both SH-2s' caches, for a write that doesn't come from either.
 void sh2Purge(uint32_t A);

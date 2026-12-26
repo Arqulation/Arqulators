@@ -14,7 +14,7 @@
 #include "disk.h"
 #include "libretro.h"
 
-enum { DISKS_MOST = 32 };
+enum { DISKS_MOST = 32, DISKS_MORE_MOST = 3 };
 
 // Disks that aren't floppy/disk.h's, for a machine whose drive reads another way: the core's own type goes through
 // here as a struct ArqDisk*. Each function is as arqDisk's of that name, but open gets the image's file name too.
@@ -39,10 +39,21 @@ struct DisksGame {
 	// A formatted disk with nothing on it, offered after the game's for it to save on; NULL for none
 	const uint8_t* blank;
 	size_t blankSize;
-	// The game isn't on a disk: the blank one alone, for it to save on
+	// How many of them, for a game that wants one in each drive; 0 is one
+	unsigned blanks;
+	// The game isn't on a disk: the blank ones alone, for it to save on
 	bool blankAlone;
+	// What a playlist may name beside the disks that the core opens itself, as "cue|chd"; NULL for nothing
+	const char* others;
 	// The disks' kind, NULL for floppy/disk.h's. Another kind has no turns.
 	const struct DisksKind* kind;
+	// A playlist may name a folder: a copy of the blank disk, which is FAT12, with the folder's files on it. What the
+	// machine writes stays apart, as with an image, and goes with the files as they are.
+	bool folders;
+	// For a machine with more drives, how many after the first and what puts a disk in one (from 1), or takes it
+	// out. The second has the game's second disk in it and so on, but for the one that's in the first.
+	unsigned more;
+	void (*insertMore)(unsigned drive, struct ArqDisk* disk);
 };
 
 // Whether a path is a playlist or has one of the extensions, an archive's file being the one after #.
@@ -52,8 +63,19 @@ bool disksIs(const char* path, const char* extensions);
 bool disksOpen(retro_environment_t environment, retro_log_printf_t log, const struct retro_game_info* game, const struct DisksGame* how);
 // Keeps what was written, and closes them.
 void disksClose(void);
+// Closes them and leaves what was kept as it is: for disks opened only to see what they are, and to be opened again another way (with
+// another blank disk, say, whose changes would else be thrown away as no disk's here).
+void disksForget(void);
+// Changes how many drives there are after the first.
+void disksDrives(unsigned more);
+// Which disk is in a drive after the first (from 1): 0 for the one it has by itself, one of the choices from 1, or DISKS_NONE. One
+// that's in another drive already leaves this one empty. Every game starts with 0, and a save state has them.
+enum { DISKS_NONE = 127 };
+void disksBeside(unsigned drive, unsigned which);
 // How many there are of the game's, without the blank one: 0 when none are open.
 unsigned disksCount(void);
+// One of them, for a machine with a second drive to put in it; NULL past the last or for one taken away.
+struct ArqDisk* disksGet(unsigned index);
 // Every frame, with whether the drive is turning: what was written is kept when it stops.
 void disksFrame(bool turning);
 

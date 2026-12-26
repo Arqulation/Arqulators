@@ -77,6 +77,13 @@ int main(void) {
 		set(&c, 5, 6);
 		toVsync(&c);
 		check("with six lines more", frame(&c).length, 64 * 318);
+		// The extra lines cut to none while they're being counted
+		for (int i = 0; i < 200000 && c.adjust != 2; i++) {
+			mc6845Step(&c);
+		}
+		set(&c, 5, 0);
+		toVsync(&c);
+		check("extra lines cut short", frame(&c).length, 64 * 312);
 		set(&c, 5, 0);
 		set(&c, 3, 0);
 		toVsync(&c);

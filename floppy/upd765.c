@@ -9,9 +9,13 @@ enum { PHASE_COMMAND, PHASE_EXECUTION, PHASE_RESULT };
 enum { STEP_HEAD, STEP_ID, STEP_MARK, STEP_DATA, STEP_INDEX, STEP_WRITE };
 enum { MODE_READ, MODE_READ_TRACK, MODE_READ_ID, MODE_WRITE, MODE_FORMAT, MODE_SCAN };
 enum { REQUEST_NONE, REQUEST_READ, REQUEST_WRITE };
-enum { BYTE_TIME = 32000, CELL_TIME = 2000, READY_TIME = 2 * ARQ_DISK_TURN, FULL_SPEED = 3 * ARQ_DISK_TURN };
+enum { BYTE_TIME = 32000, CELL_TIME = 2000, READY_TIME = 2 * ARQ_DISK_TURN, TRACK_CELLS = ARQ_DISK_TURN / CELL_TIME, TRACK_MOST = TRACK_CELLS + TRACK_CELLS / 8,
+	FULL_SPEED = 3 * ARQ_DISK_TURN, QUICK = 16 };
 // A drive is ready two turns after its motor starts, and stays so for a turn after it stops, while the disk runs on:
 // some of the +3's games turn it off and on again and read at once.
+
+// Single density's marks: a byte's cells, a clock and a bit by turns, without some of the clocks
+enum { FM_INDEX = 0xF77A, FM_ID = 0xF57E, FM_DATA = 0xF56F, FM_DELETED = 0xF56A };
 
 enum { ST0_ABNORMAL = 0x40, ST0_INVALID = 0x80, ST0_READY_CHANGED = 0xC0, ST0_SEEK_END = 0x20, ST0_CHECK = 0x10, ST0_NOT_READY = 0x08 };
 enum { ST1_END = 0x80, ST1_DATA_ERROR = 0x20, ST1_OVERRUN = 0x10, ST1_NO_DATA = 0x04, ST1_PROTECTED = 0x02, ST1_NO_MARK = 0x01 };
@@ -30,6 +34,11 @@ static unsigned unit(const struct Upd765* f) {
 	return f->command[1] & 1;
 }
 
+// A command without its MF bit is in single density, whose bytes take twice as long
+static bool isSingle(const struct Upd765* f) {
+	return !(f->command[0] & 0x40);
+}
+
 static unsigned head(const struct Upd765* f) {
 	return f->command[1] >> 2 & 1;
 }
@@ -44,16 +53,30 @@ static unsigned side(const struct Upd765* f, const struct Upd765Drives* d) {
 	return d->heads[drive] > 1 ? head(f) : d->side[drive] & 1u;
 }
 
+// The image's cylinder that its head is over
+static unsigned under(const struct Upd765* f, const struct Upd765Drives* d, unsigned drive) {
+	return f->drives[drive].cylinder * (d->apart[drive] ? d->apart[drive] : 1u) / (d->between[drive] ? d->between[drive] : 1u);
+}
+
 static const struct ArqDiskTrack* track(const struct Upd765* f, const struct Upd765Drives* d) {
 	unsigned const drive = unit(f);
 	if (!d->disk[drive]) {
 		return NULL;
 	}
-	return arqDiskTrack(d->disk[drive], f->drives[drive].cylinder, side(f, d));
+	return arqDiskTrack(d->disk[drive], under(f, d, drive), side(f, d));
 }
 
-static uint32_t ticks(const struct Upd765Drives* d, uint32_t milliseconds) {
-	return (uint32_t) ((uint64_t) milliseconds * 1000000 * 8000000 / (d->clock ? d->clock : 4000000));
+// At high density its clock is twice as fast, and the disk turns 6 times where it did 5: by the disk's time, all takes 3/5 as long
+static inline uint32_t chipTime(const struct Upd765* f, uint32_t time) {
+	return f->high ? time / 5 * 3 : time;
+}
+
+static uint32_t byteTime(const struct Upd765* f) {
+	return chipTime(f, isSingle(f) ? 2 * BYTE_TIME : BYTE_TIME);
+}
+
+static uint32_t ticks(const struct Upd765* f, const struct Upd765Drives* d, uint32_t milliseconds) {
+	return chipTime(f, (uint32_t) ((uint64_t) milliseconds * 1000000 * 8000000 / (d->clock ? d->clock : 4000000)));
 }
 
 static uint16_t crcOf(uint16_t crc, uint8_t byte) {
@@ -68,12 +91,17 @@ static uint32_t sizeOf(unsigned n) {
 	return 128u << (n < 8 ? n : 8);
 }
 
+void upd765Density(struct Upd765* f, bool high) {
+	f->high = high;
+}
+
 void upd765Reset(struct Upd765* f) {
-	uint8_t const motor = f->motor;
+	uint8_t const motor = f->motor, high = f->high;
 	uint32_t const angle = f->angle, spinning = f->spinning, random = f->at.random;
 	uint8_t const cylinders[2] = { f->drives[0].cylinder, f->drives[1].cylinder };
 	memset(f, 0, sizeof(*f));
 	f->motor = motor;
+	f->high = high;
 	f->angle = angle;
 	f->spinning = spinning;
 	f->at.random = random ? random : 1;
@@ -135,7 +163,8 @@ static void nextSector(struct Upd765* f) {
 	bool const otherSide = last && (c[0] & 0x80) && !head(f);
 	bool const stop = f->ending;
 	if (otherSide) {
-		c[1] |= 4;
+		// (A read that's stopped here hasn't gone there: only the ID it tells is of that side)
+		c[1] |= stop ? 0 : 4;
 		c[ID_H] ^= 1;
 		c[ID_R] = 1;
 	} else if (last && stop) {
@@ -197,7 +226,7 @@ static void idRead(struct Upd765* f) {
 		f->segment = SEGMENT_GAP_2;
 		f->segmentLeft = 0;
 		f->chunkBytes = 0;
-		f->wait = BYTE_TIME;
+		f->wait = byteTime(f);
 		f->moved = 0;
 		f->request = REQUEST_WRITE;
 		return;
@@ -314,11 +343,42 @@ static void dataByte(struct Upd765* f, uint8_t byte) {
 	f->request = REQUEST_READ;
 }
 
+static void addressMark(struct Upd765* f, uint8_t byte) {
+	if (f->step == STEP_ID && byte == 0xFE) {
+		f->fields = 6;
+	} else if (f->step == STEP_MARK) {
+		if (byte == 0xFB || byte == 0xF8) {
+			markRead(f, byte);
+		} else if (byte == 0xFE) {
+			noDataMark(f);
+		}
+	}
+}
+
+// Single density: a pulse is as long as two of the disk's cells, so it takes them in pairs, wherever in a pair one is
 static void readCell(struct Upd765* f, unsigned bit) {
+	bool const single = isSingle(f), inField = f->step == STEP_DATA || f->fields;
+	if (single) {
+		if (!(f->at.cell & 1)) {
+			f->half = (uint8_t) bit;
+			return;
+		}
+		bit |= f->half;
+	}
+	f->crc = single && !inField ? (uint16_t) (f->crc << 1 | f->shift >> 15) : f->crc;   // (the byte before, until a mark is found)
 	f->shift = (uint16_t) (f->shift << 1 | bit);
-	bool const inField = f->step == STEP_DATA || f->fields;
-	if (f->step == STEP_MARK && !f->synced && ++f->cells > 43 * 16) {
+	if (f->step == STEP_MARK && !f->synced && ++f->cells > (single ? 30 * 16 : 43 * 16)) {
 		noDataMark(f);
+		return;
+	}
+	if (single && !inField) {
+		// A mark is a byte with clocks missing, after a 0
+		uint8_t const mark = f->crc != 0xAAAA ? 0 : f->shift == FM_ID ? 0xFE : f->shift == FM_DATA ? 0xFB : f->shift == FM_DELETED ? 0xF8 : 0;
+		if (mark) {
+			f->bits = 0;
+			f->crc = crcOf(0xFFFF, mark);
+			addressMark(f, mark);
+		}
 		return;
 	}
 	if (!inField && f->shift == 0x4489) {
@@ -347,15 +407,7 @@ static void readCell(struct Upd765* f, unsigned bit) {
 		// The byte after the sync marks; the CRC takes in the three before it
 		f->synced = 0;
 		f->crc = crcOf(0xCDB4, byte);
-		if (f->step == STEP_ID && byte == 0xFE) {
-			f->fields = 6;
-		} else if (f->step == STEP_MARK) {
-			if (byte == 0xFB || byte == 0xF8) {
-				markRead(f, byte);
-			} else if (byte == 0xFE) {
-				noDataMark(f);
-			}
-		}
+		addressMark(f, byte);
 	}
 }
 
@@ -375,16 +427,38 @@ static void flush(struct Upd765* f, const struct Upd765Drives* d) {
 		return;
 	}
 	unsigned const drive = unit(f);
-	uint32_t const cells = f->chunkBytes * 8u, time = cells * CELL_TIME;
+	uint32_t const cells = f->chunkBytes * 8u, time = chipTime(f, cells * CELL_TIME);
 	if (d->disk[drive]) {
-		arqDiskWrite(d->disk[drive], f->drives[drive].cylinder, side(f, d), f->written, f->chunk, cells, time);
+		arqDiskWrite(d->disk[drive], under(f, d, drive), side(f, d), f->written, f->chunk, cells, time);
 	}
 	f->written = (f->written + time) % ARQ_DISK_TURN;
 	f->chunkBytes = 0;
 }
 
+static void putSingle(struct Upd765* f, uint8_t byte, uint16_t mark) {
+	unsigned half = mark;
+	for (int i = 7; !mark && i >= 0; i--) {
+		half |= (2u | (byte >> i & 1)) << 2 * i;
+	}
+	uint32_t cells = 0;
+	for (int i = 15; i >= 0; i--) {
+		cells = cells << 2 | (half >> i & 1) << 1;
+	}
+	for (int i = 24; i >= 0; i -= 8) {
+		f->chunk[f->chunkBytes++] = (uint8_t) (cells >> i);
+	}
+}
+
 static void putByte(struct Upd765* f, const struct Upd765Drives* d, uint8_t byte, uint16_t mark) {
 	unsigned cells = mark;
+	if (isSingle(f)) {
+		f->crc = crcOf(f->crc, byte);
+		putSingle(f, byte, mark);
+		if (f->chunkBytes > sizeof(f->chunk) - 4) {
+			flush(f, d);
+		}
+		return;
+	}
 	if (!mark) {
 		unsigned last = f->last;
 		for (int i = 7; i >= 0; i--) {
@@ -403,19 +477,19 @@ static void putByte(struct Upd765* f, const struct Upd765Drives* d, uint8_t byte
 }
 
 static unsigned segmentLength(const struct Upd765* f) {
-	bool const format = f->mode == MODE_FORMAT;
+	bool const format = f->mode == MODE_FORMAT, single = isSingle(f);
 	switch (f->segment) {
-	case 0: return 80;
+	case 0: return single ? 40 : 80;
 	case 2: case 6: case 12: return 3;
 	case 3: case 7: case SEGMENT_MARK: return 1;
-	case 4: return 50;
+	case 4: return single ? 26 : 50;
 	case SEGMENT_ID: return 4;
 	case 9: case 15: return 2;
-	case SEGMENT_GAP_2: return 22;
+	case SEGMENT_GAP_2: return single ? 11 : 22;
 	case SEGMENT_DATA: return sizeOf(format ? f->command[2] : f->command[ID_N]);
 	case SEGMENT_GAP_3: return format ? f->command[4] : 1;
 	case SEGMENT_GAP_4: return UINT16_MAX;
-	default: return 12;
+	default: return single ? 6 : 12;
 	}
 }
 
@@ -432,22 +506,25 @@ static bool take(struct Upd765* f, const struct Upd765Drives* d, uint8_t* byte) 
 
 // The byte that ends after some time from now
 static void writeByte(struct Upd765* f, const struct Upd765Drives* d, uint32_t time) {
-	bool const format = f->mode == MODE_FORMAT;
+	bool const format = f->mode == MODE_FORMAT, single = isSingle(f);
 	if (!f->segmentLeft) {
 		f->segmentLeft = (uint16_t) segmentLength(f);
 	}
-	uint8_t byte = 0x4E;
+	uint8_t byte = single ? 0xFF : 0x4E;
 	uint16_t mark = 0;
 	bool open = true;
 	switch (f->segment) {
 	case 1: case 5: case 11: byte = 0; break;
 	case 2: byte = 0xC2, mark = 0x5224; break;
-	case 3: byte = 0xFC; break;
+	case 3: byte = 0xFC, mark = single ? FM_INDEX : 0; break;
 	case 6: case 12:
 		byte = 0xA1, mark = 0x4489;
 		f->crc = f->segmentLeft == 3 ? 0xFFFF : f->crc;
 		break;
-	case 7: byte = 0xFE; break;
+	case 7:
+		byte = 0xFE, mark = single ? FM_ID : 0;
+		f->crc = single ? 0xFFFF : f->crc;
+		break;
 	case SEGMENT_ID:
 		if (!take(f, d, &byte)) {
 			return;
@@ -456,10 +533,16 @@ static void writeByte(struct Upd765* f, const struct Upd765Drives* d, uint32_t t
 		break;
 	case 9: case 15: byte = (uint8_t) (f->crc >> 8); break;
 	case SEGMENT_GAP_2: open = format; break;
-	case SEGMENT_MARK: byte = f->deleted ? 0xF8 : 0xFB; break;
+	case SEGMENT_MARK:
+		byte = f->deleted ? 0xF8 : 0xFB, mark = !single ? 0 : f->deleted ? FM_DELETED : FM_DATA;
+		f->crc = single ? 0xFFFF : f->crc;
+		break;
 	case SEGMENT_DATA:
 		if (format) {
 			byte = f->command[5];
+		} else if (f->ending == 2) {
+			byte = f->data;
+			f->ending = 1;
 		} else if (f->ending || f->moved >= wantedBytes(f)) {
 			byte = 0;
 		} else {
@@ -481,6 +564,7 @@ static void writeByte(struct Upd765* f, const struct Upd765Drives* d, uint32_t t
 		return;
 	}
 	f->segment++;
+	f->segment += single && (f->segment == 2 || f->segment == 6 || f->segment == 12);   // (its marks have none before them)
 	if (f->segment == SEGMENT_GAP_3 && !format) {
 		f->segmentLeft = 1;
 	} else if (f->segment == SEGMENT_GAP_4 && !format) {
@@ -502,7 +586,7 @@ static void beginWrite(struct Upd765* f) {
 	f->chunkBytes = 0;
 	f->written = 0;
 	f->last = 0;
-	f->wait = BYTE_TIME;
+	f->wait = byteTime(f);
 }
 
 static void headDown(struct Upd765* f, const struct Upd765Drives* d) {
@@ -521,7 +605,7 @@ static void transfer(struct Upd765* f, const struct Upd765Drives* d, unsigned mo
 	f->mode = (uint8_t) mode;
 	f->phase = PHASE_EXECUTION;
 	f->step = STEP_HEAD;
-	f->wait = f->loaded ? 0 : ticks(d, 2u * (f->load ? f->load : 128));
+	f->wait = f->loaded ? 0 : ticks(f, d, 2u * (f->load ? f->load : 128));
 	f->holes = f->sawId = f->ending = f->deleted = 0;
 	f->request = REQUEST_NONE;
 	if (mode == MODE_WRITE) {
@@ -543,16 +627,16 @@ static void seek(struct Upd765* f, const struct Upd765Drives* d, bool recalibrat
 	if (!ready(f, d, n)) {
 		drive->steps = 0;
 		drive->ended = 1;
-		drive->st0 = (uint8_t) (ST0_ABNORMAL | ST0_SEEK_END | ST0_NOT_READY | (f->command[1] & 7));
+		drive->st0 = (uint8_t) (ST0_ABNORMAL | ST0_SEEK_END | ST0_NOT_READY | (f->command[1] & 3));   // (the head's bit is always 0 after a seek)
 		return;
 	}
-	drive->st0 = (uint8_t) (ST0_SEEK_END | (f->command[1] & 7));
+	drive->st0 = (uint8_t) (ST0_SEEK_END | (f->command[1] & 3));
 	drive->target = recalibrate ? 0 : f->command[2];
 	drive->steps = recalibrate ? 77 : (uint8_t) (drive->target > drive->present ? drive->target - drive->present : drive->present - drive->target);
 	if (recalibrate) {
 		drive->present = 77;
 	}
-	drive->stepIn = ticks(d, 16u - f->stepRate);
+	drive->stepIn = ticks(f, d, 16u - f->stepRate);
 	if (!drive->steps || (recalibrate && !drive->cylinder)) {
 		drive->steps = 0;
 		drive->present = drive->target;
@@ -659,7 +743,8 @@ uint8_t upd765Status(const struct Upd765* f) {
 
 void upd765Tc(struct Upd765* f) {
 	if (f->phase == PHASE_EXECUTION) {
-		f->ending = 1;
+		// A byte that the CPU has given and the disk hasn't come to yet is still written
+		f->ending = f->step == STEP_WRITE && f->mode == MODE_WRITE && f->request == REQUEST_NONE && f->moved < wantedBytes(f) ? 2 : 1;
 		f->request = REQUEST_NONE;
 	}
 }
@@ -678,7 +763,7 @@ static void runSeek(struct Upd765* f, const struct Upd765Drives* d, struct Upd76
 			return;
 		}
 		time -= drive->stepIn;
-		drive->stepIn = ticks(d, 16u - f->stepRate);
+		drive->stepIn = ticks(f, d, 16u - f->stepRate);
 		drive->steps--;
 		if (drive->target > drive->present) {
 			drive->present++;
@@ -737,7 +822,7 @@ static uint32_t runTransfer(struct Upd765* f, const struct Upd765Drives* d, uint
 			return time;
 		}
 		time = f->wait;
-		f->wait = BYTE_TIME;
+		f->wait = byteTime(f);
 		writeByte(f, d, time);
 		return time;
 	}
@@ -747,13 +832,14 @@ static uint32_t runTransfer(struct Upd765* f, const struct Upd765Drives* d, uint
 	if (f->at.cell == UINT32_MAX) {
 		arqDiskSeek(t, &f->at, f->angle);
 	}
+	unsigned const same = arqDiskHigh(d->disk[unit(f)]) == (bool) f->high;
 	uint32_t at = f->angle;
 	while (f->phase == PHASE_EXECUTION && f->step != STEP_WRITE && f->at.cell != UINT32_MAX) {
 		uint32_t ends = arqDiskTime(t, f->at.zone, f->at.cell + 1);
 		if (ends > f->angle + time) {
 			return time;
 		}
-		unsigned const bit = arqDiskNext(t, &f->at, &ends);
+		unsigned const bit = arqDiskNext(t, &f->at, &ends) & same;   // (cells of the other density don't look like any)
 		at = ends;
 		readCell(f, bit);
 		if (ends == ARQ_DISK_TURN) {
@@ -762,40 +848,57 @@ static uint32_t runTransfer(struct Upd765* f, const struct Upd765Drives* d, uint
 			}
 			break;
 		}
+		if (d->quick && f->step == STEP_MARK) {
+			break;  // (the ID's found: at the disk's own pace from here)
+		}
 	}
 	// (a spoilt state can have the head behind the disk)
 	return at > f->angle ? at - f->angle : 0;
 }
 
+// A protected track's image can have several sectors longer than a turn, which leaves its cells closer together than a drive
+// has them. Such a track turns more slowly instead, for its bytes to come at their own pace.
+static uint32_t cellsFor(const struct Upd765* f, const struct Upd765Drives* d) {
+	const struct ArqDiskTrack* const t = f->phase == PHASE_EXECUTION && f->step != STEP_WRITE ? track(f, d) : NULL;
+	return t && t->count > TRACK_MOST && !arqDiskHigh(d->disk[unit(f)]) ? t->count : TRACK_CELLS;
+}
+
 void upd765Run(struct Upd765* f, const struct Upd765Drives* d, uint32_t time) {
+	time += f->high ? time / 5 : 0;
 	while (time) {
 		// Never past more than one index hole at once
-		uint32_t part = time < ARQ_DISK_TURN / 2 ? time : ARQ_DISK_TURN / 2;
+		bool const waits = f->phase == PHASE_EXECUTION && (f->step == STEP_HEAD || f->step == STEP_ID || f->step == STEP_INDEX);
+		uint32_t const speed = d->quick && waits ? QUICK : 1;
+		uint32_t const cells = speed > 1 ? TRACK_CELLS : cellsFor(f, d);
+		uint32_t part = time < ARQ_DISK_TURN / 2 / speed ? time * speed : ARQ_DISK_TURN / 2;
+		part = cells > TRACK_CELLS ? (uint32_t) (((uint64_t) part * TRACK_CELLS + cells - 1) / cells) : part;
 		if (f->phase == PHASE_EXECUTION) {
 			if (!ready(f, d, unit(f))) {
 				finish(f, ST0_ABNORMAL | ST0_NOT_READY);
 			} else {
 				part = runTransfer(f, d, part);
-				f->loaded = ticks(d, 16u * (f->unload ? f->unload : 16));
+				f->loaded = ticks(f, d, 16u * (f->unload ? f->unload : 16));
 			}
 		} else {
 			f->loaded -= f->loaded < part ? f->loaded : part;
 		}
-		runSeek(f, d, &f->drives[0], part);
-		runSeek(f, d, &f->drives[1], part);
+		uint32_t const passed = cells > TRACK_CELLS ? (uint32_t) ((uint64_t) part * cells / TRACK_CELLS) : (part + speed - 1) / speed;
+		runSeek(f, d, &f->drives[0], d->quick ? passed * QUICK : part);
+		runSeek(f, d, &f->drives[1], d->quick ? passed * QUICK : part);
 		if (f->motor) {
 			f->angle = (f->angle + part) % ARQ_DISK_TURN;
-			f->spinning = f->spinning + part < FULL_SPEED ? f->spinning + part : FULL_SPEED;
+			uint32_t const faster = d->quick && f->spinning < READY_TIME ? passed * QUICK : part;
+			f->spinning = f->spinning + faster < FULL_SPEED ? f->spinning + faster : FULL_SPEED;
 		} else if (f->spinning) {
 			f->angle = (f->angle + part) % ARQ_DISK_TURN;
 			f->spinning -= f->spinning < part ? f->spinning : part;
 		}
-		time -= part;
+		time -= passed < time ? passed : time;
 		for (unsigned i = 0; i < 2; i++) {
 			// Between commands the chip polls the drives, and tells of one that became ready or stopped being
 			struct Upd765Drive* const drive = &f->drives[i];
 			uint8_t const now = ready(f, d, i);
-			if (f->phase == PHASE_COMMAND && !f->given && now != drive->ready && !drive->seeking) {
+			if (!d->unpolled && f->phase == PHASE_COMMAND && !f->given && now != drive->ready && !drive->seeking) {
 				drive->ready = now;
 				drive->ended = 1;
 				drive->st0 = (uint8_t) (ST0_READY_CHANGED | (now ? 0 : ST0_NOT_READY) | i);
@@ -810,6 +913,8 @@ void upd765Changed(struct Upd765* f, const struct Upd765Drives* d) {
 }
 
 void upd765Loaded(struct Upd765* f, const struct Upd765Drives* d) {
+	f->high &= 1;
+	f->half &= 1;
 	f->angle %= ARQ_DISK_TURN;
 	f->written %= ARQ_DISK_TURN;
 	f->spinning = f->spinning < FULL_SPEED ? f->spinning : FULL_SPEED;

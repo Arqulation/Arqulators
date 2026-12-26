@@ -53,6 +53,7 @@ static struct Upd765Drives d = { .heads = { 1, 0 }, .cylinders = 42, .clock = 40
 static uint8_t result[8], got[20000];
 static unsigned results, count;
 static const uint8_t* give;   // what the CPU writes
+static unsigned stop;         // terminal count comes with its nth byte written (0 for never)
 static unsigned slow;         // it stops answering after so many bytes (0 for never)
 
 // Whatever it's doing, a state of it loads as it was saved
@@ -101,6 +102,9 @@ static void command(unsigned n, const uint8_t* bytes) {
 				got[count++ % sizeof(got)] = upd765Read(&f);
 			} else {
 				upd765Write(&f, &d, give[count++]);
+				if (count == stop) {
+					upd765Tc(&f);
+				}
 			}
 		} else if (s & 0x40) {
 			result[results++ & 7] = upd765Read(&f);
@@ -149,6 +153,222 @@ static void open(void) {
 	COMMAND(0x03, 0xC1, 0x03);
 }
 
+// A .d88 of a protected track, five sectors of 2 KB, and an 80-track drive's image of a 40-track disk
+static void others(void) {
+	enum { TABLE = 0x2B0, SIZE = 0x800, TRACK = 5 * (16 + SIZE), ALL = TABLE + 2 * TRACK };
+	static uint8_t image[ALL];
+	image[0x1C] = (uint8_t) ALL, image[0x1D] = (uint8_t) (ALL >> 8), image[0x1E] = ALL >> 16;
+	for (unsigned c = 0; c < 2; c++) {
+		uint32_t const at = TABLE + c * TRACK;
+		for (unsigned i = 0; i < 4; i++) {
+			image[0x20 + c * 16 + i] = (uint8_t) (at >> (8 * i));   // (cylinders 0 and 2)
+		}
+		for (unsigned i = 0; i < 5; i++) {
+			uint8_t* const s = image + at + i * (16 + SIZE);
+			s[0] = (uint8_t) c, s[2] = (uint8_t) (i + 1), s[3] = 4, s[4] = 5, s[15] = SIZE >> 8;
+			memset(s + 16, (int) (c * 16 + i), SIZE);
+		}
+	}
+	struct ArqDisk* const was = d.disk[0], * const disk = arqDiskOpen(image, sizeof(image));
+	check("opens", disk != NULL, 1);
+	d.disk[0] = disk;
+	d.apart[0] = 2;
+	upd765Changed(&f, &d);
+	COMMAND(0x07, 0);
+	COMMAND(0x08);
+	COMMAND(0x0F, 0, 1);
+	for (int i = 0; i < 40; i++) {
+		upd765Run(&f, &d, 1000000);
+	}
+	COMMAND(0x08);
+	COMMAND(0x4A, 0);
+	results7("two cylinders to a step", 0, 0, 0, result[5]);
+	check("the image's cylinder 2", result[3], 1);
+	static const uint8_t read[] = { 0x46, 0, 1, 0, 3, 4, 3, 0x2A, 0xFF };
+	for (unsigned i = 0; i < sizeof(read); i++) {
+		wait();
+		upd765Write(&f, &d, read[i]);
+	}
+	uint32_t taken = 0;
+	unsigned bytes = 0, right = 0;
+	while (bytes < SIZE && taken < 2000000000) {
+		if ((upd765Status(&f) & 0xE0) == 0xE0) {
+			right += upd765Read(&f) == 0x12;
+			taken = bytes++ ? taken : 0;
+		}
+		upd765Run(&f, &d, 4000);
+		taken += 4000;
+	}
+	check("a long track's bytes", right, SIZE);
+	check("at their own pace", taken / SIZE >= 30000 && taken / SIZE <= 34000, 1);
+	upd765Tc(&f);
+	wait();
+	while (upd765Status(&f) & 0x40) {
+		upd765Read(&f);
+	}
+	// Both sides' sectors asked for, and stopped at the end of the first: only the ID it tells is the other side's
+	static const uint8_t both[] = { 0xC6, 0, 1, 0, 5, 4, 5, 0x2A, 0xFF };
+	for (unsigned i = 0; i < sizeof(both); i++) {
+		wait();
+		upd765Write(&f, &d, both[i]);
+	}
+	for (bytes = 0; bytes < SIZE && (wait() & 0x20); bytes++) {
+		upd765Read(&f);
+	}
+	upd765Tc(&f);
+	uint8_t told[7] = { 0 };
+	for (unsigned i = 0; i < 7 && (wait() & 0x40); i++) {
+		told[i] = upd765Read(&f);
+	}
+	check("both sides, stopped at the first: ST0", told[0], 0);
+	check("both sides, stopped at the first: H and R", told[4] << 8 | told[5], 0x101);
+	d.disk[0] = was;
+	d.apart[0] = 0;
+	upd765Changed(&f, &d);
+	arqDiskClose(disk);
+}
+
+// A high-density .d88 of 2 cylinders, 26 sectors of 256 bytes a track: read, written and formatted, neither density at the other's rate,
+// and an ordinary disk in a drive of 80 tracks
+static void highDensity(void) {
+	enum { FIRST = 0x2B0, SECTORS = 26, SIDE = SECTORS * 272, SIZE = FIRST + 4 * SIDE };
+	static uint8_t file[SIZE];
+	file[0x1B] = 0x20;
+	for (unsigned b = 0; b < 4; b++) {
+		file[0x1C + b] = (uint8_t) (SIZE >> 8 * b);
+		for (unsigned n = 0; n < 4; n++) {
+			file[0x20 + n * 4 + b] = (uint8_t) ((FIRST + n * SIDE) >> 8 * b);
+		}
+	}
+	for (unsigned n = 0; n < 4 * SECTORS; n++) {
+		uint8_t const header[16] = { (uint8_t) (n / SECTORS / 2), n / SECTORS & 1, (uint8_t) (n % SECTORS + 1), 1, SECTORS, [15] = 1 };
+		memcpy(file + FIRST + n * 272, header, 16);
+		for (unsigned b = 0; b < 256; b++) {
+			file[FIRST + n * 272 + 16 + b] = (uint8_t) (b * 7 ^ n * 29);
+		}
+	}
+	open();
+	COMMAND(0x03, 0xDF, 0x03);
+	upd765Density(&f, true);
+	COMMAND(0x4A, 0);
+	check("an ordinary disk at high density", result[0] & 0xC0, 0x40);
+	upd765Density(&f, false);
+	d.between[0] = 2;
+	f.drives[0].cylinder = 2;
+	COMMAND(0x4A, 0);
+	check("its cylinder 1 under an 80-track drive's 2", result[3], 1);
+	f.drives[0].cylinder = 0;
+	d.between[0] = 0;
+	arqDiskClose(d.disk[0]);
+	d.disk[0] = arqDiskOpenHigh(file, SIZE);
+	check("a high-density disk", d.disk[0] != NULL, 1);
+	d.heads[0] = 2;
+	upd765Changed(&f, &d);
+	COMMAND(0x4A, 0);
+	check("it, at double density", result[0] & 0xC0, 0x40);
+	upd765Density(&f, true);
+	for (unsigned s = 0; s < 4; s++) {
+		static uint8_t read[9] = { 0x46, 0, 0, 0, 1, 1, SECTORS, 14, 0xFF };
+		read[1] = (uint8_t) (s << 2 & 4), read[2] = (uint8_t) (s >> 1), read[3] = s & 1;
+		f.drives[0].cylinder = f.drives[0].present = (uint8_t) (s >> 1);
+		upd765Changed(&f, &d);
+		command(9, read);
+		check("a track of it", count, SECTORS * 256);
+		unsigned wrong = 0;
+		for (unsigned b = 0; b < SECTORS * 256; b++) {
+			wrong += got[b] != file[FIRST + (s * SECTORS + b / 256) * 272 + 16 + b % 256];
+		}
+		check("wrong bytes of it", wrong, 0);
+	}
+	static uint8_t mine[256 + SECTORS * 4];
+	for (unsigned b = 0; b < 256; b++) {
+		mine[b] = (uint8_t) (b * 13 + 5);
+	}
+	give = mine;
+	COMMAND(0x45, 4, 1, 1, 5, 1, 5, 14, 0xFF);
+	check("a sector written", count, 256);
+	COMMAND(0x46, 4, 1, 1, 4, 1, 6, 14, 0xFF);
+	check("read back", !memcmp(got + 256, mine, 256) && got[0] == file[FIRST + (3 * SECTORS + 3) * 272 + 16] && got[512] == file[FIRST + (3 * SECTORS + 5) * 272 + 16], 1);
+	for (unsigned n = 0; n < SECTORS; n++) {
+		mine[n * 4] = 1, mine[n * 4 + 1] = 0, mine[n * 4 + 2] = (uint8_t) (n + 1), mine[n * 4 + 3] = 1;
+	}
+	COMMAND(0x4D, 0, 1, SECTORS, 54, 0x40);
+	check("a track formatted", count, SECTORS * 4);
+	COMMAND(0x46, 0, 1, 0, 1, 1, SECTORS, 14, 0xFF);
+	check("and read", count == SECTORS * 256 && got[0] == 0x40 && got[SECTORS * 256 - 1] == 0x40, 1);
+	upd765Density(&f, false);
+	d.heads[0] = 1;
+	arqDiskClose(d.disk[0]);
+	d.disk[0] = NULL;
+}
+
+// Single density on a .d88's first track, 26 sectors of 128 bytes with its fourth a deleted one, at either rate: read, written and formatted
+static void singleDensity(bool high) {
+	enum { FIRST = 0x2B0, SECTORS = 26, SIDE = SECTORS * 144, SIZE = FIRST + SIDE };
+	static uint8_t file[SIZE];
+	unsigned const sectors = high ? SECTORS : 16;
+	file[0x1B] = high ? 0x20 : 0;
+	for (unsigned b = 0; b < 4; b++) {
+		file[0x1C + b] = (uint8_t) (SIZE >> 8 * b);
+		file[0x20 + b] = (uint8_t) (FIRST >> 8 * b);
+	}
+	for (unsigned n = 0; n < sectors; n++) {
+		uint8_t const header[16] = { 0, 0, (uint8_t) (n + 1), 0, (uint8_t) sectors, 0, 0x40, n == 3 ? 0x10 : 0, [14] = 128 };
+		memcpy(file + FIRST + n * 144, header, 16);
+		for (unsigned b = 0; b < 128; b++) {
+			file[FIRST + n * 144 + 16 + b] = (uint8_t) (b * 5 ^ n * 31);
+		}
+	}
+	open();
+	COMMAND(0x03, 0xDF, 0x03);
+	COMMAND(0x0A, 0);
+	check("double density isn't read as single", result[0] & 0xC0, 0x40);
+	arqDiskClose(d.disk[0]);
+	d.disk[0] = arqDiskOpenHigh(file, SIZE);
+	check("a disk with single density", d.disk[0] != NULL, 1);
+	upd765Density(&f, high);
+	upd765Changed(&f, &d);
+	COMMAND(0x4A, 0);
+	check("single density isn't read as double", result[0] & 0xC0, 0x40);
+	COMMAND(0x0A, 0);
+	check("its ID", (result[0] & 0xC0) == 0 && result[3] == 0 && result[6] == 0 && result[5] >= 1 && result[5] <= sectors, 1);
+	static uint8_t read[9] = { 0x26, 0, 0, 0, 1, 0, 0, 7, 0x80 };
+	read[0] = 0x26, read[6] = (uint8_t) sectors;
+	command(9, read);
+	check("a track of it but its deleted sector", count, (sectors - 1) * 128);
+	unsigned wrong = 0;
+	for (unsigned b = 0; b < count; b++) {
+		unsigned const n = b / 128 + (b / 128 >= 3);
+		wrong += got[b] != file[FIRST + n * 144 + 16 + b % 128];
+	}
+	check("wrong bytes of it", wrong, 0);
+	COMMAND(0x0C, 0, 0, 0, 4, 0, 4, 7, 0x80);
+	check("the deleted one", count == 128 && !(result[2] & 0x40) && !memcmp(got, file + FIRST + 3 * 144 + 16, 128), 1);
+	static uint8_t mine[SECTORS * 4 + 128];
+	for (unsigned b = 0; b < 128; b++) {
+		mine[b] = (uint8_t) (b * 11 + 3);
+	}
+	give = mine;
+	COMMAND(0x05, 0, 0, 0, 6, 0, 6, 7, 0x80);
+	check("a sector written", count, 128);
+	COMMAND(0x06, 0, 0, 0, 5, 0, 7, 7, 0x80);
+	check("read back", count == 384 && !memcmp(got + 128, mine, 128) && !memcmp(got, file + FIRST + 4 * 144 + 16, 128) &&
+		!memcmp(got + 256, file + FIRST + 6 * 144 + 16, 128), 1);
+	for (unsigned n = 0; n < sectors; n++) {
+		mine[n * 4] = mine[n * 4 + 1] = mine[n * 4 + 3] = 0, mine[n * 4 + 2] = (uint8_t) (n + 1);
+	}
+	static uint8_t format[6] = { 0x0D, 0, 0, 0, 27, 0xE5 };
+	format[3] = (uint8_t) sectors;
+	command(6, format);
+	check("formatted", count, sectors * 4);
+	read[0] = 0x06;
+	command(9, read);
+	check("and read", count == sectors * 128 && got[0] == 0xE5 && got[count - 1] == 0xE5, 1);
+	upd765Density(&f, false);
+	arqDiskClose(d.disk[0]);
+	d.disk[0] = NULL;
+}
+
 int main(void) {
 	build();
 	open();
@@ -172,6 +392,20 @@ int main(void) {
 	COMMAND(0x4A, 0);
 	check("the next ID", result[5], before == 0xC9 ? 0xC1 : before + 1);
 
+	// The motor stopped and started: a drive that stops being ready is told of, unless the chip has no way to know
+	for (int unpolled = 0; unpolled < 2; unpolled++) {
+		d.unpolled = unpolled;
+		for (int on = 0; on < 2; on++) {
+			upd765Motor(&f, on);
+			for (int i = 0; i < 3000; i++) {
+				upd765Run(&f, &d, 1000000);
+			}
+			COMMAND(0x08);
+			check(on ? "ready again" : "ready no more", result[0], unpolled ? 0x80 : on ? 0xC0 : 0xC8);
+		}
+	}
+	d.unpolled = false;
+
 	// A seek takes its time, and says when it's done
 	COMMAND(0x0F, 0, 1);
 	check("busy seeking", upd765Status(&f), 0x81);
@@ -182,6 +416,9 @@ int main(void) {
 	}
 	COMMAND(0x08);
 	check("there", result[0] << 8 | result[1], 0x2001);
+	COMMAND(0x0F, 4, 1);
+	COMMAND(0x08);
+	check("there with the other head asked for, which it doesn't tell", result[0] << 8 | result[1], 0x2001);
 	COMMAND(0x46, 0, 1, 0, 0xC3, 2, 0xC3, 0x2A, 0xFF);
 	check("the other track's sector", sector(0, 1, 2), 1);
 	COMMAND(0x46, 0, 0, 0, 0xC3, 2, 0xC3, 0x2A, 0xFF);
@@ -211,6 +448,17 @@ int main(void) {
 	COMMAND(0x46, 0, 1, 0, 0xC4, 2, 0xC5, 0x2A, 0xFF);
 	results7("read back", 0x40, 0x80, 0, 0xC5);
 	check("as written", memcmp(got, data, 1024), 0);
+	// Stopped with the last byte, which the disk hasn't come to yet: it's written, and zeros after it
+	for (unsigned n = 1024; n; n = n == 1024 ? 700 : 0) {
+		stop = n;
+		COMMAND(0x45, 0, 1, 0, 0xC4, 2, 0xC9, 0x2A, 0xFF);
+		stop = 0;
+		check("a write that's stopped", results == 7 && count == n && !result[0] && !result[1], 1);
+		COMMAND(0x46, 0, 1, 0, 0xC4, 2, 0xC5, 0x2A, 0xFF);
+		check("its last byte", memcmp(got, data, n), 0);
+		check("and zeros", n == 1024 || (!got[n] && !got[1023]), 1);
+	}
+	COMMAND(0x45, 0, 1, 0, 0xC4, 2, 0xC5, 0x2A, 0xFF);
 	COMMAND(0x46, 0, 1, 0, 0xC1, 2, 0xC9, 0x2A, 0xFF);
 	results7("the track still reads", 0x40, 0x80, 0, 0xC9);
 	check("the one before", sector(2 * 512, 1, 2), 1);
@@ -220,6 +468,30 @@ int main(void) {
 	give = data + 1;
 	COMMAND(0x51, 0, 1, 0, 0xC4, 2, 0xC4, 0x2A, 1);
 	results7("a scan that isn't", 0, 0, 0x04, 0xC4);
+	// And without the waits between
+	d.quick = true;
+	COMMAND(0x0F, 0, 0);
+	for (int i = 0; i < 3; i++) {
+		upd765Run(&f, &d, 1000000);
+	}
+	COMMAND(0x08);
+	check("there sooner", result[0] << 8 | result[1], 0x2000);
+	COMMAND(0x46, 0, 0, 0, 0xC1, 2, 0xC9, 0x2A, 0xFF);
+	results7("nine sectors, quick", 0x40, 0x80, 0, 0xC9);
+	check("the first's bytes", sector(0, 0, 0), 1);
+	check("the last's bytes", sector(8 * 512, 0, 8), 1);
+	COMMAND(0x0F, 0, 1);
+	for (int i = 0; i < 3; i++) {
+		upd765Run(&f, &d, 1000000);
+	}
+	COMMAND(0x08);
+	give = data;
+	COMMAND(0x45, 0, 1, 0, 0xC4, 2, 0xC5, 0x2A, 0xFF);
+	results7("two sectors written, quick", 0x40, 0x80, 0, 0xC5);
+	COMMAND(0x46, 0, 1, 0, 0xC3, 2, 0xC5, 0x2A, 0xFF);
+	results7("read back, quick", 0x40, 0x80, 0, 0xC5);
+	check("as written, quick", memcmp(got + 512, data, 1024), 0);
+	d.quick = false;
 	give = data;
 	COMMAND(0x49, 0, 1, 0, 0xC7, 2, 0xC7, 0x2A, 0xFF);
 	COMMAND(0x46, 0, 1, 0, 0xC7, 2, 0xC7, 0x2A, 0xFF);
@@ -307,6 +579,9 @@ int main(void) {
 		upd765Loaded(&f, &d);
 	}
 
+	open();
+	others();
+
 	// A spoilt state, its head far behind the disk: what ends there takes no time, and the other drive's seek goes on
 	// at its own pace
 	open();
@@ -329,6 +604,10 @@ int main(void) {
 	check("still seeking", steps && steps - f.drives[1].steps <= 1, 1);
 	arqDiskClose(d.disk[1]);
 	arqDiskClose(d.disk[0]);
+	d.disk[0] = d.disk[1] = NULL;
+	highDensity();
+	singleDensity(false);
+	singleDensity(true);
 	check("states loaded otherwise than saved", spoilt, 0);
 	printf("%d checks, %d failed\n", checks, failures);
 	return failures != 0;
