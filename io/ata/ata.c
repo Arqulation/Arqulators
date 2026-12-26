@@ -510,3 +510,11 @@ void ataLoaded(const struct AtaDisk* d, struct Ata* a) {
 bool ataDmaAsks(const struct Ata* a) {
 	return isDma(a->command) && (a->status & (BUSY | DRQ)) == DRQ && !(a->head & SECOND_DRIVE);
 }
+
+uint32_t ataPlace(const struct Ata* a) {
+	return placeOf(a) - (a->count != 1);  // (it has moved on, but for the last)
+}
+
+bool ataSector(struct AtaDisk* d, const struct AtaKept* k, uint32_t number, uint8_t* data) {
+	return sectorRead(d, k, number, data);
+}
