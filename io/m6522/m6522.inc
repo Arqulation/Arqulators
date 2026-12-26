@@ -87,7 +87,7 @@ static inline uint8_t M6522_NAME(OutA)(const struct M6522* v) {
 
 static inline uint8_t M6522_NAME(OutB)(const struct M6522* v) {
 	uint8_t pb = (uint8_t) ((v->orb & v->ddrb) | ~v->ddrb);
-	if (v->acr & v->ddrb & 0x80) {
+	if (v->acr & 0x80) {
 		pb = (uint8_t) ((pb & 0x7F) | v->pb7 << 7);
 	}
 	return pb;
@@ -310,7 +310,7 @@ static __attribute__((unused)) uint8_t M6522_NAME(Read)(M6522_BUS* m, struct M65
 		// their latch) for inputs; CB1's flag cleared, CB2's unless independent
 		unsigned const in = (v->acr & 2) ? v->latchB : (unsigned) (M6522_PORT_B_IN(m));
 		value = (v->orb & v->ddrb) | (in & ~v->ddrb);
-		if (v->acr & v->ddrb & 0x80) {
+		if (v->acr & 0x80) {
 			value = (value & 0x7F) | (unsigned) v->pb7 << 7;
 		}
 		M6522_NAME(Flag)(v, 0, M6522_CB1 | (M6522_NAME(Cb2Independent)(v) ? 0 : M6522_CB2));
@@ -438,6 +438,10 @@ static __attribute__((unused)) void M6522_NAME(Write)(M6522_BUS* m, struct M6522
 		break;
 	case 11: {
 		unsigned const was = M6522_NAME(SrMode)(v);
+		if (v->acr & ~value & 0x20) {
+			// Timer 2 goes from pulses back to cycles, from the one after next
+			v->t2Load = 1;
+		}
 		v->acr = value;
 		unsigned const mode = M6522_NAME(SrMode)(v);
 		// A clock of its own stops when the mode no longer makes one; disabled, the flag is held at 0
@@ -611,8 +615,8 @@ static __attribute__((cold, unused)) void M6522_NAME(Loaded)(struct M6522* v) {
 // 1. A timer times out N + 2 cycles after its high-order counter is written (Figures 15 and 18 give
 //    N + 1.5; the flag is seen from the next whole cycle), and timer 1 free-running every N + 2 (Figure
 //    16). MAME's take N + 3 (its IFR_DELAY of 3), from the write and a period.
-// 2. PB7 is timer 1's output only with both ACR bit 7 and DDRB bit 7 set, as the data sheet says; MAME
-//    lets ACR bit 7 alone do it.
+// 2. PB7 is timer 1's output with ACR bit 7 alone, as measured on a 1541's (VICE's test programs via10 to via14),
+//    and as MAME has it; the data sheet asks for DDRB bit 7 too.
 // 3. Writing T1L-H clears timer 1's flag, as Figure 29 and the free-running mode's text say, and as MAME
 //    does.
 // 4. IRA reads the pins, outputs included (Figure 6): what the chip drives ANDed with what pulls from
