@@ -4052,7 +4052,8 @@ void sh2JitPoll(struct Sh2* c, uint32_t head, uint32_t A)
 // slave takes from reading an entry to reading where the list ends. Turbo leaves out most waits for
 // memory, so there the master needs a third of the time, and a turn long enough to hold it all lets the
 // slave take the old entry with the new end, and a parameter for a command. (Compiled code won't do: a
-// block of it can hold it all, whatever the turn.)
+// block of it can hold it all, whatever the turn.) They end early once the slave is back waiting for its
+// next signal (sh2JitSpin, emitPollSkip): it's done with the list then.
 enum { CLOSE_TURN = 64, CLOSE_CYCLES = 2048, CLOSE_TURN_TURBO = 8, CLOSE_SLOW = 3 };
 
 static inline int32_t closeTurn(int32_t turn)
@@ -4135,7 +4136,7 @@ static NO_INLINE int32_t runTurns(const int32_t* next_event_ts, const int32_t tu
 static uint32_t JitLastPC[2];
 static unsigned MasterAway;
 
-#ifdef SH2_POLL_PORTS
+#ifdef SH2_SPINS
 void sh2SpinSpan(struct Sh2* c, uint32_t lo, uint32_t hi)
 {
 	if (hi - lo > IDLE_WINDOW && !IdleMode[c->which]) {
