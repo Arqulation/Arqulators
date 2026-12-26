@@ -26,6 +26,10 @@ target_include_directories(arqulators-z80 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/
 add_library(arqulators-m6502 INTERFACE)
 target_include_directories(arqulators-m6502 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/cpu/m6502)
 
+# The 65C816 (cpu/w65816), the same way: w65816.h has its registers, w65816.inc its instructions.
+add_library(arqulators-w65816 INTERFACE)
+target_include_directories(arqulators-w65816 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/cpu/w65816)
+
 # Intel's MCS-48 (cpu/mcs48), the 8048 family, the same way: mcs48.h has its registers, mcs48.inc its
 # instructions.
 add_library(arqulators-mcs48 INTERFACE)
@@ -74,6 +78,11 @@ add_library(arqulators-mc6845 STATIC EXCLUDE_FROM_ALL vdp/mc6845/mc6845.c)
 target_include_directories(arqulators-mc6845 PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/vdp/mc6845)
 set_target_properties(arqulators-mc6845 PROPERTIES C_STANDARD 11 POSITION_INDEPENDENT_CODE ON)
 
+# The Z80's own CTC and DMA (io/z80): z80ctc.h and z80dma.h.
+add_library(arqulators-z80io STATIC EXCLUDE_FROM_ALL io/z80/z80ctc.c io/z80/z80dma.c)
+target_include_directories(arqulators-z80io PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/io/z80)
+set_target_properties(arqulators-z80io PROPERTIES C_STANDARD 11 POSITION_INDEPENDENT_CODE ON)
+
 # The 6522 VIA (io/m6522), the same way: m6522.h has its state, m6522.inc its steps.
 add_library(arqulators-m6522 INTERFACE)
 target_include_directories(arqulators-m6522 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/io/m6522)
@@ -81,6 +90,19 @@ target_include_directories(arqulators-m6522 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR
 # Oki's MSM6295 ADPCM chip (snd/msm6295), the same way: msm6295.h has its state, msm6295.inc its steps.
 add_library(arqulators-msm6295 INTERFACE)
 target_include_directories(arqulators-msm6295 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/snd/msm6295)
+
+# The OPL4 (snd/opl4), the YMF278B with a YMF262 (OPL3) in it: a library, whose state is the machine's.
+add_library(arqulators-opl4 STATIC snd/opl4/ymf262.c snd/opl4/ymf278b.c)
+target_include_directories(arqulators-opl4 PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/snd/opl4)
+set_target_properties(arqulators-opl4 PROPERTIES C_STANDARD 11 POSITION_INDEPENDENT_CODE ON)
+target_compile_options(arqulators-opl4 PRIVATE -Wall -Wextra)
+target_link_libraries(arqulators-opl4 PUBLIC m)
+
+# The V9990 (vdp/v9990): a library, whose state is the machine's.
+add_library(arqulators-v9990 STATIC vdp/v9990/v9990.c)
+target_include_directories(arqulators-v9990 PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/vdp/v9990)
+set_target_properties(arqulators-v9990 PROPERTIES C_STANDARD 11 POSITION_INDEPENDENT_CODE ON)
+target_compile_options(arqulators-v9990 PRIVATE -Wall -Wextra)
 
 # Capcom's QSound (snd/qsound), the same way: qsound.h has its state, qsound.inc its steps.
 add_library(arqulators-qsound INTERFACE)
@@ -135,7 +157,7 @@ if(NOT TARGET ZLIB::ZLIB)
 	endif()
 endif()
 
-# Floppy disk images (floppy): .ipf, .adf, .st and .dsk as the cells a drive's head reads; Western Digital's
+# Floppy disk images (floppy): .ipf, .adf, .st, .trd, .scl, .d88 and .dsk as the cells a drive's head reads; Western Digital's
 # controllers (wd179x.h) and NEC's uPD765 (upd765.h), which read them.
 add_library(arqulators-floppy STATIC EXCLUDE_FROM_ALL floppy/disk.c floppy/ipf.c floppy/wd179x.c floppy/upd765.c)
 target_include_directories(arqulators-floppy PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/floppy)

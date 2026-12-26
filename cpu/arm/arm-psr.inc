@@ -4,11 +4,19 @@
  * Licensed under the GNU General Public License, version 2 or (at your option) any later version: see LICENSE. */
 
 // The ARM's modes and banked registers, and CPSR writes. Included by the emulator with ARM_CTX (its machine pointer type), ARM_CPU_TYPE, ARM_CPU(ctx) and
-// ARM(name) defined (see arm.h). ARM(Loaded)(ctx) is for after a save state is put back into the CPU.
+// ARM(name) defined (see arm.h), and ARM_FIQ as 1 where the machine has a FIQ line (the CPU's struct
+// then has fiqMasked). ARM(Loaded)(ctx) is for after a save state is put back into the CPU.
 
 #include "arm.h"
 
 #include <string.h>
+
+#ifndef ARM_V3
+#define ARM_V3 0
+#endif
+#ifndef ARM_FIQ
+#define ARM_FIQ 0
+#endif
 
 enum {
 	ARM_BANK_NONE,
@@ -22,6 +30,15 @@ enum {
 // Returns which set of banked r13 and r14 a mode uses.
 static int ARM(selectBank)(unsigned mode) {
 	switch (mode) {
+#if ARM_V3
+	// The 26-bit modes, with the same banks
+	case MODE_FIQ & 0xF:
+		return ARM_BANK_FIQ;
+	case MODE_IRQ & 0xF:
+		return ARM_BANK_IRQ;
+	case MODE_SUPERVISOR & 0xF:
+		return ARM_BANK_SUPERVISOR;
+#endif
 	case MODE_FIQ:
 		return ARM_BANK_FIQ;
 	case MODE_IRQ:
@@ -39,6 +56,11 @@ static int ARM(selectBank)(unsigned mode) {
 
 // User and System mode have no saved status register.
 bool ARM(cpuModeHasSpsr)(unsigned mode) {
+#if ARM_V3
+	if (mode == (MODE_USER & 0xF)) {
+		return false;
+	}
+#endif
 	return mode != MODE_SYSTEM && mode != MODE_USER;
 }
 
@@ -52,7 +74,11 @@ void ARM(cpuSetPrivilegeMode)(ARM_CTX ctx, unsigned mode) {
 	int newBank = ARM(selectBank)(mode);
 	int oldBank = ARM(selectBank)(cpu->mode);
 	if (newBank != oldBank) {
+#if ARM_V3
+		if (newBank == ARM_BANK_FIQ || oldBank == ARM_BANK_FIQ) {
+#else
 		if (mode == MODE_FIQ || cpu->mode == MODE_FIQ) {
+#endif
 			int oldFiq = oldBank == ARM_BANK_FIQ;
 			int newFiq = newBank == ARM_BANK_FIQ;
 			for (int i = 0; i < 5; ++i) {
@@ -88,6 +114,10 @@ __attribute__((cold)) void ARM(Loaded)(ARM_CTX ctx) {
 	unsigned char b;
 	memcpy(&b, &cpu->irqMasked, 1);
 	cpu->irqMasked = b != 0;
+#if ARM_FIQ
+	memcpy(&b, &cpu->fiqMasked, 1);
+	cpu->fiqMasked = b != 0;
+#endif
 	memcpy(&b, &cpu->fetchSeq, 1);
 	cpu->fetchSeq = b != 0;
 	ARM(cpuSetPrivilegeMode)(ctx, cpu->cpsr & 0x1F);

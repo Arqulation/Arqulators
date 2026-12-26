@@ -54,7 +54,19 @@ uint16_t sh2IcArea[1024];
 // tells that code: IDLE_HOOK at the top of each such function.
 enum { IDLE_OFF, IDLE_DETECT, IDLE_ON };
 static unsigned IdleMode[2];
+// SDRAM's clocks: a line read, a write, and from a write to when it takes the next. The Saturn's, unless
+// the machine has its own (sh2config.h).
+#ifndef SH2_SDRAM_READ
+#define SH2_SDRAM_READ 7
+#define SH2_SDRAM_WRITE 2
+#define SH2_SDRAM_RECOVERY 2
+#endif
 #ifdef SH2_SYNC_WRITE
+// 1 where the slave also waits for what it reads there: the master's writes then always let it catch up,
+// or it would miss a value the master writes over within its turn.
+#ifndef SH2_SYNC_READ
+#define SH2_SYNC_READ 0
+#endif
 // The slave has written where SH2_SYNC_WRITE says (since power-on): before, no master write there
 // waits for it (syncSlave).
 static bool SlaveSyncs;
@@ -357,8 +369,8 @@ static INLINE void BSC_BusWrite(struct Sh2* c, uint32_t A, uint32_t V, unsigned 
 				if (SH7095_mem_timestamp < c->BSC.sdram_finish_time) {
 					SH7095_mem_timestamp = c->BSC.sdram_finish_time;
 				}
-				SH7095_mem_timestamp += 2;
-				c->BSC.sdram_finish_time = SH7095_mem_timestamp + 2;
+				SH7095_mem_timestamp += SH2_SDRAM_WRITE;
+				c->BSC.sdram_finish_time = SH7095_mem_timestamp + SH2_SDRAM_RECOVERY;
 			} else {
 				*SH2DMAHax += 3;
 			}
@@ -404,9 +416,9 @@ static INLINE uint32_t BSC_BusRead(struct Sh2* c, uint32_t A, unsigned size, boo
 				if (SH7095_mem_timestamp < c->BSC.sdram_finish_time) {
 					SH7095_mem_timestamp = c->BSC.sdram_finish_time;
 				}
-				SH7095_mem_timestamp += 7;
+				SH7095_mem_timestamp += SH2_SDRAM_READ;
 			} else {
-				*SH2DMAHax += 6;
+				*SH2DMAHax += SH2_SDRAM_READ - 1;
 			}
 		}
 	} else {
@@ -446,7 +458,7 @@ static NO_INLINE void ExtBusWrite(struct Sh2* c, uint32_t A, uint32_t V, unsigne
 	if (UNLIKELY(SH2_SYNC_WRITE(A))) {
 		if (c != &CPU[0]) {
 			SlaveSyncs = true;
-		} else if (SlaveSyncs) {
+		} else if (SlaveSyncs || SH2_SYNC_READ) {
 			syncSlave();
 		}
 	}
@@ -4235,13 +4247,16 @@ NO_INLINE bool sh2SlaveStorm(int32_t bound)
 // In turns the slave runs up to a turn behind the master, so where both CPUs program the same
 // registers (SH2_SYNC_WRITE, the machine's), the slave's writes could land after master writes
 // that came later: the master's write waits for the slave to catch up to it first, as at a turn's
-// end (not a slave in its wait loop, which has nothing to write). A slave switched out in native
+// end (not a slave in its wait loop, which has nothing to write, unless SH2_SYNC_READ). A slave switched out in native
 // code is settled first, else its native place would take it back to where it was.
 static NO_INLINE void syncSlave(void)
 {
 	static bool busy;
 	struct Sh2* const m = &CPU[0];
 	struct Sh2* const s = &CPU[1];
+	if (SH2_SYNC_READ && !busy && s->timestamp < m->timestamp && SH2_TURN()) {
+		IDLE_HOOK(s);  // (looked at for a wait loop: it may be waiting for this)
+	}
 	if (busy || IdleMode[1] || s->timestamp >= m->timestamp || !SH2_TURN()) {
 		return;
 	}

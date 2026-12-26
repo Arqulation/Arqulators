@@ -14,6 +14,14 @@ enum { BYTE_TIME = 32000, CELL_TIME = 2000, FULL_SPEED = 3 * ARQ_DISK_TURN / 2 }
 enum { USABLE = ARQ_DISK_TURN, QUICK = 16 };
 enum { ERROR_TYPE = 0x20, ERROR_NOT_FOUND = 0x10, ERROR_CRC = 0x08, ERROR_LOST = 0x04 };
 enum { NOWHERE = UINT32_MAX };
+// (Not in the data sheets, which end a RESTORE at track 0 at once: games send one and then wait to see the controller busy. So a
+// RESTORE or a SEEK takes this long before its first step, or its end.)
+enum { SEEK_BEGINS = 32000 };
+
+// At high density its clock is twice as fast, and the disk turns 6 times where it did 5: by the disk's time, all takes 3/5 as long
+static inline uint32_t chipTime(const struct Wd179x* f, uint32_t time) {
+	return f->high ? time / 5 * 3 : time;
+}
 
 static bool ownMotor(const struct Wd179xDrives* d) {
 	return d->kind == WD179X_1770 || d->kind == WD179X_1772;
@@ -82,7 +90,7 @@ static void beginWriting(struct Wd179x* f, unsigned segment) {
 	f->segment = (uint8_t) segment;
 	f->segmentLeft = 0;
 	f->chunkBytes = 0;
-	f->wait = BYTE_TIME;
+	f->wait = chipTime(f, BYTE_TIME);
 	f->last = 0;
 }
 
@@ -157,6 +165,11 @@ static uint8_t shifted(const struct Wd179x* f) {
 	return byte;
 }
 
+// An ID's six bytes. READ ADDRESS ends a byte after its last: a CPU that takes bytes until the interrupt still takes that one.
+static unsigned idFields(const struct Wd179x* f) {
+	return f->command >> 4 == 0xC ? 7 : 6;
+}
+
 static void readCell(struct Wd179x* f, const struct Wd179xDrives* d, unsigned bit) {
 	f->shift = (uint16_t) (f->shift << 1 | bit);
 	if (f->step == STEP_TRACK) {
@@ -186,10 +199,13 @@ static void readCell(struct Wd179x* f, const struct Wd179xDrives* d, unsigned bi
 	if (f->step == STEP_DATA) {
 		dataByte(f, byte);
 	} else if (f->fields) {
-		f->field[6 - f->fields] = byte;
-		f->crc = crcOf(f->crc, byte);
-		if (f->command >> 4 == 0xC) {
-			give(f, byte);
+		unsigned const nth = idFields(f) - f->fields;
+		if (nth < 6) {
+			f->field[nth] = byte;
+			f->crc = crcOf(f->crc, byte);
+			if (f->command >> 4 == 0xC) {
+				give(f, byte);
+			}
 		}
 		if (!--f->fields) {
 			idRead(f, d);
@@ -199,7 +215,7 @@ static void readCell(struct Wd179x* f, const struct Wd179xDrives* d, unsigned bi
 		f->synced = 0;
 		f->crc = crcOf(0xCDB4, byte);
 		if (f->step == STEP_ID && byte == 0xFE) {
-			f->fields = 6;
+			f->fields = (uint8_t) idFields(f);
 		} else if (f->step == STEP_MARK && (byte & 0xFC) == 0xF8) {
 			f->errors = (uint8_t) ((f->errors & ~ERROR_TYPE) | (byte & 2 ? 0 : ERROR_TYPE));
 			f->left += 2;
@@ -214,7 +230,7 @@ static void flush(struct Wd179x* f, const struct Wd179xDrives* d) {
 	if (!f->chunkBytes) {
 		return;
 	}
-	uint32_t const cells = f->chunkBytes * 8u, time = cells * CELL_TIME;
+	uint32_t const cells = f->chunkBytes * 8u, time = chipTime(f, cells * CELL_TIME);
 	if (hasDisk(f, d)) {
 		arqDiskWrite(d->disk[f->drive], f->cylinder[f->drive], side(f, d), f->written, f->chunk, cells, time);
 	}
@@ -333,7 +349,7 @@ static void trackByte(struct Wd179x* f, const struct Wd179xDrives* d) {
 
 static uint32_t stepTime(const struct Wd179x* f, const struct Wd179xDrives* d) {
 	static const uint8_t rates[2][4] = { { 6, 12, 20, 30 }, { 6, 12, 2, 3 } };  // milliseconds
-	return rates[d->kind == WD179X_1772][f->command & 3] * 1000000u;
+	return chipTime(f, rates[d->kind == WD179X_1772][f->command & 3] * 1000000u);
 }
 
 static void settled(struct Wd179x* f) {
@@ -400,7 +416,8 @@ static void begin(struct Wd179x* f, const struct Wd179xDrives* d) {
 	if (kind < 8) {
 		f->steps = 0;
 		if (kind < 2) {
-			seekOn(f, d);
+			f->step = STEP_SEEK;
+			f->wait = SEEK_BEGINS;
 			return;
 		}
 		f->inward = kind < 4 ? f->inward : kind < 6;
@@ -537,6 +554,10 @@ void wd179xMotor(struct Wd179x* f, bool on) {
 	f->motor = on;
 }
 
+void wd179xDensity(struct Wd179x* f, bool high) {
+	f->high = high;
+}
+
 void wd179xChanged(struct Wd179x* f) {
 	f->at.cell = NOWHERE;
 }
@@ -547,6 +568,7 @@ void wd179xReset(struct Wd179x* f, const struct Wd179xDrives* d) {
 	f->drive = was.drive < 2 ? was.drive : WD179X_NO_DRIVE;
 	f->side = was.side & 1;
 	f->motor = ownMotor(d) ? 0 : was.motor;
+	f->high = was.high;
 	memcpy(f->cylinder, was.cylinder, sizeof(f->cylinder));
 	f->angle = was.angle % ARQ_DISK_TURN;
 	f->spinning = was.spinning;
@@ -598,7 +620,7 @@ static uint32_t runCommand(struct Wd179x* f, const struct Wd179xDrives* d, uint3
 		if (f->step == STEP_SETTLE) {
 			settled(f);
 		} else if (f->step == STEP_WRITE) {
-			f->wait = BYTE_TIME;
+			f->wait = chipTime(f, BYTE_TIME);
 			if (f->segment == PART_FORMAT) {
 				trackByte(f, d);
 			} else {
@@ -626,13 +648,14 @@ static uint32_t runCommand(struct Wd179x* f, const struct Wd179xDrives* d, uint3
 		arqDiskSeek(t, &f->at, f->angle);
 	}
 	uint32_t at = f->angle;
-	unsigned const step = f->step;
+	unsigned const step = f->step, same = arqDiskHigh(d->disk[f->drive]) == (bool) f->high;
 	while (f->at.cell != NOWHERE) {
 		uint32_t ends = arqDiskTime(t, f->at.zone, f->at.cell + 1);
 		if (ends > f->angle + time) {
 			return time;
 		}
-		unsigned const bit = arqDiskNext(t, &f->at, &ends);
+		// (Cells of the other density don't look like any)
+		unsigned const bit = arqDiskNext(t, &f->at, &ends) & same;
 		at = ends;
 		readCell(f, d, bit);
 		if (ends == ARQ_DISK_TURN || (f->step != step && (d->quick || f->step == STEP_IDLE || f->step == STEP_WRITE))) {
@@ -643,12 +666,13 @@ static uint32_t runCommand(struct Wd179x* f, const struct Wd179xDrives* d, uint3
 	return at > f->angle ? at - f->angle : 0;
 }
 
-// Whether it only waits: for the motor, the head or a sector's ID
+// Whether it only waits: for the motor, the head or a sector's ID. (A seek's beginning is short already, and is to be seen.)
 static bool waits(const struct Wd179x* f) {
-	return f->busy && (f->step == STEP_SPIN || f->step == STEP_SEEK || f->step == STEP_SETTLE || f->step == STEP_ID);
+	return f->busy && (f->step == STEP_SPIN || (f->step == STEP_SEEK && f->wait > SEEK_BEGINS) || f->step == STEP_SETTLE || f->step == STEP_ID);
 }
 
 void wd179xRun(struct Wd179x* f, const struct Wd179xDrives* d, uint32_t time) {
+	time += f->high ? time / 5 : 0;
 	while (time) {
 		uint32_t const toHole = ARQ_DISK_TURN - f->angle, speed = d->quick && waits(f) ? QUICK : 1;
 		uint32_t part = time < toHole / speed ? time * speed : toHole;
@@ -711,7 +735,7 @@ void wd179xRun(struct Wd179x* f, const struct Wd179xDrives* d, uint32_t time) {
 void wd179xLoaded(struct Wd179x* f, const struct Wd179xDrives* d) {
 	#define WD_BOOL(x) ((x) = (x) ? 1 : 0)
 	WD_BOOL(f->motor), WD_BOOL(f->busy), WD_BOOL(f->drq), WD_BOOL(f->irq), WD_BOOL(f->held), WD_BOOL(f->typeOne), WD_BOOL(f->onIndex);
-	WD_BOOL(f->inward), WD_BOOL(f->head), WD_BOOL(f->synced);
+	WD_BOOL(f->inward), WD_BOOL(f->head), WD_BOOL(f->synced), WD_BOOL(f->high);
 	#undef WD_BOOL
 	f->side &= 1;
 	f->drive = f->drive < 2 ? f->drive : WD179X_NO_DRIVE;
@@ -724,7 +748,7 @@ void wd179xLoaded(struct Wd179x* f, const struct Wd179xDrives* d) {
 	for (int i = 0; i < 2; i++) {
 		f->cylinder[i] = f->cylinder[i] < d->cylinders ? f->cylinder[i] : 0;
 	}
-	bool good = f->step <= STEP_WRITE && !f->busy == (f->step == STEP_IDLE) && f->fields <= 6 && f->bits < 16 && f->segment <= PART_FORMAT &&
+	bool good = f->step <= STEP_WRITE && !f->busy == (f->step == STEP_IDLE) && f->fields <= idFields(f) && f->bits < 16 && f->segment <= PART_FORMAT &&
 		f->chunkBytes < sizeof(f->chunk) && !(f->chunkBytes & 1) && f->left <= 1026 && (f->step != STEP_DATA || f->left) &&
 		(f->step != STEP_WRITE || f->segment == PART_FORMAT || (f->left && f->segmentLeft <= 1024));
 	if (!good) {

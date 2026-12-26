@@ -1245,7 +1245,7 @@ bool spinLoop(uint32_t T, uint32_t B)
 }
 
 // What a read gives, if it's of something that stays as it is while this CPU's turn lasts.
-static bool spinRead(uint32_t A, unsigned size, uint32_t* v)
+static bool spinRead(unsigned which, uint32_t A, unsigned size, uint32_t* v)
 {
 	const uint32_t A27 = A & 0x07FFFFFF;
 	uint16_t word[2];
@@ -1257,7 +1257,7 @@ static bool spinRead(uint32_t A, unsigned size, uint32_t* v)
 		if ((A >> 29) <= ((A27 >> 25) == 3 ? 1u : 0u) && SH2_PLAIN(at)) {
 			word[i] = *(const uint16_t*) (SH7095_FastMap[at >> SH7095_EXT_MAP_GRAN_BITS] + at);
 		} else if ((A >> 4) == (SH2_POLL_PORTS >> 4)) {
-			word[i] = SH2_POLL_PORT(at);
+			word[i] = SH2_POLL_PORT(which, at);
 		} else if ((A >> 6) == (0xFFFFFF40u >> 6) && size > 1) {
 			word[i] = 0;  // (the user break controller's, which sh2.c doesn't have: OnChipRegRead)
 		} else {
@@ -1274,7 +1274,7 @@ static inline uint32_t spinExt(uint32_t v, unsigned size)
 }
 
 // One instruction that spinOp takes, on r (R0-R15, T, GBR).
-static bool spinStep(uint32_t* r, uint32_t pc, uint16_t w)
+static bool spinStep(unsigned which, uint32_t* r, uint32_t pc, uint16_t w)
 {
 	const unsigned n = (w >> 8) & 0xF, m = (w >> 4) & 0xF, low = w & 0xF;
 	const uint32_t a = r[n], b = r[m];
@@ -1371,7 +1371,7 @@ static bool spinStep(uint32_t* r, uint32_t pc, uint16_t w)
 		size = 1u << (n - 4), ea = r[SPIN_GBR] + (w & 0xFF) * size, to = 0;
 		break;
 	}
-	if (!spinRead(ea, size, &v)) {
+	if (!spinRead(which, ea, size, &v)) {
 		return false;
 	}
 	r[to] = spinExt(v, size);
@@ -1416,7 +1416,7 @@ void sh2JitSpin(struct Sh2* c, uint32_t head)
 				}
 				needs |= reads & ~written;
 				written |= writes;
-				spinStep(r, pc + 2, slot);
+				spinStep(c->which, r, pc + 2, slot);
 			}
 			pc = bra ? braTarget(pc, w) : pc + 4 + ((uint32_t) (int8_t) w << 1);
 			if (pc == head) {
@@ -1428,7 +1428,7 @@ void sh2JitSpin(struct Sh2* c, uint32_t head)
 			}
 			continue;
 		}
-		if (!spinOp(w, &reads, &writes, &load) || !spinStep(r, pc, w)) {
+		if (!spinOp(w, &reads, &writes, &load) || !spinStep(c->which, r, pc, w)) {
 			return;
 		}
 		needs |= reads & ~written;
