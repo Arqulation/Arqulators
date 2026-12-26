@@ -48,7 +48,7 @@ struct ArqDiskTrack {
 	bool changed;                // a machine has written on it
 };
 
-enum ArqDiskKind { ARQ_DISK_ADF, ARQ_DISK_SECTORS, ARQ_DISK_CPC, ARQ_DISK_IPF, ARQ_DISK_DMK, ARQ_DISK_TRD, ARQ_DISK_D88, ARQ_DISK_DFS, ARQ_DISK_FSD, ARQ_DISK_ADFS };
+enum ArqDiskKind { ARQ_DISK_ADF, ARQ_DISK_SECTORS, ARQ_DISK_CPC, ARQ_DISK_IPF, ARQ_DISK_DMK, ARQ_DISK_TRD, ARQ_DISK_D88, ARQ_DISK_DFS, ARQ_DISK_FSD, ARQ_DISK_ADFS, ARQ_DISK_GCR };
 
 // The machines an image says it's for, each a bit (1 << ARQ_DISK_AMIGA), by .ipf's numbers
 enum ArqDiskPlatform {
@@ -72,6 +72,8 @@ bool arqDiskHigh(const struct ArqDisk* disk);
 // The same, and Acorn's .ssd and .dsd, and ADFS's disks, for their machines: only a likely catalogue tells the first two, and
 // other computers' disks can look as if they had one.
 struct ArqDisk* arqDiskOpenAcorn(const uint8_t* data, size_t size);
+// Commodore's 1541's: .d64, .g64 and .nib, whose cylinders are half tracks (cbm.h).
+struct ArqDisk* arqDiskOpenCommodore(const uint8_t* data, size_t size);
 // The same from sectors alone, in order of cylinder, head and number (from 1), 128 bytes << code each. NULL when it isn't
 // a whole number of cylinders.
 struct ArqDisk* arqDiskOpenSectors(const uint8_t* data, size_t size, unsigned heads, unsigned sectors, unsigned code);

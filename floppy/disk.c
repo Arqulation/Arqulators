@@ -4,6 +4,7 @@
 #include "disk.h"
 
 #include "crc32.h"
+#include "cbm.h"
 #include "ipf.h"
 
 #include <stdlib.h>
@@ -29,6 +30,7 @@ struct ArqDisk {
 	uint32_t length;                     // DMK: a track's bytes in the file
 	uint32_t starts[ARQ_DISK_CYLINDERS]; // FSD: where each track is in the file, 0 for none
 	uint8_t code;                        // SECTORS: their size, 128 << this
+	enum CbmKind cbm;                    // GCR: which of Commodore's
 	bool mayBeAcorn;                     // Acorn's sectors alone are wanted too
 	bool mayBeHigh, high;                // D88: a high-density disk is wanted too, and is one
 	struct ArqDiskTrack tracks[TRACKS];  // cells NULL until asked for
@@ -1118,6 +1120,9 @@ static struct ArqDisk* openAs(const uint8_t* data, size_t size, bool (*as)(struc
 	if (d->ipf.longest + d->ipf.longest / 8 > d->most) {
 		d->most = d->ipf.longest + d->ipf.longest / 8;
 	}
+	if (d->kind == ARQ_DISK_GCR) {
+		d->most = CBM_CELLS_MOST + CBM_CELLS_MOST / 8;
+	}
 	uint32_t const cells = d->length > DMK_TABLE ? (d->length - DMK_TABLE) * 16 : 0;
 	d->most = cells + cells / 8 > d->most ? cells + cells / 8 : d->most;
 	for (unsigned i = 0; (d->kind == ARQ_DISK_CPC || d->kind == ARQ_DISK_D88 || d->kind == ARQ_DISK_FSD) && i < d->cylinders * d->heads; i++) {
@@ -1138,6 +1143,16 @@ struct ArqDisk* arqDiskOpenAcorn(const uint8_t* data, size_t size) {
 	struct ArqDisk const like = { .mayBeAcorn = true };
 	return openAs(data, size, identify, &like);
 }
+
+static bool isCommodore(struct ArqDisk* d) {
+	d->kind = ARQ_DISK_GCR;
+	d->cbm = cbmIs(d->file, d->size);
+	d->cylinders = CBM_HALF_TRACKS;
+	d->heads = 1;
+	return d->cbm != CBM_NONE;
+}
+
+struct ArqDisk* arqDiskOpenCommodore(const uint8_t* data, size_t size) { return openAs(data, size, isCommodore, NULL); }
 
 bool arqDiskHigh(const struct ArqDisk* d) { return d->high; }
 
@@ -1192,7 +1207,7 @@ static struct ArqDiskTrack* trackOf(struct ArqDisk* d, unsigned cylinder, unsign
 		made = d->kind == ARQ_DISK_IPF ? ipfTrack(&d->ipf, d->file, cylinder * ARQ_DISK_HEADS + head, t) : d->kind == ARQ_DISK_ADF ? amigaTrack(d, t, cylinder, head) : d->kind == ARQ_DISK_CPC ? cpcTrack(d, t, cylinder, head) :
 			d->kind == ARQ_DISK_DMK ? dmkTrack(d, t, cylinder, head) : d->kind == ARQ_DISK_TRD ? trdTrack(d, t, cylinder, head) :
 			d->kind == ARQ_DISK_DFS ? dfsTrack(d, t, cylinder, head) : d->kind == ARQ_DISK_ADFS ? adfsTrack(d, t, cylinder, head) : d->kind == ARQ_DISK_FSD ? fsdTrack(d, t, cylinder) :
-			d->kind == ARQ_DISK_D88 ? d88TrackMade(d, t, cylinder, head) :
+			d->kind == ARQ_DISK_D88 ? d88TrackMade(d, t, cylinder, head) : d->kind == ARQ_DISK_GCR ? cbmTrack(d->cbm, d->file, d->size, cylinder, t) :
 			sectorsTrack(d, t, cylinder, head);
 	}
 	if (!made) {
