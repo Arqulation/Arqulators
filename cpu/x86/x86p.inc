@@ -39,7 +39,7 @@ static __attribute__((noreturn, cold)) void x86pRaise_(unsigned vector, bool cod
 }
 static __attribute__((noreturn, cold)) void x86pUndefined_(void) { x86pRaise_(X86P_UD, false, 0); }
 
-static inline void x86pSpend_(unsigned clocks) { X86P_SPEND(clocks); }
+static inline void x86pSpend_(unsigned x86pClocks_) { X86P_SPEND(x86pClocks_); }   // (a name the machine won't have)
 
 // --- Memory. n is an operand's bytes throughout: 1 or 2
 
