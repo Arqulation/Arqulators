@@ -53,6 +53,7 @@ static struct Upd765Drives d = { .heads = { 1, 0 }, .cylinders = 42, .clock = 40
 static uint8_t result[8], got[20000];
 static unsigned results, count;
 static const uint8_t* give;   // what the CPU writes
+static unsigned stop;         // terminal count comes with its nth byte written (0 for never)
 static unsigned slow;         // it stops answering after so many bytes (0 for never)
 
 // Whatever it's doing, a state of it loads as it was saved
@@ -101,6 +102,9 @@ static void command(unsigned n, const uint8_t* bytes) {
 				got[count++ % sizeof(got)] = upd765Read(&f);
 			} else {
 				upd765Write(&f, &d, give[count++]);
+				if (count == stop) {
+					upd765Tc(&f);
+				}
 			}
 		} else if (s & 0x40) {
 			result[results++ & 7] = upd765Read(&f);
@@ -444,6 +448,17 @@ int main(void) {
 	COMMAND(0x46, 0, 1, 0, 0xC4, 2, 0xC5, 0x2A, 0xFF);
 	results7("read back", 0x40, 0x80, 0, 0xC5);
 	check("as written", memcmp(got, data, 1024), 0);
+	// Stopped with the last byte, which the disk hasn't come to yet: it's written, and zeros after it
+	for (unsigned n = 1024; n; n = n == 1024 ? 700 : 0) {
+		stop = n;
+		COMMAND(0x45, 0, 1, 0, 0xC4, 2, 0xC9, 0x2A, 0xFF);
+		stop = 0;
+		check("a write that's stopped", results == 7 && count == n && !result[0] && !result[1], 1);
+		COMMAND(0x46, 0, 1, 0, 0xC4, 2, 0xC5, 0x2A, 0xFF);
+		check("its last byte", memcmp(got, data, n), 0);
+		check("and zeros", n == 1024 || (!got[n] && !got[1023]), 1);
+	}
+	COMMAND(0x45, 0, 1, 0, 0xC4, 2, 0xC5, 0x2A, 0xFF);
 	COMMAND(0x46, 0, 1, 0, 0xC1, 2, 0xC9, 0x2A, 0xFF);
 	results7("the track still reads", 0x40, 0x80, 0, 0xC9);
 	check("the one before", sector(2 * 512, 1, 2), 1);
