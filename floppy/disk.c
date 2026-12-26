@@ -979,8 +979,8 @@ static bool d88Is(struct ArqDisk* d) {
 	// (More than one may be in a file: this is the first)
 	uint32_t const whole = d->size > HEADER ? get32(d->file + D88_SIZE) : 0;
 	uint8_t const kind = whole ? d->file[D88_KIND] : 0xFF;
-	d->high = kind == 0x20;
-	if (whole <= D88_SHORTER || whole > d->size || (kind != 0x00 && kind != 0x10 && kind != 0x30 && kind != 0x40 && !(d->high && d->mayBeHigh))) {
+	bool const high = kind == 0x20;
+	if (whole <= D88_SHORTER || whole > d->size || (kind != 0x00 && kind != 0x10 && kind != 0x30 && kind != 0x40 && !(high && d->mayBeHigh))) {
 		return false;
 	}
 	// (Nothing's there, but for a name too long for its place, which some have)
@@ -994,6 +994,7 @@ static bool d88Is(struct ArqDisk* d) {
 		uint32_t const at = d88Track(d, i);
 		last = at && get16(d->file + at + 4) ? i + 1 : last;
 	}
+	d->high = high;
 	d->size = whole;
 	d->heads = kind == 0x30 || kind == 0x40 ? 1 : 2;
 	d->cylinders = (last + ARQ_DISK_HEADS - 1) / ARQ_DISK_HEADS;

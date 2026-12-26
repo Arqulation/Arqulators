@@ -186,10 +186,11 @@ static void acorns(void) {
 		memset(catalogue, 0, 512);
 		catalogue[0x105] = 8, catalogue[0x106] = 3, catalogue[0x107] = 0x20;   // a file, and 800 sectors
 		catalogue[0x10C] = 1, catalogue[0x10F] = 2;
+		memset(catalogue + 0x18, ' ', 7);       // (a name, and no .d88's kind and size)
 	}
 	arqDiskClose(d.disk[0]);
 	d.disk[0] = arqDiskOpenAcorn(file, DFS);
-	CHECK(d.disk[0] && arqDiskKind(d.disk[0]) == ARQ_DISK_DFS && arqDiskHeads(d.disk[0]) == 2);
+	CHECK(d.disk[0] && arqDiskKind(d.disk[0]) == ARQ_DISK_DFS && arqDiskHeads(d.disk[0]) == 2 && !arqDiskHigh(d.disk[0]));
 	wd179xChanged(&f);
 	put(2, 1);
 	serve(0x00, NULL, 0);
