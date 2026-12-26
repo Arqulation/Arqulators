@@ -189,39 +189,44 @@ static uint32_t nibTurn(const uint8_t* b, unsigned speed, uint32_t* start, uint3
 	from = from == 1000 ? 0 : from + 1;
 	uint32_t best = 0, bestEnd = 0;
 	int32_t bestScore = HOPELESS, nextScore = HOPELESS;
-	for (uint32_t length = least; length <= most; length++) {
-		int32_t score = 0;
-		uint32_t end = from + length, wrong = 0;
-		for (uint32_t one = 0, two = length; one < COMPARED && two < NIB_TRACK; one++, two++) {
-			if (b[one] == 0xFF && b[two] == 0xFF) {
-				while (one + 1 < COMPARED && b[one + 1] == 0xFF) {
-					one++;
+	bool known = false;
+	// (A gap where writing stopped is heard another way all along, which looks like a hundred things wrong. Taking it as a few shows more
+	// lengths, wrong ones too when sectors are alike: so only where there's no telling without)
+	for (unsigned lenient = 0; lenient < 2 && !known; lenient++) {
+		best = bestEnd = 0, bestScore = nextScore = HOPELESS;
+		for (uint32_t length = least; length <= most; length++) {
+			int32_t score = 0;
+			uint32_t end = from + length, wrong = 0;
+			for (uint32_t one = 0, two = length; one < COMPARED && two < NIB_TRACK; one++, two++) {
+				if (b[one] == 0xFF && b[two] == 0xFF) {
+					while (one + 1 < COMPARED && b[one + 1] == 0xFF) {
+						one++;
+					}
+					while (two + 1 < NIB_TRACK && b[two + 1] == 0xFF) {
+						two++;
+					}
+					if (one + 1 == from) {
+						end = two + 1;
+					}
+				} else if (b[one] != b[two]) {
+					score -= !lenient || wrong++ < TOGETHER ? WRONG : 0;
+					if (score <= HOPELESS) {
+						break;
+					}
+				} else {
+					score += one > 4 && b[one] != b[one - 5] && b[one] != b[one - 1];
+					wrong = 0;
 				}
-				while (two + 1 < NIB_TRACK && b[two + 1] == 0xFF) {
-					two++;
-				}
-				if (one + 1 == from) {
-					end = two + 1;
-				}
-			} else if (b[one] != b[two]) {
-				// (A gap where writing stopped is heard another way all along: that's one thing wrong, not a hundred)
-				score -= wrong++ < TOGETHER ? WRONG : 0;
-				if (score <= HOPELESS) {
-					break;
-				}
-			} else {
-				score += one > 4 && b[one] != b[one - 5] && b[one] != b[one - 1];
-				wrong = 0;
+			}
+			if (score > bestScore) {
+				nextScore = bestScore, bestScore = score, best = length, bestEnd = end;
+			} else if (score > nextScore) {
+				nextScore = score;
 			}
 		}
-		if (score > bestScore) {
-			nextScore = bestScore, bestScore = score, best = length, bestEnd = end;
-		} else if (score > nextScore) {
-			nextScore = score;
-		}
+		known = bestScore >= ENOUGH || (!lenient && bestScore - nextScore >= CLEAR);
 	}
 	*start = from;
-	bool const known = bestScore >= ENOUGH || bestScore - nextScore >= CLEAR;
 	if (known && bestEnd > NIB_TRACK) {
 		// (A long turn from there isn't all in the file. From the file's own start it is.)
 		*start = from = 0, bestEnd = best;

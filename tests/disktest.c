@@ -1175,6 +1175,30 @@ static void nibMidSector(void) {
 	arqDiskClose(disk);
 }
 
+// Sectors that are alike but for their headers, on a long turn of which little comes twice: a turn that's a sector short has more that's the
+// same, and is wrong
+static void nibAlike(void) {
+	enum { TURN = 7797, TRACK = 8192, BLOCK = 361, FIRST = 25, GAP = FIRST + 17 * BLOCK, GAP_LONG = TURN - 21 * BLOCK, HEADER = 340, HEADER_ENDS = 354 };
+	static uint8_t nib[256 + TRACK], turn[TURN];
+	memset(nib, 0, sizeof(nib));
+	memcpy(nib, "MNIB-1541-RAW\1\0\0", 16);
+	nib[16] = 2, nib[17] = 3;
+	static const uint8_t bytes[8] = { 0x49, 0x65, 0xA9, 0xD6, 0x5B, 0xB5, 0x96, 0xAD };
+	for (uint32_t k = 0; k < TURN; k++) {
+		bool const gap = k >= GAP && k < GAP + GAP_LONG;
+		uint32_t const at = (k < GAP ? k : k - GAP_LONG) + BLOCK - FIRST, in = at % BLOCK, number = at / BLOCK % 21;
+		uint32_t const mixed = ((in + 1) * 2654435761u >> 16) + (in >= HEADER && in < HEADER_ENDS ? number : 0);
+		turn[k] = gap ? 0x55 : in >= BLOCK - 5 || (in >= HEADER - 6 && in < HEADER - 1) ? 0xFF : bytes[mixed & 7];
+	}
+	for (uint32_t k = 0; k < TRACK; k++) {
+		nib[256 + k] = turn[k % TURN];
+	}
+	struct ArqDisk* const disk = arqDiskOpenCommodore(nib, sizeof(nib));
+	const struct ArqDiskTrack* const t = disk ? arqDiskTrack(disk, 0, 0) : NULL;
+	check("sectors that are alike don't make a turn one short", t ? t->count : 0, TURN * 8);
+	arqDiskClose(disk);
+}
+
 int main(void) {
 	sectorImage(80, 2, 9);
 	sectorImage(80, 1, 9);
@@ -1198,6 +1222,7 @@ int main(void) {
 	nibJoin();
 	nibNoisyGap();
 	nibMidSector();
+	nibAlike();
 	dmkDisk();
 	trdDisk();
 	d88Disk();
