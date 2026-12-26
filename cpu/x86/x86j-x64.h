@@ -183,6 +183,52 @@ static void jLoadAt(int d, uint32_t at, unsigned n) {
 	}
 }
 
+// --- Page tables
+
+enum { J_TRANSLATE_STORES = 1 };              // the address is in the frame for the helper
+static void jKnown_(void) {
+	xShiftI(E_, X_SHR, 4, R(RCX), 12);
+	xAluI(E_, X_AND, 4, R(RCX), 63);
+	xShiftI(E_, X_SHL, 4, R(RCX), 3);
+	jFrame1_(8, 0x03, RCX, offsetof(struct X86jFrame, tlb));
+}
+// J_T0 = where an address is, if its page is known and lets it; the operand's last byte is compared, so not over a page's end
+static unsigned jTranslate(int address, unsigned n, uint32_t want, uint8_t* sites[2]) {
+	jStoreFrame(offsetof(struct X86jFrame, at), address);
+	xMovRR(E_, 4, RCX, H_(address));
+	jKnown_();
+	if (n > 1) {
+		xLea(E_, 4, RAX, M(H_(address), (int32_t) n - 1));
+	} else {
+		xMovRR(E_, 4, RAX, H_(address));
+	}
+	xAluRM(E_, X_XOR, 4, RAX, M(RCX, 0));
+	xShiftI(E_, X_SHR, 4, R(RAX), 12);
+	sites[0] = xJcc(E_, CC_NE, NULL);
+	xLoad(E_, 4, RCX, M(RCX, 4));
+	xMovRR(E_, 4, RAX, RCX);
+	xNot(E_, 4, R(RAX));
+	xTestI(E_, 1, R(RAX), want);
+	sites[1] = xJcc(E_, CC_NE, NULL);
+	jLoadFrame(J_T0, offsetof(struct X86jFrame, at));
+	xAluI(E_, X_AND, 4, R(RAX), 0xfff);
+	xAluI(E_, X_AND, 4, R(RCX), -0x1000);
+	xAluRR(E_, X_OR, 4, R(RAX), RCX);
+	return 2;
+}
+// Whether a page is known to be at a place, with those rights
+static unsigned jSame(uint32_t page, uint32_t place, uint32_t rights, uint8_t* sites[2]) {
+	jFrame1_(8, 0x8b, RCX, offsetof(struct X86jFrame, tlb));
+	int32_t const at = (int32_t) (page >> 12 & 63) * 8;
+	xAluI(E_, X_CMP, 4, M(RCX, at), (int32_t) (page | 1));
+	sites[0] = xJcc(E_, CC_NE, NULL);
+	xLoad(E_, 4, RCX, M(RCX, at + 4));
+	xAluI(E_, X_AND, 4, R(RCX), (int32_t) (0xfffff000 | rights));
+	xAluI(E_, X_CMP, 4, R(RCX), (int32_t) (place | rights));
+	sites[1] = xJcc(E_, CC_NE, NULL);
+	return 2;
+}
+
 // --- Going elsewhere
 
 static void jCompareI_(int x, uint32_t value) {
@@ -261,12 +307,12 @@ static void jLook(uint32_t view) {
 	jHere(another);
 }
 // A helper: everything but the carry is as it was after it. The jump is made when it says no
-static void* jHelp_[4];
+static void* jHelp_[J_CALLS];
 static void jCall(unsigned which) { xCall(E_, jHelp_[which]); }
 static uint8_t* jRefused(void) { return xJcc(E_, CC_B, NULL); }
 
 static uint8_t const jKept_[] = { RAX, RCX, RDX, RSI, RDI, R8, R9, R10, R11 };
-static void jStubs(void* const helpers[4]) {
+static void jStubs(void* const helpers[J_CALLS]) {
 	static uint8_t const saved[] = { RBX, RBP, R12, R13, R14, R15 };
 	static unsigned const slots[] = { offsetof(struct X86jFrame, a), offsetof(struct X86jFrame, b), offsetof(struct X86jFrame, c) };
 	x86j_.enter = E_->p;
@@ -295,7 +341,7 @@ static void jStubs(void* const helpers[4]) {
 		xPop(E_, saved[i]);
 	}
 	xRet(E_);
-	for (unsigned h = 0; h < 4; h++) {
+	for (unsigned h = 0; h < J_CALLS; h++) {
 		jHelp_[h] = E_->p;
 		for (unsigned i = 0; i < 9; i++) {
 			xPush(E_, jKept_[i]);

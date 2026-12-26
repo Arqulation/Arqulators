@@ -72,12 +72,12 @@ static uint32_t x86eMap_(uint32_t at, bool write, bool user) {
 		X86P_WRITE32(place, now);
 	}
 	known[0] = page | 1;
-	known[1] = (now & 0xfffff000) | rights | (now & DIRTY);
+	known[1] = (now & 0xfffff000) | rights | (now & DIRTY) | PRESENT;
 	return (now & 0xfffff000) | (at & 0xfff);
 }
 static void x86eForgetPages_(void) {
 	for (unsigned n = 0; n < 64; n++) {
-		x86.tlb[n][0] = 0;
+		x86.tlb[n][0] = x86.tlb[n][1] = 0;
 	}
 }
 static void x86eCare_(void) { x86.care = (uint8_t) ((x86.cr0 & X86_PG ? X86_PAGED : 0) | (x86.dr[7] & 0xff ? X86_WATCHED : 0) | (x86.cr0 & X86_AM ? X86_ALIGNED : 0)); }
@@ -1375,7 +1375,7 @@ static void x86eTwo_(void) {
 		case 4: x86ePut_(&o, o.memory ? 2 : n, x86.cr0); x86eTime_(&o, 2, 3, 2, 3); break;
 		case 7: {
 			uint32_t const at = x86.base[o.segment] + o.offset;
-			x86.tlb[at >> 12 & 63][0] = 0;
+			x86.tlb[at >> 12 & 63][0] = x86.tlb[at >> 12 & 63][1] = 0;
 			x86pSpend_(12);
 			break;
 		}
@@ -2124,6 +2124,9 @@ static __attribute__((cold, unused)) void x86eLoaded(void) {
 	x86.halted = x86.halted != 0;
 	x86.shut = x86.shut != 0;
 	x86.trapped &= 3;
+	for (unsigned n = 0; n < 64; n++) {
+		x86.tlb[n][1] = x86.tlb[n][0] ? x86.tlb[n][1] | 1 : 0;
+	}
 	x86eCare_();
 	x87Loaded_();
 }
