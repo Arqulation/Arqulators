@@ -39,6 +39,10 @@
 
 #include "v810jit.h"
 
+#ifdef V810_BUS16
+#error "the recompiler counts a 32-bit bus's clocks: it needs V810_BUS16's (v810.inc) first"
+#endif
+
 #if V810JIT_HERE
 
 #include <stddef.h>

@@ -22,12 +22,20 @@
 //
 //   V810_AGAIN(m, c, from)     told of each branch taken backwards, from the address of the branch
 //   V810_TOLD(m, code, at)     told of each exception
+//   V810_BUS16                 for a V810 whose data bus is fixed to 16 bits: table 5-11's clocks for a word in two halves
 //   V810_MORE(m, c, op, low)   for a V810 with instructions of its own: asked about opcodes 16, 1B and 1E (low is 0),
 //                              and about every 3E first (low is the second halfword). True if it was one: then
 //                              it did it, and moved c->pc and c->clock on.
 
 #include <stddef.h>
 #include <string.h>
+
+// What a word costs over a halfword, once the store buffer is full for a store
+#ifdef V810_BUS16
+#define V810_HALVES 2
+#else
+#define V810_HALVES 0
+#endif
 
 #ifndef V810_AGAIN
 #define V810_AGAIN(m, c, from) ((void) 0)
@@ -486,6 +494,7 @@ static inline void V810_NAME(Step)(V810_BUS* m, struct V810* c) {
 	c->stored = 0;
 #define V810_LOAD_CLOCKS (loaded ? 2 : 3)
 #define V810_STORE_CLOCKS (stored >= 2 ? 2 : 1)
+#define V810_STORE_WORD_CLOCKS (stored >= 2 ? 2 + V810_HALVES : 1)
 #define V810_STORED (c->stored = stored < 2 ? stored + 1 : 2)
 	switch (op >> 10) {
 	case 0x00: r[r2] = r[r1]; goto one;
@@ -581,16 +590,16 @@ static inline void V810_NAME(Step)(V810_BUS* m, struct V810* c) {
 		case 0x2F: r[r2] = r[r1] + (low << 16); c->clock++; break; // MOVHI
 		case 0x30: c->clock += V810_LOAD_CLOCKS; r[r2] = (uint32_t) (int32_t) (int8_t) V810_LD8(m, c, a); c->loaded = true; break;
 		case 0x31: c->clock += V810_LOAD_CLOCKS; r[r2] = (uint32_t) (int32_t) (int16_t) V810_LD16(m, c, a & ~1u); c->loaded = true; break;
-		case 0x33: c->clock += V810_LOAD_CLOCKS; r[r2] = V810_LD32(m, c, a & ~3u); c->loaded = true; break;
+		case 0x33: c->clock += V810_LOAD_CLOCKS + V810_HALVES; r[r2] = V810_LD32(m, c, a & ~3u); c->loaded = true; break;
 		case 0x34: c->clock += V810_STORE_CLOCKS; V810_STORED; V810_ST8(m, c, a, (uint8_t) r[r2]); break;
 		case 0x35: c->clock += V810_STORE_CLOCKS; V810_STORED; V810_ST16(m, c, a & ~1u, (uint16_t) r[r2]); break;
-		case 0x37: c->clock += V810_STORE_CLOCKS; V810_STORED; V810_ST32(m, c, a & ~3u, r[r2]); break;
+		case 0x37: c->clock += V810_STORE_WORD_CLOCKS; V810_STORED; V810_ST32(m, c, a & ~3u, r[r2]); break;
 		case 0x38: c->clock += 3; r[r2] = V810_IN8(m, c, a); break;
 		case 0x39: c->clock += 3; r[r2] = V810_IN16(m, c, a & ~1u); break;
-		case 0x3B: c->clock += 3; r[r2] = V810_IN32(m, c, a & ~3u); break;
+		case 0x3B: c->clock += 3 + V810_HALVES; r[r2] = V810_IN32(m, c, a & ~3u); break;
 		case 0x3A: { // CAXI
 			uint32_t const v = V810_LD32(m, c, a & ~3u);
-			c->clock += 22;
+			c->clock += 22 + 2 * V810_HALVES;
 			V810_NAME(Sub)(c, r[r2], v);
 			V810_ST32(m, c, a & ~3u, r[r2] == v ? r[30] : v);
 			r[r2] = v;
@@ -598,7 +607,7 @@ static inline void V810_NAME(Step)(V810_BUS* m, struct V810* c) {
 		}
 		case 0x3C: c->clock += V810_STORE_CLOCKS; V810_STORED; V810_OUT8(m, c, a, (uint8_t) r[r2]); break;
 		case 0x3D: c->clock += V810_STORE_CLOCKS; V810_STORED; V810_OUT16(m, c, a & ~1u, (uint16_t) r[r2]); break;
-		case 0x3F: c->clock += V810_STORE_CLOCKS; V810_STORED; V810_OUT32(m, c, a & ~3u, r[r2]); break;
+		case 0x3F: c->clock += V810_STORE_WORD_CLOCKS; V810_STORED; V810_OUT32(m, c, a & ~3u, r[r2]); break;
 		case 0x3E:
 			c->pc = pc;
 #ifdef V810_MORE
