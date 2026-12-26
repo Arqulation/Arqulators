@@ -44,7 +44,7 @@ enum {
 enum { J_T0 = 8, J_T1, J_T2, J_A, J_B, J_R, J_S };
 enum X86jOp { J_ADD, J_SUB, J_AND, J_OR, J_XOR, J_SHL, J_SHR, J_SAR, J_ROR };
 enum X86jCond { J_EQ, J_NE, J_LO, J_HS, J_LS, J_HI, J_LT, J_GE, J_LE, J_GT };                    // (each pair is one and its opposite)
-enum { J_CALL_READ, J_CALL_WRITE, J_CALL_MODIFY, J_CALL_SETTLE, J_CALL_MAP, J_CALL_PORT, J_CALLS };
+enum { J_CALL_READ, J_CALL_WRITE, J_CALL_MODIFY, J_CALL_SETTLE, J_CALL_MAP, J_CALL_PORT, J_CALL_SEGMENT, J_CALLS };
 enum X86jReason { J_LINK = 1, J_LINK_AWAY, J_LOOK, J_BAIL, J_SHORT };
 // Where flags come from: HELD ones are in Frame.flags
 enum X86jKind { J_HELD, J_ADDED, J_CARRIED, J_SUBBED, J_BORROWED, J_LOGIC, J_SHLED, J_SHRED, J_SARED, J_TIMES, J_MULTIPLIED, J_SHLDED, J_SHRDED, J_DYNAMIC = 15 };
@@ -274,7 +274,7 @@ static void x86jSynced_(uint32_t rest) {
 	x86j_.from = (int32_t) X86J_LEFT();
 	x86jFrame_->left = x86j_.from - (int32_t) rest;
 }
-enum { J_STRICT = 8 };                        // (another access is to come: a device isn't to be read twice)
+enum { J_STRICT = 8 };                        // (the interpreter may yet have to do it all: a device isn't to be read twice)
 static bool x86jRead_(void) {
 	struct X86jFrame* const f = x86jFrame_;
 	uint32_t const at = f->at, rest = f->how >> 4;
@@ -340,6 +340,50 @@ static bool x86jPort_(void) {
 	if (x86.irq && f->flags & X86_IF) {
 		x86j_.from = f->left = 0;
 	}
+	return false;
+}
+
+// What a segment is in a view's mode
+static uint32_t x86jSegmentKind_(uint32_t base, uint32_t limit, uint8_t rights) {
+	unsigned const kind = rights & X86_DOWN || limit < 3 ? J_NOWHERE : limit == 0xffffffff && !base ? J_FLAT : limit == 0xffff ? J_REAL : J_LIMITED;
+	return kind | (rights & 3u) << 2;
+}
+// Protected mode's DS, ES, FS or GS is loaded, if nothing is in the way and the code is right for the new one as well
+static bool x86jSegment_(void) {
+	struct X86jFrame* const f = x86jFrame_;
+	uint32_t const s = f->at, selector = f->data & 0xffff;
+	bool const local = selector & 4;
+	uint32_t at = (local ? x86.ldt : x86.gdt) + (selector & 0xfff8);
+	if (!(x86.cr0 & X86_PE) || !(selector & 0xfffc) || (selector | 7) > (local ? x86.ldtLimit : x86.gdtLimit) || (at & 0xfff) > 0xff8) {
+		return true;
+	}
+	uint32_t place = at;
+	if (x86.care & X86_PAGED) {
+		// (Its page is known, or the interpreter makes it so)
+		uint32_t const* const known = x86.tlb[at >> 12 & 63];
+		if (known[0] != ((at & 0xfffff000) | 1)) {
+			return true;
+		}
+		place = (known[1] & 0xfffff000) | (at & 0xfff);
+	}
+	if (!x86jPlain_(place, 8)) {
+		return true;
+	}
+	struct X86eDescriptor const d = x86eDescriptor_(at);
+	unsigned const level = x86pLevel_(d.access);
+	if (!x86pIsReadable_(d.access) || (!x86pIsOpen_(d.access) && (level < x86.cpl || level < (selector & 3))) || !(d.access & X86P_PRESENT) || !(d.access & X86P_ACCESSED) ||
+			x86jSegmentKind_(d.base, d.limit, x86eRights_(&d)) << (J_SEGMENTS + 4 * s) != x86j_.kinds[s]) {
+		return true;
+	}
+	x86eCache_(s, selector, &d);
+	f->selector[s] = selector;
+	f->base[s] = d.base;
+	for (unsigned n = 0; n < 3; n++) {
+		f->last[s][n] = d.limit - ((1u << n) - 1);
+	}
+	memcpy(x86j_.about + 4 * s, &x86.base[s], 4);
+	memcpy(x86j_.about + 24 + 4 * s, &x86.limit[s], 4);
+	x86j_.about[48 + s] = x86.rights[s];
 	return false;
 }
 
@@ -435,7 +479,8 @@ static int x86jLinear_(unsigned segment, int offset, unsigned n) {
 		return offset;
 	}
 	if (kind == J_REAL) {
-		if (n > 1) {
+		// (A byte at a 16-bit address always is in it)
+		if (n > 1 || !j_.insts[j_.now].narrow) {
 			x86jBailIf_(jBranchI(J_HI, offset, 0x10000 - n));
 		}
 	} else {
@@ -809,7 +854,11 @@ static void x86jReadModRm_(struct X86jInst* i, struct X86jReader* r) {
 }
 
 // Whether a segment register can be loaded: in real mode, where only its start changes with it
-static bool x86jLoads_(unsigned segment) { return j_.mode & J_IN_REAL && segment != X86_SS && segment != X86_CS && (x86jClass_(j_.mode, segment) & 3) == J_REAL; }
+// Whether a segment can be loaded: in real mode as any other, else with the helper, that lets one of the same kind
+static bool x86jLoads_(unsigned segment) {
+	unsigned const kind = x86jClass_(j_.mode, segment) & 3;
+	return segment != X86_SS && segment != X86_CS && (j_.mode & J_IN_REAL ? kind == J_REAL : kind != J_NOWHERE);
+}
 
 enum X86jShape { J_ENDS, J_GOES, J_JUMPS, J_STOPS };      // the block ends before it, goes on after it, or ends with it: by a jump, or going on to the next
 static void x86jTime_(struct X86jInst* i, unsigned reg, unsigned memory, unsigned laterReg, unsigned laterMemory) {
@@ -822,6 +871,9 @@ static void x86jReadImm_(struct X86jInst* i, struct X86jReader* r, unsigned n) {
 	i->immSize = (uint8_t) n;
 	i->imm = x86jNextSigned_(r, n);
 }
+// What the checks of protected mode take
+static void x86jLoadsFor_(struct X86jInst* i) { i->cost = (uint16_t) (i->cost + (j_.mode & J_IN_REAL ? 0 : j_.mode & J_LATER ? 6 : 15)); }
+
 static enum X86jShape x86jRead1_(struct X86jInst* i, uint32_t ip, uint32_t at) {
 	bool const wide = j_.mode & J_BIG;
 	uint32_t const room = j_.limit - ip;
@@ -870,6 +922,7 @@ static enum X86jShape x86jRead1_(struct X86jInst* i, uint32_t ip, uint32_t at) {
 				return J_ENDS;
 			}
 			x86jClocks_(i, 7, 3);
+			x86jLoadsFor_(i);
 			break;
 		case 0x190 ... 0x19f: x86jReadModRm_(i, &r); i->n = 1; need = X86_WRITABLE; x86jTime_(i, 4, 5, 4, 4); break;
 		case 0x1a4: case 0x1ac:
@@ -929,6 +982,7 @@ static enum X86jShape x86jRead1_(struct X86jInst* i, uint32_t ip, uint32_t at) {
 				return J_ENDS;
 			}
 			x86jClocks_(i, 7, 3);
+			x86jLoadsFor_(i);
 			break;
 		case 0x8c:
 			x86jReadModRm_(i, &r);
@@ -947,6 +1001,7 @@ static enum X86jShape x86jRead1_(struct X86jInst* i, uint32_t ip, uint32_t at) {
 				return J_ENDS;
 			}
 			x86jTime_(i, 2, 5, 3, 3);
+			x86jLoadsFor_(i);
 			break;
 		case 0x8f:
 			x86jReadModRm_(i, &r);
@@ -964,6 +1019,7 @@ static enum X86jShape x86jRead1_(struct X86jInst* i, uint32_t ip, uint32_t at) {
 				return J_ENDS;
 			}
 			x86jClocks_(i, 7, 6);
+			x86jLoadsFor_(i);
 			break;
 		case 0x9a: case 0xea:
 			i->imm = x86jNext_(&r, 4);
@@ -1284,6 +1340,13 @@ static struct X86jPlace x86jCarry_(unsigned op) { return op == 2 || op == 3 ? x8
 static struct X86jPlace x86jSource_(unsigned reg, unsigned n) { return x86jIn_(x86jGet_(J_B, reg, n)); }
 
 static void x86jSelect_(unsigned segment, int from) {
+	if (!(j_.mode & J_IN_REAL)) {
+		jStoreFrame(offsetof(struct X86jFrame, data), from);
+		jStoreI(offsetof(struct X86jFrame, at), 4, segment);
+		jCall(J_CALL_SEGMENT);
+		x86jBailIf_(jRefused());
+		return;
+	}
 	jStoreFrame(offsetof(struct X86jFrame, selector) + 4 * segment, from);
 	jShiftI(J_SHL, J_T1, from, 4);
 	jStoreFrame(offsetof(struct X86jFrame, base) + 4 * segment, J_T1);
@@ -1439,7 +1502,7 @@ static void x86jEmit1_(const struct X86jInst* i) {
 		break;
 	}
 	case 0x07: case 0x1f: case 0x1a1: case 0x1a9:
-		x86jLoad_(J_T2, x86jStack_(0, 2), 2, false);
+		x86jLoad_(J_T2, x86jStack_(0, 2), 2, true);
 		x86jSelect_(op < 0x100 ? op >> 3 : op & 8 ? X86_GS : X86_FS, J_T2);
 		x86jMoveStack_(size);
 		break;
@@ -1453,7 +1516,7 @@ static void x86jEmit1_(const struct X86jInst* i) {
 		break;
 	case 0x8e:
 		if (i->memory) {
-			x86jLoad_(J_T2, x86jAddress_(i, 2), 2, false);
+			x86jLoad_(J_T2, x86jAddress_(i, 2), 2, true);
 		} else {
 			x86jGet_(J_T2, i->rm, 2);
 		}
@@ -2163,7 +2226,7 @@ static bool x86jStart_(void) {
 	x86jFrame_->readable[1 << 20] = x86jFrame_->writable[1 << 20] = 1;
 	x86j_.lines = 0;
 	j_.e = (struct Emitter) { x86j_.code, x86j_.code + frame, x86j_.end };
-	static bool (*const helpers[])(void) = { x86jRead_, x86jWrite_, x86jModify_, x86jSettle_, x86jMap_, x86jPort_ };
+	static bool (*const helpers[])(void) = { x86jRead_, x86jWrite_, x86jModify_, x86jSettle_, x86jMap_, x86jPort_, x86jSegment_ };
 	void* at[J_CALLS];
 	memcpy(at, helpers, sizeof(at));
 	jStubs(at);
@@ -2237,8 +2300,7 @@ static bool x86jView_(void) {
 			continue;
 		}
 		uint32_t const limit = x86.limit[s];
-		unsigned const kind = x86.rights[s] & X86_DOWN || limit < 3 ? J_NOWHERE : limit == 0xffffffff && !x86.base[s] ? J_FLAT : limit == 0xffff ? J_REAL : J_LIMITED;
-		x86j_.kinds[s] = (kind | (x86.rights[s] & 3u) << 2) << (J_SEGMENTS + 4 * s);
+		x86j_.kinds[s] = x86jSegmentKind_(x86.base[s], limit, x86.rights[s]) << (J_SEGMENTS + 4 * s);
 		v.mode |= x86j_.kinds[s];
 		f->base[s] = x86.base[s];
 		for (unsigned n = 0; n < 3; n++) {
