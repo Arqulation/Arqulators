@@ -342,6 +342,13 @@ if(NOT TARGET miniz)
 	add_subdirectory(deps/libchdr/deps/miniz-3.1.1 EXCLUDE_FROM_ALL)
 endif()
 
+# A hard disk on an ATA bus, out of a CHD (io/ata): a library, whose state is the machine's.
+add_library(arqulators-ata STATIC EXCLUDE_FROM_ALL io/ata/ata.c)
+target_include_directories(arqulators-ata PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/io/ata)
+target_link_libraries(arqulators-ata PRIVATE chdr-static)
+set_target_properties(arqulators-ata PROPERTIES C_STANDARD 11 POSITION_INDEPENDENT_CODE ON)
+target_compile_options(arqulators-ata PRIVATE -O2 -Wall -Wextra)
+
 # A .zip's members read where they are (disc/inplace.h): the discs in archives below, and the other files
 # a game brings in its zip (arqSNES's MSU-1 tracks).
 add_library(arqulators-zip STATIC EXCLUDE_FROM_ALL disc/inplace.c)
