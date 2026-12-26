@@ -2619,6 +2619,42 @@ SPEPRecover:
 #include "sh2_ops.inc"
 #pragma GCC diagnostic pop
 }
+
+// The same step with its memory accesses called, not in line: with the whole memory map in every op the
+// step is more than twice the size of a small core's instruction cache. For a long run of steps.
+#undef MemRead8
+#undef MemRead16
+#undef MemRead32
+#undef MemRead16_I
+#undef MemRead32_I
+#undef MemWrite8
+#undef MemWrite16
+#undef MemWrite32
+#define MemRead8(A, outval) { outval = sh2JitRead8(c, (A)); }
+#define MemRead16(A, outval) { outval = sh2JitRead16(c, (A)); }
+#define MemRead32(A, outval) { outval = sh2JitRead32(c, (A)); }
+#define MemRead16_I(A, outval) { outval = sh2JitRead16I(c, (A)); }
+#define MemRead32_I(A, outval) { outval = sh2JitRead32I(c, (A)); }
+#define MemWrite8(A, V) sh2JitWrite8(c, (A), (V));
+#define MemWrite16(A, V) sh2JitWrite16(c, (A), (V));
+#define MemWrite32(A, V) sh2JitWrite32(c, (A), (V));
+static INLINE void sh2StepSmall(struct Sh2* const c)
+{
+	enum { sel = 0x100, eic = 0 };
+SPEPRecover:
+	if (UNLIKELY(timestamp >= c->FRT_WDT_NextTS)) {
+		FRT_WDT_Update(c);
+		FRT_WDT_Recalc_NET(c);
+	}
+	const uint32_t instr = (uint16_t) Pipe_ID;
+	const unsigned instr_nyb1 = (instr >> 4) & 0xF;
+	const unsigned instr_nyb2 = (instr >> 8) & 0xF;
+	(void) instr_nyb1, (void) instr_nyb2;
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-but-set-variable"
+#include "sh2_ops.inc"
+#pragma GCC diagnostic pop
+}
 #undef SH2_OPSEL
 
 static INLINE void sh2Step(struct Sh2* const c)
@@ -3039,9 +3075,9 @@ const uint8_t* sh2DecodeTab(void)
 	return InstrDecodeTab;
 }
 
-uint32_t sh2JitRead8(struct Sh2* c, uint32_t A) { return MemRead(c, A, 1, 0); }
-uint32_t sh2JitRead16(struct Sh2* c, uint32_t A) { return MemRead(c, A, 2, 0); }
-uint32_t sh2JitRead32(struct Sh2* c, uint32_t A) { return MemRead(c, A, 4, 0); }
+NO_INLINE uint32_t sh2JitRead8(struct Sh2* c, uint32_t A) { return MemRead(c, A, 1, 0); }
+NO_INLINE uint32_t sh2JitRead16(struct Sh2* c, uint32_t A) { return MemRead(c, A, 2, 0); }
+NO_INLINE uint32_t sh2JitRead32(struct Sh2* c, uint32_t A) { return MemRead(c, A, 4, 0); }
 // Balanced's instruction fetch of the 32 bits at A through the cache, for the recompiler's code.
 uint32_t sh2JitFetch(struct Sh2* c, uint32_t A)
 {
@@ -3083,8 +3119,8 @@ uint32_t sh2JitStale(struct Sh2* c, uint32_t A)
 	}
 	return 0;
 }
-uint32_t sh2JitRead16I(struct Sh2* c, uint32_t A) { return MemRead(c, A, 2, (c->CCR & CCR_CE) ? -1 : 0); }
-uint32_t sh2JitRead32I(struct Sh2* c, uint32_t A) { return MemRead(c, A, 4, (c->CCR & CCR_CE) ? -1 : 0); }
+NO_INLINE uint32_t sh2JitRead16I(struct Sh2* c, uint32_t A) { return MemRead(c, A, 2, (c->CCR & CCR_CE) ? -1 : 0); }
+NO_INLINE uint32_t sh2JitRead32I(struct Sh2* c, uint32_t A) { return MemRead(c, A, 4, (c->CCR & CCR_CE) ? -1 : 0); }
 // A write as MemWrite() and ExtBusWrite() have it, but to where the machine takes it in one step
 // (sh2config.h SH2_DIRECT_WRITE); false for any other.
 static INLINE bool directWrite(struct Sh2* c, uint32_t A, uint32_t V, unsigned size)
@@ -3114,7 +3150,7 @@ static INLINE bool directWrite(struct Sh2* c, uint32_t A, uint32_t V, unsigned s
 	return false;
 }
 
-void sh2JitWrite8(struct Sh2* c, uint32_t A, uint32_t V)
+NO_INLINE void sh2JitWrite8(struct Sh2* c, uint32_t A, uint32_t V)
 {
 	if (!directWrite(c, A, V, 1)) {
 		MemWrite(c, A, V, 1);
@@ -3122,14 +3158,14 @@ void sh2JitWrite8(struct Sh2* c, uint32_t A, uint32_t V)
 }
 
 
-void sh2JitWrite16(struct Sh2* c, uint32_t A, uint32_t V)
+NO_INLINE void sh2JitWrite16(struct Sh2* c, uint32_t A, uint32_t V)
 {
 	if (!directWrite(c, A, V, 2)) {
 		MemWrite(c, A, V, 2);
 	}
 }
 
-void sh2JitWrite32(struct Sh2* c, uint32_t A, uint32_t V)
+NO_INLINE void sh2JitWrite32(struct Sh2* c, uint32_t A, uint32_t V)
 {
 	if (!directWrite(c, A, V, 4)) {
 		MemWrite(c, A, V, 4);
@@ -4245,7 +4281,7 @@ static NO_INLINE void syncSlave(void)
 static NO_INLINE void closeSteps(struct Sh2* m, const int32_t* next_event_ts)
 {
 	do {
-		sh2Step(m);
+		sh2StepSmall(m);
 		if (UNLIKELY(m->DMA_PenaltyKludgeAccum)) {
 			m->timestamp += m->DMA_PenaltyKludgeAccum;
 			m->DMA_PenaltyKludgeAccum = 0;

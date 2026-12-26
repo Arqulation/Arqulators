@@ -109,6 +109,12 @@ layout every core's options follow, in RetroArch and in the app alike.
   32nds of those with the volume's fraction kept (`MSM6295_FINE`); `msm6295.inc` says how they match
   MAME's levels. Checked in `tests/msm6295test.c`, and sample for sample against MAME's own when its
   source is given (`-DARQULATORS_MAME=path/to/mame`, `tests/mame`).
+- `cpu/m37702`: Mitsubishi's M37702 (`arqulators-m37702`), which Namco's boards have as the C69, C70, C75 and
+  C76 for the switches and the sound, with its RAM, ports, timers and converter, from arqCADE, adapted from
+  MAME's M37710. The emulator includes `m37702.inc` in a file of its own and gives it its memory as page tables.
+  `tests/mame/m37710` holds it against MAME's, an instruction at a time from random states.
+- `snd/c352`: Namco's C352 (`arqulators-c352`), 32 voices of samples on four outputs, from arqCADE, adapted from
+  MAME's. The emulator includes `c352.inc` in a file of its own and says where a sample goes.
 - `snd/opl4`: Yamaha's OPL4 (`arqulators-opl4`), for the Moonsound cartridge of arqMSX and the arcade boards of arqCADE:
   the YMF278B, 24 voices of samples from a ROM and a RAM, and the YMF262 (OPL3) in it. A library rather than
   steps to include; the emulator keeps its state and gives it the time and its memory. After ymfm, corrected
@@ -293,7 +299,7 @@ when `ARQULATORS_SPIRV_TOOL` names one.
 Licensed under the GNU General Public License, version 2 or (at your option) any later version (`LICENSE`),
 with the parts of `gb/` that follow SameBoy under its Expat license too (`LICENSES/SameBoy.txt`) and
 `cpu/m68k`, `cpu/v30`, `cpu/w65816`, `snd/opn`, `snd/sn76489` and `vdp/tms9918`, ported from ares, under ares's ISC license too (`LICENSES/ISC-ares.txt`), `snd/opll`, made from emu2413 (MIT, `LICENSES/MIT-emu2413.txt`) and ares (ISC), `snd/opm` and `snd/opl4`, ported from
-ymfm (BSD-3-Clause, `LICENSES/BSD-3-Clause-ymfm.txt`), and `snd/msm6295`, `snd/qsound` and `io/z80`, ported from MAME, under
+ymfm (BSD-3-Clause, `LICENSES/BSD-3-Clause-ymfm.txt`), and `cpu/m37702`, `snd/c352`, `snd/msm6295`, `snd/qsound` and `io/z80`, ported from MAME, under
 their BSD-3-Clause license too (`LICENSES/BSD-3-Clause-MAME.txt`), except
 `libretro/vulkan/libretro_vulkan.h` (MIT, its own header), `app/stb_truetype.h`
 (public domain or MIT), `app/gfx/sgsr.frag` (BSD-3-Clause, from Qualcomm's Snapdragon Game Super Resolution:
