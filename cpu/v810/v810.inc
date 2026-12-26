@@ -38,6 +38,15 @@
 #define V810_BEGIN(m, c, op) ((void) 0)
 #define V810_UNCACHED(m, c, a) ((c)->clock += V810_MISS(m, c, a) / 2)
 #define V810_JUMP_CLOCKS(m, c) 3
+// What's in NEC's figures besides the bus: a word searched, a word of a string moved, and CAXI
+#define V810_SEARCH_CLOCKS 3
+#define V810_MOVE_CLOCKS 6
+#define V810_CAXI_CLOCKS 22
+#else
+// Those for a 16-bit bus less its accesses, a word being 4 clocks of them (tables 5-11 to 5-13)
+#define V810_SEARCH_CLOCKS 1
+#define V810_MOVE_CLOCKS 0
+#define V810_CAXI_CLOCKS 18
 #endif
 
 #ifndef V810_AGAIN
@@ -344,7 +353,7 @@ static __attribute__((noinline)) void V810_NAME(BitString)(V810_BUS* m, struct V
 		int32_t const next = down ? (int32_t) at - (int32_t) by : (int32_t) (at + by);
 		r[30] += next < 0 ? 0xFFFFFFFC : next > 31 ? 4 : 0;
 		r[27] = (uint32_t) next & 31;
-		c->clock += 3;
+		c->clock += V810_SEARCH_CLOCKS;
 		if (found || !r[28]) {
 			V810_FLAGS(V810_Z, found ? 0 : V810_Z);
 			c->clock += 26;
@@ -387,7 +396,7 @@ static __attribute__((noinline)) void V810_NAME(BitString)(V810_BUS* m, struct V
 		r[27] = (r[27] + count) & 31;
 		r[29] += r[26] + count > 31 ? 4 : 0;
 		r[26] = (r[26] + count) & 31;
-		c->clock += 6;
+		c->clock += V810_MOVE_CLOCKS;
 	}
 	if (!r[28]) {
 		c->clock += 26;
@@ -609,7 +618,7 @@ static inline void V810_NAME(Step)(V810_BUS* m, struct V810* c) {
 		case 0x3B: c->clock += V810_IN_CLOCKS; r[r2] = V810_IN32(m, c, a & ~3u); break;
 		case 0x3A: { // CAXI
 			uint32_t const v = V810_LD32(m, c, a & ~3u);
-			c->clock += 22;
+			c->clock += V810_CAXI_CLOCKS;
 			V810_NAME(Sub)(c, r[r2], v);
 			V810_ST32(m, c, a & ~3u, r[r2] == v ? r[30] : v);
 			r[r2] = v;
