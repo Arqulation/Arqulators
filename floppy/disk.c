@@ -832,6 +832,22 @@ static bool dfsIs(struct ArqDisk* d) {
 	return true;
 }
 
+// ADFS's: 16 sectors of 256 bytes a track in double density, from 0, the sides' tracks by turns. The disk's size in sectors
+// is in its map; a directory's name is after that and at the root directory's end. (An image may stop after the last file.)
+static bool adfsIs(struct ArqDisk* d) {
+	enum { SECTORS = 16, TRACK = SECTORS * 256 };
+	const uint8_t* const f = d->file;
+	if (d->size < 0x700 || d->size > 2 * 80 * TRACK || d->size & 0xFF || memcmp(f + 0x201, "Hugo", 4) || memcmp(f + 0x6FB, "Hugo", 4)) {
+		return false;
+	}
+	uint32_t const said = get16(f + 0xFC) | (uint32_t) f[0xFE] << 16;
+	// (A double-sided disk's size on an image as long as one side has only the one)
+	d->heads = d->size > 80 * TRACK || (said > 80 * SECTORS && d->size != 80 * TRACK) ? 2 : 1;
+	d->cylinders = d->size <= 40 * TRACK && said <= 40 * SECTORS ? 40 : 80;
+	d->sectors = SECTORS;
+	return true;
+}
+
 static bool dfsTrack(struct ArqDisk* d, struct ArqDiskTrack* t, unsigned cylinder, unsigned head) {
 	static const uint8_t none[256];
 	struct Sector s[10];
@@ -841,6 +857,16 @@ static bool dfsTrack(struct ArqDisk* d, struct ArqDiskTrack* t, unsigned cylinde
 		s[i] = (struct Sector) { .id = { (uint8_t) cylinder, 0, (uint8_t) i, 1 }, .data = at + 256 <= d->size ? d->file + at : none, .size = 256 };
 	}
 	return fmTrack(t, s, 10, 21, CELLS);
+}
+
+static bool adfsTrack(struct ArqDisk* d, struct ArqDiskTrack* t, unsigned cylinder, unsigned head) {
+	static const uint8_t none[256];
+	struct Sector s[16];
+	for (unsigned i = 0; i < 16; i++) {
+		size_t const at = ((size_t) (cylinder * d->heads + head) * 16 + i) * 256;
+		s[i] = (struct Sector) { .id = { (uint8_t) cylinder, (uint8_t) head, (uint8_t) i, 1 }, .data = at + 256 <= d->size ? d->file + at : none, .size = 256, .copies = 1 };
+	}
+	return ibmTrack(t, s, 16, 57, CELLS);
 }
 
 // The sectors of a track that starts at p; how many, or -1 for a file that ends too soon. *next is what follows.
@@ -1039,6 +1065,10 @@ static bool identify(struct ArqDisk* d) {
 		d->kind = ARQ_DISK_FSD;
 		return true;
 	}
+	if (d->mayBeAcorn && adfsIs(d)) {
+		d->kind = ARQ_DISK_ADFS;
+		return true;
+	}
 	if (d->mayBeAcorn && dfsIs(d)) {
 		d->kind = ARQ_DISK_DFS;
 		return true;
@@ -1160,7 +1190,7 @@ static struct ArqDiskTrack* trackOf(struct ArqDisk* d, unsigned cylinder, unsign
 	if (cylinder < d->cylinders && head < d->heads) {
 		made = d->kind == ARQ_DISK_IPF ? ipfTrack(&d->ipf, d->file, cylinder * ARQ_DISK_HEADS + head, t) : d->kind == ARQ_DISK_ADF ? amigaTrack(d, t, cylinder, head) : d->kind == ARQ_DISK_CPC ? cpcTrack(d, t, cylinder, head) :
 			d->kind == ARQ_DISK_DMK ? dmkTrack(d, t, cylinder, head) : d->kind == ARQ_DISK_TRD ? trdTrack(d, t, cylinder, head) :
-			d->kind == ARQ_DISK_DFS ? dfsTrack(d, t, cylinder, head) : d->kind == ARQ_DISK_FSD ? fsdTrack(d, t, cylinder) :
+			d->kind == ARQ_DISK_DFS ? dfsTrack(d, t, cylinder, head) : d->kind == ARQ_DISK_ADFS ? adfsTrack(d, t, cylinder, head) : d->kind == ARQ_DISK_FSD ? fsdTrack(d, t, cylinder) :
 			d->kind == ARQ_DISK_D88 ? d88TrackMade(d, t, cylinder, head) :
 			sectorsTrack(d, t, cylinder, head);
 	}
