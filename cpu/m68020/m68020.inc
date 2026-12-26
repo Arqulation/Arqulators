@@ -21,6 +21,8 @@
 //                                         with M68020_MC68030: 4 burst, 8 the data cache's enable, 9 freeze, 10 clear CAAR's entry,
 //                                         11 clear all, 12 burst, 13 write allocate
 //   M68020_MC68030                        1: the processor is an MC68EC030
+//   M68020_ACCESS                         with it, its seven longwords of access control registers: TT0, TT1, TC, SRP, CRP
+//   M68020_ACCESS_STATUS                  and their status, a uint16_t
 //   M68020_RESETS()                       the RESET instruction
 //   M68020_STOPPED()                      time passes until an interrupt comes (without it, 4 clocks at a time)
 // and gets m68020Power, m68020Reset, m68020Instruction (takes an interrupt or executes one instruction), m68020Status,
@@ -48,6 +50,10 @@
 #endif
 #ifndef M68020_MC68030
 #define M68020_MC68030 0
+#endif
+#if !M68020_MC68030
+#define M68020_ACCESS ((uint32_t*) NULL)
+#define M68020_ACCESS_STATUS (*(uint16_t*) NULL)
 #endif
 #ifndef M68020_RESETS
 #define M68020_RESETS() ((void) 0)
@@ -972,6 +978,44 @@ M20_INSTRUCTION(refuse) {  // a: why
 	m20_refuse((unsigned) (saves && !cpu.s ? M68020_PRIVILEGE : a));  // (which are privileged: 7.5.2.2 and 7.5.2.3)
 }
 
+// The MC68030's PMOVE, PFLUSH, PLOAD and PTEST, which the EC030 has no translation for. (The manual only has PMOVE for TT0, TT1 and
+// the status there, but software finds out which it is by the others, so they can't be refused. How long they take isn't in it)
+M20_INSTRUCTION(access) {
+	M20_UNUSED(b);
+	if (!M68020_MC68030) {
+		m20_refuse(M68020_LINE_F);
+		return;
+	}
+	if (!cpu.s) {
+		m20_refuse(M68020_PRIVILEGE);
+		return;
+	}
+	unsigned const w = m20_word(), group = w >> 13, which = w >> 10 & 7;
+	bool const reads = w & 0x200;   // (from the register)
+	if (a && (group == 1 || group == 4)) {   // PFLUSH, PLOAD, PTEST
+		if (ea != M20_Dn) (void) m20_address(M20_CalculateW, ea, 4);
+		if (group == 4) M68020_ACCESS_STATUS = 0;
+		M68020_IDLE(8);
+		return;
+	}
+	int const at = group == 0 ? which == 2 ? 0 : which == 3 ? 1 : -1 : group == 2 ? which == 0 ? 2 : which == 2 ? 3 : which == 3 ? 5 : -1 : -1;
+	if (ea == M20_Dn || (at < 0 && !(group == 3 && which == 0))) {
+		m20_refuse(M68020_LINE_F);
+		return;
+	}
+	uint32_t const place = m20_address(M20_CalculateW, ea, 4);
+	M68020_IDLE(6);
+	if (group == 3) {
+		if (reads) M68020_WRITE(2, place, M68020_ACCESS_STATUS);
+		else M68020_ACCESS_STATUS = (uint16_t) M68020_READ(2, place);
+		return;
+	}
+	for (int i = 0; i < (at > 2 ? 2 : 1); i++) {
+		if (reads) M68020_WRITE(4, place + 4 * (uint32_t) i, M68020_ACCESS[at + i]);
+		else M68020_ACCESS[at + i] = M68020_READ(4, place + 4 * (uint32_t) i);
+	}
+}
+
 M20_INSTRUCTION(bkpt) {
 	M20_UNUSED(ea), M20_UNUSED(a), M20_UNUSED(b);
 	M68020_IDLE(10);
@@ -1340,6 +1384,7 @@ enum { M20__, M20_1, M20_2, M20_3, M20_4, M20_5, M20_6, M20_7, M20_8, M20_9, M20
 
 #define M20_INSTRUCTIONS(X) \
 	X(refuse, _, Illegal, _, 0x0000, 0x0000) X(refuse, _, LineA, _, 0xA000, 0xF000) X(refuse, _, LineF, _, 0xF000, 0xF000) \
+	M20_ON_PLACES(X, access, 1, _, 0xF000, 0xFFC0) X(access, Dn, 1, _, 0xF000, 0xFFFF) \
 	/* 0: immediates, bits and what the 68010 and 68020 added */ \
 	M20_IMMEDIATES(X, Or, 0x0000) M20_IMMEDIATES(X, And, 0x0200) M20_IMMEDIATES(X, Sub, 0x0400) M20_IMMEDIATES(X, Add, 0x0600) \
 	M20_IMMEDIATES(X, Eor, 0x0A00) M20_IMMEDIATES(X, Cmp, 0x0C00) M20_SIZES(M20_ON_PC, X, immediate, Cmp, 0x0C00, 0xFF00) \

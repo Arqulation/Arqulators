@@ -11,7 +11,8 @@
 // defining its bus and clock, so the compiler inlines the bus into the CPU. A machine with two includes it in two source files.
 //
 // With M68020_MC68030 it is the MC68EC030, for a machine that has one: CACR's further bits, and no CALLM or RTM. The clocks are still
-// the MC68020's, and its access control registers aren't there yet.
+// the MC68020's, and it has no memory management: its registers are there to be
+// read and written, and nothing comes of them.
 //
 // A plain struct: copy it to save the processor and copy it back (then m68020Loaded()) to restore it.
 
