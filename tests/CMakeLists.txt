@@ -78,6 +78,21 @@ target_compile_options(mcs48test PRIVATE -Wall -Wextra -Wno-unused-function -O1)
 target_link_libraries(mcs48test arqulators-mcs48)
 add_test(NAME mcs48-manual COMMAND mcs48test)
 
+# The V810 against NEC's manual, its bit strings against a plain way and its floating point against wider arithmetic
+# (tests/v810test.c).
+add_executable(v810test v810test.c)
+set_target_properties(v810test PROPERTIES C_STANDARD 11)
+target_compile_options(v810test PRIVATE -Wall -Wextra -Wno-unused-function -O2)
+target_link_libraries(v810test arqulators-v810 m)
+add_test(NAME v810-manual COMMAND v810test)
+
+# The V810's recompiler against its instructions, by random programs in a small machine (tests/v810jittest.c).
+add_executable(v810jittest v810jittest.c)
+set_target_properties(v810jittest PROPERTIES C_STANDARD 11)
+target_compile_options(v810jittest PRIVATE -Wall -Wextra -Wno-unused-function -O2)
+target_link_libraries(v810jittest arqulators-v810)
+add_test(NAME v810-recompiler COMMAND v810jittest)
+
 # The R800 against a turbo R's own times (tests/r800test.c).
 add_executable(r800test r800test.c)
 set_target_properties(r800test PROPERTIES C_STANDARD 11)
@@ -297,6 +312,13 @@ target_compile_definitions(sp0256test-wide PRIVATE SP0256_SPB640=0 SP0256_WIDE=1
 set(ARQULATORS_SP0256_012 "" CACHE FILEPATH "The SP0256-012's 2 KiB ROM, for the sp0256 tests")
 add_test(NAME sp0256 COMMAND sp0256test ${ARQULATORS_SP0256_012})
 add_test(NAME sp0256-wide COMMAND sp0256test-wide ${ARQULATORS_SP0256_012})
+
+# The ADSP-2105 and 2181 (cpu/adsp21xx): by hand, and random programs with their waits skipped and run (tests/adsp21test.c).
+add_executable(adsp21test adsp21test.c)
+set_target_properties(adsp21test PROPERTIES C_STANDARD 11)
+target_compile_options(adsp21test PRIVATE -Wall -Wextra -O2)
+target_link_libraries(adsp21test arqulators-adsp21xx)
+add_test(NAME adsp21 COMMAND adsp21test)
 
 # The MSM6295 (snd/msm6295) on a made-up sample ROM (tests/msm6295play.h): by hand, then given random
 # commands for a million samples, in runs and one at a time, what it gave when it was made, which was the
