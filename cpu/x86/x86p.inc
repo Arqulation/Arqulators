@@ -46,10 +46,12 @@ static inline void x86pSpend_(unsigned x86pClocks_) { X86P_SPEND(x86pClocks_); }
 
 static inline uint32_t x86pMask_(unsigned n) { return 0xffffffffu >> (32 - 8 * n); }
 
-static inline void x86pCheck_(unsigned segment, uint32_t offset, unsigned n, unsigned rights) {
+static inline bool x86pInside_(uint32_t limit, unsigned rights, uint32_t offset, unsigned n) {
 	uint32_t const last = offset + n - 1;
-	bool const inside = x86.rights[segment] & X86_DOWN ? offset > x86.limit[segment] && last <= 0xffff : last <= x86.limit[segment];
-	if (__builtin_expect(!inside || (x86.rights[segment] & rights) != rights, 0)) {
+	return rights & X86_DOWN ? offset > limit && last <= 0xffff : last <= limit;
+}
+static inline void x86pCheck_(unsigned segment, uint32_t offset, unsigned n, unsigned rights) {
+	if (__builtin_expect(!x86pInside_(x86.limit[segment], x86.rights[segment], offset, n) || (x86.rights[segment] & rights) != rights, 0)) {
 		x86pRaise_(segment == X86_SS && x86pProtected_() ? X86P_SS : X86P_GP, true, 0);
 	}
 }
@@ -107,11 +109,113 @@ static inline void x86pDrop_(unsigned bytes) { X86P_R16(X86_SP) = (uint16_t) (X8
 
 // --- Segments
 
-static void x86pSegment_(unsigned segment, uint32_t selector) {
+// A descriptor, as its table has it
+struct X86pDescriptor {
+	uint32_t at, base, limit;
+	uint8_t access;
+};
+enum { X86P_PRESENT = 0x80, X86P_SEGMENT = 0x10, X86P_EXECUTABLE = 8, X86P_CONFORMING = 4, X86P_ACCESSED = 1 };          // its access byte
+enum { X86P_TSS = 1, X86P_LDT, X86P_BUSY_TSS, X86P_CALL_GATE, X86P_TASK_GATE, X86P_INTERRUPT_GATE, X86P_TRAP_GATE };     // a system one's type
+
+static inline unsigned x86pLevel_(uint8_t access) { return access >> 5 & 3; }
+static inline bool x86pIsCode_(uint8_t access) { return (access & 0x18) == 0x18; }
+static inline bool x86pIsStack_(uint8_t access) { return (access & 0x1a) == 0x12; }               // data that can be written
+static inline bool x86pIsReadable_(uint8_t access) { return access & 0x10 && (access & 0x0a) != 8; }
+static inline bool x86pIsOpen_(uint8_t access) { return (access & 0x1c) == 0x1c; }                // conforming code: any level may use it
+
+static __attribute__((noreturn, cold)) void x86pRefuse_(unsigned vector, uint32_t selector, unsigned outside) {
+	x86pRaise_(vector, true, (selector & 0xfffc) | outside);
+}
+
+static struct X86pDescriptor x86pDescriptor_(uint32_t at) {
+	uint32_t const limit = x86pLoad_(at & 0xffffff, 2), low = x86pLoad_((at + 2) & 0xffffff, 2), high = x86pLoad_((at + 4) & 0xffffff, 2);
+	return (struct X86pDescriptor) { .at = at & 0xffffff, .base = low | (high & 0xff) << 16, .limit = limit, .access = (uint8_t) (high >> 8) };
+}
+// The selector's descriptor, if there is one: a null selector has none
+static bool x86pFind_(uint32_t selector, struct X86pDescriptor* d) {
+	bool const local = selector & 4;
+	if (!(selector & 0xfffc) || (selector | 7) > (local ? x86.ldtLimit : x86.gdtLimit)) {
+		return false;
+	}
+	*d = x86pDescriptor_((local ? x86.ldt : x86.gdt) + (selector & 0xfff8));
+	return true;
+}
+// The same, or the fault that says there is none
+static struct X86pDescriptor x86pNeed_(uint32_t selector, unsigned vector, unsigned outside) {
+	struct X86pDescriptor d;
+	if (!x86pFind_(selector, &d)) {
+		x86pRefuse_(vector, selector, outside);
+	}
+	return d;
+}
+
+static uint8_t x86pRights_(uint8_t access) {
+	bool const code = access & X86P_EXECUTABLE;
+	return (uint8_t) ((x86pIsReadable_(access) ? X86_READABLE : 0) | (x86pIsStack_(access) ? X86_WRITABLE : 0) | (!code && access & 4 ? X86_DOWN : 0) |
+		(code ? X86_CODE : 0) | (code && access & X86P_CONFORMING ? X86_CONFORMING : 0) | x86pLevel_(access) * X86_LEVEL);
+}
+// A segment register gets its selector and what its descriptor said, once everything has been checked
+static void x86pCache_(unsigned segment, uint32_t selector, const struct X86pDescriptor* d) {
+	if (!(d->access & X86P_ACCESSED)) {
+		X86P_WRITE8((d->at + 5) & 0xffffff, d->access | X86P_ACCESSED);
+	}
+	x86.s[segment] = (uint16_t) selector;
+	x86.base[segment] = d->base;
+	x86.limit[segment] = d->limit;
+	x86.rights[segment] = x86pRights_(d->access);
+}
+static void x86pNoSegment_(unsigned segment, uint32_t selector) {
+	x86.s[segment] = (uint16_t) selector;
+	x86.base[segment] = x86.limit[segment] = 0;
+	x86.rights[segment] = 0;
+}
+
+// The checks for DS and ES, and for SS at a privilege level; vector is the fault for all but an absent segment
+static void x86pDataSegment_(unsigned segment, uint32_t selector, unsigned vector, unsigned outside) {
+	if (!(selector & 0xfffc)) {
+		x86pNoSegment_(segment, selector);
+		return;
+	}
+	struct X86pDescriptor const d = x86pNeed_(selector, vector, outside);
+	unsigned const level = x86pLevel_(d.access);
+	if (!x86pIsReadable_(d.access) || (!x86pIsOpen_(d.access) && (level < x86.cpl || level < (selector & 3)))) {
+		x86pRefuse_(vector, selector, outside);
+	}
+	if (!(d.access & X86P_PRESENT)) {
+		x86pRefuse_(X86P_NP, selector, outside);
+	}
+	x86pCache_(segment, selector, &d);
+}
+static struct X86pDescriptor x86pStackSegment_(uint32_t selector, unsigned level, unsigned vector, unsigned outside) {
+	struct X86pDescriptor const d = x86pNeed_(selector, vector, outside);
+	if ((selector & 3) != level || !x86pIsStack_(d.access) || x86pLevel_(d.access) != level) {
+		x86pRefuse_(vector, selector, outside);
+	}
+	if (!(d.access & X86P_PRESENT)) {
+		x86pRefuse_(X86P_SS, selector, outside);
+	}
+	return d;
+}
+
+static void x86pRealSegment_(unsigned segment, uint32_t selector) {
 	x86.s[segment] = (uint16_t) selector;
 	x86.base[segment] = selector << 4;
 	x86.limit[segment] = 0xffff;
 	x86.rights[segment] = X86_READABLE | X86_WRITABLE | X86_CODE;
+}
+// ES, SS or DS is loaded
+static void x86pSegment_(unsigned segment, uint32_t selector) {
+	if (!x86pProtected_()) {
+		x86pRealSegment_(segment, selector);
+		return;
+	}
+	if (segment == X86_SS) {
+		struct X86pDescriptor const d = x86pStackSegment_(selector, x86.cpl, X86P_GP, 0);
+		x86pCache_(X86_SS, selector, &d);
+	} else {
+		x86pDataSegment_(segment, selector, X86P_GP, 0);
+	}
+	x86pSpend_(15);
 }
 
 static inline void x86pGo_(uint32_t ip) {
@@ -207,36 +311,250 @@ static uint32_t x86pShift_(unsigned op, uint32_t a, unsigned count, unsigned n) 
 	return a;
 }
 
+// --- Privilege
+
+static inline unsigned x86pIopl_(void) { return x86.flags >> 12 & 3; }
+static inline void x86pTrusted_(void) {   // what the I/O privilege level guards
+	if (x86pProtected_() && x86.cpl > x86pIopl_()) {
+		x86pRaise_(X86P_GP, true, 0);
+	}
+}
+static inline void x86pPrivileged_(void) {
+	if (x86pProtected_() && x86.cpl) {
+		x86pRaise_(X86P_GP, true, 0);
+	}
+}
+static void x86pPopFlags_(uint32_t value) {
+	uint32_t mask = X86_ARITHMETIC | X86_TF | X86_DF | X86_IF;
+	if (x86pProtected_()) {
+		mask = (mask & ~(uint32_t) X86_IF) | X86_NT | (x86.cpl <= x86pIopl_() ? X86_IF : 0) | (x86.cpl ? 0 : X86_IOPL);
+		x86.flags = (x86.flags & (X86_IF | X86_IOPL) & ~mask) | (value & mask) | 2;
+	} else {
+		x86.flags = (value & mask) | 2;
+	}
+}
+
+// --- Tasks
+
+enum X86pSwitch { X86P_JUMP, X86P_CALL, X86P_RETURN };
+
+// To the task whose state segment this is; that it may be gone to has been checked. The faults of a new task that can't run come in it
+static void x86pTask_(uint32_t selector, struct X86pDescriptor d, enum X86pSwitch how, unsigned outside) {
+	if (x86.tssLimit < 41 || d.limit < 43) {
+		x86pRefuse_(X86P_TS, selector, outside);
+	}
+	uint16_t const from = x86.tr;
+	uint32_t at = x86.tss + 14;
+	x86pStore_(at & 0xffffff, 2, x86.ip);
+	x86pStore_((at + 2) & 0xffffff, 2, how == X86P_RETURN ? x86.flags & ~(uint32_t) X86_NT : x86.flags);
+	for (unsigned n = 0; n < 8; n++) {
+		x86pStore_((at + 4 + 2 * n) & 0xffffff, 2, X86P_R16(n));
+	}
+	for (unsigned n = 0; n < 4; n++) {
+		x86pStore_((at + 20 + 2 * n) & 0xffffff, 2, x86.s[n]);
+	}
+	if (how != X86P_CALL) {
+		uint32_t const access = (x86.gdt + (from & 0xfff8) + 5) & 0xffffff;
+		X86P_WRITE8(access, X86P_READ8(access) & ~2);
+	}
+	if (how != X86P_RETURN) {
+		X86P_WRITE8((d.at + 5) & 0xffffff, d.access | 2);
+	}
+	if (how == X86P_CALL) {
+		x86pStore_(d.base, 2, from);
+	}
+	x86.tr = (uint16_t) selector;
+	x86.tss = d.base;
+	x86.tssLimit = d.limit;
+	at = d.base + 14;
+	x86.ip = x86pFirst_ = x86pLoad_(at & 0xffffff, 2);
+	uint32_t const flags = x86pLoad_((at + 2) & 0xffffff, 2);
+	x86.flags = (flags & 0x7fd5 & ~(uint32_t) (how == X86P_JUMP ? X86_NT : 0)) | (how == X86P_CALL ? X86_NT : 0) | 2;
+	for (unsigned n = 0; n < 8; n++) {
+		X86P_R16(n) = (uint16_t) x86pLoad_((at + 4 + 2 * n) & 0xffffff, 2);
+	}
+	for (unsigned n = 0; n < 4; n++) {
+		x86pNoSegment_(n, x86pLoad_((at + 20 + 2 * n) & 0xffffff, 2));
+	}
+	x86.ldtr = (uint16_t) x86pLoad_((at + 28) & 0xffffff, 2);
+	x86.ldtLimit = 0;
+	x86.cr0 |= X86_TS;
+	x86.cpl = x86.s[X86_CS] & 3;
+	x86.trapped = x86.halted = 0;
+
+	if (x86.ldtr & 0xfffc) {
+		struct X86pDescriptor table;
+		if (x86.ldtr & 4 || !x86pFind_(x86.ldtr, &table) || (table.access & 0x9f) != (X86P_PRESENT | X86P_LDT)) {
+			x86pRefuse_(X86P_TS, x86.ldtr, outside);
+		}
+		x86.ldt = table.base;
+		x86.ldtLimit = table.limit;
+	}
+	struct X86pDescriptor const stack = x86pStackSegment_(x86.s[X86_SS], x86.cpl, X86P_TS, outside);
+	x86pCache_(X86_SS, x86.s[X86_SS], &stack);
+	uint16_t const cs = x86.s[X86_CS];
+	struct X86pDescriptor const code = x86pNeed_(cs, X86P_TS, outside);
+	if (!x86pIsCode_(code.access) || (x86pIsOpen_(code.access) ? x86pLevel_(code.access) > x86.cpl : x86pLevel_(code.access) != x86.cpl)) {
+		x86pRefuse_(X86P_TS, cs, outside);
+	}
+	if (!(code.access & X86P_PRESENT)) {
+		x86pRefuse_(X86P_NP, cs, outside);
+	}
+	x86pCache_(X86_CS, cs, &code);
+	x86pDataSegment_(X86_DS, x86.s[X86_DS], X86P_TS, outside);
+	x86pDataSegment_(X86_ES, x86.s[X86_ES], X86P_TS, outside);
+	if (x86.ip > x86.limit[X86_CS]) {
+		x86pRaise_(X86P_GP, true, outside);
+	}
+}
+// The same for what a task gate names
+static void x86pTaskGate_(uint32_t selector, enum X86pSwitch how, unsigned outside) {
+	struct X86pDescriptor d;
+	if (selector & 4 || !x86pFind_(selector, &d) || (d.access & 0x1f) != X86P_TSS) {
+		x86pRefuse_(X86P_GP, selector, outside);
+	}
+	if (!(d.access & X86P_PRESENT)) {
+		x86pRefuse_(X86P_NP, selector, outside);
+	}
+	x86pTask_(selector, d, how, outside);
+}
+
+// --- Between privilege levels
+
+struct X86pStack {
+	uint32_t selector, sp;
+	struct X86pDescriptor d;
+};
+// An inner level's stack, from the task's state segment, with room for so many bytes
+static struct X86pStack x86pInner_(unsigned level, unsigned bytes, unsigned outside) {
+	uint32_t const at = 2 + 4 * level;
+	if (at + 3 > x86.tssLimit) {
+		x86pRefuse_(X86P_TS, x86.tr, outside);
+	}
+	struct X86pStack s = { .sp = x86pLoad_((x86.tss + at) & 0xffffff, 2), .selector = x86pLoad_((x86.tss + at + 2) & 0xffffff, 2) };
+	s.d = x86pStackSegment_(s.selector, level, X86P_TS, outside);
+	for (unsigned n = 2; n <= bytes; n += 2) {
+		if (!x86pInside_(s.d.limit, x86pRights_(s.d.access), (uint16_t) (s.sp - n), 2)) {
+			x86pRaise_(X86P_SS, true, outside);
+		}
+	}
+	return s;
+}
+// It becomes the stack, with where the old one was on it
+static void x86pEnterInner_(const struct X86pStack* s, unsigned level) {
+	uint32_t const ss = x86.s[X86_SS], sp = X86P_R16(X86_SP);
+	x86pCache_(X86_SS, s->selector, &s->d);
+	X86P_R16(X86_SP) = (uint16_t) s->sp;
+	x86.cpl = (uint8_t) level;
+	x86pPush_(ss);
+	x86pPush_(sp);
+}
+static void x86pRoom_(unsigned bytes) {
+	for (unsigned n = 2; n <= bytes; n += 2) {
+		x86pCheck_(X86_SS, (uint16_t) (X86P_R16(X86_SP) - n), 2, X86_WRITABLE);
+	}
+}
+
 // --- Interrupts and faults
 
-static void x86pInterrupt_(unsigned vector, uint32_t ip) {
+enum X86pCause { X86P_SOFTWARE, X86P_HARDWARE, X86P_CODED };   // INT; an interrupt, a trap or a fault; a fault with an error code
+
+static void x86pGate_(unsigned vector, uint32_t ip, enum X86pCause cause) {
+	unsigned const outside = cause != X86P_SOFTWARE;
+	uint32_t const entry = vector * 8 + 2, code = x86pFault_.code;
+	if (vector * 8 + 7 > x86.idtLimit) {
+		x86pRefuse_(X86P_GP, 0, entry | outside);
+	}
+	struct X86pDescriptor const gate = x86pDescriptor_(x86.idt + vector * 8);
+	unsigned const type = gate.access & 0x1f;
+	if (type < X86P_TASK_GATE || type > X86P_TRAP_GATE || (cause == X86P_SOFTWARE && x86pLevel_(gate.access) < x86.cpl)) {
+		x86pRefuse_(X86P_GP, 0, entry | outside);
+	}
+	if (!(gate.access & X86P_PRESENT)) {
+		x86pRefuse_(X86P_NP, 0, entry | outside);
+	}
+	uint32_t const selector = gate.base & 0xffff, to = gate.limit;
+	if (type == X86P_TASK_GATE) {
+		x86.ip = ip;
+		x86pTaskGate_(selector, X86P_CALL, outside);
+		if (cause == X86P_CODED) {
+			x86pPush_(code);
+		}
+		x86pSpend_(144);
+		return;
+	}
+	struct X86pDescriptor const d = x86pNeed_(selector, X86P_GP, outside);
+	unsigned const level = x86pLevel_(d.access);
+	if (!x86pIsCode_(d.access) || level > x86.cpl) {
+		x86pRefuse_(X86P_GP, selector, outside);
+	}
+	if (!(d.access & X86P_PRESENT)) {
+		x86pRefuse_(X86P_NP, selector, outside);
+	}
+	bool const inner = !x86pIsOpen_(d.access) && level < x86.cpl;
+	struct X86pStack stack;
+	if (inner) {
+		stack = x86pInner_(level, cause == X86P_CODED ? 12 : 10, outside);
+	} else {
+		x86pRoom_(cause == X86P_CODED ? 8 : 6);
+	}
+	if (to > d.limit) {
+		x86pRaise_(X86P_GP, true, outside);
+	}
+	uint32_t const cs = x86.s[X86_CS];
+	if (inner) {
+		x86pEnterInner_(&stack, level);
+	}
+	x86pPush_(x86.flags);
+	x86pPush_(cs);
+	x86pPush_(ip);
+	if (cause == X86P_CODED) {
+		x86pPush_(code);
+	}
+	x86pCache_(X86_CS, (selector & 0xfffc) | x86.cpl, &d);
+	x86.ip = to;
+	x86pFlags_(X86_TF | X86_NT | (type == X86P_INTERRUPT_GATE ? X86_IF : 0), 0);
+	x86pSpend_(inner ? 55 : 17);
+}
+
+static void x86pInterrupt_(unsigned vector, uint32_t ip, enum X86pCause cause) {
+	x86.trapped = 0;                 // (INT isn't followed by a single step)
+	if (x86pProtected_()) {
+		x86pGate_(vector, ip, cause);
+		return;
+	}
 	uint32_t const at = x86.idt + vector * 4;
 	if (vector * 4 + 3 > x86.idtLimit) {
 		x86pRaise_(X86P_GP, true, 0);
 	}
-	uint16_t const sp = X86P_R16(X86_SP);
-	x86pCheck_(X86_SS, (uint16_t) (sp - 6), 2, X86_WRITABLE);
-	x86pCheck_(X86_SS, (uint16_t) (sp - 4), 2, X86_WRITABLE);
+	x86pRoom_(6);
 	x86pPush_(x86.flags);
 	x86pPush_(x86.s[X86_CS]);
 	x86pPush_(ip);
 	x86pFlags_(X86_IF | X86_TF, 0);
 	x86.ip = x86pLoad_(at, 2);
-	x86pSegment_(X86_CS, x86pLoad_(at + 2, 2));
+	x86pRealSegment_(X86_CS, x86pLoad_(at + 2, 2));
 }
 
-// After a longjmp: the fault, or the double fault from delivering it, or a stop
+// After a longjmp: the fault, or the double fault from delivering one that makes it so, or a stop
 static void x86pDeliver_(void) {
-	static uint8_t depth;            // (0 again whenever one is delivered)
-	if (++depth > 2) {
+	static uint8_t depth, first;     // (0 again whenever one is delivered)
+	bool const grave = first == X86P_DE || (first >= X86P_TS && first <= X86P_GP);
+	if (depth && first == X86P_DF) {
 		depth = 0;
 		x86.shut = x86.halted = 1;
 		return;
 	}
-	unsigned const vector = depth > 1 ? X86P_DF : x86pFault_.vector;
+	if (depth && grave) {
+		x86pFault_.vector = X86P_DF;
+		x86pFault_.coded = true;
+		x86pFault_.code = 0;
+	}
+	depth = 1;
+	first = x86pFault_.vector;
 	x86.ip = x86pFirst_;
 	x86pSpend_(23);
-	x86pInterrupt_(vector, x86pFirst_);
+	x86pInterrupt_(first, x86pFirst_, x86pFault_.coded ? X86P_CODED : X86P_HARDWARE);
 	depth = 0;
 }
 
@@ -490,25 +808,160 @@ static void x86pString_(uint8_t op, unsigned repeat, int over) {
 	}
 }
 
-static void x86pCallFar_(uint32_t selector, uint32_t ip) {
-	uint16_t const sp = X86P_R16(X86_SP);
-	x86pCheck_(X86_SS, (uint16_t) (sp - 2), 2, X86_WRITABLE);
-	x86pCheck_(X86_SS, (uint16_t) (sp - 4), 2, X86_WRITABLE);
-	x86pPush_(x86.s[X86_CS]);
-	x86pPush_(x86.ip);
-	x86pSegment_(X86_CS, selector);
-	x86pGo_(ip);
-}
-static void x86pReturnFar_(unsigned more) {
-	uint32_t const ip = x86pTop_(0), selector = x86pTop_(1);
-	x86pSegment_(X86_CS, selector);
-	x86pGo_(ip);
-	x86pDrop_(4 + more);
+// A far jump, or a call: to code, through a gate, or to a task
+static void x86pFar_(uint32_t selector, uint32_t ip, bool call) {
+	if (!x86pProtected_()) {
+		if (call) {
+			x86pRoom_(4);
+			x86pPush_(x86.s[X86_CS]);
+			x86pPush_(x86.ip);
+		}
+		x86pRealSegment_(X86_CS, selector);
+		x86pGo_(ip);
+		return;
+	}
+	struct X86pDescriptor d = x86pNeed_(selector, X86P_GP, 0);
+	unsigned const type = d.access & 0x1f, asked = selector & 3;
+	unsigned level = x86pLevel_(d.access), words = 0;
+	bool inner = false;
+	if (type & X86P_SEGMENT) {
+		if (!x86pIsCode_(d.access) || (x86pIsOpen_(d.access) ? level > x86.cpl : level != x86.cpl || asked > x86.cpl)) {
+			x86pRefuse_(X86P_GP, selector, 0);
+		}
+		x86pSpend_(call ? 13 : 12);
+	} else {
+		if ((type != X86P_TSS && type != X86P_CALL_GATE && type != X86P_TASK_GATE) || level < x86.cpl || level < asked) {
+			x86pRefuse_(X86P_GP, selector, 0);
+		}
+		if (!(d.access & X86P_PRESENT)) {
+			x86pRefuse_(X86P_NP, selector, 0);
+		}
+		if (type == X86P_TSS) {
+			x86pTask_(selector, d, call ? X86P_CALL : X86P_JUMP, 0);
+			x86pSpend_(164);
+			return;
+		}
+		if (type == X86P_TASK_GATE) {
+			x86pTaskGate_(d.base & 0xffff, call ? X86P_CALL : X86P_JUMP, 0);
+			x86pSpend_(169);
+			return;
+		}
+		selector = d.base & 0xffff;
+		words = d.base >> 16 & 31;
+		ip = d.limit;
+		d = x86pNeed_(selector, X86P_GP, 0);
+		level = x86pLevel_(d.access);
+		if (!x86pIsCode_(d.access) || level > x86.cpl || (!call && !x86pIsOpen_(d.access) && level != x86.cpl)) {
+			x86pRefuse_(X86P_GP, selector, 0);
+		}
+		inner = !x86pIsOpen_(d.access) && level < x86.cpl;
+		x86pSpend_(inner ? 69 + (words ? 4 + 4 * words : 0) : call ? 28 : 27);
+	}
+	if (!(d.access & X86P_PRESENT)) {
+		x86pRefuse_(X86P_NP, selector, 0);
+	}
+	uint32_t const cs = x86.s[X86_CS], back = x86.ip;
+	if (inner) {
+		uint32_t given[31];
+		struct X86pStack const stack = x86pInner_(level, 2 * words + 8, 0);
+		for (unsigned n = 0; n < words; n++) {
+			given[n] = x86pTop_(n);
+		}
+		if (ip > d.limit) {
+			x86pRaise_(X86P_GP, true, 0);
+		}
+		x86pEnterInner_(&stack, level);
+		while (words) {
+			x86pPush_(given[--words]);
+		}
+	} else {
+		if (call) {
+			x86pRoom_(4);
+		}
+		if (ip > d.limit) {
+			x86pRaise_(X86P_GP, true, 0);
+		}
+	}
+	if (call) {
+		x86pPush_(cs);
+		x86pPush_(back);
+	}
+	x86pCache_(X86_CS, (selector & 0xfffc) | x86.cpl, &d);
+	x86.ip = ip;
 }
 
-static void x86pPopFlags_(uint32_t value) {
-	uint32_t const mask = X86_ARITHMETIC | X86_TF | X86_IF | X86_DF | (x86pProtected_() ? 0x7000 : 0);
-	x86.flags = (value & mask) | 2;
+// RETF, letting go of more bytes, and IRET
+static void x86pReturnFar_(unsigned more, bool interrupt) {
+	uint32_t const ip = x86pTop_(0), selector = x86pTop_(1), flags = interrupt ? x86pTop_(2) : 0;
+	unsigned const words = interrupt ? 3 : 2;
+	if (!x86pProtected_()) {
+		x86pRealSegment_(X86_CS, selector);
+		x86pGo_(ip);
+		x86pDrop_(2 * words + more);
+		if (interrupt) {
+			x86pPopFlags_(flags);
+		}
+		return;
+	}
+	unsigned const level = selector & 3;
+	if (level < x86.cpl) {
+		x86pRefuse_(X86P_GP, selector, 0);
+	}
+	struct X86pDescriptor const d = x86pNeed_(selector, X86P_GP, 0);
+	if (!x86pIsCode_(d.access) || (x86pIsOpen_(d.access) ? x86pLevel_(d.access) > level : x86pLevel_(d.access) != level)) {
+		x86pRefuse_(X86P_GP, selector, 0);
+	}
+	if (!(d.access & X86P_PRESENT)) {
+		x86pRefuse_(X86P_NP, selector, 0);
+	}
+	bool const outer = level > x86.cpl;
+	struct X86pStack stack = { 0 };
+	if (outer) {
+		uint16_t const at = (uint16_t) (X86P_R16(X86_SP) + 2 * words + more);
+		stack.sp = x86pRead_(X86_SS, at, 2);
+		stack.selector = x86pRead_(X86_SS, (uint16_t) (at + 2), 2);
+		stack.d = x86pStackSegment_(stack.selector, level, X86P_GP, 0);
+	}
+	if (ip > d.limit) {
+		x86pRaise_(X86P_GP, true, 0);
+	}
+	if (interrupt) {
+		x86pPopFlags_(flags);
+	}
+	x86pCache_(X86_CS, selector, &d);
+	x86.ip = ip;
+	x86.cpl = (uint8_t) level;
+	if (!outer) {
+		x86pDrop_(2 * words + more);
+		x86pSpend_(interrupt ? 14 : 10);
+		return;
+	}
+	x86pCache_(X86_SS, stack.selector, &stack.d);
+	X86P_R16(X86_SP) = (uint16_t) (stack.sp + more);
+	static uint8_t const others[] = { X86_ES, X86_DS };
+	for (unsigned n = 0; n < sizeof(others); n++) {
+		unsigned const rights = x86.rights[others[n]];
+		if (!(rights & X86_CONFORMING) && rights / X86_LEVEL < level) {
+			x86pNoSegment_(others[n], 0);
+		}
+	}
+	x86pSpend_(interrupt ? 38 : 40);
+}
+static void x86pReturnInterrupt_(void) {
+	if (!x86pProtected_() || !(x86.flags & X86_NT)) {
+		x86pReturnFar_(0, true);
+		return;
+	}
+	uint32_t const selector = x86pLoad_(x86.tss, 2);
+	struct X86pDescriptor d;
+	if (selector & 4 || !x86pFind_(selector, &d) || (d.access & 0x1f) != X86P_BUSY_TSS) {
+		x86pRefuse_(X86P_TS, selector, 0);
+	}
+	if (!(d.access & X86P_PRESENT)) {
+		x86pRefuse_(X86P_NP, selector, 0);
+	}
+	x86pTask_(selector, d, X86P_RETURN, 0);
+	x86pSpend_(152);
 }
 
 static void x86pGroup3_(unsigned n, int over) {
@@ -560,14 +1013,8 @@ static void x86pGroup5_(unsigned n, int over) {
 	case 6: x86pPush_(x86pGet_(&o, 2)); x86pTime_(&o, 3, 5); break;
 	default: {
 		uint32_t const ip = x86pGet_(&o, 2), selector = x86pRead_(o.segment, (o.offset + 2) & 0xffff, 2);
-		if (o.reg == 3) {
-			x86pCallFar_(selector, ip);
-			x86pSpend_(16);
-		} else {
-			x86pSegment_(X86_CS, selector);
-			x86pGo_(ip);
-			x86pSpend_(15);
-		}
+		x86pFar_(selector, ip, o.reg == 3);
+		x86pSpend_(o.reg == 3 ? 16 : 15);
 		break;
 	}
 	}
@@ -593,12 +1040,101 @@ static void x86pEnter_(void) {
 	x86pSpend_(level == 0 ? 11 : level == 1 ? 15 : 12 + 4 * level);
 }
 
+// Whether the selector's descriptor may be looked at from here
+static bool x86pVisible_(uint32_t selector, struct X86pDescriptor* d) {
+	return x86pFind_(selector, d) && (x86pIsOpen_(d->access) || (x86pLevel_(d->access) >= x86.cpl && x86pLevel_(d->access) >= (selector & 3)));
+}
+static inline void x86pZero_(bool yes) { x86pFlags_(X86_ZF, yes ? X86_ZF : 0); }
+
+// SLDT STR LLDT LTR VERR VERW
+static void x86pGroup6_(int over) {
+	struct X86pOperand const o = x86pModRm_(over);
+	if (o.reg > 5) {
+		x86pUndefined_();
+	}
+	if (o.reg < 2) {
+		x86pPut_(&o, 2, o.reg ? x86.tr : x86.ldtr);
+		x86pTime_(&o, 2, 3);
+		return;
+	}
+	if (o.reg < 4) {
+		x86pPrivileged_();
+	}
+	uint32_t const selector = x86pGet_(&o, 2);
+	struct X86pDescriptor d;
+	if (o.reg > 3) {
+		x86pZero_(x86pVisible_(selector, &d) && (o.reg == 4 ? x86pIsReadable_(d.access) : x86pIsStack_(d.access)));
+		x86pTime_(&o, 14, 16);
+		return;
+	}
+	x86pTime_(&o, 17, 19);
+	if (o.reg == 2 && !(selector & 0xfffc)) {
+		x86.ldtr = (uint16_t) selector;
+		x86.ldtLimit = 0;
+		return;
+	}
+	if (selector & 4 || !x86pFind_(selector, &d) || (d.access & 0x1f) != (o.reg == 2 ? X86P_LDT : X86P_TSS)) {
+		x86pRefuse_(X86P_GP, selector, 0);
+	}
+	if (!(d.access & X86P_PRESENT)) {
+		x86pRefuse_(X86P_NP, selector, 0);
+	}
+	if (o.reg == 2) {
+		x86.ldtr = (uint16_t) selector;
+		x86.ldt = d.base;
+		x86.ldtLimit = d.limit;
+	} else {
+		X86P_WRITE8((d.at + 5) & 0xffffff, d.access | 2);
+		x86.tr = (uint16_t) selector;
+		x86.tss = d.base;
+		x86.tssLimit = d.limit;
+	}
+}
+// LAR and LSL
+static void x86pLook_(bool limit, int over) {
+	struct X86pOperand const o = x86pModRm_(over);
+	uint32_t const selector = x86pGet_(&o, 2);
+	struct X86pDescriptor d;
+	bool yes = x86pVisible_(selector, &d);
+	if (yes && !(d.access & X86P_SEGMENT)) {
+		unsigned const type = d.access & 15;
+		yes = type && type <= (limit ? X86P_BUSY_TSS : X86P_TRAP_GATE);
+	}
+	if (yes) {
+		X86P_R16(o.reg) = (uint16_t) (limit ? d.limit : (uint32_t) d.access << 8);
+	}
+	x86pZero_(yes);
+	x86pTime_(&o, 14, 16);
+}
+static void x86pAdjustLevel_(int over) {
+	if (!x86pProtected_()) {
+		x86pUndefined_();
+	}
+	struct X86pOperand const o = x86pModRm_(over);
+	uint32_t const a = x86pModify_(&o, 2), level = X86P_R16(o.reg) & 3;
+	bool const raise = (a & 3) < level;
+	if (raise) {
+		x86pPut_(&o, 2, (a & 0xfffc) | level);
+	}
+	x86pZero_(raise);
+	x86pTime_(&o, 10, 11);
+}
+
 // The two-byte ones: the system's
 static void x86pSystem_(int over) {
 	uint32_t const op = x86pFetch8_();
 	if (op == 0x06) {
+		x86pPrivileged_();
 		x86.cr0 &= ~(uint32_t) X86_TS;
 		x86pSpend_(2);
+		return;
+	}
+	if (op < 4 && op != 1 && x86pProtected_()) {
+		if (op) {
+			x86pLook_(op == 3, over);
+		} else {
+			x86pGroup6_(over);
+		}
 		return;
 	}
 	if (op != 0x01) {
@@ -608,6 +1144,9 @@ static void x86pSystem_(int over) {
 	uint32_t const after = (o.offset + 2) & 0xffff, last = (o.offset + 4) & 0xffff;
 	if ((o.reg < 4 && !o.memory) || o.reg == 5 || o.reg == 7) {
 		x86pUndefined_();
+	}
+	if (o.reg == 2 || o.reg == 3 || o.reg == 6) {
+		x86pPrivileged_();
 	}
 	switch (o.reg) {
 	case 0: case 1:
@@ -634,6 +1173,7 @@ static void x86pInstruction_(void) {
 	int over = -1;
 	unsigned repeat = 0;
 	uint32_t op;
+	bool locked = false;
 	x86pFirst_ = x86.ip;
 	for (;;) {
 		op = x86pFetch8_();
@@ -641,9 +1181,14 @@ static void x86pInstruction_(void) {
 			over = op >> 3 & 3;
 		} else if (op == 0xf2 || op == 0xf3) {
 			repeat = op;
-		} else if (op != 0xf0) {
+		} else if (op == 0xf0) {
+			locked = true;
+		} else {
 			break;
 		}
+	}
+	if (__builtin_expect(locked, 0)) {
+		x86pTrusted_();
 	}
 	unsigned const n = op & 1 ? 2 : 1;
 	if (op < 0x40 && (op & 7) < 6) {
@@ -736,7 +1281,9 @@ static void x86pInstruction_(void) {
 		x86pTime_(&o, 21, 24);
 		break;
 	}
-	case 0x6c ... 0x6f: case 0xa4 ... 0xa7: case 0xaa ... 0xaf: x86pString_((uint8_t) op, repeat, over); break;
+	case 0x63: x86pAdjustLevel_(over); break;
+	case 0x6c ... 0x6f: x86pTrusted_(); x86pString_((uint8_t) op, repeat, over); break;
+	case 0xa4 ... 0xa7: case 0xaa ... 0xaf: x86pString_((uint8_t) op, repeat, over); break;
 	case 0x70 ... 0x7f: {
 		uint32_t const by = x86pFetchSigned_();
 		bool const yes = x86pCondition_(op);
@@ -831,7 +1378,7 @@ static void x86pInstruction_(void) {
 	case 0x99: X86P_R16(X86_DX) = (uint16_t) (X86P_R16(X86_AX) >> 15 ? 0xffff : 0); x86pSpend_(2); break;
 	case 0x9a: {
 		uint32_t const ip = x86pFetch_(2), selector = x86pFetch_(2);
-		x86pCallFar_(selector, ip);
+		x86pFar_(selector, ip, true);
 		x86pSpend_(13);
 		break;
 	}
@@ -873,7 +1420,7 @@ static void x86pInstruction_(void) {
 		uint32_t const offset = x86pGet_(&o, 2);
 		x86pSegment_(op & 1 ? X86_DS : X86_ES, x86pRead_(o.segment, (o.offset + 2) & 0xffff, 2));
 		X86P_R16(o.reg) = (uint16_t) offset;
-		x86pSpend_(7);
+		x86pSpend_(x86pProtected_() ? 6 : 7);
 		break;
 	}
 	case 0xc6: case 0xc7: {
@@ -895,29 +1442,23 @@ static void x86pInstruction_(void) {
 		x86pSpend_(5);
 		break;
 	}
-	case 0xca: case 0xcb: x86pReturnFar_(op & 1 ? 0 : x86pFetch_(2)); x86pSpend_(15); break;
-	case 0xcc: x86pInterrupt_(3, x86.ip); x86pSpend_(23); break;
+	case 0xca: case 0xcb: x86pReturnFar_(op & 1 ? 0 : x86pFetch_(2), false); x86pSpend_(15); break;
+	case 0xcc: x86pInterrupt_(3, x86.ip, X86P_SOFTWARE); x86pSpend_(23); break;
 	case 0xcd: {
 		uint32_t const vector = x86pFetch8_();
-		x86pInterrupt_(vector, x86.ip);
+		x86pInterrupt_(vector, x86.ip, X86P_SOFTWARE);
 		x86pSpend_(23);
 		break;
 	}
 	case 0xce:
 		if (x86.flags & X86_OF) {
-			x86pInterrupt_(4, x86.ip);
+			x86pInterrupt_(4, x86.ip, X86P_SOFTWARE);
 			x86pSpend_(24);
 		} else {
 			x86pSpend_(3);
 		}
 		break;
-	case 0xcf: {
-		uint32_t const flags = x86pTop_(2);
-		x86pReturnFar_(2);
-		x86pPopFlags_(flags);
-		x86pSpend_(17);
-		break;
-	}
+	case 0xcf: x86pReturnInterrupt_(); x86pSpend_(17); break;
 	case 0xd4: {
 		uint32_t const by = x86pFetch8_(), a = X86P_R8(0);
 		x86pSpend_(16);
@@ -962,12 +1503,14 @@ static void x86pInstruction_(void) {
 	}
 	case 0xe4: case 0xe5: case 0xec: case 0xed: {
 		uint16_t const port = op & 8 ? X86P_R16(X86_DX) : (uint16_t) x86pFetch8_();
+		x86pTrusted_();
 		x86pSpend_(5);
 		x86pSetReg_(X86_AX, n, n == 1 ? X86P_IN8(port) : X86P_IN16(port));
 		break;
 	}
 	case 0xe6: case 0xe7: case 0xee: case 0xef: {
 		uint16_t const port = op & 8 ? X86P_R16(X86_DX) : (uint16_t) x86pFetch8_();
+		x86pTrusted_();
 		x86pSpend_(3);
 		if (n == 1) {
 			X86P_OUT8(port, X86P_R8(0));
@@ -991,17 +1534,17 @@ static void x86pInstruction_(void) {
 	}
 	case 0xea: {
 		uint32_t const ip = x86pFetch_(2), selector = x86pFetch_(2);
-		x86pSegment_(X86_CS, selector);
-		x86pGo_(ip);
+		x86pFar_(selector, ip, false);
 		x86pSpend_(11);
 		break;
 	}
-	case 0xf4: x86.halted = 1; x86pSpend_(2); break;
+	case 0xf4: x86pPrivileged_(); x86.halted = 1; x86pSpend_(2); break;
 	case 0xf5: x86.flags ^= X86_CF; x86pSpend_(2); break;
 	case 0xf6: case 0xf7: x86pGroup3_(n, over); break;
 	case 0xf8: case 0xf9: x86pFlags_(X86_CF, op & 1); x86pSpend_(2); break;
-	case 0xfa: x86pFlags_(X86_IF, 0); x86pSpend_(3); break;
+	case 0xfa: x86pTrusted_(); x86pFlags_(X86_IF, 0); x86pSpend_(3); break;
 	case 0xfb:
+		x86pTrusted_();
 		x86.inhibit = x86.flags & X86_IF ? 0 : 2;
 		x86pFlags_(0, X86_IF);
 		x86pSpend_(2);
@@ -1020,26 +1563,29 @@ static __attribute__((unused)) void x86pRun(void) {
 		uint8_t const inhibit = x86.inhibit;
 		x86.inhibit = 0;
 		if (__builtin_expect(x86.shut, 0)) {
-			X86P_DOZE();
-			continue;
+			if (!x86.nmi) {
+				X86P_DOZE();
+				continue;
+			}
+			x86.shut = 0;
 		}
 		if (__builtin_expect((x86.trapped || x86.nmi || x86.irq) && inhibit != 1, 0)) {
 			x86pFirst_ = x86.ip;
 			if (x86.trapped) {
 				x86.trapped = 0;
-				x86pInterrupt_(X86P_DB, x86.ip);
+				x86pInterrupt_(X86P_DB, x86.ip, X86P_HARDWARE);
 				x86pSpend_(23);
 				continue;
 			}
 			if (x86.nmi) {
 				x86.nmi = x86.halted = 0;
-				x86pInterrupt_(X86P_NMI_VECTOR, x86.ip);
+				x86pInterrupt_(X86P_NMI_VECTOR, x86.ip, X86P_HARDWARE);
 				x86pSpend_(23);
 				continue;
 			}
 			if (x86.flags & X86_IF && !inhibit) {
 				x86.halted = 0;
-				x86pInterrupt_(X86P_ACKNOWLEDGE(), x86.ip);
+				x86pInterrupt_(X86P_ACKNOWLEDGE(), x86.ip, X86P_HARDWARE);
 				x86pSpend_(23);
 				continue;
 			}
@@ -1058,7 +1604,7 @@ static __attribute__((unused)) void x86pNmi(void) { x86.nmi = 1; }
 static __attribute__((unused)) void x86pPower(void) {
 	x86 = (struct X86) { .flags = 2, .ip = 0xfff0, .cr0 = 0, .idtLimit = 0x3ff };
 	for (unsigned n = 0; n < 6; n++) {
-		x86pSegment_(n, n == X86_CS ? 0xf000 : 0);
+		x86pRealSegment_(n, n == X86_CS ? 0xf000 : 0);
 	}
 	x86.base[X86_CS] = 0xff0000;     // (until the first far jump)
 }

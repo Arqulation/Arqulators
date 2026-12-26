@@ -18,7 +18,7 @@ enum { X86_AX, X86_CX, X86_DX, X86_BX, X86_SP, X86_BP, X86_SI, X86_DI };
 enum { X86_ES, X86_CS, X86_SS, X86_DS, X86_FS, X86_GS };
 enum {
 	X86_CF = 0x001, X86_PF = 0x004, X86_AF = 0x010, X86_ZF = 0x040, X86_SF = 0x080,
-	X86_TF = 0x100, X86_IF = 0x200, X86_DF = 0x400, X86_OF = 0x800,
+	X86_TF = 0x100, X86_IF = 0x200, X86_DF = 0x400, X86_OF = 0x800, X86_IOPL = 0x3000, X86_NT = 0x4000,
 	X86_ARITHMETIC = X86_CF | X86_PF | X86_AF | X86_ZF | X86_SF | X86_OF,
 };
 
@@ -27,7 +27,7 @@ enum X86Cycle { X86_IDLE, X86_FETCH, X86_READ, X86_WRITE, X86_IN, X86_OUT, X86_A
 enum X86Due { X86_NOTHING, X86_TRAP, X86_NMI, X86_INTR };
 
 // What a segment may be used for
-enum X86Rights { X86_READABLE = 1, X86_WRITABLE = 2, X86_DOWN = 4, X86_CODE = 8 };
+enum X86Rights { X86_READABLE = 1, X86_WRITABLE = 2, X86_DOWN = 4, X86_CODE = 8, X86_CONFORMING = 16, X86_LEVEL = 32 };   // (times the privilege level)
 enum { X86_PE = 1, X86_MP = 2, X86_EM = 4, X86_TS = 8 };   // the machine status word
 
 struct X86 {
