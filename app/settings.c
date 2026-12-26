@@ -246,6 +246,8 @@ static void takeSetting(const char* key, const char* value) {
 		settings.rewindMegabytes = n < 16 ? 16 : n > 1024 ? 1024 : n;
 	} else if (!strcmp(key, "auto_state")) {
 		settings.autoState = yes;
+	} else if (!strcmp(key, "midi_output")) {
+		copyText(settings.midiOutput, sizeof(settings.midiOutput), value);
 	} else if (!strcmp(key, "nickname")) {
 		copyText(settings.nickname, sizeof(settings.nickname), value);
 	} else if (!strcmp(key, "netplay_host")) {
@@ -386,6 +388,7 @@ void settingsWrite(void) {
 	}
 	fprintf(f, "volume = %d\nlatency = %d\nrunahead = %d\nrewind = %s\nrewind_megabytes = %d\nauto_state = %s\n", settings.volume,
 	        settings.latency, settings.runahead, no[settings.rewind], settings.rewindMegabytes, no[settings.autoState]);
+	fprintf(f, "midi_output = \"%s\"\n", settings.midiOutput);
 	fprintf(f, "nickname = \"%s\"\nnetplay_host = \"%s\"\nnetplay_port = %d\ninput_delay = %d\n", settings.nickname, settings.host,
 	        settings.netPort, settings.inputDelay);
 	if (settings.netPassword[0]) {
