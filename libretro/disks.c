@@ -751,6 +751,8 @@ bool disksOpen(retro_environment_t environment, retro_log_printf_t log, const st
 		size_t const most = !owns(i) ? 0 : how.kind->changesMost(images[i].disk, how.cylinders, how.turns ? 2 : how.heads);
 		room = most > room ? most : room;
 	}
+	// (and on each of several blank ones, which a game may fill at once)
+	room *= how.blanks > 1 ? how.blanks : 1;
 	room += HEAD + DISKS_MOST * 64;
 	const char* folder = NULL;
 	changesPath[0] = 0;
