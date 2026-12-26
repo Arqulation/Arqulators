@@ -69,6 +69,12 @@ its options come after the section's own.
 - **One Frame Late** is the name, in every emulator, for showing each picture a frame after it was made so
   that it is drawn while the next frame runs: an option of its own, or a value of the threaded video's.
   Its help starts "Faster when drawing is what slows the game down, for one frame more input lag".
+- **Left Stick as D-Pad** is the name, in every emulator, for the left stick pressing the D-pad: key
+  `arq_<system>_left_stick_dpad`, in Input, on by default, made with `libretro/stickdpad.h`. Its help is "The
+  left stick presses the D-pad too. Off: the game ignores the left stick." The stick keeps its own job, whatever
+  the option says, on a port whose device or game uses it: a paddle, wheel, spinner, pen, light gun, mouse or
+  analog pad. The input descriptors name the stick by what it does on that port, and leave it out when it does
+  nothing.
 - Public text names no games (see STRUCTURE.md).
 
 ## Keys never change
