@@ -162,7 +162,8 @@ layout every core's options follow, in RetroArch and in the app alike.
 - `tape`: cassette images (`arqulators-tape`), written from the TZX 1.20 specification and the MSX Technical
   Data Book: .tap, .tzx, .cdt, .tsx, .cas, .wav and Acorn's .uef files as the pulses a computer's tape input hears, or a block's bytes
   at once. Commodore's .tap files (the C64's, VIC-20's and C16's) too, by their published description, in clocks of
-  the computer they're for, and NEC's .t88 and .cmt (the PC-8801's) as the bytes their serial chip hears.
+  the computer they're for, and NEC's .t88 and .cmt (the PC-8801's) as the bytes their serial chip hears. `record.h` records such a
+  computer's bytes as a .t88, and `libretro/tapes.h` offers a blank tape for it and keeps it in the save folder.
 - `vdp/tms9918`: the TMS9918A and TMS9929A video chips, from arqGEN's SG-1000, a port of ares's
   (`arqulators-tms9918`), for arqMOS's CreatiVision: drawn a dot at a time into the emulator's picture,
   with 262 lines a frame or the TMS9929A's 313.
