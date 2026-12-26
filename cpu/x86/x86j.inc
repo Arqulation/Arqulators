@@ -8,6 +8,7 @@
 //   X86J_LINES                       the address lines let through, as a mask
 //   X86J_LEFT()                      the clocks that can pass with nothing happening that the CPU could see, less than 1 << 30
 //   X86J_SLACK                       more clocks than any access of four bytes takes besides the instruction's own
+//   X86J_PORT(port, write)           whether a port does nothing to the processor but its interrupt line
 //   X86J_TOUCHED(page)               a page of 4 KB is about to be written, for as long as x86jForgetWrites isn't called
 // and calls x86jWritten when anything but compiled code writes to a page x86jHasCode says has some.
 //
@@ -43,7 +44,7 @@ enum {
 enum { J_T0 = 8, J_T1, J_T2, J_A, J_B, J_R, J_S };
 enum X86jOp { J_ADD, J_SUB, J_AND, J_OR, J_XOR, J_SHL, J_SHR, J_SAR, J_ROR };
 enum X86jCond { J_EQ, J_NE, J_LO, J_HS, J_LS, J_HI, J_LT, J_GE, J_LE, J_GT };                    // (each pair is one and its opposite)
-enum { J_CALL_READ, J_CALL_WRITE, J_CALL_MODIFY, J_CALL_SETTLE, J_CALL_MAP, J_CALLS };
+enum { J_CALL_READ, J_CALL_WRITE, J_CALL_MODIFY, J_CALL_SETTLE, J_CALL_MAP, J_CALL_PORT, J_CALLS };
 enum X86jReason { J_LINK = 1, J_LINK_AWAY, J_LOOK, J_BAIL, J_SHORT };
 // Where flags come from: HELD ones are in Frame.flags
 enum X86jKind { J_HELD, J_ADDED, J_CARRIED, J_SUBBED, J_BORROWED, J_LOGIC, J_SHLED, J_SHRED, J_SARED, J_TIMES, J_MULTIPLIED, J_SHLDED, J_SHRDED, J_DYNAMIC = 15 };
@@ -315,6 +316,30 @@ static bool x86jWrite_(void) {
 	}
 	x86ePhysicalStore_(at, n, f->data & x86pMask_(n));
 	x86jSynced_(rest);
+	return false;
+}
+
+// IN and OUT, which are always a block's last: what comes due may be another time, and an interrupt may want to be let after it
+static bool x86jPort_(void) {
+	struct X86jFrame* const f = x86jFrame_;
+	uint16_t const port = (uint16_t) f->at;
+	unsigned const n = f->how & 7;
+	bool const write = f->how & J_STRICT;
+	if (!X86J_PORT(port, write) || !X86J_PORT((uint16_t) (port + n - 1), write) || !x86jSync_(0)) {
+		return true;
+	}
+	if (!write) {
+		f->data = n == 1 ? X86P_IN8(port) : X86P_IN16(port);
+	} else if (n == 1) {
+		X86P_OUT8(port, (uint8_t) f->data);
+	} else {
+		X86P_OUT16(port, (uint16_t) f->data);
+	}
+	x86jSynced_(0);
+	f->irq = x86.irq;
+	if (x86.irq && f->flags & X86_IF) {
+		x86j_.from = f->left = 0;
+	}
 	return false;
 }
 
@@ -786,7 +811,7 @@ static void x86jReadModRm_(struct X86jInst* i, struct X86jReader* r) {
 // Whether a segment register can be loaded: in real mode, where only its start changes with it
 static bool x86jLoads_(unsigned segment) { return j_.mode & J_IN_REAL && segment != X86_SS && segment != X86_CS && (x86jClass_(j_.mode, segment) & 3) == J_REAL; }
 
-enum X86jShape { J_ENDS, J_GOES, J_JUMPS };      // the block ends before it, goes on after it, or ends with it
+enum X86jShape { J_ENDS, J_GOES, J_JUMPS, J_STOPS };      // the block ends before it, goes on after it, or ends with it: by a jump, or going on to the next
 static void x86jTime_(struct X86jInst* i, unsigned reg, unsigned memory, unsigned laterReg, unsigned laterMemory) {
 	bool const later = j_.mode & J_LATER;
 	i->cost = (uint16_t) (i->memory ? (later ? laterMemory : memory) : later ? laterReg : reg);
@@ -955,6 +980,17 @@ static enum X86jShape x86jRead1_(struct X86jInst* i, uint32_t ip, uint32_t at) {
 			}
 			x86jClocks_(i, 20, 13);
 			shape = J_JUMPS;
+			break;
+		case 0xe4 ... 0xe7: case 0xec ... 0xef:
+			i->n = op & 1 ? (uint8_t) size : 1;
+			if (!(op & 8)) {
+				i->imm = x86jNext_(&r, 1);
+			}
+			if (!(j_.mode & J_TRUSTED) || i->n == 4) {
+				return J_ENDS;
+			}
+			x86jClocks_(i, (op & 2 ? 10 : 12) + (op >> 3 & 1), op & 2 ? 16 : 14);
+			shape = J_STOPS;
 			break;
 		case 0xfa: case 0xfb:
 			if (!(j_.mode & J_TRUSTED)) {
@@ -1454,6 +1490,23 @@ static void x86jEmit1_(const struct X86jInst* i) {
 		jLoadFrame(J_T1, offsetof(struct X86jFrame, irq));
 		x86jBailIf_(jBranchI(J_NE, J_T1, 0));
 		jChangeFrame(J_OR, offsetof(struct X86jFrame, flags), X86_IF);
+		break;
+	case 0xe4 ... 0xe7: case 0xec ... 0xef:
+		if (op & 8) {
+			jStoreFrame(offsetof(struct X86jFrame, at), X86_DX);
+		} else {
+			jStoreI(offsetof(struct X86jFrame, at), 4, i->imm);
+		}
+		jStoreI(offsetof(struct X86jFrame, how), 4, n | (op & 2 ? J_STRICT : 0));
+		if (op & 2) {
+			jStoreFrame(offsetof(struct X86jFrame, data), X86_AX);
+		}
+		jCall(J_CALL_PORT);
+		x86jBailIf_(jRefused());
+		if (!(op & 2)) {
+			jLoadFrame(J_T2, offsetof(struct X86jFrame, data));
+			x86jSet_(X86_AX, n, J_T2);
+		}
 		break;
 	case 0xd2: case 0xd3: x86jShiftCl_(i); break;
 	case 0x50 ... 0x57: x86jPush_((int) op & 7, size); break;
@@ -2031,7 +2084,7 @@ static int32_t x86jCompile_(uint32_t ip, uint32_t start) {
 	}
 	if (shape != J_JUMPS) {
 		x86jDone_();
-		if (shape == J_GOES) {
+		if (shape != J_ENDS) {
 			x86jLink_(end);
 		} else {
 			x86jLeaveAt_(end, J_BAIL);
@@ -2110,7 +2163,7 @@ static bool x86jStart_(void) {
 	x86jFrame_->readable[1 << 20] = x86jFrame_->writable[1 << 20] = 1;
 	x86j_.lines = 0;
 	j_.e = (struct Emitter) { x86j_.code, x86j_.code + frame, x86j_.end };
-	static bool (*const helpers[])(void) = { x86jRead_, x86jWrite_, x86jModify_, x86jSettle_, x86jMap_ };
+	static bool (*const helpers[])(void) = { x86jRead_, x86jWrite_, x86jModify_, x86jSettle_, x86jMap_, x86jPort_ };
 	void* at[J_CALLS];
 	memcpy(at, helpers, sizeof(at));
 	jStubs(at);
