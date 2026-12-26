@@ -321,9 +321,19 @@ static void nibWeak(struct ArqDiskTrack* t, const uint8_t* b, uint32_t start, ui
 	}
 }
 
+// Whether one byte comes again and again somewhere between two cells, which someone wrote then
+static bool nibFiller(const uint8_t* cells, uint32_t from, uint32_t to) {
+	enum { AGAIN = 7 * 8 };
+	uint32_t same = 0;
+	for (uint32_t n = from + 8; n < to && same < AGAIN; n++) {
+		same = bitOf(cells, n) == bitOf(cells, n - 8) ? same + 1 : 0;
+	}
+	return same >= AGAIN;
+}
+
 // Where writing stopped, once or twice on a track, there may be a few bytes that hold nothing anyone wrote, and a drive hears them another way
 // each time. A protection asks for that. They're runs of three 0s or more, which data never has, one after the other: some of them longer
-// still, or hardly anything else. (Longer stretches, and ones all round a track, are gaps and codes of a loader's own: those stay.)
+// still, or hardly anything else. (Filler of 22 or 88 has them too. Longer stretches, and ones all round a track, are gaps and codes of a loader's own: those stay.)
 static void nibPatches(struct ArqDiskTrack* t) {
 	enum { NEAR = 48, RUNS = 5, LONGEST = 32 * 8, MOST = 2, LONG = 5 };
 	uint32_t found[MOST][2] = { { 0 } }, from = 0, last = 0, runs = 0, zeros = 0, longest = 0;
@@ -336,7 +346,8 @@ static void nibPatches(struct ArqDiskTrack* t) {
 		bool const run = zeros >= 3 && n < t->count;
 		if (runs && (n == t->count || (run && n - zeros - last > NEAR))) {
 			// (Three of them in two bytes or so are close to all there can be)
-			if (runs >= RUNS && last - from <= LONGEST && (longest >= LONG || runs * 16 >= (last - from) * 3)) {
+			if (runs >= RUNS && last - from <= LONGEST && (longest >= LONG || runs * 16 >= (last - from) * 3) &&
+				!nibFiller(t->cells, from, last)) {
 				if (count == MOST) {
 					return;
 				}

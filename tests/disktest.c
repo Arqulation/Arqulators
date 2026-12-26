@@ -1066,7 +1066,7 @@ static void nibLongTurn(void) {
 static void nibPatch(void) {
 	enum { TURN = 7700, TRACK = 8192, AT = 3000 };
 	static const uint8_t noise[2][12] = { { 0x11, 0x11, 0x11, 0x18, 0x89, 0x11, 0xC4, 0x44, 0x45, 0x11, 0x11, 0x12 }, { 0xE8, 0xA3, 0xC3, 0x0F, 0x53, 0x02, 0x39, 0x80, 0x88, 0x91, 0x23, 0x88 } };
-	for (unsigned c = 0; c < 4; c++) {
+	for (unsigned c = 0; c < 5; c++) {
 		static uint8_t nib[256 + TRACK];
 		memset(nib, 0, sizeof(nib));
 		memcpy(nib, "MNIB-1541-RAW\1\0\0", 16);
@@ -1083,6 +1083,8 @@ static void nibPatch(void) {
 				nib[256 + k] = noise[0][in % 400 - 100];
 			} else if (c == 3 && in >= AT && in < AT + 45) {
 				nib[256 + k] = 0x88;
+			} else if (c == 4 && in >= AT && in < AT + 27) {
+				nib[256 + k] = 0x22;
 			}
 		}
 		struct ArqDisk* const disk = arqDiskOpenCommodore(nib, sizeof(nib));
