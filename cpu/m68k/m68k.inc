@@ -223,12 +223,8 @@ static u32 m_startPc;     // pc as the instruction started
 static bool m_excepting;  // another exception is being processed
 
 // What the processor had done by then, where this core's order of doing it differs, is put right here:
-// measured on a 68000 with one instruction of each kind.
-static __attribute__((noinline, cold)) void m_addressError(u32 address, bool read, bool program) {
-	if (m68k.r.faulting) {
-		m68k.r.halt = true;  // a second one while the first is processed: halted
-	}
-	bool const instruction = !m68k.r.faulting && !m_excepting;
+// measured on a 68000 with one instruction of each kind. Returns the address of a long's half that goes first.
+static u32 m_asItStood(u32 address, bool read, bool program, bool instruction) {
 	u16 const op = m68k.r.ird;
 	u32 const mode = op >> 3 & 7, size = op >> 6 & 3;
 	bool const move = op >> 12 >= 1 && op >> 12 <= 3;
@@ -267,6 +263,15 @@ static __attribute__((noinline, cold)) void m_addressError(u32 address, bool rea
 			m68k.r.ird = m68k.r.ir;  // the next instruction has been taken in
 		}
 	}
+	return address;
+}
+
+static __attribute__((noinline, cold)) void m_addressError(u32 address, bool read, bool program) {
+	if (m68k.r.faulting) {
+		m68k.r.halt = true;  // a second one while the first is processed: halted
+	}
+	bool const instruction = !m68k.r.faulting && !m_excepting;
+	address = m_asItStood(address, read, program, instruction);
 	m_excepting = false;
 	m68k.r.fault = true;
 	m68k.r.faultAddress = address;
@@ -285,6 +290,10 @@ static __attribute__((noinline, cold, unused)) void m68kBusError(u32 address, bo
 		m68k.r.halt = true;
 	}
 	bool const instruction = !m68k.r.faulting && !m_excepting;
+	// (The bus says which half it was. A word further on in the program isn't a jump's.)
+	if (!program || address - m_startPc > 8) {
+		m_asItStood(address, read, program, instruction);
+	}
 	m_excepting = false;
 	m68k.r.fault = true;
 	m68k.r.faultAddress = address;
