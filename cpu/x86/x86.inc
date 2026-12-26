@@ -269,10 +269,11 @@ static inline void x86Push_(uint32_t data) {
 	x86Write_(X86_SS, X86_R16(X86_SP), true, data);
 }
 
-// A byte read where a word is used: the other half of the bus still has the address that was on it
+// A byte read where a word is used: the other half of the bus still has the address that was on it (an 8088 has
+// no other half: ones)
 static inline uint32_t x86ReadHalf_(unsigned segment, uint32_t offset) {
 	uint32_t const at = x86At_(segment, offset);
-	return x86Read_(segment, offset, false) | (at & 1 ? at << 8 & 0xff00 : at & 0xff00);
+	return x86Read_(segment, offset, false) | (!X86_WIDE_ ? 0xff00 : at & 1 ? at << 8 & 0xff00 : at & 0xff00);
 }
 
 static inline uint16_t x86Pop_(void) {
