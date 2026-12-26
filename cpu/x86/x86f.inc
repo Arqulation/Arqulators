@@ -1,0 +1,292 @@
+/* Copyright (c) 2026 Magnominus
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later */
+
+// The 80486's floating-point instructions: their decoding and memory, for x86e.inc, which includes this. Their arithmetic is x87.inc's.
+
+// Before one that waits: an error of an earlier one that isn't masked comes now, as a fault or, as in the PC, as an interrupt from the board,
+// which the processor stands still for. false: this one is to be run again
+static bool x86fReady_(void) {
+	if (__builtin_expect(!(x86.fpu.status & X87_ES), 1)) {
+		return true;
+	}
+	if (x86.cr0 & X86_NE) {
+		x86pRaise_(X86E_MF, false, 0);
+	}
+	if (x86.fpu.ignored) {
+		return true;
+	}
+	x86.ip = x86pFirst_;
+	x86.trapped = 0;
+	if (x86.flags & X86_IF) {
+		x86eInterrupt_(X86P_ERROR(), x86.ip, X86P_HARDWARE);
+		x86pSpend_(37);
+	} else {
+		X86P_DOZE();
+	}
+	return false;
+}
+
+static inline uint32_t x86fRead_(const struct X86eOperand* o, uint32_t at, unsigned n) { return x86eRead_(o->segment, (o->offset + at) & x86eNow_.reach, n); }
+static inline void x86fWrite_(const struct X86eOperand* o, uint32_t at, unsigned n, uint32_t data) { x86eWrite_(o->segment, (o->offset + at) & x86eNow_.reach, n, data); }
+static uint64_t x86fRead64_(const struct X86eOperand* o) {
+	if (x86.care) {
+		x86eAlign_(x86.base[o->segment] + o->offset, 8);
+	}
+	uint32_t const low = x86fRead_(o, 0, 4);
+	return low | (uint64_t) x86fRead_(o, 4, 4) << 32;
+}
+static void x86fWrite64_(const struct X86eOperand* o, uint64_t data) {
+	x86eReady_(o->segment, o->offset, 8, X86_WRITABLE);
+	x86fWrite_(o, 0, 4, (uint32_t) data);
+	x86fWrite_(o, 4, 4, (uint32_t) (data >> 32));
+}
+
+// The environment: seven words or doublewords, the pointers in them as addresses in real mode and with their selectors in protected mode
+static void x86fSaveEnvironment_(const struct X86eOperand* o) {
+	struct X87 const* const f = &x86.fpu;
+	unsigned const n = x86eNow_.size;
+	unsigned tags = 0;
+	for (unsigned i = 0; i < 8; i++) {
+		unsigned const e = f->se[i] & 0x7fff;
+		tags |= (!(f->used >> i & 1) ? 3u : !e && !f->m[i] ? 1u : !e || e == 0x7fff || !(f->m[i] >> 63) ? 2u : 0) << 2 * i;
+	}
+	uint32_t const above = 0xffff0000;
+	uint32_t all[7] = { above | f->control, above | f->status, above | tags };
+	if (x86eProtected_()) {
+		all[3] = f->ip;
+		all[4] = f->cs | (uint32_t) f->opcode << 16;
+		all[5] = f->data;
+		all[6] = above | f->ds;
+	} else {
+		uint32_t const ip = f->ip + (uint32_t) f->cs * 16, data = f->data + (uint32_t) f->ds * 16;
+		all[3] = above | ip;
+		all[4] = (ip >> 16 << 12 & (n == 4 ? 0x0ffff000 : 0xf000)) | f->opcode;
+		all[5] = above | data;
+		all[6] = data >> 16 << 12 & 0x0ffff000;
+	}
+	for (unsigned i = 0; i < 7; i++) {
+		x86fWrite_(o, i * n, n, n == 4 ? all[i] : all[i] & 0xffff);
+	}
+}
+static void x86fLoadEnvironment_(const struct X86eOperand* o, struct X87* f) {
+	unsigned const n = x86eNow_.size;
+	uint32_t all[7];
+	for (unsigned i = 0; i < 7; i++) {
+		all[i] = x86fRead_(o, i * n, n);
+	}
+	f->control = (all[0] & 0x1f3f) | 0x40;
+	f->status = (uint16_t) all[1];
+	f->used = 0;
+	for (unsigned i = 0; i < 8; i++) {
+		f->used |= (uint8_t) (((all[2] >> 2 * i & 3) != 3) << i);
+	}
+	if (x86eProtected_()) {
+		f->ip = all[3];
+		f->cs = (uint16_t) all[4];
+		f->opcode = n == 4 ? all[4] >> 16 & 0x7ff : f->opcode;
+		f->data = all[5];
+		f->ds = (uint16_t) all[6];
+	} else {
+		uint32_t const high = n == 4 ? 0xffff : 15;
+		f->ip = (all[3] & 0xffff) | (all[4] >> 12 & high) << 16;
+		f->opcode = all[4] & 0x7ff;
+		f->data = (all[5] & 0xffff) | (all[6] >> 12 & high) << 16;
+		f->cs = f->ds = 0;
+	}
+}
+
+// What a store puts in memory, unless what it met stops it; the rest of the instruction follows
+static bool x86fStored_(const struct X86eOperand* o, unsigned bytes, uint64_t data) {
+	if (!x87Stores_()) {
+		return false;
+	}
+	if (bytes == 8) {
+		x86fWrite64_(o, data);
+	} else {
+		x86eWrite_(o->segment, o->offset, bytes, (uint32_t) data);
+	}
+	return true;
+}
+
+// Those with an operand in memory; what it takes in clocks, 0 if there is none such
+static unsigned x86fMemory_(const struct X86eOperand* o, unsigned op) {
+	unsigned const n = x86eNow_.size, reg = o->reg;
+	bool const protects = x86eProtected_();
+	if (!(op & 1)) {
+		// ST with a number: 32 bits, a whole number of 32, 64 bits, a whole number of 16
+		struct X87Number b;
+		switch (op) {
+		case 0: b = x87OpenSingle_(x86fRead_(o, 0, 4)); break;
+		case 2: b = x87OpenInteger_((int32_t) x86fRead_(o, 0, 4)); break;
+		case 4: b = x87OpenDouble_(x86fRead64_(o)); break;
+		default: b = x87OpenInteger_((int16_t) x86fRead_(o, 0, 2)); break;
+		}
+		static uint8_t const more[4] = { 0, 12, 0, 14 };
+		if ((reg & 6) == 2) {
+			x87CompareWith_(x87Needs_(0), b, false, reg & 1);
+			return 4 + more[op >> 1];
+		}
+		x87Give_(0, x87Needs_(0) ? x87Operate_(reg, x87At_(0), b) : x87Indefinite_);
+		return (reg == 1 && op != 4 ? 11 : reg == 1 ? 14 : x87OperateTime_(reg)) + more[op >> 1];
+	}
+	unsigned const bytes = op == 1 || op == 3 ? 4 : op == 5 ? 8 : 2;
+	switch (op << 3 | reg) {
+	case 010: case 050: {
+		struct X87Number const a = op == 1 ? x87OpenSingle_(x86fRead_(o, 0, 4)) : x87OpenDouble_(x86fRead64_(o));
+		struct X87Real const r = x87Has_(7) ? x87Indefinite_ : x87Load_(a);
+		// (A denormal number is there when its exception comes)
+		unsigned const small = x87Now_.met & X87_D;
+		x87Now_.met &= ~small;
+		x87Push_(r);
+		x87Now_.met |= small;
+		return 3;
+	}
+	case 030: case 070: x87Push_(x87Load_(x87OpenInteger_(op == 3 ? (int32_t) x86fRead_(o, 0, 4) : (int16_t) x86fRead_(o, 0, 2)))); return op == 3 ? 12 : 15;
+	case 075: x87Push_(x87Load_(x87OpenInteger_((int64_t) x86fRead64_(o)))); return 17;
+	case 012: case 013: case 052: case 053: {
+		uint64_t const data = x87Short_(x87Needs_(0), op == 5);
+		if (x86fStored_(o, bytes, data) && reg & 1) {
+			x87Pop_();
+		}
+		return op == 1 ? 7 : 8;
+	}
+	case 032: case 033: case 072: case 073: case 077: {
+		unsigned const size = reg == 7 ? 8 : bytes;
+		int64_t const data = x87Integer_(x87Needs_(0) ? x87At_(0) : x87Open_(x87Indefinite_), 8 * size);
+		if (x86fStored_(o, size, (uint64_t) data) && reg & 1) {
+			x87Pop_();
+		}
+		return 33;
+	}
+	case 035: {
+		struct X87Real r;
+		r.m = x86fRead64_(o);
+		r.se = (uint16_t) x86fRead_(o, 8, 2);
+		x87Push_(r);
+		return 6;
+	}
+	case 037: {
+		struct X87Real const r = x87Needs_(0) ? x87Get_(0) : x87Indefinite_;
+		if (x87Stores_()) {
+			x86eReady_(o->segment, o->offset, 10, X86_WRITABLE);
+			x86fWrite64_(o, r.m);
+			x86fWrite_(o, 8, 2, r.se);
+			x87Pop_();
+		}
+		return 6;
+	}
+	case 074: {
+		uint8_t data[10];
+		for (unsigned i = 0; i < 10; i++) {
+			data[i] = (uint8_t) x86fRead_(o, i, 1);
+		}
+		x87Push_(x87FromDecimal_(data));
+		return 75;
+	}
+	case 076: {
+		uint8_t data[10];
+		x87Decimal_(x87Needs_(0) ? x87At_(0) : x87Open_(x87Indefinite_), data);
+		if (x87Stores_()) {
+			x86eReady_(o->segment, o->offset, 10, X86_WRITABLE);
+			for (unsigned i = 0; i < 10; i++) {
+				x86fWrite_(o, i, 1, data[i]);
+			}
+			x87Pop_();
+		}
+		return 175;
+	}
+	// The control ones
+	case 014: {
+		struct X87 f = x86.fpu;
+		x86fLoadEnvironment_(o, &f);
+		x86.fpu = f;
+		x87Summary_();
+		return protects ? 34 : 44;
+	}
+	case 015: x86.fpu.control = (x86fRead_(o, 0, 2) & 0x1f3f) | 0x40; x87Summary_(); return 4;
+	case 016:
+		x86eReady_(o->segment, o->offset, 7 * n, X86_WRITABLE);
+		x86fSaveEnvironment_(o);
+		x86.fpu.control |= 0x3f;
+		x87Summary_();
+		return protects ? 56 : 67;
+	case 017: x86fWrite_(o, 0, 2, x86.fpu.control); return 3;
+	case 054: {
+		struct X87 f = x86.fpu;
+		x86fLoadEnvironment_(o, &f);
+		for (unsigned i = 0; i < 8; i++) {
+			unsigned const at = ((f.status >> 11) + i) & 7;
+			uint32_t const from = 7 * n + 10 * i, low = x86fRead_(o, from, 4);
+			f.m[at] = low | (uint64_t) x86fRead_(o, from + 4, 4) << 32;
+			f.se[at] = (uint16_t) x86fRead_(o, from + 8, 2);
+		}
+		x86.fpu = f;
+		x87Summary_();
+		return protects ? 120 : 131;
+	}
+	case 056:
+		x86eReady_(o->segment, o->offset, 7 * n + 80, X86_WRITABLE);
+		x86fSaveEnvironment_(o);
+		for (unsigned i = 0; i < 8; i++) {
+			struct X87Real const r = x87Get_(i);
+			uint32_t const to = 7 * n + 10 * i;
+			x86fWrite_(o, to, 4, (uint32_t) r.m);
+			x86fWrite_(o, to + 4, 4, (uint32_t) (r.m >> 32));
+			x86fWrite_(o, to + 8, 2, r.se);
+		}
+		x87Initialize_();
+		return protects ? 143 : 154;
+	case 057: x86fWrite_(o, 0, 2, x86.fpu.status); return 3;
+	default: return 0;
+	}
+}
+
+static void x86fEscape_(unsigned op) {
+	op &= 7;
+	unsigned const second = x86eFetch_(1);
+	x86.ip--;
+	struct X86eOperand const o = x86eModRm_();
+	unsigned const all = op << 3 | o.reg, byte = 0xc0 | o.reg << 3 | o.rm;
+	// Those for control don't leave their address, and some don't wait
+	bool const waits = o.memory ? all != 016 && all != 017 && all != 056 && all != 057 : all != 034 && all != 074;
+	bool const controls = !waits || (o.memory && (all == 014 || all == 015 || all == 054));
+	unsigned clocks = 0;
+	if (o.memory ? all == 011 || all == 031 || all == 034 || all == 036 || all == 051 || all == 055 || all == 071
+		: x87Undefined_(op, byte)) {
+		x86pUndefined_();
+	}
+	if (waits && !x86fReady_()) {
+		return;
+	}
+	if (controls) {
+		if (o.memory) {
+			clocks = x86fMemory_(&o, op);
+		} else if (byte == 0xe0 && op == 7) {
+			X86P_R16(X86_AX) = x86.fpu.status;
+			clocks = 3;
+		} else if (byte == 0xe3) {
+			x87Initialize_();
+			clocks = 17;
+		} else {
+			if (byte == 0xe2) {
+				x86.fpu.status &= 0x7f00;
+				x86.fpu.ignored = 0;
+			}
+			clocks = byte == 0xe2 ? 7 : 3;   // (and what the 8087 and 80287 had: nothing now)
+		}
+		x86pSpend_(clocks);
+		return;
+	}
+	x87Begin_();
+	clocks = o.memory ? x86fMemory_(&o, op) : x87Registers_(op, byte);
+	x87End_();
+	x86.fpu.ip = x86pFirst_;
+	x86.fpu.cs = x86.s[X86_CS];
+	x86.fpu.opcode = (uint16_t) (op << 8 | second);
+	if (o.memory) {
+		x86.fpu.data = o.offset;
+		x86.fpu.ds = x86.s[o.segment];
+	}
+	x86pSpend_(clocks);
+}
