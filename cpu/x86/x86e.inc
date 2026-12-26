@@ -191,7 +191,7 @@ static inline void x86eWrite_(unsigned segment, uint32_t offset, unsigned n, uin
 	x86eStore_(x86.base[segment] + offset, n, data);
 }
 
-static inline uint32_t x86eFetch_(unsigned n) {
+static inline __attribute__((always_inline)) uint32_t x86eFetch_(unsigned n) {
 	if (__builtin_expect(!x86eInside_(x86.limit[X86_CS], 0, x86.ip, n) || x86.ip - x86pFirst_ + n > X86E_LENGTH, 0)) {
 		x86pRaise_(X86P_GP, true, 0);
 	}
