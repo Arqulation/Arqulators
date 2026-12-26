@@ -1037,6 +1037,31 @@ static void nibShortSync(void) {
 	arqDiskClose(disk);
 }
 
+// A turn so long that from the file's first sync there isn't a whole one, though there is from its start
+static void nibLongTurn(void) {
+	enum { TURN = 7900, TRACK = 8192, FIRST = 345, BLOCK = 360 };
+	static uint8_t nib[256 + TRACK], turn[TURN];
+	memset(nib, 0, sizeof(nib));
+	memcpy(nib, "MNIB-1541-RAW\1\0\0", 16);
+	nib[16] = 2, nib[17] = 3;
+	uint32_t seed = 5;
+	for (uint32_t k = 0; k < TURN; k++) {
+		static const uint8_t bytes[8] = { 0x49, 0x65, 0xA9, 0xD6, 0x5B, 0xB5, 0x96, 0xAD };
+		seed = seed * 1103515245 + 12345;
+		uint32_t const in = k < FIRST ? k : (k - FIRST) % BLOCK;
+		bool const sync = k >= TURN - 5 || (k >= FIRST && k < FIRST + 20 * BLOCK && in < 5);
+		turn[k] = sync ? 0xFF : k == 0 || (k > FIRST && in == 5) ? 0x55 : bytes[seed >> 16 & 7];
+	}
+	for (uint32_t k = 0; k < TRACK; k++) {
+		nib[256 + k] = turn[k % TURN];
+	}
+	struct ArqDisk* const disk = arqDiskOpenCommodore(nib, sizeof(nib));
+	const struct ArqDiskTrack* const t = disk ? arqDiskTrack(disk, 0, 0) : NULL;
+	check("a long turn is as long as it is", t ? t->count : 0, TURN * 8);
+	check("and has the same in it", t && t->count == TURN * 8 && !memcmp(t->cells, turn, TURN), 1);
+	arqDiskClose(disk);
+}
+
 int main(void) {
 	sectorImage(80, 2, 9);
 	sectorImage(80, 1, 9);
@@ -1055,6 +1080,7 @@ int main(void) {
 	pieces();
 	nibs();
 	nibShortSync();
+	nibLongTurn();
 	dmkDisk();
 	trdDisk();
 	d88Disk();
