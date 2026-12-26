@@ -39,8 +39,12 @@ struct DisksGame {
 	// A formatted disk with nothing on it, offered after the game's for it to save on; NULL for none
 	const uint8_t* blank;
 	size_t blankSize;
-	// The game isn't on a disk: the blank one alone, for it to save on
+	// How many of them, for a game that wants one in each drive; 0 is one
+	unsigned blanks;
+	// The game isn't on a disk: the blank ones alone, for it to save on
 	bool blankAlone;
+	// What a playlist may name beside the disks that the core opens itself, as "cue|chd"; NULL for nothing
+	const char* others;
 	// The disks' kind, NULL for floppy/disk.h's. Another kind has no turns.
 	const struct DisksKind* kind;
 	// A playlist may name a folder: a copy of the blank disk, which is FAT12, with the folder's files on it. What the
