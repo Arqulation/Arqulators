@@ -411,6 +411,14 @@ static bool nibWide(const uint8_t* one, const uint8_t* two) {
 // a single one like that on a track, and a loader that never finds its place without.
 static uint32_t nibLostSync(const uint8_t* b, uint32_t again) {
 	unsigned ones = 0;
+	// (Where the file has syncs of its own, a start that isn't after one is just where the program happened to begin: inside a sector, even)
+	for (uint32_t n = 0; n < NIB_TRACK * 8; n++) {
+		ones = bitOf(b, n) ? ones + 1 : 0;
+		if (ones == 10) {
+			return 0;
+		}
+	}
+	ones = 0;
 	while (ones < 10 && again * 8 > ones && bitOf(b, again * 8 - 1 - ones)) {
 		ones++;
 	}

@@ -1152,6 +1152,29 @@ static void nibNoisyGap(void) {
 	arqDiskClose(disk);
 }
 
+// A file that begins in the middle of a sector, on a track with syncs, has nothing put into that sector where the start comes again
+static void nibMidSector(void) {
+	enum { TURN = 7210, TRACK = 8192, BLOCK = 360, FIRST = 123 };
+	static uint8_t nib[256 + TRACK], turn[TURN];
+	memset(nib, 0, sizeof(nib));
+	memcpy(nib, "MNIB-1541-RAW\1\0\0", 16);
+	nib[16] = 2, nib[17] = 2;
+	uint32_t seed = 13;
+	for (uint32_t k = 0; k < TURN; k++) {
+		static const uint8_t bytes[8] = { 0x49, 0x65, 0xA9, 0xD6, 0x5B, 0xB5, 0x96, 0xAD };
+		seed = seed * 1103515245 + 12345;
+		uint32_t const in = k < FIRST ? BLOCK - FIRST + k : (k - FIRST) % BLOCK;
+		turn[k] = k && in >= BLOCK - 5 ? 0xFF : k ? bytes[seed >> 16 & 7] : 0x5A;
+	}
+	for (uint32_t k = 0; k < TRACK; k++) {
+		nib[256 + k] = turn[k % TURN];
+	}
+	struct ArqDisk* const disk = arqDiskOpenCommodore(nib, sizeof(nib));
+	const struct ArqDiskTrack* const t = disk ? arqDiskTrack(disk, 0, 0) : NULL;
+	check("nothing is put into a sector that the file begins in", t ? t->count : 0, TURN * 8);
+	arqDiskClose(disk);
+}
+
 int main(void) {
 	sectorImage(80, 2, 9);
 	sectorImage(80, 1, 9);
@@ -1174,6 +1197,7 @@ int main(void) {
 	nibPatch();
 	nibJoin();
 	nibNoisyGap();
+	nibMidSector();
 	dmkDisk();
 	trdDisk();
 	d88Disk();
