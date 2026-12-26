@@ -960,6 +960,12 @@ static uint16_t half(float f) {
 // Turns what GL read back into the texture's own bytes.
 static void unpack(struct GglReadback* r, const uint8_t* in) {
 	uint8_t* out = r->data;
+	// Bytes as they are go in one copy: the mapping may be uncached, where a load costs the same whatever
+	// its size, and a pixel at a time took 15% of an emulator's time on a Mali-G52.
+	if (r->format == GFX_FORMAT_RGBA8 || (r->format == GFX_FORMAT_BGRA8 && r->swizzled)) {
+		memcpy(out, in, (size_t) r->pixels * 4);
+		return;
+	}
 	for (int i = 0; i < r->pixels; ++i) {
 		// Four bytes a pixel, or sixteen for integers and floats.
 		const uint8_t* p = in + (size_t) i * 4;
@@ -971,16 +977,9 @@ static void unpack(struct GglReadback* r, const uint8_t* in) {
 			memcpy(f, in + (size_t) i * 16, 16);
 		}
 		switch (r->format) {
-		case GFX_FORMAT_RGBA8:
-			memcpy(out + (size_t) i * 4, p, 4);
-			break;
 		case GFX_FORMAT_BGRA8:
-			// A texture that's only sampled kept its bytes in the order they came.
-			if (r->swizzled) {
-				memcpy(out + (size_t) i * 4, p, 4);
-			} else {
-				out[i * 4] = p[2], out[i * 4 + 1] = p[1], out[i * 4 + 2] = p[0], out[i * 4 + 3] = p[3];
-			}
+			// (A texture that's only sampled kept its bytes in the order they came: copied above.)
+			out[i * 4] = p[2], out[i * 4 + 1] = p[1], out[i * 4 + 2] = p[0], out[i * 4 + 3] = p[3];
 			break;
 		case GFX_FORMAT_RGB565: {
 			uint16_t const c = (uint16_t) ((p[0] * 31 + 127) / 255 << 11 | (p[1] * 63 + 127) / 255 << 5 | (p[2] * 31 + 127) / 255);
