@@ -199,7 +199,7 @@ static uint32_t x86pShift_(unsigned op, uint32_t a, unsigned count, unsigned n) 
 	}
 	uint32_t const over = ((a ^ before) >> top & 1) * X86_OF;
 	if (op & 4) {
-		x86pFlags_(X86_ARITHMETIC, x86pSzp_(a, n) | carry | over | (op & 1 ? 0 : a & X86_AF));
+		x86pFlags_(X86_ARITHMETIC, x86pSzp_(a, n) | carry | over | (op & 1 ? X86_AF : a & X86_AF));
 	} else {
 		x86pFlags_(X86_CF | X86_OF, carry | over);
 	}
@@ -319,11 +319,11 @@ static void x86pMultiply_(uint32_t b, bool isSigned, unsigned n) {
 		X86P_R16(X86_DX) = (uint16_t) high;
 	}
 	bool const fits = high == (isSigned && low >> (8 * n - 1) ? x86pMask_(n) : 0);
-	x86pFlags_(X86_ARITHMETIC, x86pSzp_(low, n) | (fits ? 0 : X86_CF | X86_OF));
+	x86pFlags_(X86_ARITHMETIC, x86pSzp_(high, n) | X86_AF | (fits ? 0 : X86_CF | X86_OF));
 }
 static uint32_t x86pMultiplyShort_(uint32_t a, uint32_t b) {
 	int32_t const product = (int32_t) (int16_t) a * (int16_t) b;
-	x86pFlags_(X86_ARITHMETIC, x86pSzp_((uint32_t) product, 2) | (product == (int16_t) product ? 0 : X86_CF | X86_OF));
+	x86pFlags_(X86_ARITHMETIC, x86pSzp_((uint32_t) product >> 16, 2) | X86_AF | (product == (int16_t) product ? 0 : X86_CF | X86_OF));
 	return (uint32_t) product & 0xffff;
 }
 
@@ -360,7 +360,15 @@ static void x86pDivide_(uint32_t b, bool isSigned, unsigned n) {
 			}
 		}
 		if (!ok) {
-			x86pFlags_(X86_ARITHMETIC, x86pSzp_((uint32_t) r, n) | X86_AF);
+			// (Its flags are those of the remainder it got to, put right: of a negative number it divides the complement)
+			uint32_t const size = (uint32_t) (by < 0 ? -by : by), from = over < 0 ? ~a : a;
+			uint32_t left = from >> bits & mask;
+			for (unsigned bit = bits; bit--;) {
+				left = (left << 1 | (from >> bit & 1)) & mask;
+				left -= left >= size ? size : 0;
+			}
+			uint32_t const got = ((left + (over < 0)) & mask) == size ? 0 : over < 0 ? ~left : left;
+			x86pFlags_(X86_ARITHMETIC, x86pSzp_(got, n) | X86_AF | ((left < size) != (by < 0) ? X86_CF | X86_OF : 0));
 			x86pRaise_(X86P_DE, false, 0);
 		}
 		quotient = (uint32_t) q & mask;
@@ -388,7 +396,16 @@ static void x86pAscii_(bool subtract) {
 	bool const adjust = (X86P_R8(0) & 15) > 9 || x86.flags & X86_AF;
 	uint32_t const ax = X86P_R16(X86_AX), by = adjust ? 0x106 : 0, after = subtract ? ax - by : ax + by;
 	X86P_R16(X86_AX) = (uint16_t) (after & 0xff0f);
-	x86pFlags_(X86_ARITHMETIC, x86pSzp_(after, 1) | (adjust ? X86_AF | X86_CF : 0));
+	uint32_t const overflow = (subtract ? ax & ~after : ~ax & after) & 0x80;
+	x86pFlags_(X86_ARITHMETIC, x86pSzp_(after, 1) | (adjust ? X86_AF | X86_CF : 0) | (overflow ? X86_OF : 0));
+}
+
+// Where a string instruction will write: a repeated one that can't has counted the next round already
+static inline void x86pStringCheck_(uint16_t di, unsigned n, unsigned repeat) {
+	uint16_t const cx = X86P_R16(X86_CX);
+	X86P_R16(X86_CX) = (uint16_t) (cx - (repeat != 0));
+	x86pCheck_(X86_ES, di, n, X86_WRITABLE);
+	X86P_R16(X86_CX) = cx;
 }
 
 // The string instructions, by their opcodes. A fault or an interrupt between two of a repeated one's rounds leaves it to go on
@@ -406,56 +423,62 @@ static void x86pString_(uint8_t op, unsigned repeat, int over) {
 		x86pSpend_(alone[kind]);
 	}
 	for (;;) {
+		// (The pointers and the count have moved on even when the memory then isn't there)
 		uint16_t const si = X86P_R16(X86_SI), di = X86P_R16(X86_DI);
-		bool compares = false;
+		bool const compares = (op & 0xf6) == 0xa6;
+		if (repeat && op >> 1 != 0x53) {
+			X86P_R16(X86_CX)--;
+		}
 		switch (op & 0xfe) {
 		case 0x6c:
-			x86pCheck_(X86_ES, di, n, X86_WRITABLE);
-			x86pWrite_(X86_ES, di, n, n == 1 ? X86P_IN8(X86P_R16(X86_DX)) : X86P_IN16(X86P_R16(X86_DX)));
 			X86P_R16(X86_DI) = (uint16_t) (di + by);
+			x86pStringCheck_(di, n, repeat);
+			x86pWrite_(X86_ES, di, n, n == 1 ? X86P_IN8(X86P_R16(X86_DX)) : X86P_IN16(X86P_R16(X86_DX)));
 			break;
 		case 0x6e: {
+			X86P_R16(X86_SI) = (uint16_t) (si + by);
 			uint32_t const data = x86pRead_(from, si, n);
 			if (n == 1) {
 				X86P_OUT8(X86P_R16(X86_DX), (uint8_t) data);
 			} else {
 				X86P_OUT16(X86P_R16(X86_DX), (uint16_t) data);
 			}
-			X86P_R16(X86_SI) = (uint16_t) (si + by);
 			break;
 		}
-		case 0xa4:
-			x86pWrite_(X86_ES, di, n, x86pRead_(from, si, n));
+		case 0xa4: {
 			X86P_R16(X86_SI) = (uint16_t) (si + by);
+			uint32_t const data = x86pRead_(from, si, n);
 			X86P_R16(X86_DI) = (uint16_t) (di + by);
+			x86pStringCheck_(di, n, repeat);
+			x86pWrite_(X86_ES, di, n, data);
 			break;
+		}
 		case 0xa6: {
-			uint32_t const a = x86pRead_(from, si, n), b = x86pRead_(X86_ES, di, n);
-			x86pSub_(a, b, 0, n);
-			X86P_R16(X86_SI) = (uint16_t) (si + by);
 			X86P_R16(X86_DI) = (uint16_t) (di + by);
-			compares = true;
+			uint32_t const b = x86pRead_(X86_ES, di, n);
+			X86P_R16(X86_CX) = (uint16_t) (X86P_R16(X86_CX) - (repeat != 0));
+			X86P_R16(X86_SI) = (uint16_t) (si + by);
+			x86pSub_(x86pRead_(from, si, n), b, 0, n);
 			break;
 		}
 		case 0xaa:
-			x86pWrite_(X86_ES, di, n, x86pReg_(X86_AX, n));
 			X86P_R16(X86_DI) = (uint16_t) (di + by);
+			x86pStringCheck_(di, n, repeat);
+			x86pWrite_(X86_ES, di, n, x86pReg_(X86_AX, n));
 			break;
 		case 0xac:
-			x86pSetReg_(X86_AX, n, x86pRead_(from, si, n));
 			X86P_R16(X86_SI) = (uint16_t) (si + by);
+			x86pSetReg_(X86_AX, n, x86pRead_(from, si, n));
 			break;
 		default:
-			x86pSub_(x86pReg_(X86_AX, n), x86pRead_(X86_ES, di, n), 0, n);
 			X86P_R16(X86_DI) = (uint16_t) (di + by);
-			compares = true;
+			x86pSub_(x86pReg_(X86_AX, n), x86pRead_(X86_ES, di, n), 0, n);
 			break;
 		}
 		if (!repeat) {
 			return;
 		}
 		x86pSpend_(each[kind]);
-		X86P_R16(X86_CX)--;
 		if (!X86P_R16(X86_CX) || (compares && !(x86.flags & X86_ZF) == (repeat == 0xf3))) {
 			return;
 		}
@@ -786,12 +809,12 @@ static void x86pInstruction_(void) {
 		break;
 	}
 	case 0x8f: {
-		uint32_t const data = x86pTop_(0);
 		struct X86pOperand const o = x86pModRm_(over);
-		x86pDrop_(2);
-		if (o.memory && !(o.offset + 1 <= x86.limit[o.segment])) {
-			x86pDrop_((unsigned) -2);
+		if (o.reg) {
+			x86pUndefined_();
 		}
+		uint32_t const data = x86pTop_(0);
+		x86pDrop_(2);
 		x86pPut_(&o, 2, data);
 		x86pSpend_(5);
 		break;
@@ -854,7 +877,11 @@ static void x86pInstruction_(void) {
 	}
 	case 0xc6: case 0xc7: {
 		struct X86pOperand const o = x86pModRm_(over);
-		x86pPut_(&o, n, x86pFetch_(n));
+		uint32_t const data = x86pFetch_(n);
+		if (o.reg) {
+			x86pUndefined_();
+		}
+		x86pPut_(&o, n, data);
 		x86pTime_(&o, 2, 3);
 		break;
 	}
@@ -894,7 +921,7 @@ static void x86pInstruction_(void) {
 		uint32_t const by = x86pFetch8_(), a = X86P_R8(0);
 		x86pSpend_(16);
 		if (!by) {
-			x86pLogic_(a, 1);
+			x86pLogic_(a >> 1, 1);
 			x86pRaise_(X86P_DE, false, 0);
 		}
 		X86P_R16(X86_AX) = (uint16_t) (a / by << 8 | a % by);
@@ -904,6 +931,7 @@ static void x86pInstruction_(void) {
 	case 0xd5: {
 		uint32_t const by = x86pFetch8_();
 		X86P_R16(X86_AX) = (uint16_t) x86pAdd_(X86P_R8(0), X86P_R8(4) * by & 0xff, 0, 1);
+		x86pFlags_(X86_OF, x86.flags & X86_CF ? X86_OF : 0);
 		x86pSpend_(14);
 		break;
 	}
