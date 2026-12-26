@@ -1115,6 +1115,8 @@ static void nibJoin(void) {
 			nib[256 + k] = in >= TURN - 5 ? 0xFF : in == 0 ? 0x55 : bytes[seed >> 16 & 7];
 			if (in >= AT && in < AT + 401) {
 				nib[256 + k] = in == AT + 200 ? 0x2C : in < AT + 200 || same ? 0x33 : 0xCC;
+			} else if (in == AT + 430 || in == AT + 431) {
+				nib[256 + k] = in == AT + 430 ? 0x7F : 0x55;
 			}
 		}
 		struct ArqDisk* const disk = arqDiskOpenCommodore(nib, sizeof(nib));
@@ -1124,6 +1126,7 @@ static void nibJoin(void) {
 			weak += t->weak[n >> 3] >> (~n & 7) & 1;
 		}
 		check("fillers out of step have weak cells between them alone", weak, same ? 0 : 17 * 8);
+		check("the sync after them that the file has cut short is whole", t ? t->count : 0, (TURN + !same) * 8);
 		arqDiskClose(disk);
 	}
 }

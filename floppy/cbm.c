@@ -291,7 +291,7 @@ static bool even(const uint8_t* b, uint32_t from, uint32_t to) {
 
 // The turn's start comes again at the end of a .nib's track. What a drive heard differently the second time, between two syncs, is weak:
 // that isn't so of a sector with the right sum, a cell or two that were heard wrong once, nor a gap that's even both times.
-static void nibWeak(struct ArqDiskTrack* t, const uint8_t* b, uint32_t start, uint32_t length, uint32_t lost) {
+static void nibWeak(struct ArqDiskTrack* t, const uint8_t* b, uint32_t start, uint32_t length, uint32_t lost, uint32_t cut) {
 	enum { SAME = 64, FEW = 8, SUMMED = 258 * 10 };
 	if (!start) {
 		return;
@@ -312,8 +312,8 @@ static void nibWeak(struct ArqDiskTrack* t, const uint8_t* b, uint32_t start, ui
 		uint32_t const in = second ? two : one, from = before, to = (second ? bitsTwo : bitsOne) - after;
 		bool const summed = from < SUMMED && nibGood(b + in, second ? sizeTwo : sizeOne);
 		if (before >= SAME && to > from + FEW && !summed && !(even(b + one, before, bitsOne - after) && even(b + two, before, bitsTwo - after))) {
-			// (in the turn, what's from the second time comes after a sync that was put back)
-			uint32_t const at = (in - start + (second ? lost : 0)) * 8;
+			// (in the turn, what's from the second time comes after a sync that was put back, and one that was cut short is a byte longer)
+			uint32_t const byte = in - start + (second ? lost : 0), at = (byte + (cut && byte >= cut)) * 8;
 			setWeak(t, at + from, at + to);
 		}
 		one += sizeOne, two += sizeTwo;
@@ -391,6 +391,37 @@ static void nibJoins(struct ArqDiskTrack* t) {
 	}
 }
 
+// Where fillers met out of step, the drive that made the file was out of step as well up to the next sync. That sync began in the middle of a
+// byte, which was never taken in: it looks too short to be one, but the byte after it begins with the 0 that ended it. The place in a turn
+// where the 1s it lost go; 0 when there's none.
+static uint32_t nibCutSync(const uint8_t* b, uint32_t size) {
+	enum { FILLER = 64, ODD = 8, NEAR = 400, CUT = 7, SYNC = 10 };
+	uint32_t ended = 0, joined = 0;
+	uint8_t was = 0;
+	for (uint32_t n = 0, end; n < size; n = end) {
+		for (end = n + 1; end < size && b[end] == b[n]; end++) {}
+		if (end - n >= FILLER) {
+			joined = joined || (ended && n - ended <= ODD && b[n] != was) ? end : 0;
+			ended = end, was = b[n];
+		}
+	}
+	unsigned ones = 0;
+	for (uint32_t n = joined * 8; joined && n < size * 8 && n < (joined + NEAR) * 8; n++) {
+		if (bitOf(b, n)) {
+			ones++;
+			continue;
+		}
+		if (ones >= SYNC) {
+			return 0;
+		}
+		if (ones >= CUT && !(n & 7)) {
+			return n / 8;
+		}
+		ones = 0;
+	}
+	return 0;
+}
+
 static const uint8_t* nibFind(const uint8_t* file, size_t size, unsigned half, unsigned* speed) {
 	for (unsigned n = 0; 0x11 + n * 2 < NIB_HEAD && NIB_HEAD + (size_t) (n + 1) * NIB_TRACK <= size; n++) {
 		if (file[0x10 + n * 2] == half + 2) {
@@ -456,15 +487,21 @@ static bool nibTrack(const uint8_t* file, size_t size, unsigned half, struct Arq
 	}
 	uint32_t start, again;
 	uint32_t const length = nibTurn(b, speed, &start, &again);
-	uint8_t turn[NIB_TRACK + 2];
+	uint8_t turn[NIB_TRACK + 3];
 	uint32_t const before = again - start, lost = nibLostSync(b, again);
 	memcpy(turn, b + start, before);
 	memset(turn + before, 0xFF, lost);
 	memcpy(turn + before + lost, b + again, length - before);
-	if (!finish(out, turn, length + lost)) {
+	uint32_t whole = length + lost;
+	uint32_t const cut = nibCutSync(turn, whole);
+	if (cut) {
+		memmove(turn + cut + 1, turn + cut, whole - cut);
+		turn[cut] = 0xFF, whole++;
+	}
+	if (!finish(out, turn, whole)) {
 		return false;
 	}
-	nibWeak(out, b, start, again, lost);
+	nibWeak(out, b, start, again, lost, cut);
 	nibPatches(out);
 	nibJoins(out);
 	return true;
