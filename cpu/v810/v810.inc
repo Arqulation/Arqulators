@@ -22,7 +22,11 @@
 //
 //   V810_AGAIN(m, c, from)     told of each branch taken backwards, from the address of the branch
 //   V810_TOLD(m, code, at)     told of each exception
-//   V810_BUS16                 for a V810 whose data bus is fixed to 16 bits: table 5-11's clocks for a word in two halves
+//   V810_OWN_BUS               the machine counts every clock of the bus: a load, store, input or output takes only what
+//                              its macro adds, and the machine also defines these three
+//   V810_BEGIN(m, c, op)       told of each instruction, once it's fetched and before it's done
+//   V810_UNCACHED(m, c, a)     adds the clocks of having the halfword of program at a, with the cache off
+//   V810_JUMP_CLOCKS(m, c)     what a branch that's taken or a jump takes
 //   V810_MORE(m, c, op, low)   for a V810 with instructions of its own: asked about opcodes 16, 1B and 1E (low is 0),
 //                              and about every 3E first (low is the second halfword). True if it was one: then
 //                              it did it, and moved c->pc and c->clock on.
@@ -30,11 +34,10 @@
 #include <stddef.h>
 #include <string.h>
 
-// What a word costs over a halfword, once the store buffer is full for a store
-#ifdef V810_BUS16
-#define V810_HALVES 2
-#else
-#define V810_HALVES 0
+#ifndef V810_OWN_BUS
+#define V810_BEGIN(m, c, op) ((void) 0)
+#define V810_UNCACHED(m, c, a) ((c)->clock += V810_MISS(m, c, a) / 2)
+#define V810_JUMP_CLOCKS(m, c) 3
 #endif
 
 #ifndef V810_AGAIN
@@ -117,7 +120,7 @@ static inline uint32_t V810_NAME(Fetch)(V810_BUS* m, struct V810* c, uint32_t a)
 			c->clock += V810_MISS(m, c, a);
 		}
 	} else {
-		c->clock += V810_MISS(m, c, a) / 2;
+		V810_UNCACHED(m, c, a);
 	}
 	return V810_FETCH(m, c, a);
 }
@@ -486,15 +489,22 @@ static inline void V810_NAME(Step)(V810_BUS* m, struct V810* c) {
 	uint32_t* const r = c->r;
 	uint32_t const pc = c->pc;
 	uint32_t const op = V810_NAME(Fetch)(m, c, pc);
+	V810_BEGIN(m, c, op);
 	unsigned const r1 = op & 31, r2 = op >> 5 & 31;
 	uint32_t const small = (uint32_t) ((int32_t) (op << 27) >> 27);
 	bool const loaded = c->loaded;
 	uint8_t const stored = c->stored;
 	c->loaded = false;
 	c->stored = 0;
+#ifdef V810_OWN_BUS
+#define V810_LOAD_CLOCKS ((void) loaded, 0)
+#define V810_IN_CLOCKS 0
+#define V810_STORE_CLOCKS 0
+#else
 #define V810_LOAD_CLOCKS (loaded ? 2 : 3)
+#define V810_IN_CLOCKS 3
 #define V810_STORE_CLOCKS (stored >= 2 ? 2 : 1)
-#define V810_STORE_WORD_CLOCKS (stored >= 2 ? 2 + V810_HALVES : 1)
+#endif
 #define V810_STORED (c->stored = stored < 2 ? stored + 1 : 2)
 	switch (op >> 10) {
 	case 0x00: r[r2] = r[r1]; goto one;
@@ -505,7 +515,7 @@ static inline void V810_NAME(Step)(V810_BUS* m, struct V810* c) {
 	case 0x05: r[r2] = V810_NAME(Shift)(c, 1, r[r2], r[r1] & 31); goto one;
 	case 0x07: r[r2] = V810_NAME(Shift)(c, 3, r[r2], r[r1] & 31); goto one;
 	case 0x06: // JMP
-		c->clock += 3;
+		c->clock += V810_JUMP_CLOCKS(m, c);
 		c->pc = r[r1] & ~1u;
 		break;
 	case 0x08: { // MUL
@@ -562,7 +572,7 @@ static inline void V810_NAME(Step)(V810_BUS* m, struct V810* c) {
 	case 0x20: case 0x21: case 0x22: case 0x23: case 0x24: case 0x25: case 0x26: case 0x27: // Bcond
 		if (V810_NAME(Condition)(c, op >> 9 & 15)) {
 			c->pc = pc + (uint32_t) ((int32_t) (op << 23) >> 23 & ~1);
-			c->clock += 3;
+			c->clock += V810_JUMP_CLOCKS(m, c);
 			if (op & 0x100) {
 				V810_AGAIN(m, c, pc);
 			}
@@ -582,7 +592,7 @@ static inline void V810_NAME(Step)(V810_BUS* m, struct V810* c) {
 			// fall through
 		case 0x2A: // JR
 			c->pc = pc + ((uint32_t) ((int32_t) (op << 22) >> 6) | (low & 0xFFFE));
-			c->clock += 3;
+			c->clock += V810_JUMP_CLOCKS(m, c);
 			break;
 		case 0x2C: r[r2] = V810_NAME(Logic)(c, r[r1] | low); c->clock++; break;
 		case 0x2D: r[r2] = V810_NAME(Logic)(c, r[r1] & low); c->clock++; break;
@@ -590,16 +600,16 @@ static inline void V810_NAME(Step)(V810_BUS* m, struct V810* c) {
 		case 0x2F: r[r2] = r[r1] + (low << 16); c->clock++; break; // MOVHI
 		case 0x30: c->clock += V810_LOAD_CLOCKS; r[r2] = (uint32_t) (int32_t) (int8_t) V810_LD8(m, c, a); c->loaded = true; break;
 		case 0x31: c->clock += V810_LOAD_CLOCKS; r[r2] = (uint32_t) (int32_t) (int16_t) V810_LD16(m, c, a & ~1u); c->loaded = true; break;
-		case 0x33: c->clock += V810_LOAD_CLOCKS + V810_HALVES; r[r2] = V810_LD32(m, c, a & ~3u); c->loaded = true; break;
+		case 0x33: c->clock += V810_LOAD_CLOCKS; r[r2] = V810_LD32(m, c, a & ~3u); c->loaded = true; break;
 		case 0x34: c->clock += V810_STORE_CLOCKS; V810_STORED; V810_ST8(m, c, a, (uint8_t) r[r2]); break;
 		case 0x35: c->clock += V810_STORE_CLOCKS; V810_STORED; V810_ST16(m, c, a & ~1u, (uint16_t) r[r2]); break;
-		case 0x37: c->clock += V810_STORE_WORD_CLOCKS; V810_STORED; V810_ST32(m, c, a & ~3u, r[r2]); break;
-		case 0x38: c->clock += 3; r[r2] = V810_IN8(m, c, a); break;
-		case 0x39: c->clock += 3; r[r2] = V810_IN16(m, c, a & ~1u); break;
-		case 0x3B: c->clock += 3 + V810_HALVES; r[r2] = V810_IN32(m, c, a & ~3u); break;
+		case 0x37: c->clock += V810_STORE_CLOCKS; V810_STORED; V810_ST32(m, c, a & ~3u, r[r2]); break;
+		case 0x38: c->clock += V810_IN_CLOCKS; r[r2] = V810_IN8(m, c, a); break;
+		case 0x39: c->clock += V810_IN_CLOCKS; r[r2] = V810_IN16(m, c, a & ~1u); break;
+		case 0x3B: c->clock += V810_IN_CLOCKS; r[r2] = V810_IN32(m, c, a & ~3u); break;
 		case 0x3A: { // CAXI
 			uint32_t const v = V810_LD32(m, c, a & ~3u);
-			c->clock += 22 + 2 * V810_HALVES;
+			c->clock += 22;
 			V810_NAME(Sub)(c, r[r2], v);
 			V810_ST32(m, c, a & ~3u, r[r2] == v ? r[30] : v);
 			r[r2] = v;
@@ -607,7 +617,7 @@ static inline void V810_NAME(Step)(V810_BUS* m, struct V810* c) {
 		}
 		case 0x3C: c->clock += V810_STORE_CLOCKS; V810_STORED; V810_OUT8(m, c, a, (uint8_t) r[r2]); break;
 		case 0x3D: c->clock += V810_STORE_CLOCKS; V810_STORED; V810_OUT16(m, c, a & ~1u, (uint16_t) r[r2]); break;
-		case 0x3F: c->clock += V810_STORE_WORD_CLOCKS; V810_STORED; V810_OUT32(m, c, a & ~3u, r[r2]); break;
+		case 0x3F: c->clock += V810_STORE_CLOCKS; V810_STORED; V810_OUT32(m, c, a & ~3u, r[r2]); break;
 		case 0x3E:
 			c->pc = pc;
 #ifdef V810_MORE
