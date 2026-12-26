@@ -1062,6 +1062,41 @@ static void nibLongTurn(void) {
 	arqDiskClose(disk);
 }
 
+// A few bytes nobody wrote in the middle of a track are weak; the same all round a track are some loader's own
+static void nibPatch(void) {
+	enum { TURN = 7700, TRACK = 8192, AT = 3000 };
+	static const uint8_t noise[2][12] = { { 0x11, 0x11, 0x11, 0x18, 0x89, 0x11, 0xC4, 0x44, 0x45, 0x11, 0x11, 0x12 }, { 0xE8, 0xA3, 0xC3, 0x0F, 0x53, 0x02, 0x39, 0x80, 0x88, 0x91, 0x23, 0x88 } };
+	for (unsigned c = 0; c < 4; c++) {
+		static uint8_t nib[256 + TRACK];
+		memset(nib, 0, sizeof(nib));
+		memcpy(nib, "MNIB-1541-RAW\1\0\0", 16);
+		nib[16] = 2, nib[17] = 3;
+		uint32_t seed = 3;
+		for (uint32_t k = 0; k < TRACK; k++) {
+			static const uint8_t bytes[8] = { 0x55, 0x65, 0xA9, 0xD6, 0x5B, 0xB5, 0x96, 0xAD };
+			seed = (k == TURN ? 3 : seed) * 1103515245 + 12345;
+			uint32_t const in = k % TURN;
+			nib[256 + k] = in >= TURN - 5 ? 0xFF : in == 0 ? 0x55 : bytes[seed >> 16 & 7];
+			if (c < 2 && in >= AT && in < AT + 12) {
+				nib[256 + k] = noise[c][in - AT];
+			} else if (c == 2 && in % 400 >= 100 && in % 400 < 112) {
+				nib[256 + k] = noise[0][in % 400 - 100];
+			} else if (c == 3 && in >= AT && in < AT + 45) {
+				nib[256 + k] = 0x88;
+			}
+		}
+		struct ArqDisk* const disk = arqDiskOpenCommodore(nib, sizeof(nib));
+		const struct ArqDiskTrack* const t = disk ? arqDiskTrack(disk, 0, 0) : NULL;
+		unsigned weak = 0;
+		for (uint32_t n = 0; t && t->weak && n < t->count; n++) {
+			weak += t->weak[n >> 3] >> (~n & 7) & 1;
+		}
+		check("only a patch that nobody wrote is weak", weak >= 40 && weak <= 100, c < 2);
+		check("and nothing else", weak == 0, c >= 2);
+		arqDiskClose(disk);
+	}
+}
+
 int main(void) {
 	sectorImage(80, 2, 9);
 	sectorImage(80, 1, 9);
@@ -1081,6 +1116,7 @@ int main(void) {
 	nibs();
 	nibShortSync();
 	nibLongTurn();
+	nibPatch();
 	dmkDisk();
 	trdDisk();
 	d88Disk();

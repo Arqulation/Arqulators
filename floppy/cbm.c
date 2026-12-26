@@ -314,6 +314,41 @@ static void nibWeak(struct ArqDiskTrack* t, const uint8_t* b, uint32_t start, ui
 	}
 }
 
+// Where writing stopped, once or twice on a track, there may be a few bytes that hold nothing anyone wrote, and a drive hears them another way
+// each time. A protection asks for that. They're runs of three 0s or more, which data never has, one after the other: some of them longer
+// still, or hardly anything else. (Longer stretches, and ones all round a track, are gaps and codes of a loader's own: those stay.)
+static void nibPatches(struct ArqDiskTrack* t) {
+	enum { NEAR = 48, RUNS = 5, LONGEST = 32 * 8, MOST = 2, LONG = 5 };
+	uint32_t found[MOST][2] = { { 0 } }, from = 0, last = 0, runs = 0, zeros = 0, longest = 0;
+	unsigned count = 0;
+	for (uint32_t n = 0; n <= t->count; n++) {
+		if (n < t->count && !bitOf(t->cells, n)) {
+			zeros++;
+			continue;
+		}
+		bool const run = zeros >= 3 && n < t->count;
+		if (runs && (n == t->count || (run && n - zeros - last > NEAR))) {
+			// (Three of them in two bytes or so are close to all there can be)
+			if (runs >= RUNS && last - from <= LONGEST && (longest >= LONG || runs * 16 >= (last - from) * 3)) {
+				if (count == MOST) {
+					return;
+				}
+				found[count][0] = from, found[count++][1] = last;
+			}
+			runs = 0;
+		}
+		if (run) {
+			from = runs ? from : n - zeros;
+			longest = !runs || zeros > longest ? zeros : longest;
+			runs++, last = n;
+		}
+		zeros = 0;
+	}
+	for (unsigned i = 0; i < count; i++) {
+		setWeak(t, found[i][0], found[i][1]);
+	}
+}
+
 static const uint8_t* nibFind(const uint8_t* file, size_t size, unsigned half, unsigned* speed) {
 	for (unsigned n = 0; 0x11 + n * 2 < NIB_HEAD && NIB_HEAD + (size_t) (n + 1) * NIB_TRACK <= size; n++) {
 		if (file[0x10 + n * 2] == half + 2) {
@@ -380,6 +415,7 @@ static bool nibTrack(const uint8_t* file, size_t size, unsigned half, struct Arq
 		return false;
 	}
 	nibWeak(out, b, start, again, lost);
+	nibPatches(out);
 	return true;
 }
 
