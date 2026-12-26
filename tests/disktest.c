@@ -1204,6 +1204,28 @@ static void nibAlike(void) {
 	arqDiskClose(disk);
 }
 
+// On a track without syncs, a first byte that was heard wrong is taken from where it comes again
+static void nibFirstByte(void) {
+	enum { TURN = 7212, TRACK = 8192 };
+	static const uint8_t bytes[8] = { 0x49, 0x65, 0xA9, 0xD6, 0x5B, 0xB5, 0x96, 0xAD };
+	static uint8_t nib[256 + TRACK];
+	memset(nib, 0, sizeof(nib));
+	memcpy(nib, "MNIB-1541-RAW\1\0\0", 16);
+	nib[16] = 2, nib[17] = 2;
+	uint32_t seed = 17;
+	for (uint32_t k = 0; k < TRACK; k++) {
+		seed = (k % TURN ? seed : 17) * 1103515245 + 12345;
+		nib[256 + k] = bytes[seed >> 16 & 7];
+	}
+	uint8_t const first = nib[256];
+	nib[256] = 0xE9;
+	struct ArqDisk* const disk = arqDiskOpenCommodore(nib, sizeof(nib));
+	const struct ArqDiskTrack* const t = disk ? arqDiskTrack(disk, 0, 0) : NULL;
+	check("a turn without syncs is as long as it is", t ? t->count : 0, TURN * 8);
+	check("and has its first byte as it's heard the second time", t ? t->cells[0] : 0, first);
+	arqDiskClose(disk);
+}
+
 int main(void) {
 	sectorImage(80, 2, 9);
 	sectorImage(80, 1, 9);
@@ -1228,6 +1250,7 @@ int main(void) {
 	nibNoisyGap();
 	nibMidSector();
 	nibAlike();
+	nibFirstByte();
 	dmkDisk();
 	trdDisk();
 	d88Disk();

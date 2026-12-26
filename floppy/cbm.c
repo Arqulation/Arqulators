@@ -490,6 +490,11 @@ static bool nibTrack(const uint8_t* file, size_t size, unsigned half, struct Arq
 	uint8_t turn[NIB_TRACK + 3];
 	uint32_t const before = again - start, lost = nibLostSync(b, again);
 	memcpy(turn, b + start, before);
+	// (On a track without syncs the program began anywhere, and its first byte is often half of another. The second time it's whole)
+	enum { ALIKE = 32 };
+	if (!start && again + ALIKE < NIB_TRACK && !memcmp(b + 1, b + again + 1, ALIKE)) {
+		turn[0] = b[again];
+	}
 	memset(turn + before, 0xFF, lost);
 	memcpy(turn + before + lost, b + again, length - before);
 	uint32_t whole = length + lost;
