@@ -1492,7 +1492,7 @@ static void m68020Power(void) {
 
 static __attribute__((cold, unused)) void m68020Loaded(void) {  // after its struct was put back, from anywhere: nothing in it can lead outside
 	m20_lists();
-	cpu.i &= 7, cpu.sfc &= 7, cpu.dfc &= 7, cpu.cacr &= 3, cpu.level &= 7;
+	cpu.i &= 7, cpu.sfc &= 7, cpu.dfc &= 7, cpu.cacr &= M68020_MC68030 ? 0x13 : 3, cpu.cacrHigh &= 0x33, cpu.level &= 7;
 	cpu.x &= 1, cpu.c &= 1;
 	cpu.s &= 1, cpu.m &= 1, cpu.t1 &= 1, cpu.t0 &= 1;
 	cpu.stopped &= 1, cpu.halted &= 1, cpu.faulting &= 1, cpu.flow &= 1, cpu.refused &= 1;
