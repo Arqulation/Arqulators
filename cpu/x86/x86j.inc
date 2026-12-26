@@ -15,10 +15,10 @@
 // instruction it doesn't know, a device that could need more time than there is) leaves it before the instruction, which x86e.inc then
 // runs. So compiled code only ever does what is plain, and there is one place that says what the rest does.
 //
-// Written with emit/'s generators through the few operations in x86j-a64.h and x86j-x64.h. The program's registers have the host's for good. Its
+// Written with emit/'s generators through the few operations in x86j-a64.h, x86j-a32.h and x86j-x64.h. The program's registers have the host's for good. Its
 // flags are worked out only when something looks at them: until then the operands are kept, where they are if nothing overwrites them.
 
-#if (defined(__x86_64__) || defined(__aarch64__)) && defined(__linux__)
+#if (defined(__x86_64__) || defined(__aarch64__) || (defined(__arm__) && defined(__ARM_ARCH) && __ARM_ARCH >= 7)) && defined(__linux__)
 #define X86J_HERE 1
 #include <stdlib.h>
 #include <string.h>
@@ -26,6 +26,8 @@
 #include <stddef.h>
 #if defined(__aarch64__)
 #include "a64/emit.h"
+#elif defined(__arm__)
+#include "a32/emit.h"
 #else
 #include "x64/emit.h"
 #endif
@@ -47,7 +49,7 @@ enum X86jReason { J_LINK = 1, J_LINK_AWAY, J_LOOK, J_BAIL, J_SHORT };
 enum X86jKind { J_HELD, J_ADDED, J_CARRIED, J_SUBBED, J_BORROWED, J_LOGIC, J_SHLED, J_SHRED, J_SARED, J_TIMES, J_MULTIPLIED, J_SHLDED, J_SHRDED, J_DYNAMIC = 15 };
 enum { J_STEP_NONE, J_STEP_UP, J_STEP_DOWN, J_STEP_DYNAMIC = 15 };
 
-struct X86jEntry { uint32_t ip, view; void* code; };
+struct X86jEntry { uint32_t ip, view; uint64_t code; };   // (16 bytes everywhere)
 // What compiled code reads and writes, at the start of the code memory so that it is near
 struct X86jFrame {
 	uint8_t *ram, *readable, *writable;       // and a byte for each page there could be: 0, it can just be read or written
@@ -134,6 +136,8 @@ static struct {
 
 #if defined(__aarch64__)
 #include "x86j-a64.h"
+#elif defined(__arm__)
+#include "x86j-a32.h"
 #else
 #include "x86j-x64.h"
 #endif
@@ -2239,9 +2243,9 @@ static int x86jBlocks_(void) {
 	enum X86jReason why;
 	for (;;) {
 		struct X86jBlock const* const b = &x86j_.blocks[index];
-		f->lookup[b->ip & (X86J_LOOKUP - 1)] = (struct X86jEntry) { b->ip, b->view, b->checked };
+		f->lookup[b->ip & (X86J_LOOKUP - 1)] = (struct X86jEntry) { b->ip, b->view, (uintptr_t) b->checked };
 		if (x86j_.views[b->view].mode & J_IN_REAL) {
-			f->far[b->ip & (X86J_LOOKUP - 1)] = (struct X86jEntry) { b->ip | x86j_.views[b->view].base << 12, x86j_.views[b->view].world, b->checked };
+			f->far[b->ip & (X86J_LOOKUP - 1)] = (struct X86jEntry) { b->ip | x86j_.views[b->view].base << 12, x86j_.views[b->view].world, (uintptr_t) b->checked };
 		}
 		enum X86jReason (*enter)(void*);
 		memcpy(&enter, &x86j_.enter, sizeof(enter));
