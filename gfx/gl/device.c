@@ -169,7 +169,9 @@ GfxDevice* gfxGlCreate(const struct GfxGlOptions* options, char* error, size_t e
 	}
 	// Framebuffer fetch, the coherent kind that needs no barrier between draws.
 	d->base.caps.framebufferFetch = gglHas(d, "GL_EXT_shader_framebuffer_fetch");
-	if (!gglHas(d, "GL_EXT_shader_framebuffer_fetch_non_coherent")) {
+	// The barrier before a pass that fetches (gglBeginPass) isn't sent on Broadcom's V3D (Raspberry Pi 4 and 5):
+	// it doesn't need it, and it took over 1% of a game's run time there.
+	if (!gglHas(d, "GL_EXT_shader_framebuffer_fetch_non_coherent") || (renderer && !strncmp(renderer, "V3D", 3))) {
 		d->gl.FramebufferFetchBarrierEXT = NULL;
 	}
 	d->base.caps.gl = true;
