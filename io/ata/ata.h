@@ -44,6 +44,7 @@ uint16_t ataRead(struct AtaDisk* d, struct Ata* a, struct AtaKept* k, unsigned r
 void ataWrite(struct AtaDisk* d, struct Ata* a, struct AtaKept* k, unsigned reg, uint16_t data, int64_t now);
 uint8_t ataState(const struct AtaDisk* d, struct Ata* a, int64_t now);  // the status, with the interrupt left as it is
 void ataControl(const struct AtaDisk* d, struct Ata* a, uint8_t data, int64_t now);
+bool ataDmaAsks(const struct Ata* a);  // whether a DMA read has a word to take, with ataRead(ATA_DATA)
 bool ataIrq(const struct Ata* a);     // its interrupt line, after any of these
 void ataHappen(struct AtaDisk* d, struct Ata* a, struct AtaKept* k, int64_t now);
 void ataFrame(struct Ata* a, int64_t units);
