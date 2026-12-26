@@ -66,6 +66,12 @@ its options come after the section's own.
 - **Help** is one or two plain sentences: what it does, what it costs, and "Applies on Restart." when it
   does.
 - **Values** keep their strings; their labels read Off and On for `disabled` and `enabled`.
+- **Left Stick as D-Pad** is the name, in every emulator, for the left stick pressing the D-pad: key
+  `arq_<system>_left_stick_dpad`, in Input, on by default, made with `libretro/stickdpad.h`. Its help is "The
+  left stick presses the D-pad too. Off: the game ignores the left stick." The stick keeps its own job, whatever
+  the option says, on a port whose device or game uses it: a paddle, wheel, spinner, pen, light gun, mouse or
+  analog pad. The input descriptors name the stick by what it does on that port, and leave it out when it does
+  nothing.
 - Public text names no games (see STRUCTURE.md).
 
 ## Keys never change
