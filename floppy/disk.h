@@ -9,7 +9,7 @@
 // Amiga's Paula which has none, reads and writes the cells; what they mean (MFM, sync marks, sectors) is the
 // controller's.
 //
-// Opens .ipf (the Software Preservation Society's, for any machine), .adf (the Amiga's sectors), .st and the MSX's and PC's .dsk (sectors alone), and the Amstrad CPC's
+// Opens .ipf (the Software Preservation Society's, for any machine), .fdi (Disk2FDI's, of what a drive read), .adf (the Amiga's sectors), .st and the MSX's and PC's .dsk (sectors alone), and the Amstrad CPC's
 // and Spectrum +3's .dsk, standard and extended, .trd and .scl (the Spectrum's TR-DOS: its sectors, and its files alone, which are put on
 // a disk as TR-DOS would), .dmk (a track's bytes and where its sectors' marks are, for double density) and .d88 (Japanese computers':
 // each track's sectors, as a controller read them), Acorn's .adf, .adm and .adl (ADFS's sectors), and in single density its .ssd,
@@ -48,7 +48,7 @@ struct ArqDiskTrack {
 	bool changed;                // a machine has written on it
 };
 
-enum ArqDiskKind { ARQ_DISK_ADF, ARQ_DISK_SECTORS, ARQ_DISK_CPC, ARQ_DISK_IPF, ARQ_DISK_DMK, ARQ_DISK_TRD, ARQ_DISK_D88, ARQ_DISK_DFS, ARQ_DISK_FSD, ARQ_DISK_ADFS };
+enum ArqDiskKind { ARQ_DISK_ADF, ARQ_DISK_SECTORS, ARQ_DISK_CPC, ARQ_DISK_IPF, ARQ_DISK_DMK, ARQ_DISK_TRD, ARQ_DISK_D88, ARQ_DISK_DFS, ARQ_DISK_FSD, ARQ_DISK_ADFS, ARQ_DISK_FDI };
 
 // The machines an image says it's for, each a bit (1 << ARQ_DISK_AMIGA), by .ipf's numbers
 enum ArqDiskPlatform {

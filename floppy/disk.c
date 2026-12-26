@@ -4,6 +4,7 @@
 #include "disk.h"
 
 #include "crc32.h"
+#include "fdi.h"
 #include "ipf.h"
 
 #include <stdlib.h>
@@ -25,6 +26,7 @@ struct ArqDisk {
 	unsigned cylinders, heads, sectors;  // (sectors: ADF and SECTORS)
 	uint32_t most;                       // the most cells a written track may have
 	struct Ipf ipf;                      // IPF
+	struct Fdi fdi;                      // FDI
 	bool extended;                       // CPC: the extended .dsk
 	uint32_t length;                     // DMK: a track's bytes in the file
 	uint32_t starts[ARQ_DISK_CYLINDERS]; // FSD: where each track is in the file, 0 for none
@@ -1043,6 +1045,15 @@ static bool identify(struct ArqDisk* d) {
 		d->heads = d->ipf.heads;
 		return true;
 	}
+	if (fdiIs(d->file, d->size)) {
+		d->kind = ARQ_DISK_FDI;
+		if (!fdiOpen(&d->fdi, d->file, d->size)) {
+			return false;
+		}
+		d->cylinders = d->fdi.cylinders;
+		d->heads = d->fdi.heads;
+		return true;
+	}
 	if (d->size >= 0x200 && (!memcmp(d->file, "MV - CPC", 8) || !memcmp(d->file, "EXTENDED", 8))) {
 		d->kind = ARQ_DISK_CPC;
 		d->extended = d->file[0] == 'E';
@@ -1192,6 +1203,7 @@ static struct ArqDiskTrack* trackOf(struct ArqDisk* d, unsigned cylinder, unsign
 		made = d->kind == ARQ_DISK_IPF ? ipfTrack(&d->ipf, d->file, cylinder * ARQ_DISK_HEADS + head, t) : d->kind == ARQ_DISK_ADF ? amigaTrack(d, t, cylinder, head) : d->kind == ARQ_DISK_CPC ? cpcTrack(d, t, cylinder, head) :
 			d->kind == ARQ_DISK_DMK ? dmkTrack(d, t, cylinder, head) : d->kind == ARQ_DISK_TRD ? trdTrack(d, t, cylinder, head) :
 			d->kind == ARQ_DISK_DFS ? dfsTrack(d, t, cylinder, head) : d->kind == ARQ_DISK_ADFS ? adfsTrack(d, t, cylinder, head) : d->kind == ARQ_DISK_FSD ? fsdTrack(d, t, cylinder) :
+			d->kind == ARQ_DISK_FDI ? fdiTrack(&d->fdi, d->file, cylinder * ARQ_DISK_HEADS + head, t) :
 			d->kind == ARQ_DISK_D88 ? d88TrackMade(d, t, cylinder, head) :
 			sectorsTrack(d, t, cylinder, head);
 	}
