@@ -421,7 +421,7 @@ M20_INSTRUCTION(toRegister) {  // a: what, b: the size
 
 M20_INSTRUCTION(toAddress) {
 	uint32_t const s = m20_extend(b, m20_operand(M20_Fetch, b, ea));
-	M68020_IDLE(a == M20_Cmp ? 4 : 2);
+	M68020_IDLE(a == M20_Cmp || (M68020_MC68030 && b == 2) ? 4 : 2);
 	if (a == M20_Cmp) m20_compare(4, s, cpu.r[AX]);
 	else cpu.r[AX] += a == M20_Add ? s : -s;
 }
