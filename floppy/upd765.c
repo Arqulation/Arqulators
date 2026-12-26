@@ -14,6 +14,9 @@ enum { BYTE_TIME = 32000, CELL_TIME = 2000, READY_TIME = 2 * ARQ_DISK_TURN, TRAC
 // A drive is ready two turns after its motor starts, and stays so for a turn after it stops, while the disk runs on:
 // some of the +3's games turn it off and on again and read at once.
 
+// Single density's marks: a byte's cells, a clock and a bit by turns, without some of the clocks
+enum { FM_INDEX = 0xF77A, FM_ID = 0xF57E, FM_DATA = 0xF56F, FM_DELETED = 0xF56A };
+
 enum { ST0_ABNORMAL = 0x40, ST0_INVALID = 0x80, ST0_READY_CHANGED = 0xC0, ST0_SEEK_END = 0x20, ST0_CHECK = 0x10, ST0_NOT_READY = 0x08 };
 enum { ST1_END = 0x80, ST1_DATA_ERROR = 0x20, ST1_OVERRUN = 0x10, ST1_NO_DATA = 0x04, ST1_PROTECTED = 0x02, ST1_NO_MARK = 0x01 };
 enum { ST2_DELETED = 0x40, ST2_DATA_ERROR = 0x20, ST2_WRONG_CYLINDER = 0x10, ST2_SCAN_EQUAL = 0x08, ST2_SCAN_FAILED = 0x04,
@@ -29,6 +32,11 @@ enum { ID_C = 2, ID_H, ID_R, ID_N, LAST_R, GAP, DTL };
 
 static unsigned unit(const struct Upd765* f) {
 	return f->command[1] & 1;
+}
+
+// A command without its MF bit is in single density, whose bytes take twice as long
+static bool isSingle(const struct Upd765* f) {
+	return !(f->command[0] & 0x40);
 }
 
 static unsigned head(const struct Upd765* f) {
@@ -61,6 +69,10 @@ static const struct ArqDiskTrack* track(const struct Upd765* f, const struct Upd
 // At high density its clock is twice as fast, and the disk turns 6 times where it did 5: by the disk's time, all takes 3/5 as long
 static inline uint32_t chipTime(const struct Upd765* f, uint32_t time) {
 	return f->high ? time / 5 * 3 : time;
+}
+
+static uint32_t byteTime(const struct Upd765* f) {
+	return chipTime(f, isSingle(f) ? 2 * BYTE_TIME : BYTE_TIME);
 }
 
 static uint32_t ticks(const struct Upd765* f, const struct Upd765Drives* d, uint32_t milliseconds) {
@@ -214,7 +226,7 @@ static void idRead(struct Upd765* f) {
 		f->segment = SEGMENT_GAP_2;
 		f->segmentLeft = 0;
 		f->chunkBytes = 0;
-		f->wait = chipTime(f, BYTE_TIME);
+		f->wait = byteTime(f);
 		f->moved = 0;
 		f->request = REQUEST_WRITE;
 		return;
@@ -331,11 +343,42 @@ static void dataByte(struct Upd765* f, uint8_t byte) {
 	f->request = REQUEST_READ;
 }
 
+static void addressMark(struct Upd765* f, uint8_t byte) {
+	if (f->step == STEP_ID && byte == 0xFE) {
+		f->fields = 6;
+	} else if (f->step == STEP_MARK) {
+		if (byte == 0xFB || byte == 0xF8) {
+			markRead(f, byte);
+		} else if (byte == 0xFE) {
+			noDataMark(f);
+		}
+	}
+}
+
+// Single density: a pulse is as long as two of the disk's cells, so it takes them in pairs, wherever in a pair one is
 static void readCell(struct Upd765* f, unsigned bit) {
+	bool const single = isSingle(f), inField = f->step == STEP_DATA || f->fields;
+	if (single) {
+		if (!(f->at.cell & 1)) {
+			f->half = (uint8_t) bit;
+			return;
+		}
+		bit |= f->half;
+	}
+	f->crc = single && !inField ? (uint16_t) (f->crc << 1 | f->shift >> 15) : f->crc;   // (the byte before, until a mark is found)
 	f->shift = (uint16_t) (f->shift << 1 | bit);
-	bool const inField = f->step == STEP_DATA || f->fields;
-	if (f->step == STEP_MARK && !f->synced && ++f->cells > 43 * 16) {
+	if (f->step == STEP_MARK && !f->synced && ++f->cells > (single ? 30 * 16 : 43 * 16)) {
 		noDataMark(f);
+		return;
+	}
+	if (single && !inField) {
+		// A mark is a byte with clocks missing, after a 0
+		uint8_t const mark = f->crc != 0xAAAA ? 0 : f->shift == FM_ID ? 0xFE : f->shift == FM_DATA ? 0xFB : f->shift == FM_DELETED ? 0xF8 : 0;
+		if (mark) {
+			f->bits = 0;
+			f->crc = crcOf(0xFFFF, mark);
+			addressMark(f, mark);
+		}
 		return;
 	}
 	if (!inField && f->shift == 0x4489) {
@@ -364,15 +407,7 @@ static void readCell(struct Upd765* f, unsigned bit) {
 		// The byte after the sync marks; the CRC takes in the three before it
 		f->synced = 0;
 		f->crc = crcOf(0xCDB4, byte);
-		if (f->step == STEP_ID && byte == 0xFE) {
-			f->fields = 6;
-		} else if (f->step == STEP_MARK) {
-			if (byte == 0xFB || byte == 0xF8) {
-				markRead(f, byte);
-			} else if (byte == 0xFE) {
-				noDataMark(f);
-			}
-		}
+		addressMark(f, byte);
 	}
 }
 
@@ -400,8 +435,30 @@ static void flush(struct Upd765* f, const struct Upd765Drives* d) {
 	f->chunkBytes = 0;
 }
 
+static void putSingle(struct Upd765* f, uint8_t byte, uint16_t mark) {
+	unsigned half = mark;
+	for (int i = 7; !mark && i >= 0; i--) {
+		half |= (2u | (byte >> i & 1)) << 2 * i;
+	}
+	uint32_t cells = 0;
+	for (int i = 15; i >= 0; i--) {
+		cells = cells << 2 | (half >> i & 1) << 1;
+	}
+	for (int i = 24; i >= 0; i -= 8) {
+		f->chunk[f->chunkBytes++] = (uint8_t) (cells >> i);
+	}
+}
+
 static void putByte(struct Upd765* f, const struct Upd765Drives* d, uint8_t byte, uint16_t mark) {
 	unsigned cells = mark;
+	if (isSingle(f)) {
+		f->crc = crcOf(f->crc, byte);
+		putSingle(f, byte, mark);
+		if (f->chunkBytes > sizeof(f->chunk) - 4) {
+			flush(f, d);
+		}
+		return;
+	}
 	if (!mark) {
 		unsigned last = f->last;
 		for (int i = 7; i >= 0; i--) {
@@ -420,19 +477,19 @@ static void putByte(struct Upd765* f, const struct Upd765Drives* d, uint8_t byte
 }
 
 static unsigned segmentLength(const struct Upd765* f) {
-	bool const format = f->mode == MODE_FORMAT;
+	bool const format = f->mode == MODE_FORMAT, single = isSingle(f);
 	switch (f->segment) {
-	case 0: return 80;
+	case 0: return single ? 40 : 80;
 	case 2: case 6: case 12: return 3;
 	case 3: case 7: case SEGMENT_MARK: return 1;
-	case 4: return 50;
+	case 4: return single ? 26 : 50;
 	case SEGMENT_ID: return 4;
 	case 9: case 15: return 2;
-	case SEGMENT_GAP_2: return 22;
+	case SEGMENT_GAP_2: return single ? 11 : 22;
 	case SEGMENT_DATA: return sizeOf(format ? f->command[2] : f->command[ID_N]);
 	case SEGMENT_GAP_3: return format ? f->command[4] : 1;
 	case SEGMENT_GAP_4: return UINT16_MAX;
-	default: return 12;
+	default: return single ? 6 : 12;
 	}
 }
 
@@ -449,22 +506,25 @@ static bool take(struct Upd765* f, const struct Upd765Drives* d, uint8_t* byte) 
 
 // The byte that ends after some time from now
 static void writeByte(struct Upd765* f, const struct Upd765Drives* d, uint32_t time) {
-	bool const format = f->mode == MODE_FORMAT;
+	bool const format = f->mode == MODE_FORMAT, single = isSingle(f);
 	if (!f->segmentLeft) {
 		f->segmentLeft = (uint16_t) segmentLength(f);
 	}
-	uint8_t byte = 0x4E;
+	uint8_t byte = single ? 0xFF : 0x4E;
 	uint16_t mark = 0;
 	bool open = true;
 	switch (f->segment) {
 	case 1: case 5: case 11: byte = 0; break;
 	case 2: byte = 0xC2, mark = 0x5224; break;
-	case 3: byte = 0xFC; break;
+	case 3: byte = 0xFC, mark = single ? FM_INDEX : 0; break;
 	case 6: case 12:
 		byte = 0xA1, mark = 0x4489;
 		f->crc = f->segmentLeft == 3 ? 0xFFFF : f->crc;
 		break;
-	case 7: byte = 0xFE; break;
+	case 7:
+		byte = 0xFE, mark = single ? FM_ID : 0;
+		f->crc = single ? 0xFFFF : f->crc;
+		break;
 	case SEGMENT_ID:
 		if (!take(f, d, &byte)) {
 			return;
@@ -473,7 +533,10 @@ static void writeByte(struct Upd765* f, const struct Upd765Drives* d, uint32_t t
 		break;
 	case 9: case 15: byte = (uint8_t) (f->crc >> 8); break;
 	case SEGMENT_GAP_2: open = format; break;
-	case SEGMENT_MARK: byte = f->deleted ? 0xF8 : 0xFB; break;
+	case SEGMENT_MARK:
+		byte = f->deleted ? 0xF8 : 0xFB, mark = !single ? 0 : f->deleted ? FM_DELETED : FM_DATA;
+		f->crc = single ? 0xFFFF : f->crc;
+		break;
 	case SEGMENT_DATA:
 		if (format) {
 			byte = f->command[5];
@@ -498,6 +561,7 @@ static void writeByte(struct Upd765* f, const struct Upd765Drives* d, uint32_t t
 		return;
 	}
 	f->segment++;
+	f->segment += single && (f->segment == 2 || f->segment == 6 || f->segment == 12);   // (its marks have none before them)
 	if (f->segment == SEGMENT_GAP_3 && !format) {
 		f->segmentLeft = 1;
 	} else if (f->segment == SEGMENT_GAP_4 && !format) {
@@ -519,7 +583,7 @@ static void beginWrite(struct Upd765* f) {
 	f->chunkBytes = 0;
 	f->written = 0;
 	f->last = 0;
-	f->wait = chipTime(f, BYTE_TIME);
+	f->wait = byteTime(f);
 }
 
 static void headDown(struct Upd765* f, const struct Upd765Drives* d) {
@@ -754,7 +818,7 @@ static uint32_t runTransfer(struct Upd765* f, const struct Upd765Drives* d, uint
 			return time;
 		}
 		time = f->wait;
-		f->wait = chipTime(f, BYTE_TIME);
+		f->wait = byteTime(f);
 		writeByte(f, d, time);
 		return time;
 	}
@@ -846,6 +910,7 @@ void upd765Changed(struct Upd765* f, const struct Upd765Drives* d) {
 
 void upd765Loaded(struct Upd765* f, const struct Upd765Drives* d) {
 	f->high &= 1;
+	f->half &= 1;
 	f->angle %= ARQ_DISK_TURN;
 	f->written %= ARQ_DISK_TURN;
 	f->spinning = f->spinning < FULL_SPEED ? f->spinning : FULL_SPEED;

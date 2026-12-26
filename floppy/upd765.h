@@ -61,6 +61,7 @@ struct Upd765 {
 	uint8_t scanMet, segment;
 	uint8_t chunk[1024];
 	uint8_t high;               // upd765Density
+	uint8_t half;               // of a cell in single density, which is two of the disk's: the first
 };
 
 void upd765Reset(struct Upd765* f);
