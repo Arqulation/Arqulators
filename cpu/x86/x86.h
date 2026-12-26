@@ -32,7 +32,7 @@ enum X86Due { X86_NOTHING, X86_TRAP, X86_NMI, X86_INTR };
 
 // What a segment may be used for
 enum X86Rights { X86_READABLE = 1, X86_WRITABLE = 2, X86_DOWN = 4, X86_CODE = 8, X86_CONFORMING = 16, X86_LEVEL = 32,
-	X86_WIDE = 128 };                // (LEVEL times the privilege level; WIDE is 32 bits where the descriptor doesn't say otherwise)
+	X86_BIG = 128 };                // (LEVEL times the privilege level; WIDE is 32 bits where the descriptor doesn't say otherwise)
 enum { X86_PE = 1, X86_MP = 2, X86_EM = 4, X86_TS = 8, X86_ET = 16 };
 static uint32_t const X86_PG = 0x80000000;   // the machine status word
 

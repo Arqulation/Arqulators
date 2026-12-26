@@ -24,7 +24,7 @@ static inline bool x86eProtected_(void) { return (x86.cr0 & X86_PE) && !(x86.fla
 
 static inline bool x86eInside_(uint32_t limit, unsigned rights, uint32_t offset, unsigned n) {
 	uint32_t const last = offset + (n - 1);
-	return last >= offset && (rights & X86_DOWN ? offset > limit && last <= (rights & X86_WIDE ? 0xffffffff : 0xffff) : last <= limit);
+	return last >= offset && (rights & X86_DOWN ? offset > limit && last <= (rights & X86_BIG ? 0xffffffff : 0xffff) : last <= limit);
 }
 static inline void x86eCheck_(unsigned segment, uint32_t offset, unsigned n, unsigned rights) {
 	if (__builtin_expect(!x86eInside_(x86.limit[segment], x86.rights[segment], offset, n) || (x86.rights[segment] & rights) != rights, 0)) {
@@ -176,7 +176,7 @@ static inline uint32_t x86eFetch_(unsigned n) {
 static inline uint32_t x86eFetchSigned_(void) { return (uint32_t) (int32_t) (int8_t) x86eFetch_(1); }
 
 // The stack, whose segment says how wide its pointer is
-static inline uint32_t x86eSpan_(void) { return x86.rights[X86_SS] & X86_WIDE ? 0xffffffff : 0xffff; }
+static inline uint32_t x86eSpan_(void) { return x86.rights[X86_SS] & X86_BIG ? 0xffffffff : 0xffff; }
 static inline uint32_t x86eSp_(uint32_t more) { return (x86.r[X86_SP] + more) & x86eSpan_(); }
 static inline void x86eSetSp_(uint32_t sp) { x86.r[X86_SP] = (x86.r[X86_SP] & ~x86eSpan_()) | (sp & x86eSpan_()); }
 static inline void x86ePush_(uint32_t data, unsigned n) {
@@ -248,7 +248,7 @@ static struct X86eDescriptor x86eNeed_(uint32_t selector, unsigned vector, unsig
 	return d;
 }
 
-static inline uint8_t x86eRights_(const struct X86eDescriptor* d) { return (uint8_t) (x86pRights_(d->access) | (d->wide ? X86_WIDE : 0)); }
+static inline uint8_t x86eRights_(const struct X86eDescriptor* d) { return (uint8_t) (x86pRights_(d->access) | (d->wide ? X86_BIG : 0)); }
 static void x86eCache_(unsigned segment, uint32_t selector, const struct X86eDescriptor* d) {
 	if (!(d->access & X86P_ACCESSED)) {
 		x86eOwnStore_(d->at + 5, 1, d->access | X86P_ACCESSED);
@@ -1511,7 +1511,7 @@ static void x86eInstruction_(void) {
 	unsigned repeat = 0;
 	uint32_t op;
 	bool locked = false;
-	bool const wide = x86.rights[X86_CS] & X86_WIDE;
+	bool const wide = x86.rights[X86_CS] & X86_BIG;
 	x86pFirst_ = x86.ip;
 	x86eNow_.over = -1;
 	x86eNow_.size = wide ? 4 : 2;
