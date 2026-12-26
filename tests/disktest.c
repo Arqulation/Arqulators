@@ -924,6 +924,65 @@ static void pieces(void) {
 	check("bits wrong in tracks written in pieces", wrong, 0);
 }
 
+// A .nib of tracks whose sectors are all alike but for their headers, longer than a drive's own: none is lost. One track is as wide as two,
+// and has the half between; and one reads differently the second time round, which is noise there and nowhere else.
+static void nibs(void) {
+	enum { LONGER = 7840, TRACK = 8192, NOISY = 3 };
+	static uint8_t sectors[174848], nib[256 + 5 * TRACK];
+	memset(nib, 0, sizeof(nib));
+	struct ArqDisk* const plain = arqDiskOpenCommodore(sectors, sizeof(sectors));
+	memcpy(nib, "MNIB-1541-RAW\1\0\0", 16);
+	for (unsigned n = 0; plain && n < 5; n++) {
+		unsigned const track = n < 4 ? n + 1 : 4;  // (the fifth is the fourth again)
+		const struct ArqDiskTrack* const t = arqDiskTrack(plain, (track - 1) * 2, 0);
+		uint32_t const size = t->count / 8;
+		uint8_t turn[LONGER];
+		uint32_t from = 0, at = 0;
+		while (!(t->cells[from] == 0xFF && t->cells[from + 1] == 0x52)) {
+			from++;
+		}
+		from++;
+		// (The gap that makes it longer goes before the sync at its end)
+		for (uint32_t k = 0; k < size - 5; k++) {
+			turn[at++] = t->cells[(from + k) % size];
+		}
+		while (at < LONGER - 5) {
+			turn[at++] = 0x55;
+		}
+		memset(turn + at, 0xFF, 5);
+		uint8_t* const out = nib + 256 + n * TRACK;
+		for (uint32_t k = 0; k < TRACK; k++) {
+			out[k] = turn[k % LONGER];
+		}
+		nib[16 + 2 * n] = (uint8_t) (2 * (n + 1)), nib[17 + 2 * n] = 3;
+		if (track == NOISY) {
+			// (in the gap after the first sector's header)
+			uint32_t const gap = 12;
+			static const uint8_t heard[2][3] = { { 0x33, 0xE7, 0x35 }, { 0x2C, 0xB9, 0xF3 } };
+			memcpy(out + gap, heard[0], 3);
+			memcpy(out + LONGER + gap, heard[1], 3);
+		}
+	}
+	arqDiskClose(plain);
+	struct ArqDisk* const disk = arqDiskOpenCommodore(nib, sizeof(nib));
+	check("a .nib opens", disk != NULL, 1);
+	for (unsigned track = 1; disk && track <= 5; track++) {
+		const struct ArqDiskTrack* const t = arqDiskTrack(disk, (track - 1) * 2, 0);
+		unsigned weak = 0;
+		for (uint32_t n = 0; t->weak && n < t->count; n++) {
+			weak += t->weak[n >> 3] >> (~n & 7) & 1;
+		}
+		check("a .nib's turn is whole", t->count, LONGER * 8);
+		check("noise only where it is", weak > 8 && weak <= 24, track == NOISY);
+		check("and nowhere else", weak != 0, track == NOISY);
+	}
+	if (disk) {
+		check("a wide track has its half", arqDiskTrack(disk, 7, 0)->count, LONGER * 8);
+		check("two tracks have none", arqDiskTrack(disk, 1, 0)->count == LONGER * 8, 0);
+	}
+	arqDiskClose(disk);
+}
+
 int main(void) {
 	sectorImage(80, 2, 9);
 	sectorImage(80, 1, 9);
@@ -940,6 +999,7 @@ int main(void) {
 	ipfDisk();
 	writes();
 	pieces();
+	nibs();
 	dmkDisk();
 	trdDisk();
 	d88Disk();

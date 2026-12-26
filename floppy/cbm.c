@@ -52,7 +52,7 @@ enum CbmKind cbmIs(const uint8_t* file, size_t size) {
 
 static void setWeak(struct ArqDiskTrack* t, uint32_t from, uint32_t to) {
 	t->weak = t->weak ? t->weak : calloc(1, (t->count + 7) / 8);
-	for (uint32_t n = from; t->weak && n < to; n++) {
+	for (uint32_t n = from; t->weak && n < to && n < t->count; n++) {
 		t->weak[n >> 3] |= (uint8_t) (0x80 >> (n & 7));
 	}
 }
@@ -173,35 +173,61 @@ static bool g64Track(const uint8_t* file, size_t size, unsigned half, struct Arq
 	return length && length <= CBM_CELLS_MOST / 8 && length <= size - 2 - at && finish(out, file + at + 2, (uint32_t) length);
 }
 
-// A .nib has 8 KB of each track, which is more than a turn: how long the turn is shows where the bytes come again. The drive took them in
-// a byte at a time from the last sync, so a sync can be a byte longer the second time, and only the bytes up to a few syncs on are the same.
+// A .nib has 8 KB of each track, which is more than a turn: how long the turn is shows where its start comes again. The drive took the bytes
+// in from the last sync, so they are the same until the next, and that can be a byte longer the second time. Sectors are often alike but for
+// their headers: a length that has those wrong is wrong, however much else is the same, and filler (GCR's comes again every five bytes) tells
+// nothing. The gaps can be heard otherwise the second time, so the length that is clearly the best will do. start is after the first sync.
 static uint32_t nibTurn(const uint8_t* b, unsigned speed, uint32_t* start) {
+	enum { COMPARED = 800, WRONG = 8, HOPELESS = -400, ENOUGH = 8, CLEAR = 24 };
 	uint32_t const usual = cbmTurn(speed), least = usual - usual / 20;
-	uint32_t const most = usual + usual / 20 < NIB_TRACK - 64 ? usual + usual / 20 : NIB_TRACK - 64;
+	uint32_t const most = usual + usual / 20 < NIB_TRACK - 32 ? usual + usual / 20 : NIB_TRACK - 32;
 	uint32_t from = 0;
 	while (from < 1000 && !(b[from] == 0xFF && b[from + 1] != 0xFF)) {
 		from++;
 	}
 	from = from == 1000 ? 0 : from + 1;
-	uint32_t best = 0, bestSame = 0;
-	for (uint32_t length = least; length <= most && from + length + 32 < NIB_TRACK; length++) {
-		uint32_t same = 0;
-		uint32_t const room = NIB_TRACK - from - length < 400 ? NIB_TRACK - from - length : 400;
-		for (uint32_t n = 0; n < room; n++) {
-			same += b[from + n] == b[from + n + length];
-			if (n == 24 && same < 12) {
-				break;
+	uint32_t best = 0;
+	int32_t bestScore = HOPELESS, nextScore = HOPELESS;
+	for (uint32_t length = least; length <= most; length++) {
+		int32_t score = 0;
+		for (uint32_t one = 0, two = length; one < COMPARED && two < NIB_TRACK; one++, two++) {
+			if (b[one] == 0xFF && b[two] == 0xFF) {
+				while (one + 1 < COMPARED && b[one + 1] == 0xFF) {
+					one++;
+				}
+				while (two + 1 < NIB_TRACK && b[two + 1] == 0xFF) {
+					two++;
+				}
+			} else if (b[one] != b[two]) {
+				score -= WRONG;
+				if (score <= HOPELESS) {
+					break;
+				}
+			} else {
+				score += one > 4 && b[one] != b[one - 5] && b[one] != b[one - 1];
 			}
 		}
-		if (same > bestSame) {
-			bestSame = same, best = length;
+		if (score > bestScore) {
+			nextScore = bestScore, bestScore = score, best = length;
+		} else if (score > nextScore) {
+			nextScore = score;
 		}
 	}
 	*start = from;
-	return bestSame >= 24 ? best : usual < NIB_TRACK - from ? usual : NIB_TRACK - from;
+	return (bestScore >= ENOUGH || bestScore - nextScore >= CLEAR) && from + best <= NIB_TRACK ? best : usual < NIB_TRACK - from ? usual : NIB_TRACK - from;
 }
 
-// The bytes from one sync to the next, from a place on: where they start, and how many there are before the next sync's
+// How many bytes there are from a place to the next sync; 0 when that isn't there. (A sync's first cells may be the end of the byte before
+// it. Noise can have two FFs in a row too. A sync as short as that is missed both times, which does no harm.)
+static uint32_t nibSize(const uint8_t* b, uint32_t at, uint32_t end) {
+	uint32_t n = at;
+	while (n + 2 < end && !(b[n] == 0xFF && b[n + 1] == 0xFF && b[n + 2] == 0xFF)) {
+		n++;
+	}
+	return n + 2 < end ? n - at : 0;
+}
+
+// The same of what follows the next sync from a place on, which moves there
 static uint32_t nibBlock(const uint8_t* b, uint32_t* at, uint32_t end) {
 	uint32_t n = *at;
 	while (n < end && b[n] != 0xFF) {
@@ -211,11 +237,7 @@ static uint32_t nibBlock(const uint8_t* b, uint32_t* at, uint32_t end) {
 		n++;
 	}
 	*at = n;
-	// (Noise can have two FFs in a row too. A sync as short as that is missed both times, which does no harm.)
-	while (n + 2 < end && !(b[n] == 0xFF && b[n + 1] == 0xFF && b[n + 2] == 0xFF)) {
-		n++;
-	}
-	return n + 2 < end ? n - *at : 0;
+	return nibSize(b, n, end);
 }
 
 // Whether a block is one of DOS's sectors, and its sum is right
@@ -254,12 +276,10 @@ static void nibWeak(struct ArqDiskTrack* t, const uint8_t* b, uint32_t start, ui
 	if (!start) {
 		return;
 	}
-	uint32_t one = start - 1, two = one + length;  // (the turn starts after a sync)
-	for (unsigned blocks = 0; blocks < 64; blocks++) {
-		uint32_t const sizeOne = nibBlock(b, &one, start + length), sizeTwo = nibBlock(b, &two, NIB_TRACK);
-		if (!sizeOne || !sizeTwo) {
-			return;
-		}
+	// (What comes before the first sync is in the turn as it was heard the second time)
+	uint32_t one = 0, two = length;
+	uint32_t sizeOne = nibSize(b, one, start + length), sizeTwo = nibSize(b, two, NIB_TRACK);
+	for (unsigned blocks = 0; blocks < 64 && sizeOne && sizeTwo; blocks++) {
 		uint32_t const bitsOne = sizeOne * 8, bitsTwo = sizeTwo * 8, least = bitsOne < bitsTwo ? bitsOne : bitsTwo;
 		uint32_t before = 0, after = 0;
 		while (before < least && bitOf(b + one, before) == bitOf(b + two, before)) {
@@ -268,31 +288,67 @@ static void nibWeak(struct ArqDiskTrack* t, const uint8_t* b, uint32_t start, ui
 		while (after < least - before && bitOf(b + one, bitsOne - 1 - after) == bitOf(b + two, bitsTwo - 1 - after)) {
 			after++;
 		}
-		uint32_t from = before, to = bitsOne - after;
-		if (nibGood(b + one, sizeOne) && from < SUMMED) {
-			from = to;
-		}
-		if (before >= SAME && to > from + FEW && !(even(b + one, from, to) && even(b + two, before, bitsTwo - after))) {
-			setWeak(t, (one - start) * 8 + from, (one - start) * 8 + to);
+		bool const second = one < start;
+		uint32_t const in = second ? two : one, from = before, to = (second ? bitsTwo : bitsOne) - after;
+		bool const summed = from < SUMMED && nibGood(b + in, second ? sizeTwo : sizeOne);
+		if (before >= SAME && to > from + FEW && !summed && !(even(b + one, before, bitsOne - after) && even(b + two, before, bitsTwo - after))) {
+			setWeak(t, (in - start) * 8 + from, (in - start) * 8 + to);
 		}
 		one += sizeOne, two += sizeTwo;
+		sizeOne = nibBlock(b, &one, start + length), sizeTwo = nibBlock(b, &two, NIB_TRACK);
 	}
 }
 
-static bool nibTrack(const uint8_t* file, size_t size, unsigned half, struct ArqDiskTrack* out) {
+static const uint8_t* nibFind(const uint8_t* file, size_t size, unsigned half, unsigned* speed) {
 	for (unsigned n = 0; 0x11 + n * 2 < NIB_HEAD && NIB_HEAD + (size_t) (n + 1) * NIB_TRACK <= size; n++) {
 		if (file[0x10 + n * 2] == half + 2) {
-			const uint8_t* const b = file + NIB_HEAD + n * NIB_TRACK;
-			uint32_t start;
-			uint32_t const length = nibTurn(b, file[0x11 + n * 2] & 3, &start);
-			if (!finish(out, b + start, length)) {
-				return false;
-			}
-			nibWeak(out, b, start, length);
-			return true;
+			*speed = file[0x11 + n * 2] & 3;
+			return file + NIB_HEAD + n * NIB_TRACK;
 		}
 	}
-	return false;
+	return NULL;
+}
+
+// Whether two tracks are the same one, written as wide as both: nearly all the blocks on one are on the other, those with its number too
+static bool nibWide(const uint8_t* one, const uint8_t* two) {
+	enum { START = 9, FEWEST = 8 };
+	unsigned blocks = 0, same = 0;
+	uint32_t at = 0, size;
+	while ((size = nibBlock(one, &at, NIB_TRACK)) != 0) {
+		if (size >= START) {
+			uint32_t other = 0, length;
+			bool found = false;
+			while (!found && (length = nibBlock(two, &other, NIB_TRACK)) != 0) {
+				uint32_t const most = size < length ? size : length, part = most < 64 ? START : 64;
+				found = length >= START && !memcmp(one + at, two + other, part);
+				other += length;
+			}
+			blocks++, same += found;
+		}
+		at += size;
+	}
+	return blocks >= FEWEST && same * 8 >= blocks * 7;
+}
+
+static bool nibTrack(const uint8_t* file, size_t size, unsigned half, struct ArqDiskTrack* out) {
+	unsigned speed, above;
+	const uint8_t* b = nibFind(file, size, half, &speed);
+	if (!b && half & 1) {
+		// (Most have no half tracks. A protection steps over a wide one, and finds the same all the way.)
+		const uint8_t* const next = nibFind(file, size, half + 1, &above);
+		b = nibFind(file, size, half - 1, &speed);
+		b = b && next && speed == above && nibWide(b, next) ? b : NULL;
+	}
+	if (!b) {
+		return false;
+	}
+	uint32_t start;
+	uint32_t const length = nibTurn(b, speed, &start);
+	if (!finish(out, b + start, length)) {
+		return false;
+	}
+	nibWeak(out, b, start, length);
+	return true;
 }
 
 bool cbmTrack(enum CbmKind kind, const uint8_t* file, size_t size, unsigned half, struct ArqDiskTrack* out) {
