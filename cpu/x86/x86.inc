@@ -49,11 +49,13 @@ static inline void x86Decide_(bool fetch) {
 static void x86Tick_(unsigned queue) {
 	X86_CLOCK(x86.t ? x86.cycle : X86_IDLE, x86.t, queue);
 	(void) queue;
+	x86.seen = (uint8_t) (x86.seen << 2 | x86.nmi << 1 | x86.irq);
+	x86.flushed = 0;
 	x86.queued += x86.arriving;   // (what a fetch brought can be read from the second clock after its T4)
 	x86.arriving = 0;
 	switch (x86.t) {
 	case 1:
-		x86.t = 2;
+		x86.t = x86.cycle == X86_HALT ? 0 : 2;   // (telling the machine it has halted takes a clock)
 		return;
 	case 2:
 		x86.t = 3;
@@ -87,7 +89,7 @@ static void x86Tick_(unsigned queue) {
 				x86.arriving = 1;
 			}
 		}
-		x86.rested = 0;
+		x86.rested = x86.cycle != X86_FETCH;
 		// (Asked for in T4 itself: too late for a fetch already decided on, which is dropped)
 		if (x86.next && (x86.next != X86_FETCH || (!x86.asked && !x86.suspended))) {
 			x86.cycle = x86.next;
@@ -98,6 +100,13 @@ static void x86Tick_(unsigned queue) {
 		x86.next = X86_IDLE;
 		return;
 	default:
+		if (x86.halting && x86.next != X86_FETCH) {
+			x86.halting = 0;
+			x86.next = X86_IDLE;
+			x86.cycle = X86_HALT;
+			x86.t = 1;
+			return;
+		}
 		if (x86.next == X86_FETCH && (x86.asked || x86.suspended)) {
 			x86.next = X86_IDLE;
 			return;
@@ -165,6 +174,7 @@ static inline void x86Flush_(void) {
 	x86.suspended = 0;
 	x86.rested = 1;
 	x86Tick_(X86_EMPTIED);
+	x86.flushed = 1;
 }
 
 // A cycle of the execution unit's, from asking for it to the clock before its last: T4
@@ -370,6 +380,38 @@ static uint32_t x86Shift_(unsigned op, uint32_t a, unsigned count, bool word) {
 
 // --- Interrupts
 
+// The lines count as they were a few clocks before the instruction's end
+#ifndef X86_NMI_SEEN
+#define X86_NMI_SEEN 3
+#define X86_IRQ_SEEN 2
+#endif
+static inline bool x86NmiSeen_(void) { return x86.nmi && x86.seen >> (2 * X86_NMI_SEEN + 1) & 1; }
+static inline bool x86IrqSeen_(uint32_t flags) { return x86.seen >> (2 * X86_IRQ_SEEN) & 1 && flags & X86_IF; }
+
+// What comes before the next instruction, decided as one ends; trap: whether it began with TF set; flags: with the IF that counts
+static inline void x86End_(bool trap, uint32_t flags) {
+	// (A trap comes last, and isn't forgotten when another goes first. After STI only INTR has to wait)
+	x86.barred = x86.inhibit == 1;
+	x86.held = x86.inhibit == 2;
+	x86.trapped = trap && x86.inhibit != 1;
+	x86.due = x86.inhibit == 1 ? X86_NOTHING : x86NmiSeen_() ? X86_NMI : x86IrqSeen_(flags) && !x86.inhibit ? X86_INTR :
+		x86.trapped ? X86_TRAP : X86_NOTHING;
+	x86.inhibit = 0;
+	x86.waited = x86.flushed;
+}
+
+// Up to where the next instruction's first byte can be read, or an interrupt comes instead: with the queue empty, one that
+// arrives meanwhile is still in time
+static inline void x86Ready_(void) {
+	while (!x86.due && !x86.queued && !x86.halted) {
+		x86Tick_(X86_NOT_READ);
+		x86.waited += x86.waited < 4;
+		if (!x86.barred) {
+			x86.due = x86NmiSeen_() ? X86_NMI : x86IrqSeen_(x86.flags) && !x86.held ? X86_INTR : X86_NOTHING;
+		}
+	}
+}
+
 static void x86Interrupt_(uint8_t vector) {
 	uint32_t const at = vector * 4u;   // (read before the pushes, which may land on it)
 	if (X86_WIDE_) {
@@ -394,6 +436,29 @@ static void x86Interrupt_(uint8_t vector) {
 	x86Flush_();
 	x86Work_(2);
 	x86Push_(back);
+}
+
+// The one that is due. An INTR is acknowledged twice, the second time for its vector
+static void x86Due_(void) {
+	unsigned const due = x86.due, whole = due == X86_INTR ? 2 : 4, lead = whole > x86.waited ? whole - x86.waited : 0;
+	uint8_t vector = due == X86_TRAP ? 1 : 2;
+	x86.halted = 0;
+	x86.waited = 0;
+	x86Work_(lead);
+	if (due == X86_INTR) {
+		x86Cycle_(X86_ACK, false);
+		x86.suspended = 1;
+		x86Work_(2);
+		x86Cycle_(X86_ACK, false);
+		vector = (uint8_t) X86_ACKNOWLEDGE();
+		x86Work_(1);
+	} else {
+		x86.nmi = due == X86_NMI ? 0 : x86.nmi;
+	}
+	bool const trap = due != X86_TRAP && x86.trapped;
+	x86Interrupt_(vector);
+	x86End_(trap, x86.flags);
+	x86.tracing = 0;
 }
 
 // --- Multiplying and dividing
@@ -637,8 +702,11 @@ static void x86String_(uint8_t op, uint8_t repeat, int over) {
 			return;
 		}
 		x86Work_(between);
-		if (X86_R16(X86_CX) && (x86.nmi || x86.flags & X86_TF || (x86.irq && x86.flags & X86_IF))) {
+		if (x86NmiSeen_() || x86.tracing || x86IrqSeen_(x86.flags)) {
+			x86Suspend_();
+			x86Work_(4);
 			x86.ip = (x86.ip - 2) & 0xffff;
+			x86Flush_();
 			return;
 		}
 	}
@@ -768,22 +836,21 @@ static void x86CallFar_(uint32_t cs, uint32_t ip) {
 // --- One instruction
 
 static __attribute__((unused)) void x86Instruction(void) {
-	if (x86.inhibit) {
-		x86.inhibit = 0;
-	} else if (x86.nmi) {
-		x86.nmi = 0;
-		x86.halted = 0;
-		x86Interrupt_(2);
-		return;
-	} else if (x86.irq && x86.flags & X86_IF) {
-		x86.halted = 0;
-		x86Interrupt_((uint8_t) X86_ACKNOWLEDGE());
+	x86Ready_();
+	if (x86.due) {
+		x86Due_();
 		return;
 	}
 	if (x86.halted) {
+		x86Work_(1);
+		if (!x86.halting && !x86.t) {
+			x86End_(x86.tracing, x86.flags);
+			x86.suspended = !x86.due;
+		}
 		return;
 	}
-	uint32_t const trap = x86.flags & X86_TF;
+	bool const trap = x86.tracing;
+	uint32_t const before = x86.flags;
 	int over = -1;
 	uint8_t repeat = 0, op;
 	for (;;) {
@@ -948,7 +1015,9 @@ static __attribute__((unused)) void x86Instruction(void) {
 		x86CallFar_(cs, ip);
 		break;
 	}
-	case 0x9b: break;   // WAIT: the TEST pin is held ready until there is an 8087
+	case 0x9b:   // WAIT, for TEST; an interrupt comes in between, and then it waits again
+		x86Work_(3);
+		break;
 	case 0x9c: x86Work_(4); x86Push_(x86.flags); break;
 	case 0x9d: x86Work_(1); x86.flags = (x86Pop_() & X86_FLAGS_KEPT) | X86_FLAGS_ONES; break;
 	case 0x9e: x86Work_(3); x86Flags_(0xff, (X86_R8(4) & 0xd5) | 2); break;
@@ -983,12 +1052,13 @@ static __attribute__((unused)) void x86Instruction(void) {
 		uint32_t const ip = x86Pop_();
 		x86Go_(ip, word ? 0 : 1);
 		X86_R16(X86_SP) = (uint16_t) (X86_R16(X86_SP) + more);
+		x86Work_(word ? 1 : 2);
 		break;
 	}
 	case 0xc8: case 0xc9: case 0xca: case 0xcb: {
 		x86Work_(1);
 		uint32_t const more = word ? 0 : x86Fetch16_();
-		x86Work_(2);
+		x86Work_(word ? 2 : 1);
 		uint32_t const ip = x86Pop_();
 		x86Suspend_();
 		x86Work_(2);
@@ -997,6 +1067,7 @@ static __attribute__((unused)) void x86Instruction(void) {
 		x86.ip = ip;
 		x86Flush_();
 		X86_R16(X86_SP) = (uint16_t) (X86_R16(X86_SP) + more);
+		x86Work_(word ? 1 : 2);
 		break;
 	}
 	case 0xc4: case 0xc5: {
@@ -1019,7 +1090,7 @@ static __attribute__((unused)) void x86Instruction(void) {
 	case 0xcd: {
 		x86Work_(1);
 		uint8_t const vector = x86Fetch8_();
-		x86Work_(X86_WIDE_ ? 3 : 1);
+		x86Work_(X86_WIDE_ ? 2 : 1);
 		x86Interrupt_(vector);
 		break;
 	}
@@ -1124,7 +1195,11 @@ static __attribute__((unused)) void x86Instruction(void) {
 	case 0xed: x86Work_(1); X86_R16(X86_AX) = (uint16_t) x86In_(X86_R16(X86_DX), true); break;
 	case 0xee: x86Work_(2); x86Out_(X86_R16(X86_DX), false, X86_R8(0)); break;
 	case 0xef: x86Work_(2); x86Out_(X86_R16(X86_DX), true, X86_R16(X86_AX)); break;
-	case 0xf4: x86.halted = 1; break;
+	case 0xf4:
+		x86.halting = 1;
+		x86Work_(1);
+		x86.halted = x86.suspended = 1;
+		break;
 	case 0xf5: x86Work_(1); x86.flags ^= X86_CF; break;
 	case 0xf6: case 0xf7: x86Group3_(word, repeat, over); break;
 	case 0xf8: case 0xf9: x86Work_(1); x86Flags_(X86_CF, op & 1); break;
@@ -1132,17 +1207,17 @@ static __attribute__((unused)) void x86Instruction(void) {
 	case 0xfb:
 		x86Work_(1);
 		// (An interrupt waits for the instruction after it, if they were off)
-		x86.inhibit = !(x86.flags & X86_IF);
+		x86.inhibit = x86.flags & X86_IF ? 0 : 2;
 		x86.flags |= X86_IF;
 		break;
 	case 0xfc: case 0xfd: x86Work_(1); x86Flags_(X86_DF, op & 1 ? X86_DF : 0); break;
 	case 0xfe: case 0xff: x86Group5_(word, over); break;
 	default: break;   // (the prefixes: not here)
 	}
-	if (trap && !x86.inhibit) {
-		x86.halted = 0;
-		x86Interrupt_(1);
-	}
+	// Flags from the stack: IRET's TF traps at once; POPF's come in the last clock, too late for an interrupt right after it and
+	// for the next instruction to begin with TF
+	x86End_(trap || (op == 0xcf && x86.flags & X86_TF), op == 0x9d ? before : x86.flags);
+	x86.tracing = ((op == 0x9d ? before : x86.flags) & X86_TF) != 0;
 }
 
 static __attribute__((unused)) void x86Nmi(void) { x86.nmi = 1; }
@@ -1164,9 +1239,27 @@ static __attribute__((cold, unused)) void x86Loaded(void) {
 	x86.address &= 0xffff;
 	x86.flags = (x86.flags & X86_FLAGS_KEPT) | X86_FLAGS_ONES;
 	x86.halted = x86.halted != 0;
-	x86.inhibit = x86.inhibit != 0;
+	x86.inhibit = x86.inhibit <= 2 ? x86.inhibit : 0;
+	x86.trapped = x86.trapped != 0;
+	x86.tracing = x86.tracing != 0;
 	x86.irq = x86.irq != 0;
 	x86.nmi = x86.nmi != 0;
+	x86.test = x86.test != 0;
+	x86.due = x86.due <= X86_INTR ? x86.due : X86_NOTHING;
+	x86.flushed = x86.flushed != 0;
+	x86.waited = x86.waited <= 4 ? x86.waited : 0;
+	x86.halting = x86.halting && x86.halted;
+	x86.barred = x86.barred != 0;
+	x86.held = x86.held != 0;
+	x86.queued = x86.queued <= x86QueueSize_() ? x86.queued : 0;
+	x86.arriving = x86.queued + x86.arriving <= x86QueueSize_() ? x86.arriving : 0;
+	x86.t = x86.t <= 4 ? x86.t : 0;
+	x86.cycle = x86.cycle <= X86_HALT ? x86.cycle : X86_IDLE;
+	x86.next = x86.next <= X86_HALT ? x86.next : X86_IDLE;
+	x86.asked = X86_IDLE;   // (none is asked for between two instructions)
+	x86.again = 0;
+	x86.rested = x86.rested != 0;
+	x86.suspended = x86.halted;
 }
 
 #undef X86_R16

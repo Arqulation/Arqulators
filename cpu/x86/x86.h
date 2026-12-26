@@ -24,6 +24,8 @@ enum {
 
 enum X86Cycle { X86_IDLE, X86_FETCH, X86_READ, X86_WRITE, X86_IN, X86_OUT, X86_ACK, X86_HALT };
 
+enum X86Due { X86_NOTHING, X86_TRAP, X86_NMI, X86_INTR };
+
 struct X86 {
 	uint32_t r[8];        // AX CX DX BX SP BP SI DI
 	uint32_t base[6];     // where each segment starts
@@ -33,9 +35,12 @@ struct X86 {
 	uint16_t s[6];        // ES CS SS DS FS GS
 	uint16_t bus;         // the last word read or written as data: what a far pointer in a register starts with
 	uint8_t halted;       // HLT: nothing until an interrupt
-	uint8_t inhibit;      // no interrupt or trap before the next instruction (a segment register was loaded)
+	uint8_t inhibit;      // before the next instruction: 1 no interrupt or trap (a segment register was loaded), 2 no INTR (STI)
 	uint8_t irq;          // the INTR line
 	uint8_t nmi;          // an edge on NMI, not yet taken
+	uint8_t test;         // the TEST line, high: WAIT waits (an 8087 is busy)
+	uint8_t due;          // what comes before the next instruction: enum X86Due
+	uint8_t seen;         // INTR and NMI as they were in the last clocks, two bits a clock, the latest lowest
 	// The bus unit: what it has fetched ahead, and the bus cycle it is in
 	uint8_t queue[6];     // the next instruction bytes, those from ip on
 	uint8_t queued;       // how many
@@ -48,8 +53,14 @@ struct X86 {
 	uint8_t suspended;    // no fetching (a jump is on its way)
 	uint8_t asked;        // the cycle the execution unit is waiting for, 0 none
 	uint8_t arriving;     // bytes the last fetch brought, not yet to be read
-	uint8_t reserved[2];
+	uint8_t waited;       // clocks since the instruction ended with none of the next one's bytes fetched, up to 4
+	uint8_t barred;       // while so waiting: no interrupt may come...
+	uint8_t held;         // ...or no INTR
+	uint8_t halting;      // the bus unit has a halt cycle to do
+	uint8_t flushed;      // the queue was emptied in the last clock
+	uint8_t trapped;      // the instruction that ended began with TF set, and its trap hasn't come yet
+	uint8_t tracing;      // TF, as the next instruction begins with it
 };
-_Static_assert(sizeof(struct X86) == 104, "struct X86 has no padding");
+_Static_assert(sizeof(struct X86) == 112, "struct X86 has no padding");
 
 #endif
