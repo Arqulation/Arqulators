@@ -27,7 +27,8 @@ enum { X86_FLAGS_KEPT = 0x0fd5, X86_FLAGS_ONES = 0xf002 };
 //
 // A bus cycle is T1 to T4, with the machine's wait states after T3. What follows it is decided in T3: the cycle the execution
 // unit has asked for, or a fetch if the queue will have room for it, or nothing. From idle a cycle starts two clocks after
-// it is decided, a fetch not being decided on in the first idle clock.
+// it is decided, a fetch only being decided on in the first idle clock when
+// the queue has two bytes or fewer.
 
 #define X86_WIDE_ (X86_WIDE)
 enum { X86_NOT_READ, X86_FIRST, X86_EMPTIED, X86_NEXT };   // what the queue did in a clock, as its status pins say it
@@ -102,7 +103,7 @@ static void x86Tick_(unsigned queue) {
 			return;
 		}
 		if (!x86.next) {
-			x86Decide_(x86.rested && x86Room_(0));
+			x86Decide_((x86.rested || x86.queued <= 2) && x86Room_(0));
 			x86.rested = 1;
 			return;
 		}
@@ -371,12 +372,17 @@ static uint32_t x86Shift_(unsigned op, uint32_t a, unsigned count, bool word) {
 
 static void x86Interrupt_(uint8_t vector) {
 	uint32_t const at = vector * 4u;   // (read before the pushes, which may land on it)
-	x86Suspend_();
-	x86Work_(2);
+	if (X86_WIDE_) {
+		x86Suspend_();
+		x86Work_(2);
+	} else {
+		x86Work_(2);   // (the 8088 as measured starts these reads sooner, and goes on fetching)
+	}
 	uint16_t const ip = (uint16_t) x86ReadAt_(at);
 	x86Work_(1);
 	uint16_t const cs = (uint16_t) x86ReadAt_(at + 2);
-	x86Work_(2);
+	x86Suspend_();
+	x86Work_(1);
 	x86Push_(x86.flags);
 	x86.flags &= ~(uint32_t) (X86_IF | X86_TF);
 	x86Work_(5);
@@ -413,28 +419,39 @@ static void x86Multiply_(uint32_t b, bool isSigned, bool turned, bool word) {
 	// The flags are those of adding the low half's sign to the high half: zero when the product fits
 	uint32_t const sign = isSigned ? low >> (bits - 1) : 0, rest = (high + sign) & mask;
 	x86Flags_(X86_ARITHMETIC, x86Szp_(rest, word) | (sign && (high & 15) == 15 ? X86_AF : 0) | (rest ? X86_CF | X86_OF : 0));
+	// Clocks: a bit of the accumulator at a time, one more for each that is set; more to turn signs round
+	bool const less = isSigned && a >> (bits - 1), other = isSigned && b >> (bits - 1) & 1;
+	uint32_t const size = less ? (0u - a) & mask : a, by = other ? (0u - b) & mask : b & mask;
+	bool const turn = less != (other != turned);
+	x86Work_((word ? 116u : 68u) + (isSigned ? 10 : 0) + (unsigned) __builtin_popcount(size) + (less ? 2 : 0) - other +
+		(turn ? 12u - (by >> (bits - 1)) : 0) - (rest != 0));
 }
 
 // The chip's division, a bit at a time, since its flags are those of the last compare it kept: a bit shifted out of the trial
-// remainder means the divisor fits, and then the compare's flags aren't stored. False for a quotient that doesn't fit.
-static bool x86Divide_(uint32_t dividend, uint32_t divisor, bool isSigned, bool turned, bool word, uint32_t* quotient, uint32_t* remainder) {
+// remainder means the divisor fits, and then the compare's flags aren't stored. adjusting: for AAM, which gets there sooner. False for a quotient that doesn't fit.
+static bool x86Divide_(uint32_t dividend, uint32_t divisor, bool isSigned, bool turned, bool word, bool adjusting,
+	uint32_t* quotient, uint32_t* remainder) {
 	unsigned const bits = word ? 16 : 8;
 	uint32_t const mask = word ? 0xffff : 0xff;
 	bool negative = false, opposite = turned;
+	unsigned signs = 0;   // the clocks they cost
 	if (isSigned) {
 		if (dividend >> (2 * bits - 1) & 1) {
 			dividend = (0u - dividend) & (word ? 0xffffffff : 0xffff);
 			negative = true;
+			signs = 4;
 			opposite = !opposite;
 		}
 		if (divisor >> (bits - 1) & 1) {
 			divisor = (0u - divisor) & mask;
+			signs--;
 			opposite = !opposite;
 		}
 	}
-	uint32_t left = dividend >> bits, compared = left, q = 0;
+	uint32_t left = dividend >> bits, compared = left, q = 0, sure = 0;
 	if (left >= divisor) {
 		x86Sub_(compared, divisor, 0, word);
+		x86Work_(isSigned ? 22u + signs : adjusting ? 9 : 12);
 		return false;
 	}
 	for (unsigned bit = bits; bit--;) {
@@ -442,16 +459,21 @@ static bool x86Divide_(uint32_t dividend, uint32_t divisor, bool isSigned, bool 
 		compared = left <= mask ? left : compared;
 		q <<= 1;
 		if (left >= divisor) {
+			sure += left > mask;
 			left -= divisor;
 			q |= 1;
 		}
 	}
+	// Clocks: one more for each bit of the quotient that is set, but not where a bit shifted out made the compare needless
+	x86Work_((word ? 142u : adjusting ? 74u : 78u) - sure + (unsigned) __builtin_popcount(q) + 2 * (q & 1));
 	x86Sub_(compared, divisor, 0, word);
 	x86Flags_(X86_CF, q >> (bits - 1) & 1 ? 0 : X86_CF);
 	if (isSigned) {
 		if (q >> (bits - 1)) {
+			x86Work_(15 + signs);
 			return false;
 		}
+		x86Work_(21 + signs);
 		x86Flags_(X86_CF | X86_OF, 0);
 		q = opposite ? 0u - q : q;
 		left = negative ? 0u - left : left;
@@ -571,16 +593,31 @@ static void x86String_(uint8_t op, uint8_t repeat, int over) {
 	unsigned const from = over >= 0 ? (unsigned) over : X86_DS;
 	uint32_t const by = (x86.flags & X86_DF ? 0u - 1 : 1u) << word;
 	bool const compares = (op & 0xf6) == 0xa6;
+	// Clocks: up to the first bus cycle, and after the last: once, and between two of a repeat
+	unsigned const before = (op & 0xfe) == 0xae ? 4 : compares ? 3 : 2;
+	unsigned const after = compares ? 4 : 3, between = op < 0xa6 || (op & 0xfe) == 0xaa ? 3 : 5;
+	bool const none = repeat && !X86_R16(X86_CX);
+	if (repeat) {
+		x86Work_(none ? 6 : 7);
+	}
 	while (!repeat || X86_R16(X86_CX)) {
+		x86Work_(before);
 		uint16_t const si = X86_R16(X86_SI), di = X86_R16(X86_DI);
 		if (repeat) {
 			X86_R16(X86_CX)--;
 		}
 		bool source = false, target = true;
 		switch (op & 0xfe) {
-		case 0xa4: x86Write_(X86_ES, di, word, x86Read_(from, si, word)); source = true; break;
+		case 0xa4: {
+			uint32_t const a = x86Read_(from, si, word);
+			x86Work_(1);
+			x86Write_(X86_ES, di, word, a);
+			source = true;
+			break;
+		}
 		case 0xa6: {
 			uint32_t const a = x86Read_(from, si, word);
+			x86Work_(2);
 			x86Sub_(a, x86Read_(X86_ES, di, word), 0, word);
 			source = true;
 			break;
@@ -596,12 +633,17 @@ static void x86String_(uint8_t op, uint8_t repeat, int over) {
 			X86_R16(X86_DI) = (uint16_t) (di + by);
 		}
 		if (!repeat || (compares && !(x86.flags & X86_ZF) == (repeat == 0xf3))) {
+			x86Work_(after + (repeat != 0));
 			return;
 		}
+		x86Work_(between);
 		if (X86_R16(X86_CX) && (x86.nmi || x86.flags & X86_TF || (x86.irq && x86.flags & X86_IF))) {
 			x86.ip = (x86.ip - 2) & 0xffff;
 			return;
 		}
+	}
+	if (repeat && !none) {
+		x86Work_(1);
 	}
 }
 
@@ -618,11 +660,15 @@ static void x86Group3_(bool word, uint8_t repeat, int over) {
 		break;
 	case 2: x86Work_(o.memory ? 4 : 1); x86Put_(&o, word, ~a); break;
 	case 3: x86Work_(o.memory ? 4 : 1); x86Put_(&o, word, x86Sub_(0, a, 0, word)); break;
-	case 4: case 5: x86Multiply_(a, o.reg == 5, repeat, word); break;
+	case 4: case 5:
+		x86Work_(o.memory);
+		x86Multiply_(a, o.reg == 5, repeat, word);
+		break;
 	default: {
 		uint32_t q, r;
+		x86Work_(o.memory);
 		uint32_t const dividend = word ? (uint32_t) X86_R16(X86_DX) << 16 | X86_R16(X86_AX) : X86_R16(X86_AX);
-		if (!x86Divide_(dividend, a, o.reg == 7, repeat && o.reg == 7, word, &q, &r)) {
+		if (!x86Divide_(dividend, a, o.reg == 7, repeat && o.reg == 7, word, false, &q, &r)) {
 			x86Interrupt_(0);
 		} else if (word) {
 			X86_R16(X86_AX) = (uint16_t) q;
@@ -653,8 +699,8 @@ static uint32_t x86GetWhole_(const struct X86Operand* o, bool word, uint32_t mor
 // A far pointer in memory; for one in a register the chip takes the last word that was on the bus, and the word after the last address
 static void x86Pointer_(const struct X86Operand* o, bool word, uint32_t* offset, uint32_t* segment, unsigned clocks, bool jump) {
 	*offset = o->memory ? x86GetWhole_(o, word, 0) : x86.bus;
-	x86Work_(clocks);
-	if (clocks == 3 && jump) {
+	x86Work_(clocks - !o->memory);
+	if (jump) {
 		x86Suspend_();
 	}
 	*segment = word ? x86Read_(o->segment, x86.address + 2, true) : x86ReadHalf_(o->segment, x86.address + 2);
@@ -683,8 +729,9 @@ static void x86Group5_(bool word, int over) {
 		uint32_t ip, cs;
 		x86Pointer_(&o, word, &ip, &cs, 3, o.reg == 5);
 		if (o.reg == 3) {
+			x86Work_(1);
 			x86Suspend_();
-			x86Work_(3);
+			x86Work_(2);
 			x86PushPart_(word, x86.s[X86_CS]);
 			x86Work_(4);
 		}		x86Segment_(X86_CS, (uint16_t) cs);
@@ -868,7 +915,7 @@ static __attribute__((unused)) void x86Instruction(void) {
 	case 0x8d: {
 		struct X86Operand const o = x86ModRm_(over);
 		X86_R16(o.reg) = (uint16_t) x86.address;
-		x86Work_(2);
+		x86Work_(o.memory ? 2 : 0);
 		break;
 	}
 	case 0x8e: {
@@ -894,7 +941,7 @@ static __attribute__((unused)) void x86Instruction(void) {
 		break;
 	}
 	case 0x98: x86Work_(1); X86_R16(X86_AX) = (uint16_t) (int8_t) X86_R8(0); break;
-	case 0x99: x86Work_(4); X86_R16(X86_DX) = X86_R16(X86_AX) & 0x8000 ? 0xffff : 0; break;
+	case 0x99: x86Work_(X86_R16(X86_AX) & 0x8000 ? 5 : 4); X86_R16(X86_DX) = X86_R16(X86_AX) & 0x8000 ? 0xffff : 0; break;
 	case 0x9a: {
 		x86Work_(1);
 		uint16_t const ip = x86Fetch16_(), cs = x86Fetch16_();
@@ -972,7 +1019,7 @@ static __attribute__((unused)) void x86Instruction(void) {
 	case 0xcd: {
 		x86Work_(1);
 		uint8_t const vector = x86Fetch8_();
-		x86Work_(3);
+		x86Work_(X86_WIDE_ ? 3 : 1);
 		x86Interrupt_(vector);
 		break;
 	}
@@ -1007,7 +1054,9 @@ static __attribute__((unused)) void x86Instruction(void) {
 	}
 	case 0xd4: {
 		uint32_t q, r;
-		if (x86Divide_(X86_R8(0), x86Fetch8_(), false, false, false, &q, &r)) {
+		x86Work_(1);
+		uint32_t const by = x86Fetch8_();
+		if (x86Divide_(X86_R8(0), by, false, false, false, true, &q, &r)) {
 			X86_R16(X86_AX) = (uint16_t) (q << 8 | r);
 			x86Logic_(r, false);
 		} else {
@@ -1017,12 +1066,12 @@ static __attribute__((unused)) void x86Instruction(void) {
 	}
 	case 0xd5: {
 		x86Work_(1);
-		uint32_t const tens = X86_R8(4) * x86Fetch8_() & 0xff;
-		x86Work_(60);
+		uint32_t const by = x86Fetch8_(), tens = X86_R8(4) * by & 0xff;
+		x86Work_(56u + (unsigned) __builtin_popcount(by));
 		X86_R16(X86_AX) = (uint16_t) x86Add_(X86_R8(0), tens, 0, false);
 		break;
 	}
-	case 0xd6: x86Work_(3); X86_R8(0) = x86.flags & X86_CF ? 0xff : 0; break;   // SALC
+	case 0xd6: x86Work_(x86.flags & X86_CF ? 3 : 2); X86_R8(0) = x86.flags & X86_CF ? 0xff : 0; break;   // SALC
 	case 0xd7:
 		x86Work_(4);
 		X86_R8(0) = (uint8_t) x86Read_(over >= 0 ? (unsigned) over : X86_DS, X86_R16(X86_BX) + (uint32_t) X86_R8(0), false);
