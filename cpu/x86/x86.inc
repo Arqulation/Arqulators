@@ -699,7 +699,7 @@ static uint32_t x86GetWhole_(const struct X86Operand* o, bool word, uint32_t mor
 // A far pointer in memory; for one in a register the chip takes the last word that was on the bus, and the word after the last address
 static void x86Pointer_(const struct X86Operand* o, bool word, uint32_t* offset, uint32_t* segment, unsigned clocks, bool jump) {
 	*offset = o->memory ? x86GetWhole_(o, word, 0) : x86.bus;
-	x86Work_(clocks - !o->memory);
+	x86Work_(o->memory ? clocks : 2);
 	if (jump) {
 		x86Suspend_();
 	}
