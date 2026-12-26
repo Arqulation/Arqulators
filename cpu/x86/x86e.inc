@@ -9,7 +9,8 @@
 //
 // Written from Intel's 386 DX Programmer's Reference Manual (230985-003), whose clocks these are; what it leaves undefined follows what
 // SingleStepTests' 80386 set measured. As with the 80286, a fault leaves an instruction by longjmp with nothing of it done.
-// (Table 6-4's combined rights of a page aren't what the text around it says, that the stricter of the two holds: they are here.)
+// (What the manual leaves out or has otherwise is as test386.asm expects: the upper halves of registers from an 80286's task, the NT flag
+// after a jump to a task, which Intel's later manuals have too, and ENTER's last page fault. Table 6-4's combined rights of a page aren't what the text around it says, that the stricter of the two holds: they are here.)
 
 enum { X86E_LENGTH = 15 };           // the longest instruction
 enum { X86E_PF = 14 };
@@ -470,9 +471,9 @@ static void x86eTask_(uint32_t selector, struct X86eDescriptor d, enum X86pSwitc
 		}
 	}
 	x86.ip = x86pFirst_ = given[0];
-	x86.flags = (given[1] & (wide ? 0x37fd5 : 0x7fd5) & ~(uint32_t) (how == X86P_JUMP ? X86_NT : 0)) | (how == X86P_CALL ? X86_NT : 0) | 2;
+	x86.flags = (given[1] & (wide ? 0x37fd5 : 0x7fd5)) | (how == X86P_CALL ? X86_NT : 0) | 2;
 	for (unsigned i = 0; i < 8; i++) {
-		x86.r[i] = wide ? given[2 + i] : (x86.r[i] & 0xffff0000) | given[2 + i];
+		x86.r[i] = wide ? given[2 + i] : 0xffff0000 | given[2 + i];
 	}
 	for (unsigned i = 0; i < 6; i++) {
 		x86pNoSegment_(i, given[10 + i]);
@@ -1198,7 +1199,7 @@ static void x86eAdjustLevel_(void) {
 		x86pUndefined_();
 	}
 	struct X86eOperand const o = x86eModRm_();
-	uint32_t const a = x86eModify_(&o, 2), level = X86P_R16(o.reg) & 3;
+	uint32_t const a = x86eGet_(&o, 2), level = X86P_R16(o.reg) & 3;
 	bool const raise = (a & 3) < level;
 	if (raise) {
 		x86ePut_(&o, 2, (a & 0xfffc) | level);
@@ -1286,6 +1287,10 @@ static void x86eEnter_(void) {
 	if (level) {
 		at = (at - n) & span;
 		x86eWrite_(X86_SS, at, n, (x86.r[X86_SP] & ~span) | frame);
+	}
+	// (Its page has to be one that can be written where the pointer ends, too)
+	if (x86.care & X86_PAGED) {
+		x86eMapAll_(x86.base[X86_SS] + ((at - size) & span), n, x86.cpl == 3);
 	}
 	x86eSetReg_(X86_BP, n, (x86.r[X86_SP] & ~span) | frame);
 	x86eSetSp_(at - size);
