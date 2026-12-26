@@ -280,7 +280,7 @@ static bool even(const uint8_t* b, uint32_t from, uint32_t to) {
 
 // The turn's start comes again at the end of a .nib's track. What a drive heard differently the second time, between two syncs, is weak:
 // that isn't so of a sector with the right sum, a cell or two that were heard wrong once, nor a gap that's even both times.
-static void nibWeak(struct ArqDiskTrack* t, const uint8_t* b, uint32_t start, uint32_t length) {
+static void nibWeak(struct ArqDiskTrack* t, const uint8_t* b, uint32_t start, uint32_t length, uint32_t lost) {
 	enum { SAME = 64, FEW = 8, SUMMED = 258 * 10 };
 	if (!start) {
 		return;
@@ -301,7 +301,9 @@ static void nibWeak(struct ArqDiskTrack* t, const uint8_t* b, uint32_t start, ui
 		uint32_t const in = second ? two : one, from = before, to = (second ? bitsTwo : bitsOne) - after;
 		bool const summed = from < SUMMED && nibGood(b + in, second ? sizeTwo : sizeOne);
 		if (before >= SAME && to > from + FEW && !summed && !(even(b + one, before, bitsOne - after) && even(b + two, before, bitsTwo - after))) {
-			setWeak(t, (in - start) * 8 + from, (in - start) * 8 + to);
+			// (in the turn, what's from the second time comes after a sync that was put back)
+			uint32_t const at = (in - start + (second ? lost : 0)) * 8;
+			setWeak(t, at + from, at + to);
 		}
 		one += sizeOne, two += sizeTwo;
 		sizeOne = nibBlock(b, &one, start + length), sizeTwo = nibBlock(b, &two, NIB_TRACK);
@@ -339,6 +341,18 @@ static bool nibWide(const uint8_t* one, const uint8_t* two) {
 	return blocks >= FEWEST && same * 8 >= blocks * 7;
 }
 
+// A file's first byte comes after a sync, as the program that made it waited for one. A drive gives no bytes during a sync, so one of
+// little more than its ten cells isn't in the file where the start comes again: how many bytes of it to put back there. Some protections have
+// a single one like that on a track, and a loader that never finds its place without.
+static uint32_t nibLostSync(const uint8_t* b, uint32_t again) {
+	unsigned ones = 0;
+	while (ones < 10 && again * 8 > ones && bitOf(b, again * 8 - 1 - ones)) {
+		ones++;
+	}
+	// (A byte after a sync starts with a 0. On a track with none at all, the program started anywhere.)
+	return b[0] & 0x80 || ones >= 10 ? 0 : ones >= 2 ? 1 : 2;
+}
+
 static bool nibTrack(const uint8_t* file, size_t size, unsigned half, struct ArqDiskTrack* out) {
 	unsigned speed, above;
 	const uint8_t* b = nibFind(file, size, half, &speed);
@@ -353,10 +367,15 @@ static bool nibTrack(const uint8_t* file, size_t size, unsigned half, struct Arq
 	}
 	uint32_t start, again;
 	uint32_t const length = nibTurn(b, speed, &start, &again);
-	if (!finish(out, b + start, length)) {
+	uint8_t turn[NIB_TRACK + 2];
+	uint32_t const before = again - start, lost = nibLostSync(b, again);
+	memcpy(turn, b + start, before);
+	memset(turn + before, 0xFF, lost);
+	memcpy(turn + before + lost, b + again, length - before);
+	if (!finish(out, turn, length + lost)) {
 		return false;
 	}
-	nibWeak(out, b, start, again);
+	nibWeak(out, b, start, again, lost);
 	return true;
 }
 

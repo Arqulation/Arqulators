@@ -1010,6 +1010,33 @@ static void nibs(void) {
 	arqDiskClose(disk);
 }
 
+// A track with a single sync, so short that a drive has no byte of it to give: the file starts after it, and the second time there's only
+// a gap in what was read. The disk has it all the same.
+static void nibShortSync(void) {
+	enum { TURN = 7700, TRACK = 8192 };
+	static uint8_t nib[256 + TRACK];
+	memset(nib, 0, sizeof(nib));
+	memcpy(nib, "MNIB-1541-RAW\1\0\0", 16);
+	nib[16] = 2, nib[17] = 3;
+	uint32_t seed = 1;
+	for (uint32_t k = 0; k < TRACK; k++) {
+		static const uint8_t bytes[8] = { 0x49, 0x65, 0xA9, 0xD6, 0x5B, 0xB5, 0x96, 0xAD };
+		seed = k == TURN ? 1 : seed;
+		seed = seed * 1103515245 + 12345;
+		nib[256 + k] = k % TURN < 6 ? 0x49 : bytes[seed >> 16 & 7];
+	}
+	struct ArqDisk* const disk = arqDiskOpenCommodore(nib, sizeof(nib));
+	const struct ArqDiskTrack* const t = disk ? arqDiskTrack(disk, 0, 0) : NULL;
+	unsigned syncs = 0, ones = 0;
+	for (uint32_t n = 0; t && n < t->count; n++) {
+		ones = t->cells[n >> 3] >> (~n & 7) & 1 ? ones + 1 : 0;
+		syncs += ones == 10;
+	}
+	check("a sync that the file can't show is there", syncs, 1);
+	check("and only makes its turn longer by itself", t && t->count > TURN * 8 && t->count <= (TURN + 2) * 8, 1);
+	arqDiskClose(disk);
+}
+
 int main(void) {
 	sectorImage(80, 2, 9);
 	sectorImage(80, 1, 9);
@@ -1027,6 +1054,7 @@ int main(void) {
 	writes();
 	pieces();
 	nibs();
+	nibShortSync();
 	dmkDisk();
 	trdDisk();
 	d88Disk();
