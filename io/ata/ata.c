@@ -68,6 +68,15 @@ uint16_t* ataIdentity(struct AtaDisk* d) {
 	return d->identity;
 }
 
+size_t ataAbout(struct AtaDisk* d, const char tag[4], void* data, size_t size) {
+	uint32_t const code = (uint32_t) (uint8_t) tag[0] << 24 | (uint32_t) (uint8_t) tag[1] << 16 | (uint32_t) (uint8_t) tag[2] << 8 | (uint8_t) tag[3];
+	uint32_t length = 0;
+	if (chd_get_metadata(d->chd, code, 0, data, (uint32_t) size, &length, NULL, NULL) != CHDERR_NONE) {
+		return 0;
+	}
+	return length < size ? length : size;
+}
+
 struct AtaDisk* ataOpen(const char* path, int64_t second, char* problem, size_t size) {
 	char shape[256] = "";
 	unsigned bytes = 0;

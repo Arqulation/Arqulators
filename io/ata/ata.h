@@ -38,6 +38,7 @@ struct Ata {                          // part of a board's state
 
 struct AtaDisk* ataOpen(const char* path, int64_t second, char* problem, size_t size);  // second: units of time in one; NULL if it can't be, with why
 void ataClose(struct AtaDisk* d);
+size_t ataAbout(struct AtaDisk* d, const char tag[4], void* data, size_t size);  // what its image has under a tag besides ("KEY ", "CIS "): how many bytes, 0 for none
 uint16_t* ataIdentity(struct AtaDisk* d);          // 256 words, for a board whose game asks for a certain disk
 void ataPower(const struct AtaDisk* d, struct Ata* a);
 uint16_t ataRead(struct AtaDisk* d, struct Ata* a, struct AtaKept* k, unsigned reg, int64_t now);
