@@ -7,6 +7,7 @@
 //   X86P_READ8(address), X86P_READ16(address), X86P_WRITE8(address, data), X86P_WRITE16   memory; a word may be at an odd address
 //   X86P_IN8(port), X86P_IN16(port), X86P_OUT8(port, data), X86P_OUT16(port, data)
 //   X86P_SPEND(clocks)                       clocks pass; it may change x86.irq
+//   X86P_DOZE()                              halted: clocks pass, up to what may end that
 //   X86P_MORE                                whether another instruction is to be run
 //   X86P_ACKNOWLEDGE()                       the interrupt controller's vector for the INTR taken
 // and gets x86pPower, x86pRun (instructions, and the interrupts between them, while X86P_MORE), x86pNmi and x86pLoaded, to call after
@@ -1019,7 +1020,7 @@ static __attribute__((unused)) void x86pRun(void) {
 		uint8_t const inhibit = x86.inhibit;
 		x86.inhibit = 0;
 		if (__builtin_expect(x86.shut, 0)) {
-			x86pSpend_(4);
+			X86P_DOZE();
 			continue;
 		}
 		if (__builtin_expect((x86.trapped || x86.nmi || x86.irq) && inhibit != 1, 0)) {
@@ -1044,7 +1045,7 @@ static __attribute__((unused)) void x86pRun(void) {
 			}
 		}
 		if (x86.halted) {
-			x86pSpend_(1);
+			X86P_DOZE();
 			continue;
 		}
 		x86.trapped = x86.flags >> 8 & 1;
