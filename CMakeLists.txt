@@ -137,6 +137,10 @@ add_library(arqulators-msm6242 STATIC EXCLUDE_FROM_ALL io/msm6242/msm6242.c)
 target_include_directories(arqulators-msm6242 PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/io/msm6242)
 set_target_properties(arqulators-msm6242 PROPERTIES C_STANDARD 11 POSITION_INDEPENDENT_CODE ON)
 
+# Ricoh's RP5C01 clock (io/rp5c01), a header
+add_library(arqulators-rp5c01 INTERFACE)
+target_include_directories(arqulators-rp5c01 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/io/rp5c01)
+
 # The 6526 and 8520 (io/cia)
 add_library(arqulators-cia STATIC EXCLUDE_FROM_ALL io/cia/cia.c)
 target_include_directories(arqulators-cia PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/io/cia)

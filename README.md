@@ -128,6 +128,8 @@ layout every core's options follow, in RetroArch and in the app alike.
   clock, serial port and interrupts, from their data sheets. Tested by `tests/ciatest.c`.
 - `io/msm6242`: Oki's MSM6242 clock and calendar (`arqulators-msm6242`), from its data sheet, for arqAMI. Tested by
   `tests/msm6242test.c`.
+- `io/rp5c01`: Ricoh's RP5C01 clock and its battery memory (`arqulators-rp5c01`, a header), from arqMSX, for arqMSX and
+  arqAMI's Amiga 4000. Tested by `tests/rp5c01test.c`.
 - `snd/scsp`: Sega's SCSP (the YMF292) with its DSP, timers, DMA and MIDI ports (`arqulators-scsp`), from
   arqSAT, a C port of Mednafen's (GPL-2.0-or-later), for arqMDL's Model 2 boards: one sample at a time,
   with hooks for its interrupts and the bytes its MIDI port sends. arqSAT keeps its own copy, tied to its

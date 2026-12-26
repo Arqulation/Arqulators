@@ -369,3 +369,8 @@ add_executable(msm6242test msm6242test.c)
 set_target_properties(msm6242test PROPERTIES C_STANDARD 11)
 target_link_libraries(msm6242test arqulators-msm6242)
 add_test(NAME msm6242 COMMAND msm6242test)
+
+add_executable(rp5c01test rp5c01test.c)
+set_target_properties(rp5c01test PROPERTIES C_STANDARD 11)
+target_link_libraries(rp5c01test arqulators-rp5c01)
+add_test(NAME rp5c01 COMMAND rp5c01test)
