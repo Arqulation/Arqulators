@@ -4,6 +4,7 @@
 #include "disk.h"
 
 #include "crc32.h"
+#include "fdi.h"
 #include "ipf.h"
 
 #include <stdlib.h>
@@ -25,6 +26,7 @@ struct ArqDisk {
 	unsigned cylinders, heads, sectors;  // (sectors: ADF and SECTORS)
 	uint32_t most;                       // the most cells a written track may have
 	struct Ipf ipf;                      // IPF
+	struct Fdi fdi;                      // FDI
 	bool extended;                       // CPC: the extended .dsk
 	uint32_t length;                     // DMK: a track's bytes in the file
 	uint32_t starts[ARQ_DISK_CYLINDERS]; // FSD: where each track is in the file, 0 for none
@@ -819,11 +821,11 @@ static unsigned dfsSectors(const uint8_t* p, size_t most) {
 
 static bool dfsIs(struct ArqDisk* d) {
 	enum { TRACK = 2560 };
-	unsigned const sectors = d->size >= 0x200 && d->size <= 2 * 80 * TRACK && !(d->size & 0xFF) ? dfsSectors(d->file, d->size / 256) : 0;
+	unsigned const sectors = d->size >= 0x200 && d->size < 2 * 80 * TRACK + 0x100 ? dfsSectors(d->file, d->size / 256) : 0;
 	if (!sectors) {
 		return false;
 	}
-	// Two sides have their tracks by turns, so the second side's catalogue is where the first's second track would be
+	// (Some have an odd few bytes at the end.) Two sides have their tracks by turns, so the second side's catalogue is where the first's second track would be
 	d->heads = d->size >= TRACK + 0x200 && dfsSectors(d->file + TRACK, d->size / 512) ? 2 : 1;
 	unsigned const held = (unsigned) ((d->size + TRACK * d->heads - 1) / (TRACK * d->heads)), said = (sectors + 9) / 10;
 	d->cylinders = held > said ? held : said;
@@ -1043,6 +1045,15 @@ static bool identify(struct ArqDisk* d) {
 		d->heads = d->ipf.heads;
 		return true;
 	}
+	if (fdiIs(d->file, d->size)) {
+		d->kind = ARQ_DISK_FDI;
+		if (!fdiOpen(&d->fdi, d->file, d->size)) {
+			return false;
+		}
+		d->cylinders = d->fdi.cylinders;
+		d->heads = d->fdi.heads;
+		return true;
+	}
 	if (d->size >= 0x200 && (!memcmp(d->file, "MV - CPC", 8) || !memcmp(d->file, "EXTENDED", 8))) {
 		d->kind = ARQ_DISK_CPC;
 		d->extended = d->file[0] == 'E';
@@ -1192,6 +1203,7 @@ static struct ArqDiskTrack* trackOf(struct ArqDisk* d, unsigned cylinder, unsign
 		made = d->kind == ARQ_DISK_IPF ? ipfTrack(&d->ipf, d->file, cylinder * ARQ_DISK_HEADS + head, t) : d->kind == ARQ_DISK_ADF ? amigaTrack(d, t, cylinder, head) : d->kind == ARQ_DISK_CPC ? cpcTrack(d, t, cylinder, head) :
 			d->kind == ARQ_DISK_DMK ? dmkTrack(d, t, cylinder, head) : d->kind == ARQ_DISK_TRD ? trdTrack(d, t, cylinder, head) :
 			d->kind == ARQ_DISK_DFS ? dfsTrack(d, t, cylinder, head) : d->kind == ARQ_DISK_ADFS ? adfsTrack(d, t, cylinder, head) : d->kind == ARQ_DISK_FSD ? fsdTrack(d, t, cylinder) :
+			d->kind == ARQ_DISK_FDI ? fdiTrack(&d->fdi, d->file, cylinder * ARQ_DISK_HEADS + head, t) :
 			d->kind == ARQ_DISK_D88 ? d88TrackMade(d, t, cylinder, head) :
 			sectorsTrack(d, t, cylinder, head);
 	}
