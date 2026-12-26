@@ -98,6 +98,7 @@ static struct {
 	struct X86jView views[X86J_VIEWS];
 	uint32_t viewCount, view, lines, viewHash[256];
 	uint8_t about[6 * 4 * 2 + 6 + 2];         // the segments the view and the frame are for
+	uint32_t kinds[6];                        // and what each is in a view's mode
 	uint64_t done;                            // the clocks spent in compiled code so far
 	int32_t from;                             // the clocks there were when `left` was last set
 	bool failed, ready, fresh;                // (fresh: a jump has just been made, or a block left)
@@ -2147,9 +2148,14 @@ static bool x86jView_(void) {
 	uint8_t about[sizeof(x86j_.about)];
 	memcpy(about, x86.base, 24);
 	memcpy(about + 24, x86.limit, 24);
-	memcpy(about + 48, x86.rights, 6);
-	about[54] = (uint8_t) (x86.model | (x86.cpl == 3) << 1 | (x86.cr0 & X86_PG ? 4 : 0) | (x86.cr0 & X86_WP ? 8 : 0) | (x86.cpl ? 16 : 0) | (x86.cr0 & X86_PE ? 32 : 0));
-	about[55] = (uint8_t) (X86J_LINES >> 20 & 1);
+	// (Put together in a register: read back whole, separate bytes would have to be waited for)
+	uint64_t last = 0;
+	for (unsigned s = 0; s < 6; s++) {
+		last |= (uint64_t) x86.rights[s] << 8 * s;
+	}
+	last |= (uint64_t) (uint8_t) (x86.model | (x86.cpl == 3) << 1 | (x86.cr0 & X86_PG ? 4 : 0) | (x86.cr0 & X86_WP ? 8 : 0) | (x86.cpl ? 16 : 0) | (x86.cr0 & X86_PE ? 32 : 0)) << 48;
+	last |= (uint64_t) (X86J_LINES >> 20 & 1) << 56;
+	memcpy(about + 48, &last, 8);
 	if (!memcmp(about, x86j_.about, sizeof(about))) {
 		return true;
 	}
@@ -2172,16 +2178,25 @@ static bool x86jView_(void) {
 		v.mode |= x86.cpl ? 0 : J_TRUSTED;
 	}
 	for (unsigned s = 0; s < 6; s++) {
+		// (Most often one has changed)
+		if (!memcmp(about + 4 * s, x86j_.about + 4 * s, 4) && !memcmp(about + 24 + 4 * s, x86j_.about + 24 + 4 * s, 4) && about[48 + s] == x86j_.about[48 + s]) {
+			v.mode |= x86j_.kinds[s];
+			continue;
+		}
 		uint32_t const limit = x86.limit[s];
 		unsigned const kind = x86.rights[s] & X86_DOWN || limit < 3 ? J_NOWHERE : limit == 0xffffffff && !x86.base[s] ? J_FLAT : limit == 0xffff ? J_REAL : J_LIMITED;
-		v.mode |= (kind | (x86.rights[s] & 3u) << 2) << (J_SEGMENTS + 4 * s);
+		x86j_.kinds[s] = (kind | (x86.rights[s] & 3u) << 2) << (J_SEGMENTS + 4 * s);
+		v.mode |= x86j_.kinds[s];
 		f->base[s] = x86.base[s];
-		f->selector[s] = x86.s[s];
 		for (unsigned n = 0; n < 3; n++) {
 			f->last[s][n] = limit - ((1u << n) - 1);
 		}
 	}
 	enum { SAME = offsetof(struct X86jView, world) };
+	if (x86j_.view && x86j_.view < x86j_.viewCount && !memcmp(&x86j_.views[x86j_.view], &v, SAME)) {
+		memcpy(x86j_.about, about, sizeof(about));
+		return true;
+	}
 	uint32_t* const first = &x86j_.viewHash[((v.base >> 4) * 0x9e3779b1u ^ v.mode * 0x85ebca6bu) >> 24];
 	uint32_t view = *first;
 	while (view && memcmp(&x86j_.views[view], &v, SAME)) {
