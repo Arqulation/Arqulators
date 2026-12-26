@@ -75,6 +75,11 @@ layout every core's options follow, in RetroArch and in the app alike.
   checked against NEC's manual, the repeats' against FluBBa's WSTimingTest too, the interrupt rules
   against the WSdev wiki, and the flags the manual leaves undefined against FluBBa's WSCpuTest
   (`tests/v30test.c`).
+- `cpu/v810`: NEC's V810, from arqPCE's PC-FX (`arqulators-v810`), written from NEC's manual: `v810.h` has its
+  registers, `v810.inc` its instructions, which the emulator includes with its bus defined as macros, and
+  `v810jit.inc` a recompiler for AArch64, ARMv7 and x86-64 that does the same to the clock, which it includes in one
+  file with its memory's layout defined too. `docs/V810.md` says what an emulator supplies. Checked against the manual
+  in `tests/v810test.c`, and the recompiler against the instructions in `tests/v810jittest.c`.
 - `snd/sn76489`: the SN76489 sound chip, from arqGEN, a port of ares's (`arqulators-sn76489`), for
   arqMOS's CreatiVision (arqGEN's SG-1000 has its own copy until it moves here): as the PSG in Sega's
   VDPs, or as Texas Instruments' own SN76489A (`SN76489_TI`), whose noise register and longest

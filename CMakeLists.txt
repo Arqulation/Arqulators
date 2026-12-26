@@ -50,6 +50,11 @@ target_include_directories(arqulators-w65816 INTERFACE ${CMAKE_CURRENT_SOURCE_DI
 add_library(arqulators-mcs48 INTERFACE)
 target_include_directories(arqulators-mcs48 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/cpu/mcs48)
 
+# NEC's V810 (cpu/v810), the same way: v810.h has its registers, v810.inc its instructions, and v810jit.inc the recompiler
+# that a machine may have too.
+add_library(arqulators-v810 INTERFACE)
+target_include_directories(arqulators-v810 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/cpu/v810)
+
 # The NEC V30MZ (cpu/v30), the same way: v30.h has its registers, v30.inc its instructions.
 add_library(arqulators-v30 INTERFACE)
 target_include_directories(arqulators-v30 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/cpu/v30)
