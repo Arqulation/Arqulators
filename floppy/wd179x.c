@@ -220,11 +220,15 @@ static void readCell(struct Wd179x* f, const struct Wd179xDrives* d, unsigned bi
 	}
 	f->shift = (uint16_t) (f->shift << 1 | bit);
 	if (f->step == STEP_TRACK && !f->single) {
-		// Everything that passes, the bytes counted afresh from each mark
+		// Everything that passes, the bytes counted afresh from each mark. One that comes before half a byte has passed gives
+		// none: the end of a gap of zeros and an A1's start look like a C2, two cells before the A1, so three A1s are C2 A1 A1
 		bool const mark = f->shift == 0x4489 || f->shift == 0x5224;
-		if (mark || ++f->bits >= 16) {
+		if (++f->bits >= 16 || mark) {
+			bool const enough = f->bits > 8;
 			f->bits = 0;
-			give(f, shifted(f));
+			if (enough) {
+				give(f, shifted(f));
+			}
 		}
 		return;
 	}
@@ -541,6 +545,9 @@ static void execute(struct Wd179x* f, const struct Wd179xDrives* d, uint8_t valu
 	if (f->busy) {
 		return;
 	}
+	// The data sheets have only $D0 end an immediate interrupt. Atari ST programs that never send one, and start their next
+	// command at once, show that a command does it on the WD1772
+	f->held = f->held && !ownMotor(d);
 	f->irq = f->held;
 	f->command = value;
 	f->busy = 1;

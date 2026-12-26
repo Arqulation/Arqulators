@@ -308,6 +308,14 @@ static void reads(void) {
 		marks += sector[i] == 0xFE && sector[i + 1] == 79 && sector[i + 2] == 1 && sector[i + 4] == 2;
 	}
 	CHECK(marks == 9);
+	// No byte more than the disk has, for all its marks
+	int const whole = serve(0xE0, NULL, 8192);
+	CHECK(whole > 6240 && whole < 6260);
+	for (int i = 3; i < 6200; i++) {
+		if (sector[i] == 0xFE && sector[i + 1] == 79 && sector[i + 2] == 1 && sector[i + 4] == 2) {
+			CHECK(sector[i - 1] == 0xA1 && sector[i - 2] == 0xA1 && sector[i - 3] != 0xA1);
+		}
+	}
 	d.disk[1] = NULL;
 	wd179xSelect(&f, 1, 0);
 	CHECK(serve(0x80, NULL, 1) == 0 && get(0) & 0x80);
@@ -427,6 +435,12 @@ static void forced(void) {
 	CHECK(f.motor);
 	run(500000000);
 	CHECK(!f.motor);
+	// Its next command ends an immediate interrupt, which the status doesn't
+	put(0, 0xD8);
+	get(0);
+	CHECK(wd179xIntrq(&f));
+	put(0, 0x80);
+	CHECK(!wd179xIntrq(&f) && get(0) & 1);
 }
 
 static void states(void) {
