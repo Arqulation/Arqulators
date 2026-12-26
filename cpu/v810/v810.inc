@@ -27,6 +27,7 @@
 //   V810_BEGIN(m, c, op)       told of each instruction, once it's fetched and before it's done
 //   V810_UNCACHED(m, c, a)     adds the clocks of having the halfword of program at a, with the cache off
 //   V810_JUMP_CLOCKS(m, c)     what a branch that's taken or a jump takes
+//   V810_SYSTEM_CLOCKS         what LDSR and STSR take
 //   V810_MORE(m, c, op, low)   for a V810 with instructions of its own: asked about opcodes 16, 1B and 1E (low is 0),
 //                              and about every 3E first (low is the second halfword). True if it was one: then
 //                              it did it, and moved c->pc and c->clock on.
@@ -47,6 +48,9 @@
 #define V810_SEARCH_CLOCKS 1
 #define V810_MOVE_CLOCKS 0
 #define V810_CAXI_CLOCKS 18
+#endif
+#ifndef V810_SYSTEM_CLOCKS
+#define V810_SYSTEM_CLOCKS 1
 #endif
 
 #ifndef V810_AGAIN
@@ -575,8 +579,8 @@ static inline void V810_NAME(Step)(V810_BUS* m, struct V810* c) {
 	case 0x1A: // HALT
 		c->halted = true;
 		goto one;
-	case 0x1C: V810_NAME(LoadSystem)(m, c, r1, r[r2]); goto one;
-	case 0x1D: r[r2] = V810_NAME(StoreSystem)(c, r1); goto one;
+	case 0x1C: V810_NAME(LoadSystem)(m, c, r1, r[r2]); c->clock += V810_SYSTEM_CLOCKS - 1; goto one;
+	case 0x1D: r[r2] = V810_NAME(StoreSystem)(c, r1); c->clock += V810_SYSTEM_CLOCKS - 1; goto one;
 	case 0x1F: V810_NAME(BitString)(m, c, r1); break;
 	case 0x20: case 0x21: case 0x22: case 0x23: case 0x24: case 0x25: case 0x26: case 0x27: // Bcond
 		if (V810_NAME(Condition)(c, op >> 9 & 15)) {
