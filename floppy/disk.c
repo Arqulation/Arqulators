@@ -957,8 +957,9 @@ static bool d88Is(struct ArqDisk* d) {
 	if (whole <= D88_SHORTER || whole > d->size || (kind != 0x00 && kind != 0x10 && kind != 0x30 && kind != 0x40 && !(d->high && d->mayBeHigh))) {
 		return false;
 	}
+	// (Nothing's there, but for a name too long for its place, which some have)
 	for (int i = 0x11; i < 0x1A; i++) {
-		if (d->file[i]) {
+		if (d->file[i] && whole != d->size) {
 			return false;
 		}
 	}
