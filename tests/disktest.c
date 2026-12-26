@@ -924,6 +924,26 @@ static void pieces(void) {
 	check("bits wrong in tracks written in pieces", wrong, 0);
 }
 
+// How many data blocks a drive finds in a turn: a sync, and the byte after it is the code for 7, and lines up with it
+static unsigned nibSectors(const struct ArqDiskTrack* t) {
+	unsigned ones = 0, found = 0;
+	for (uint32_t n = 0; n < t->count + 40; n++) {
+		uint32_t const at = n % t->count;
+		if (t->cells[at >> 3] >> (~at & 7) & 1) {
+			ones++;
+			continue;
+		}
+		unsigned byte = 0;
+		for (uint32_t k = 0; ones >= 10 && k < 10; k++) {
+			uint32_t const p = (n + k) % t->count;
+			byte = byte << 1 | (t->cells[p >> 3] >> (~p & 7) & 1);
+		}
+		found += n >= 40 && byte == (0x0A << 5 | 0x17);
+		ones = 0;
+	}
+	return found;
+}
+
 // A .nib of tracks whose sectors are all alike but for their headers, longer than a drive's own: none is lost. One track is as wide as two,
 // and has the half between; and one reads differently the second time round, which is noise there and nowhere else.
 static void nibs(void) {
@@ -955,6 +975,12 @@ static void nibs(void) {
 			out[k] = turn[k % LONGER];
 		}
 		nib[16 + 2 * n] = (uint8_t) (2 * (n + 1)), nib[17 + 2 * n] = 3;
+		if (track == 2) {
+			// (Its first sync, which is the file's too, is two bytes longer the second time)
+			uint32_t const sync = 10 + 9;
+			memmove(out + LONGER + sync + 2, out + LONGER + sync, TRACK - LONGER - sync - 2);
+			memset(out + LONGER + sync, 0xFF, 2);
+		}
 		if (track == NOISY) {
 			// (in the gap after the first sector's header)
 			uint32_t const gap = 12;
@@ -972,7 +998,8 @@ static void nibs(void) {
 		for (uint32_t n = 0; t->weak && n < t->count; n++) {
 			weak += t->weak[n >> 3] >> (~n & 7) & 1;
 		}
-		check("a .nib's turn is whole", t->count, LONGER * 8);
+		check("a .nib's turn is whole", t->count, (LONGER + (track == 2 ? 2 : 0)) * 8);
+		check("every sector is there, round the join", nibSectors(t), 21);
 		check("noise only where it is", weak > 8 && weak <= 24, track == NOISY);
 		check("and nowhere else", weak != 0, track == NOISY);
 	}

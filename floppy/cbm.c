@@ -176,8 +176,9 @@ static bool g64Track(const uint8_t* file, size_t size, unsigned half, struct Arq
 // A .nib has 8 KB of each track, which is more than a turn: how long the turn is shows where its start comes again. The drive took the bytes
 // in from the last sync, so they are the same until the next, and that can be a byte longer the second time. Sectors are often alike but for
 // their headers: a length that has those wrong is wrong, however much else is the same, and filler (GCR's comes again every five bytes) tells
-// nothing. The gaps can be heard otherwise the second time, so the length that is clearly the best will do. start is after the first sync.
-static uint32_t nibTurn(const uint8_t* b, unsigned speed, uint32_t* start) {
+// nothing. The gaps can be heard otherwise the second time, so the length that is clearly the best will do. start is after the first
+// sync and the turn goes on to the end of that sync the second time; again is where the file's first byte comes again.
+static uint32_t nibTurn(const uint8_t* b, unsigned speed, uint32_t* start, uint32_t* again) {
 	enum { COMPARED = 800, WRONG = 8, HOPELESS = -400, ENOUGH = 8, CLEAR = 24 };
 	uint32_t const usual = cbmTurn(speed), least = usual - usual / 20;
 	uint32_t const most = usual + usual / 20 < NIB_TRACK - 32 ? usual + usual / 20 : NIB_TRACK - 32;
@@ -186,10 +187,11 @@ static uint32_t nibTurn(const uint8_t* b, unsigned speed, uint32_t* start) {
 		from++;
 	}
 	from = from == 1000 ? 0 : from + 1;
-	uint32_t best = 0;
+	uint32_t best = 0, bestEnd = 0;
 	int32_t bestScore = HOPELESS, nextScore = HOPELESS;
 	for (uint32_t length = least; length <= most; length++) {
 		int32_t score = 0;
+		uint32_t end = from + length;
 		for (uint32_t one = 0, two = length; one < COMPARED && two < NIB_TRACK; one++, two++) {
 			if (b[one] == 0xFF && b[two] == 0xFF) {
 				while (one + 1 < COMPARED && b[one + 1] == 0xFF) {
@@ -197,6 +199,9 @@ static uint32_t nibTurn(const uint8_t* b, unsigned speed, uint32_t* start) {
 				}
 				while (two + 1 < NIB_TRACK && b[two + 1] == 0xFF) {
 					two++;
+				}
+				if (one + 1 == from) {
+					end = two + 1;
 				}
 			} else if (b[one] != b[two]) {
 				score -= WRONG;
@@ -208,13 +213,17 @@ static uint32_t nibTurn(const uint8_t* b, unsigned speed, uint32_t* start) {
 			}
 		}
 		if (score > bestScore) {
-			nextScore = bestScore, bestScore = score, best = length;
+			nextScore = bestScore, bestScore = score, best = length, bestEnd = end;
 		} else if (score > nextScore) {
 			nextScore = score;
 		}
 	}
 	*start = from;
-	return (bestScore >= ENOUGH || bestScore - nextScore >= CLEAR) && from + best <= NIB_TRACK ? best : usual < NIB_TRACK - from ? usual : NIB_TRACK - from;
+	if ((bestScore < ENOUGH && bestScore - nextScore < CLEAR) || bestEnd > NIB_TRACK) {
+		best = usual < NIB_TRACK - from ? usual : NIB_TRACK - from, bestEnd = from + best;
+	}
+	*again = best;
+	return bestEnd - from;
 }
 
 // How many bytes there are from a place to the next sync; 0 when that isn't there. (A sync's first cells may be the end of the byte before
@@ -342,12 +351,12 @@ static bool nibTrack(const uint8_t* file, size_t size, unsigned half, struct Arq
 	if (!b) {
 		return false;
 	}
-	uint32_t start;
-	uint32_t const length = nibTurn(b, speed, &start);
+	uint32_t start, again;
+	uint32_t const length = nibTurn(b, speed, &start, &again);
 	if (!finish(out, b + start, length)) {
 		return false;
 	}
-	nibWeak(out, b, start, length);
+	nibWeak(out, b, start, again);
 	return true;
 }
 
