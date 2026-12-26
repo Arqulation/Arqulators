@@ -1211,8 +1211,10 @@ static struct ArqDiskTrack* trackOf(struct ArqDisk* d, unsigned cylinder, unsign
 			sectorsTrack(d, t, cylinder, head);
 	}
 	if (!made) {
+		// (Its cells no shorter than the image's own, or there'd be too many of them to write among)
 		memset(blankWeak, 0xFF, sizeof(blankWeak));
-		*t = (struct ArqDiskTrack) { .cells = blankCells, .weak = blankWeak, .count = CELLS, .zoneCount = 1, .zones = wholeTurn };
+		uint32_t const cells = d->most / 9 * 8;
+		*t = (struct ArqDiskTrack) { .cells = blankCells, .weak = blankWeak, .count = cells && cells < CELLS ? cells : CELLS, .zoneCount = 1, .zones = wholeTurn };
 	}
 	return t;
 }
@@ -1276,11 +1278,14 @@ static void addCells(struct Pieces* p, const uint8_t* cells, const uint8_t* weak
 	}
 }
 
-// The old track's cells that start at or after one time and before another
+// The old track's cells whose ends, where the surface turns over, are after one time and not after another: a write that starts or
+// stops in the middle of a cell takes what turned over there only when it got near the cell's end: to the nearest end, as joined zones
+// have their cells a little off, and writing on from there is to leave none out and none twice.
 static uint32_t firstFrom(const struct ArqDiskTrack* t, uint32_t zone, uint32_t lo, uint32_t hi, uint32_t time) {
+	uint32_t const near = lo < hi ? (arqDiskTime(t, zone, hi) - arqDiskTime(t, zone, lo)) / (hi - lo) / 2 : 0;
 	while (lo < hi) {
 		uint32_t const middle = lo + (hi - lo) / 2;
-		if (arqDiskTime(t, zone, middle) < time) {
+		if (arqDiskTime(t, zone, middle + 1) <= time + near) {
 			lo = middle + 1;
 		} else {
 			hi = middle;
@@ -1290,17 +1295,20 @@ static uint32_t firstFrom(const struct ArqDiskTrack* t, uint32_t zone, uint32_t 
 }
 
 static void addOld(struct Pieces* p, const struct ArqDiskTrack* old, uint32_t from, uint32_t to) {
+	bool first = true;
 	for (uint32_t z = 0; z < old->zoneCount; z++) {
 		uint32_t const end = z + 1 < old->zoneCount ? old->zones[z + 1].cell : old->count;
 		uint32_t const lo = firstFrom(old, z, old->zones[z].cell, end, from), hi = firstFrom(old, z, lo, end, to);
 		if (lo < hi) {
-			addZone(p, arqDiskTime(old, z, lo));
+			// (The first starts where the cells before it end, or those would be stretched)
+			addZone(p, first ? from : arqDiskTime(old, z, lo));
+			first = false;
 			addCells(p, old->cells, old->weak, lo, hi);
 		}
 	}
 }
 
-// Zones that say what the ones round them would, to within half a cell, are left out, so writing the same
+// Zones that say what the ones round them would, to within a quarter of a cell, are left out, so writing the same
 // place again and again doesn't pile them up.
 static void joinZones(struct ArqDiskTrack* t) {
 	uint32_t kept = 1;
@@ -1309,7 +1317,7 @@ static void joinZones(struct ArqDiskTrack* t) {
 		struct ArqDiskZone const c = z + 1 < t->zoneCount ? t->zones[z + 1] : (struct ArqDiskZone) { t->count, ARQ_DISK_TURN };
 		int64_t const even = a.time + (int64_t) (c.time - a.time) * (b.cell - a.cell) / (c.cell - a.cell);
 		int64_t const off = even > b.time ? even - b.time : b.time - even;
-		if (off * 2 >= (c.time - a.time) / (c.cell - a.cell)) {
+		if (off * 4 >= (c.time - a.time) / (c.cell - a.cell)) {
 			t->zones[kept++] = b;
 		}
 	}

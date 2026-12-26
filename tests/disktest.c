@@ -883,6 +883,47 @@ static void spoilt(void) {
 	free(image);
 }
 
+// Tracks written in pieces of any length one after another, over more than a turn, read back bit for bit: old cells, of another
+// length, neither stay between two pieces nor take one's last
+static void pieces(void) {
+	static uint8_t wrote[200000 / 8 + 1], empty[368640];
+	unsigned wrong = 0;
+	for (unsigned round = 0; round < 200; round++) {
+		struct ArqDisk* const d = arqDiskOpen(empty, sizeof(empty));
+		uint32_t random = round * 0x9E3779B1u | 1;
+		uint32_t const cell = 1900 + round * 11, turn = ARQ_DISK_TURN / cell, total = turn + turn / 3;
+		uint32_t at = round * 997003u % ARQ_DISK_TURN;
+		for (uint32_t n = 0; n < sizeof(wrote); n++) {
+			random ^= random << 13, random ^= random >> 17, random ^= random << 5;
+			wrote[n] = (uint8_t) random;
+		}
+		for (uint32_t n = 0; n < total;) {
+			random ^= random << 13, random ^= random >> 17, random ^= random << 5;
+			uint32_t const left = total - n, some = 8 * (1 + random % 512), count = some < left ? some : left;
+			arqDiskWrite(d, 3, 0, at, wrote + n / 8, count, count * cell);
+			at = (at + count * cell) % ARQ_DISK_TURN;
+			n += count;
+		}
+		// The last turn but a few cells, back from where it ended
+		uint32_t const back = turn - 40;
+		const struct ArqDiskTrack* const t = arqDiskTrack(d, 3, 0);
+		// (A head put there may be a cell to either side, where the old cells round it were cut)
+		unsigned least = total;
+		for (uint32_t to = 0; to < 3; to++) {
+			struct ArqDiskAt head = { .random = 1 };
+			arqDiskSeek(t, &head, (at + ARQ_DISK_TURN - back * cell + to * cell - cell / 2) % ARQ_DISK_TURN);
+			unsigned bad = 0;
+			for (uint32_t n = total - back, ends; n < total; n++) {
+				bad += arqDiskNext(t, &head, &ends) != (wrote[n / 8] >> (~n & 7) & 1u);
+			}
+			least = bad < least ? bad : least;
+		}
+		wrong += least;
+		arqDiskClose(d);
+	}
+	check("bits wrong in tracks written in pieces", wrong, 0);
+}
+
 int main(void) {
 	sectorImage(80, 2, 9);
 	sectorImage(80, 1, 9);
@@ -898,6 +939,7 @@ int main(void) {
 	longSectors();
 	ipfDisk();
 	writes();
+	pieces();
 	dmkDisk();
 	trdDisk();
 	d88Disk();

@@ -126,6 +126,7 @@ static void finish(struct Upd765* f, uint8_t st0) {
 	f->result[1] = f->st1;
 	f->result[2] = f->st2;
 	memcpy(f->result + 3, f->command + ID_C, 4);
+	f->at.cell = UINT32_MAX;
 	tell(f, 7);
 }
 
@@ -433,6 +434,7 @@ static void flush(struct Upd765* f, const struct Upd765Drives* d) {
 	}
 	f->written = (f->written + time) % ARQ_DISK_TURN;
 	f->chunkBytes = 0;
+	f->at.cell = UINT32_MAX;  // (the track is another now)
 }
 
 static void putSingle(struct Upd765* f, uint8_t byte, uint16_t mark) {
