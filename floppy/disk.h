@@ -12,7 +12,8 @@
 // Opens .ipf (the Software Preservation Society's, for any machine), .adf (the Amiga's sectors), .st and the MSX's and PC's .dsk (sectors alone), and the Amstrad CPC's
 // and Spectrum +3's .dsk, standard and extended, .trd and .scl (the Spectrum's TR-DOS: its sectors, and its files alone, which are put on
 // a disk as TR-DOS would), .dmk (a track's bytes and where its sectors' marks are, for double density) and .d88 (Japanese computers':
-// each track's sectors, as a controller read them). The kind is found from the contents, whatever the name; an image of sectors alone
+// each track's sectors, as a controller read them), and in single density Acorn's .ssd,
+// .dsd and .fsd. The kind is found from the contents, whatever the name; an image of sectors alone
 // that says nothing of itself (the Sharp X1's .2d) opens with arqDiskOpenSectors.
 //
 // Times are in nanoseconds from the index hole on a drive turning at exactly 300 a minute, so a turn is
@@ -47,7 +48,7 @@ struct ArqDiskTrack {
 	bool changed;                // a machine has written on it
 };
 
-enum ArqDiskKind { ARQ_DISK_ADF, ARQ_DISK_SECTORS, ARQ_DISK_CPC, ARQ_DISK_IPF, ARQ_DISK_DMK, ARQ_DISK_TRD, ARQ_DISK_D88 };
+enum ArqDiskKind { ARQ_DISK_ADF, ARQ_DISK_SECTORS, ARQ_DISK_CPC, ARQ_DISK_IPF, ARQ_DISK_DMK, ARQ_DISK_TRD, ARQ_DISK_D88, ARQ_DISK_DFS, ARQ_DISK_FSD };
 
 // The machines an image says it's for, each a bit (1 << ARQ_DISK_AMIGA), by .ipf's numbers
 enum ArqDiskPlatform {
@@ -68,6 +69,9 @@ struct ArqDisk* arqDiskOpen(const uint8_t* data, size_t size);
 // The same, and a .d88's high-density disks too, for a machine whose drives read them; and whether it's one.
 struct ArqDisk* arqDiskOpenHigh(const uint8_t* data, size_t size);
 bool arqDiskHigh(const struct ArqDisk* disk);
+// The same, and Acorn's .ssd and .dsd too, for their machines: only a likely catalogue tells those, and other
+// computers' disks can look as if they had one.
+struct ArqDisk* arqDiskOpenAcorn(const uint8_t* data, size_t size);
 // The same from sectors alone, in order of cylinder, head and number (from 1), 128 bytes << code each. NULL when it isn't
 // a whole number of cylinders.
 struct ArqDisk* arqDiskOpenSectors(const uint8_t* data, size_t size, unsigned heads, unsigned sectors, unsigned code);

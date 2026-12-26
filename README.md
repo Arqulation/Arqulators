@@ -83,6 +83,9 @@ layout every core's options follow, in RetroArch and in the app alike.
   for arqMDL's Model 1 sound board (arqGEN has its own copy until it moves here): as the YM2612, or as
   the YM3438 (`OPN_YM3438`), whose DAC has no crossover distortion; `OPN_CHANNELS` and `OPN_DAC` leave
   out the channels and the DAC a chip lacks.
+- `snd/opna`: Yamaha's YM2608 (`arqulators-opna`) on `snd/opn`'s FM part, for arqZ80's PC-88, from arqCADE: its drums, its
+  samples and their memory, after ymfm's, beside which `tests/opnalockstep.cpp` runs it. A library; the PSG's registers are
+  passed on to the emulator, which has one (`snd/ay8910`).
 - `snd/opll`: Yamaha's OPLL (`arqulators-opll`), for arqGEN's Master System and arqNES's VRC7 and karaoke
   boards: as the YM2413, or with six voices and its own instruments as the VRC7's (`OPLL_VOICES`,
   `OPLL_ROM`). `opll.h` has its state and `opll.inc` its steps, which the emulator includes with the
@@ -160,9 +163,10 @@ layout every core's options follow, in RetroArch and in the app alike.
   the modes, memory slots and command timing from the chip's manuals and measurements. Drawn as the beam
   reaches it, half a dot at a time.
 - `tape`: cassette images (`arqulators-tape`), written from the TZX 1.20 specification and the MSX Technical
-  Data Book: .tap, .tzx, .cdt, .tsx, .cas and .wav files as the pulses a computer's tape input hears, or a block's bytes
+  Data Book: .tap, .tzx, .cdt, .tsx, .cas, .wav and Acorn's .uef files as the pulses a computer's tape input hears, or a block's bytes
   at once. Commodore's .tap files (the C64's, VIC-20's and C16's) too, by their published description, in clocks of
-  the computer they're for, and NEC's .t88 and .cmt (the PC-8801's) as the bytes their serial chip hears.
+  the computer they're for, and NEC's .t88 and .cmt (the PC-8801's) as the bytes their serial chip hears. `record.h` records such a
+  computer's bytes as a .t88, and `libretro/tapes.h` offers a blank tape for it and keeps it in the save folder.
 - `vdp/tms9918`: the TMS9918A and TMS9929A video chips, from arqGEN's SG-1000, a port of ares's
   (`arqulators-tms9918`), for arqMOS's CreatiVision: drawn a dot at a time into the emulator's picture,
   with 262 lines a frame or the TMS9929A's 313.
@@ -213,10 +217,10 @@ layout every core's options follow, in RetroArch and in the app alike.
   builds the libretro cores for both, on Debian 11. `package/toolchain` runs any build in that container
   and copies its ARM compilers out for local use: see [docs/BUILDING.md](docs/BUILDING.md).
 - `floppy/`: floppy disk images (`arqulators-floppy`), for any core with a disk drive: .ipf (written from its
-  published description), .adf, .st, .dmk, the Spectrum's .trd and .scl, Japanese computers' .d88, and .dsk (sectors alone, or the Amstrad CPC's standard and extended) as the
+  published description), .adf, .st, .dmk, the Spectrum's .trd and .scl, Japanese computers' .d88, Acorn's .ssd, .dsd and .fsd, and .dsk (sectors alone, or the Amstrad CPC's standard and extended) as the
   cells a drive's head reads, with weak cells and each cell's timing. `disk.h` opens them all by their contents.
   What a machine writes is kept apart from the image.
-  `upd765.h` is NEC's uPD765 controller and `wd179x.h` Western Digital's (FD1793, WD2793, WD1770, WD1772, WD1773),
+  `i8271.h` is Intel's 8271 controller, `upd765.h` NEC's uPD765 and `wd179x.h` Western Digital's (FD1793, WD2793, WD1770, WD1772, WD1773),
   which read and write them. `libretro/disks.h` gives a core playlists, disk control and the file of what was written.
 - `gfx/`: gfx, what the renderers and the app draw with (`gfx.h`): one C interface over the GPU's API,
   as Ryubing's renderers sit on its GAL. Vulkan's backend is `gfx/vk`: devices of its own or a libretro
@@ -301,7 +305,7 @@ when `ARQULATORS_SPIRV_TOOL` names one.
 
 Licensed under the GNU General Public License, version 2 or (at your option) any later version (`LICENSE`),
 with the parts of `gb/` that follow SameBoy under its Expat license too (`LICENSES/SameBoy.txt`) and
-`cpu/m68k`, `cpu/v30`, `cpu/w65816`, `snd/opn`, `snd/sn76489` and `vdp/tms9918`, ported from ares, under ares's ISC license too (`LICENSES/ISC-ares.txt`), `snd/opll`, made from emu2413 (MIT, `LICENSES/MIT-emu2413.txt`) and ares (ISC), `snd/opm` and `snd/opl4`, ported from
+`cpu/m68k`, `cpu/v30`, `cpu/w65816`, `snd/opn`, `snd/sn76489` and `vdp/tms9918`, ported from ares, under ares's ISC license too (`LICENSES/ISC-ares.txt`), `snd/opll`, made from emu2413 (MIT, `LICENSES/MIT-emu2413.txt`) and ares (ISC), `snd/opm`, `snd/opl4` and `snd/opna`, ported from
 ymfm (BSD-3-Clause, `LICENSES/BSD-3-Clause-ymfm.txt`), and `cpu/h8`, `cpu/m37702`, `snd/c352`, `snd/msm6295`, `snd/qsound` and `io/z80`, ported from MAME, under
 their BSD-3-Clause license too (`LICENSES/BSD-3-Clause-MAME.txt`), except
 `libretro/vulkan/libretro_vulkan.h` (MIT, its own header), `app/stb_truetype.h`
