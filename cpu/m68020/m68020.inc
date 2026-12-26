@@ -18,6 +18,9 @@
 //   M68020_READ_SPACE(size, address, fc)  MOVES's accesses, with their function code (without them, M68020_READ and _WRITE)
 //   M68020_WRITE_SPACE(size, address, data, fc)
 //   M68020_CACHE(bits)                    CACR was written (bit 0 enable, 1 freeze, 2 clear CAAR's entry, 3 clear all)
+//                                         with M68020_MC68030: 4 burst, 8 the data cache's enable, 9 freeze, 10 clear CAAR's entry,
+//                                         11 clear all, 12 burst, 13 write allocate
+//   M68020_MC68030                        1: the processor is an MC68EC030
 //   M68020_RESETS()                       the RESET instruction
 //   M68020_STOPPED()                      time passes until an interrupt comes (without it, 4 clocks at a time)
 // and gets m68020Power, m68020Reset, m68020Instruction (takes an interrupt or executes one instruction), m68020Status,
@@ -42,6 +45,9 @@
 #endif
 #ifndef M68020_CACHE
 #define M68020_CACHE(bits) ((void) (bits))
+#endif
+#ifndef M68020_MC68030
+#define M68020_MC68030 0
 #endif
 #ifndef M68020_RESETS
 #define M68020_RESETS() ((void) 0)
@@ -1213,11 +1219,12 @@ M20_INSTRUCTION(movec) {  // a: to the control register
 		break;
 	case 0x002:
 		if (a) {
-			unsigned const bits = *reg & 15;
-			cpu.cacr = bits & 3;
+			unsigned const bits = *reg & (M68020_MC68030 ? 0x3F1F : 15);
+			cpu.cacr = bits & (M68020_MC68030 ? 0x13 : 3);
+			cpu.cacrHigh = bits >> 8 & 0x33;
 			M68020_CACHE(bits);
 		} else {
-			*reg = cpu.cacr;
+			*reg = (uint32_t) (cpu.cacrHigh << 8 | cpu.cacr);
 		}
 		break;
 	case 0x800: stack = &cpu.sp[0]; break;
@@ -1243,6 +1250,10 @@ M20_INSTRUCTION(movec) {  // a: to the control register
 // A module's descriptor and stack frame (9.7), without a change of access level (type 0): that needs a chip beside the processor to
 // answer in its own space, and with none there it is a format error.
 M20_INSTRUCTION(callm) {
+	if (M68020_MC68030) {
+		m20_refuse(M68020_ILLEGAL);
+		return;
+	}
 	uint32_t const count = m20_word() & 0xFF, module = m20_address(M20_CalculateW, ea, 4), kind = M68020_READ(4, module);
 	M20_UNUSED(a), M20_UNUSED(b);
 	if (kind & 0x7F000000) {
@@ -1262,6 +1273,10 @@ M20_INSTRUCTION(callm) {
 }
 
 M20_INSTRUCTION(rtm) {
+	if (M68020_MC68030) {
+		m20_refuse(M68020_ILLEGAL);
+		return;
+	}
 	uint32_t const at = cpu.r[15], kind = M68020_READ(4, at);
 	M20_UNUSED(ea), M20_UNUSED(a), M20_UNUSED(b);
 	if (kind & 0x7F000000) {
@@ -1418,7 +1433,7 @@ static void m20_lists(void) {
 static void m68020Reset(void) {
 	m20_mode(true, false);
 	cpu.i = 7, cpu.t1 = cpu.t0 = cpu.stopped = cpu.halted = cpu.faulting = cpu.slow = false;
-	cpu.vbr = 0, cpu.cacr = 0, cpu.level = 0;
+	cpu.vbr = 0, cpu.cacr = cpu.cacrHigh = 0, cpu.level = 0;
 	cpu.r[15] = M68020_READ(4, 0);
 	m20_jump(M68020_READ(4, 4));
 }

@@ -10,6 +10,9 @@
 // are the bus's: 24 or 32): its registers. The instructions are in m68020.inc, which each machine that has one includes after
 // defining its bus and clock, so the compiler inlines the bus into the CPU. A machine with two includes it in two source files.
 //
+// With M68020_MC68030 it is the MC68EC030, for a machine that has one: CACR's further bits, and no CALLM or RTM. The clocks are still
+// the MC68020's, and its access control registers aren't there yet.
+//
 // A plain struct: copy it to save the processor and copy it back (then m68020Loaded()) to restore it.
 
 struct M68020 {
@@ -34,6 +37,7 @@ struct M68020 {
 	uint8_t flow;          // the instruction changed the program's flow or the status register (for T0)
 	uint8_t refused;       // the instruction wasn't executed, so isn't traced
 	uint8_t slow;          // stopped, halted or traced
+	uint8_t cacrHigh;      // the MC68030's bits 8 to 15, its data cache's
 };
 
 enum {
