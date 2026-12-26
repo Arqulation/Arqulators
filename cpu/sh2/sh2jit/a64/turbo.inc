@@ -346,14 +346,15 @@ static void regsTo(struct Ctx* x, const struct Regs* to)
 
 // How a loop's registers are at its head, from how they were at its end when it was compiled without
 // keeping them: those in a register there stay in it, and constants get one if there is one.
-static void regsLoop(struct Regs* r)
+static void regsLoop(struct Regs* r, bool noFetch)
 {
+	const unsigned pool = sizeof(RegPool) - (noFetch ? 0 : 2);
 	uint32_t taken = 0;
 	for (unsigned g = 0; g < GUESTS; g++) {
 		taken |= r->host[g] >= 0 ? 1u << r->host[g] : 0;
 	}
 	for (unsigned g = 0; g < GUESTS; g++) {
-		for (unsigned i = 0; r->host[g] < 0 && (r->known >> g & 1) && i < sizeof(RegPool); i++) {
+		for (unsigned i = 0; r->host[g] < 0 && (r->known >> g & 1) && i < pool; i++) {
 			if (!(taken >> RegPool[i] & 1)) {
 				r->host[g] = (int8_t) RegPool[i];
 				taken |= 1u << RegPool[i];

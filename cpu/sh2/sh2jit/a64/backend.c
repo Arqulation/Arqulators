@@ -3507,6 +3507,32 @@ static void* compileBlock(struct Sh2* c, unsigned which, void** fast, const stru
 				if (bfLazy) {
 					icAbort(&x, constTarget, exBefore, true, (op == OP_BF || op == OP_BT) && !((constTarget + 2) & 2) && ((constTarget + 2) & ~0xFu) != (constTarget & ~0xFu) ? constTarget + 2 : 0);
 				}
+				if (Lean && !x.noFetch && constTarget == x.pageAddr && SH2_JIT_IN_RAM(constTarget)) {
+					// Round a block that compares its instructions with memory: while the two at its head, fetched
+					// by the branch, are as compiled, without leaving it.
+					a64_mov_x_imm(e, 16, host);
+					a64_ldr_w(e, 9, 16, 0);
+					imm(&x, 10, (uint32_t) wordAt(constTarget + 2) << 16 | wordAt(constTarget));
+					a64_cmp_w(e, 9, 10);
+					a64ins* const other = a64_bcond(e, A64_NE);
+					const uint16_t pend = x.tsPend;
+					// (Another word after the branch doesn't matter now.)
+					a64_mov_w(e, RSNAP, WZR);
+					x.missed = false;
+					fetchTiming(&x, constTarget, true);
+					if (op == OP_BF || op == OP_BT) {
+						fetchTiming(&x, constTarget + 2, false);
+						emitOnLazy(&x, constTarget, true);
+					} else {
+						emitSlotLazy(&x, constTarget, w1);
+					}
+					(a64_patch)(other, e->p);
+					x.tsPend = pend;
+					x.regs = regs;
+					x.wrote = wrote;
+					x.missed = missed;
+					x.srChecks = srChecks;
+				}
 				if (lz) {
 					if (op == OP_BF || op == OP_BT) {
 						fetchTiming(&x, constTarget, true);
@@ -3603,7 +3629,7 @@ static void* compileBlock(struct Sh2* c, unsigned which, void** fast, const stru
 	}
 	if (x.again) {
 		*found = x.end;
-		regsLoop(found);
+		regsLoop(found, x.noFetch);
 		linksRollback(link0);
 		return NULL;
 	}
