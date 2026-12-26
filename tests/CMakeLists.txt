@@ -197,6 +197,11 @@ target_compile_options(opltest PRIVATE -Wall -Wextra -Wno-unused-function -O1)
 target_link_libraries(opltest arqulators-opl m)
 add_test(NAME opl-manual COMMAND opltest)
 
+# The YM2608 (snd/opna) as a program uses it (tests/opnatest.c)
+add_executable(opnatest opnatest.c)
+target_link_libraries(opnatest arqulators-opna)
+add_test(NAME opna COMMAND opnatest)
+
 # The OPL4 (snd/opl4) against its Application Manual (tests/opl4test.c).
 add_executable(opl4test opl4test.c)
 target_link_libraries(opl4test arqulators-opl4)
@@ -232,6 +237,14 @@ if(ARQULATORS_YMFM)
 	target_include_directories(opmlockstep PRIVATE ${ARQULATORS_YMFM}/src)
 	target_link_libraries(opmlockstep arqulators-opm)
 	add_test(NAME opm-ymfm COMMAND opmlockstep 1 8000000)
+
+	# And the YM2608's drums and samples, in the same way
+	add_executable(opnalockstep opnalockstep.cpp ${ARQULATORS_YMFM}/src/ymfm_opn.cpp ${ARQULATORS_YMFM}/src/ymfm_adpcm.cpp ${ARQULATORS_YMFM}/src/ymfm_ssg.cpp)
+	set_target_properties(opnalockstep PROPERTIES CXX_STANDARD 14)
+	target_compile_options(opnalockstep PRIVATE -Wall -Wno-unused-parameter -O2)
+	target_include_directories(opnalockstep PRIVATE ${ARQULATORS_YMFM}/src)
+	target_link_libraries(opnalockstep arqulators-opna)
+	add_test(NAME opna-ymfm COMMAND opnalockstep 1 3000000)
 endif()
 
 # Konami's SCC (snd/scc): run in stretches against a clock at a time
