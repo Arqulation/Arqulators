@@ -11,7 +11,7 @@
 // Intel's x86 family: its registers. Its instructions are in x86.inc, which a machine includes after defining
 // its bus (x86.inc lists what), so the compiler inlines the bus into the CPU. That one is the 8086 and 8088, a clock at a
 // time; x86p.inc has the 80286 with its protection, an instruction at
-// a time, and x86e.inc after it the 80386 with its 32 bits. (That has no protected mode yet.)
+// a time, and x86e.inc after it the 80386 with its 32 bits.
 
 _Static_assert(__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__, "the byte registers are the word registers' halves");
 
@@ -26,12 +26,15 @@ enum {
 
 enum X86Cycle { X86_IDLE, X86_FETCH, X86_READ, X86_WRITE, X86_IN, X86_OUT, X86_ACK, X86_HALT };
 
+enum X86Care { X86_PAGED = 1, X86_WATCHED = 2 };   // it has pages; an address is waited for
+
 enum X86Due { X86_NOTHING, X86_TRAP, X86_NMI, X86_INTR };
 
 // What a segment may be used for
 enum X86Rights { X86_READABLE = 1, X86_WRITABLE = 2, X86_DOWN = 4, X86_CODE = 8, X86_CONFORMING = 16, X86_LEVEL = 32,
 	X86_WIDE = 128 };                // (LEVEL times the privilege level; WIDE is 32 bits where the descriptor doesn't say otherwise)
-enum { X86_PE = 1, X86_MP = 2, X86_EM = 4, X86_TS = 8, X86_ET = 16 };   // the machine status word
+enum { X86_PE = 1, X86_MP = 2, X86_EM = 4, X86_TS = 8, X86_ET = 16 };
+static uint32_t const X86_PG = 0x80000000;   // the machine status word
 
 struct X86 {
 	uint32_t r[8];        // AX CX DX BX SP BP SI DI
@@ -68,7 +71,9 @@ struct X86 {
 	uint8_t flushed;      // the queue was emptied in the last clock
 	uint8_t trapped;      // the instruction that ended began with TF set, and its trap hasn't come yet
 	uint8_t tracing;      // TF, as the next instruction begins with it
-	uint8_t reserved[3];
+	uint8_t care;         // the 80386's memory isn't just there: enum X86Care
+	uint8_t taskWide;     // the task's state segment is an 80386's
+	uint8_t reserved;
 	// From the 80286 on: what the segments' descriptors said, and the system's registers
 	uint32_t limit[6];    // the last offset there is, or with X86_DOWN the last there isn't
 	uint8_t rights[6];    // enum X86Rights
@@ -82,7 +87,8 @@ struct X86 {
 	// From the 80386 on
 	uint32_t cr2, cr3;
 	uint32_t dr[8];       // (4 and 5 are 6 and 7)
+	uint32_t tlb[64][2];  // pages lately used: the linear one, with 1 when there is one, and its entry in the tables
 };
-_Static_assert(sizeof(struct X86) == 116 + 24 + 8 + 4 + 8 + 8 + 16 + 40, "struct X86 has no padding");
+_Static_assert(sizeof(struct X86) == 116 + 24 + 8 + 4 + 8 + 8 + 16 + 40 + 512, "struct X86 has no padding");
 
 #endif
