@@ -35,6 +35,10 @@
 #if defined(SH2_POLL_PORTS) || defined(SH2_SPIN_LOOPS)
 #define SH2_SPINS
 #endif
+// With ports, the slave stays in one from turn to turn, not entered, while what it reads stays the same.
+#if defined(SH2_POLL_PORTS) && defined(SH2_POLL_TIMED_WORD)
+#define SH2_PARKS
+#endif
 
 // A machine may have 16 bytes of ports that only a write changes, at SH2_POLL_PORTS (cache-through):
 // in Fast, a wait loop on one goes round only as often as it must (sh2JitPoll). So may a work RAM that
@@ -237,6 +241,7 @@ struct Sh2 {
 	const uint8_t* ic_ptr[64];
 	// By set and way, the line held there when it holds what memory does (1: none known).
 	uint32_t ic_way[64][4];
+	uint64_t cache_used;  // the cache's sets written since its last purge, a bit each
 	uint32_t jit_ictmp;  // the recompiler's: a register kept over a fetch's lookup
 	uint32_t jit_ts0, jit_snap0;  // and the timestamp and snapshot where a branch's step began
 	uint32_t jit_icstep;  // nonzero: the code left a step for the interpreter to do
@@ -329,22 +334,37 @@ void sh2StateAction(struct Sh2* c, SH2_STATE* sm, bool load);
 #define SH2_RAM_CACHED(A) false
 #endif
 
+// Turbo keeps count of the code it compiled from other memory too, where sh2config.h names it: SH2_CODE_PLACE(A) (A:
+// the low 27 bits) is 1 to SH2_CODE_PLACES in memory of up to the RAM's size at a multiple of it, whose every
+// write calls sh2CodeWriteAt() (or that has none), and 0 elsewhere. sh2CodeOff(): an address's place in the maps.
+#ifndef SH2_CODE_PLACE
+#define SH2_CODE_PLACE(A) 0u
+#define SH2_CODE_PLACES 0
+#endif
+#define SH2_CODE_SPAN ((SH2_CODE_PLACES + 1u) << SH2_JIT_RAM_BITS)
+static INLINE uint32_t sh2CodeOff(uint32_t A)
+{
+	return (uint32_t) SH2_CODE_PLACE(A & 0x07FFFFFF) << SH2_JIT_RAM_BITS | (A & SH2_JIT_RAM_MASK);
+}
+
 // Where the recompiler's code came from in its RAM (a byte per word, nonzero where a
 // compiled block took its instructions), so a write there drops the code; and, by 256 bytes, how
 // often code an SH-2 wrote over has run again changed (code that changes itself is compiled to
 // compare its instructions with memory as it runs instead).
-extern uint8_t sh2CodeMap[(SH2_JIT_RAM_MASK + 1) >> 1];
+extern uint8_t sh2CodeMap[SH2_CODE_SPAN >> 1];
 extern uint8_t sh2CodeMapAll[((SH2_JIT_RAM_MASK + 1) >> 1) + 1];  // (Turbo's, every word marked)
-extern uint8_t sh2CodeSmc[(SH2_JIT_RAM_MASK + 1) >> 8];
+extern uint8_t sh2CodeSmc[SH2_CODE_SPAN >> 8];
 enum { SH2_CODE_SMC = 3 };
 extern void (*sh2CodeDrop)(void);
 void sh2CodeChanged(void);
 void sh2CodeLoaded(const uint16_t* before, const uint16_t* now);
+void sh2CodeLoadedAt(uint32_t A, const uint16_t* before, const uint16_t* now);  // (the same for the place at A)
 void sh2CodeWritten(uint32_t A, unsigned size);
 // Turbo, where play has to go on from a save as from loading it (at that save, and at every load): code that changes
 // itself is counted from none again.
 void sh2CodeReplay(void);
 void sh2CodeHit(uint32_t A, unsigned size);
+void sh2CodeWrittenAt(uint32_t off, unsigned size, bool cpu);  // (off: sh2CodeOff())
 // The line holding A dropped from both SH-2s' caches, for a write that doesn't come from either.
 void sh2Purge(uint32_t A);
 // A write to RAM the SH-2s may run from (the machine calls these): the lines noted in its cache set go for both SH-2s when they may be the one
@@ -398,6 +418,15 @@ static INLINE void sh2CodeWriteCpu(uint32_t A, unsigned size)
 	sh2IcWrite(A);
 	if (UNLIKELY(sh2CodeMap[(A & SH2_JIT_RAM_MASK) >> 1] | sh2CodeMap[((A + size - 1) & SH2_JIT_RAM_MASK) >> 1])) {
 		sh2CodeHit(A, size);
+	}
+}
+// The same for memory at a place of its own (SH2_CODE_PLACE), A its whole address; cpu: written by an SH-2.
+static INLINE void sh2CodeWriteAt(uint32_t A, unsigned size, bool cpu)
+{
+	sh2IcWrite(A);
+	const uint32_t off = sh2CodeOff(A);
+	if (UNLIKELY(sh2CodeMap[off >> 1] | sh2CodeMap[(off + size - 1) >> 1])) {
+		sh2CodeWrittenAt(off, size, cpu);
 	}
 }
 

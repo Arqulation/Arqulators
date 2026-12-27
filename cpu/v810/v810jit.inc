@@ -593,6 +593,18 @@ static uint64_t jitHelpStep(V810JIT_BUS* f, uint32_t pc, uint32_t next) {
 	return c->pc != next ? j->h.room -= j->h.info & 0xFFFF, UINT64_C(1) << 32 : 0;
 }
 
+// Has every block that ends in a loop's branch compiled again: one may lead into the loop, and others start inside it,
+// where an interrupt came back
+static void compileLoopAgain(struct Jit* j, uint32_t at, bool idle) {
+	for (unsigned n = 0; n < j->used; n++) {
+		for (struct Block* b = j->in[n]; b; b = b->stretchNext) {
+			if (b->valid && b->idle != idle && !(b->backTo & 1) && b->backAt == at) {
+				removeBlock(j, b);
+			}
+		}
+	}
+}
+
 static uint64_t jitHelpAgain(V810JIT_BUS* f, uint32_t from) {
 	struct Jit* const j = V810JIT_SLOT(f);
 	struct V810* const c = V810JIT_CPU(f);
@@ -611,6 +623,7 @@ static uint64_t jitHelpAgain(V810JIT_BUS* f, uint32_t from) {
 		// It does something: compiled again, as other loops are
 		j->idle[n] = 1;
 		j->notIdle[n] = from;
+		compileLoopAgain(j, from, false);
 	}
 	settle(j);
 	return 0;
@@ -624,10 +637,6 @@ static void nominate(struct Jit* j, uint32_t pc) {
 		struct Block* const b = n->block;
 		if (b->backTo & 1 || pc < b->backTo || pc > b->backAt || b->backAt - b->backTo > 1024 || b->idle || among(j->notIdle, b->backAt)) {
 			continue;
-		}
-		if (b->hitFrame != j->frame) {
-			b->hitFrame = j->frame;
-			b->hits = 0;
 		}
 		if (++b->hits >= IDLE_NOMINATE) {
 			j->idle[b->backAt >> 1 & 63] = b->backAt;
@@ -732,7 +741,7 @@ bool V810JIT_NAME(Run)(V810JIT_BUS* f) {
 				break; // (and if all the code was thrown away, the link was too)
 			}
 		}
-		if (!way->to) {
+		if (!way->to && way->from->valid) { // (a loop given up on was thrown away while it ran)
 			way->to = to;
 			way->next = to->incoming;
 			to->incoming = way;

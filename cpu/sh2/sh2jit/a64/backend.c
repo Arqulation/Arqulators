@@ -11,6 +11,17 @@
 
 jitins* backendCodeAlloc(size_t size)
 {
+#ifdef MADV_HUGEPAGE
+	// On 2 MB pages where the system has them for the asking: a small core's TLB holds few pages, and the code
+	// that runs is spread over many of 4 KB.
+	const size_t big = (size_t) 2 << 20;
+	a64ins* const p = a64_code_alloc(size + big);
+	if (p) {
+		jitins* const code = (jitins*) (((uintptr_t) p + big - 1) & ~(uintptr_t) (big - 1));
+		(void) madvise(code, size, MADV_HUGEPAGE);
+		return code;
+	}
+#endif
 	return a64_code_alloc(size);
 }
 

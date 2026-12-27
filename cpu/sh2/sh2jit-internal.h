@@ -88,7 +88,7 @@ struct Sh2Jump {
 	uint32_t at;  // (JUMP_NONE: none)
 	void* fast;
 };
-#define JUMP_BITS 10
+#define JUMP_BITS 12
 #define JUMP_INDEX(at) (((at) >> 1) & ((1u << JUMP_BITS) - 1))
 // An address of another place's, which no jump that looks at place i goes to. (Not 0: games do jump there.)
 #define JUMP_NONE(i) (((uint32_t) (i) ^ 1) << 1)
@@ -142,6 +142,7 @@ void* linkTarget(const struct Entry* en);
 void blockKeep(unsigned which, const struct Sh2* c, uint32_t lo, uint32_t hi, const uint32_t* marks, unsigned nmarks, bool noFetch, void* code, void* fast);
 bool smcNear(uint32_t A, uint32_t n);
 bool noFetchAt(uint32_t A0);
+bool codeKept(uint32_t A);
 bool codeFixed(uint32_t A);
 bool codeKnown(uint32_t A, uint32_t n);
 bool literalKnown(uint32_t L);

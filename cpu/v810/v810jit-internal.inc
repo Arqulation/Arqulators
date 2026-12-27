@@ -18,8 +18,8 @@ enum {
 	CAREFUL_AFTER = 3, // events in a block before it gets its careful copy
 	COMPILE_AFTER = 2,
 	IDLE_SAMPLE = 8,   // one event in this many is looked at
-	IDLE_NOMINATE = 2, // of those, in a loop in a frame
-	IDLE_GIVE_UP = 256, // rounds without anything passed over
+	IDLE_NOMINATE = 2, // of those, in a loop
+	IDLE_GIVE_UP = 16384, // rounds without anything passed over: some loops are busy for thousands before they wait
 };
 
 enum Kind {
@@ -55,7 +55,7 @@ struct Block {
 	uint8_t miss;           // clocks for each word of it that the cache hasn't
 	uint8_t fires;
 	uint32_t backTo, backAt; // the branch back it ends in, if any (backTo is odd if not)
-	uint32_t hits, hitFrame;
+	uint32_t hits;
 	struct Block* twin;     // its careful copy, or the block it's a copy of: they come and go together
 	uint8_t* entry;
 	uint8_t* late;          // where it goes when something is due inside it: to its twin, once it has one
@@ -119,7 +119,6 @@ struct Jit {
 	uint32_t linkCount, linkCap, linkSpare;
 	uint8_t seen[1 << LOOKUP_BITS];
 	uint32_t next;       // where the exact processor gets to without a branch
-	uint32_t frame;
 	uint32_t trap;       // the address trap's: no block goes over it
 	uint32_t idle[64];   // branches whose loops look like waiting ones, and those that weren't
 	uint32_t notIdle[64];
