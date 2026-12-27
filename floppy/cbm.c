@@ -444,12 +444,13 @@ static bool hasSync(const uint8_t* cells, uint32_t from, uint32_t to) {
 // Filler of one byte for long, a few odd ones, then filler of another: writing stopped there and began again. A drive comes out of such a
 // place some cells early or late, not the same each time, and what follows, up to a sync, is in step with its bytes only now and then. A
 // protection without syncs waits for the turn when it is. (Where the odd ones have a sync themselves, what follows is in step again at once. The DOS
-// needs that one where the way to the next is longer than it waits. And 55 and AA are the same cells one apart: there the drive only lost
-// or gained one, in filler that was written in one go.)
+// needs that one where the way to the next is longer than it waits. And 55 and AA are the same cells one apart:
+// on a track without any sync nothing is out of step after them, and a protection may count the odd bytes.)
 static void nibJoins(struct ArqDiskTrack* t) {
 	enum { FILLER = 64, ODD = 8, AROUND = 8 };
 	const uint8_t* const b = t->cells;
 	uint32_t const size = t->count / 8;
+	bool const plain = !hasSync(b, 0, t->count);
 	uint32_t ended = 0;  // where the last filler did, 0 before any
 	uint8_t was = 0;
 	for (uint32_t n = 0; n < size;) {
@@ -457,9 +458,10 @@ static void nibJoins(struct ArqDiskTrack* t) {
 		while (end < size && b[end] == b[n]) {
 			end++;
 		}
+		bool const alike = b[n] + was == 0xFF && (was == 0x55 || was == 0xAA);
 		// (A sync is no filler: where one begins is where it was written)
 		if (end - n >= FILLER && b[n] != 0xFF) {
-			if (ended && n - ended <= ODD && b[n] != was && !(b[n] + was == 0xFF && (was == 0x55 || was == 0xAA)) && !hasSync(b, ended * 8, n * 8)) {
+			if (ended && n - ended <= ODD && b[n] != was && !(alike && plain) && !hasSync(b, ended * 8, n * 8)) {
 				setWeak(t, (ended - AROUND) * 8, (n + AROUND) * 8);
 			}
 			ended = end, was = b[n];
