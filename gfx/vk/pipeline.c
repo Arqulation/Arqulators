@@ -286,12 +286,12 @@ static void* work(void* arg) {
 		}
 		struct Pipe* pipe = d->jobs[0];
 		memmove(d->jobs, d->jobs + 1, (size_t) --d->jobCount * sizeof *d->jobs);
-		++d->jobsRunning;
+		d->running = pipe;
 		pthread_mutex_unlock(&d->lock);
 		VkPipeline const made = make(d, pipe->program, &pipe->state, &pipe->layout, pipe->renderPass);
 		pthread_mutex_lock(&d->lock);
 		pipe->pipeline = made, pipe->status = made ? PIPE_READY : PIPE_FAILED;
-		--d->jobsRunning;
+		d->running = NULL;
 		pthread_cond_broadcast(&d->changed);
 	}
 	pthread_mutex_unlock(&d->lock);
@@ -310,9 +310,17 @@ bool gvkPipelinesStart(struct VkDev* d) {
 	return true;
 }
 
-// Waits for the worker thread's jobs to finish. Call with the lock held.
-static void drain(struct VkDev* d) {
-	while (d->jobCount || d->jobsRunning) {
+// Drops a program's jobs that the worker thread hasn't begun, and waits for the one it's on if that's the
+// program's. Call with the lock held.
+static void dropJobs(struct VkDev* d, const struct VkProg* p) {
+	int kept = 0;
+	for (int i = 0; i < d->jobCount; ++i) {
+		if (d->jobs[i]->program != p) {
+			d->jobs[kept++] = d->jobs[i];
+		}
+	}
+	d->jobCount = kept;
+	while (d->running && d->running->program == p) {
 		pthread_cond_wait(&d->changed, &d->lock);
 	}
 }
@@ -323,6 +331,7 @@ void gvkPipelinesFree(struct VkDev* d) {
 	}
 	pthread_mutex_lock(&d->lock);
 	d->stopping = true;
+	d->jobCount = 0;
 	pthread_cond_broadcast(&d->changed);
 	pthread_mutex_unlock(&d->lock);
 	if (d->workerStarted) {
@@ -581,9 +590,9 @@ void gvkDestroyProgram(GfxDevice* device, GfxProgram* program) {
 	if (!p) {
 		return;
 	}
-	// Its pipelines are destroyed with it, once any being made ahead of time are done.
+	// Its pipelines are destroyed with it, once any being made ahead of time is done.
 	pthread_mutex_lock(&d->lock);
-	drain(d);
+	dropJobs(d, p);
 	struct Pipe** old = d->pipes;
 	int const capacity = d->pipeCapacity;
 	struct Pipe** kept = calloc((size_t) capacity, sizeof *kept);
