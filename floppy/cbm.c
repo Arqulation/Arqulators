@@ -4,6 +4,8 @@
 
 #include "cbm.h"
 
+#include "crc32.h"
+
 #include <stdlib.h>
 #include <string.h>
 
@@ -720,6 +722,37 @@ static uint32_t nibTurnCells(const uint8_t* b, unsigned speed) {
 	return bestWrong <= 4096 / 50 && others >= 4096 / 20 ? best : 0;
 }
 
+// Repairs of single tracks that a file is known to have wrong, by the CRC of the track there: its longest sync has so many bytes.
+// The program on the disk measures that sync: 1004 to 1039 cells are right, which 128 bytes are in the middle of, and the file has 132 and a bit.
+static const struct { uint32_t crc; uint16_t bytes; } nibRepairs[] = {
+	{ 0x6DBA7FFE, 127 },  // (and the 1s before them, which become the first)
+};
+
+static bool nibMend(const uint8_t* b, uint8_t* mended) {
+	uint32_t const crc = arqCrc32(b, NIB_TRACK);
+	for (unsigned r = 0; r < sizeof(nibRepairs) / sizeof(*nibRepairs); r++) {
+		if (nibRepairs[r].crc != crc) {
+			continue;
+		}
+		uint32_t at = 0, longest = 0;
+		for (uint32_t n = 0, ones = 0; n < NIB_TRACK; n++) {
+			ones = b[n] == 0xFF ? ones + 1 : 0;
+			if (ones > longest) {
+				longest = ones, at = n + 1 - ones;
+			}
+		}
+		if (longest < nibRepairs[r].bytes) {
+			return false;
+		}
+		uint32_t const from = at + longest, to = at + nibRepairs[r].bytes, rest = NIB_TRACK - from;
+		memcpy(mended, b, to);
+		memcpy(mended + to, b + from, rest);
+		memset(mended + to + rest, b[NIB_TRACK - 1], longest - nibRepairs[r].bytes);
+		return true;
+	}
+	return false;
+}
+
 static bool nibTrack(const uint8_t* file, size_t size, unsigned half, struct ArqDiskTrack* out) {
 	unsigned speed, above;
 	const uint8_t* b = nibFind(file, size, half, &speed);
@@ -732,6 +765,8 @@ static bool nibTrack(const uint8_t* file, size_t size, unsigned half, struct Arq
 	if (!b) {
 		return false;
 	}
+	uint8_t mended[NIB_TRACK];
+	b = nibMend(b, mended) ? mended : b;
 	uint32_t start, again;
 	uint32_t const length = nibTurn(b, speed, &start, &again);
 	uint8_t turn[NIB_TRACK + 3];
