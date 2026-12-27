@@ -26,12 +26,13 @@
 #define X86P_TIME() 0
 #endif
 #include "x87.inc"
+#include "x86t.inc"
 
 enum { X86E_LENGTH = 15 };           // the longest instruction
 enum { X86E_PF = 14, X86E_MF = 16, X86E_AC = 17 };
 
 // The instruction being run: its operands' bytes when not 1, the bits its addresses have, and the segment asked for or -1
-static struct { unsigned size; uint32_t reach; int over; bool resumed; } x86eNow_;
+static struct { unsigned size; uint32_t reach; int over; bool resumed, ended; uint16_t op; uint8_t byte, sib, prefixes, others; } x86eNow_;   // (from `ended` on for the Pentium's clocks)
 
 // Protected mode with its segments; virtual-8086 mode has real mode's
 static inline bool x86eProtected_(void) { return (x86.cr0 & X86_PE) && !(x86.flags & X86_VM); }
@@ -40,7 +41,33 @@ static inline bool x86ePentium_(void) { return x86.model >= X86_PENTIUM; }
 // The flags there are
 static inline uint32_t x86eFlags_(void) { return x86ePentium_() ? 0x3f7fd5 : x86eLater_() ? 0x77fd5 : 0x37fd5; }
 // The 80386's clocks, and the 80486's
-static inline void x86eClocks_(unsigned first, unsigned later) { x86pSpend_(x86eLater_() ? later : first); }
+// (The Pentium's are counted after the instruction, but for what is more than x86tFacts_ has)
+static inline void x86eClocksOf_(unsigned first, unsigned later, unsigned pentium) { x86pSpend_(x86ePentium_() ? pentium : x86eLater_() ? later : first); }
+static inline void x86eClocks_(unsigned first, unsigned later) {
+	if (!x86ePentium_()) {
+		x86pSpend_(x86eLater_() ? later : first);
+	}
+}
+static inline unsigned x86ePrecision_(void) { return x86.fpu.control >> 8 & 3; }
+// The Pentium's clocks for the instruction there is, which come before what it does when that has to know the time; own: when it isn't in the tables
+static __attribute__((noinline)) void x86eEnd_(int own) {
+	if (x86eNow_.ended) {
+		return;
+	}
+	x86eNow_.ended = true;
+	struct X86tInst const i = { .op = x86eNow_.op, .byte = x86eNow_.byte, .sib = x86eNow_.sib, .prefixes = x86eNow_.prefixes, .others = x86eNow_.others, .length = (uint8_t) (x86.ip - x86pFirst_), .size = (uint8_t) x86eNow_.size,
+		.narrow = x86eNow_.reach == 0xffff, .mmx = x86.model == X86_PENTIUM_MMX, .precision = (uint8_t) x86ePrecision_(), .own = (int16_t) own };
+	struct X86tPipe pipe;
+	memcpy(&pipe, &x86.pipe, 8);
+	unsigned const clocks = x86tTake_(&pipe, &i);
+	memcpy(&x86.pipe, &pipe, 8);
+	x86pSpend_(clocks);
+}
+static inline void x86eOwn_(int clocks) {
+	if (x86ePentium_()) {
+		x86eEnd_(clocks);
+	}
+}
 
 // --- Memory. n is an operand's bytes throughout: 1, 2 or 4
 
@@ -347,7 +374,7 @@ static void x86eSegment_(unsigned segment, uint32_t selector) {
 	} else {
 		x86eDataSegment_(segment, selector, X86P_GP, 0);
 	}
-	x86eClocks_(15, 6);
+	x86eClocksOf_(15, 6, 0);
 }
 
 static inline void x86eGo_(uint32_t ip) {
@@ -493,6 +520,9 @@ static inline void x86ePort_(uint32_t port, unsigned n) {
 		x86pRaise_(X86P_GP, true, 0);
 	}
 }
+
+// (And how many more clocks they take than real mode's)
+static inline int x86ePortTime_(void) { return !(x86.cr0 & X86_PE) ? 0 : x86.flags & X86_VM ? 12 : x86.cpl <= x86pIopl_() ? -3 : 14; }
 
 // --- Tasks
 
@@ -671,7 +701,7 @@ static void x86eGate_(unsigned vector, uint32_t ip, enum X86pCause cause) {
 		if (cause == X86P_CODED) {
 			x86ePush_(code, x86.taskWide ? 4 : 2);
 		}
-		x86eClocks_(250, 213);
+		x86eClocksOf_(250, 213, 102);
 		return;
 	}
 	struct X86eDescriptor const d = x86eNeed_(to.selector, X86P_GP, outside);
@@ -716,9 +746,11 @@ static void x86eGate_(unsigned vector, uint32_t ip, enum X86pCause cause) {
 	}
 	x86eCache_(X86_CS, (to.selector & 0xfffc) | x86.cpl, &d);
 	x86.ip = to.offset;
-	x86eClocks_(virtual ? 82 : inner ? 62 : 22, virtual ? 56 : inner ? 45 : 18);
+	x86eClocksOf_(virtual ? 82 : inner ? 62 : 22, virtual ? 56 : inner ? 45 : 18, virtual ? 54 : inner ? 42 : 25);
 }
 
+// (Real mode's part of an interrupt's clocks; x86eGate_ has protected mode's)
+static inline unsigned x86eRealTime_(void) { return x86.cr0 & X86_PE ? 0 : 11; }
 static void x86eInterrupt_(unsigned vector, uint32_t ip, enum X86pCause cause) {
 	x86.trapped &= 2;                // (INT isn't followed by a single step)
 	if (x86.cr0 & X86_PE) {
@@ -778,7 +810,8 @@ static void x86eDeliver_(void) {
 	x86.ip = x86pFirst_;
 	x86.trapped = 0;
 	x86.flags |= X86_RF;             // (as it is saved: the instruction is run again without stopping for its address)
-	x86eClocks_(33, 26);
+	x86eClocksOf_(33, 26, x86eRealTime_() + (first == X86E_PF ? 40 : 0));
+	x86.pipe = 0;
 	x86eInterrupt_(first, x86pFirst_, x86pFault_.coded ? X86P_CODED : X86P_HARDWARE);
 	depth = 0;
 }
@@ -793,6 +826,7 @@ struct X86eOperand {
 
 static inline struct X86eOperand x86eModRm_(void) {
 	uint32_t const byte = x86eFetch_(1), mode = byte >> 6;
+	x86eNow_.byte = (uint8_t) byte;
 	struct X86eOperand o = { .reg = byte >> 3 & 7, .rm = byte & 7, .memory = mode != 3 };
 	if (mode == 3) {
 		return o;
@@ -816,6 +850,7 @@ static inline struct X86eOperand x86eModRm_(void) {
 		unsigned base = byte & 7;
 		if (base == 4) {
 			uint32_t const sib = x86eFetch_(1), index = sib >> 3 & 7;
+			x86eNow_.sib = (uint8_t) sib;
 			base = sib & 7;
 			if (index != 4) {
 				at = x86.r[index] << (sib >> 6);
@@ -962,6 +997,9 @@ static void x86eString_(uint8_t op, unsigned repeat) {
 		x86ePort_(X86P_R16(X86_DX), n);
 	}
 	#define X86E_MOVE(reg) (x86.r[reg] = (x86.r[reg] & ~reach) | ((x86.r[reg] + by) & reach))
+	bool const some = x86.r[X86_CX] & reach;
+	static uint8_t const pentium[16] = { 9, 9, 13, 13, 4, 4, 5, 5, 0, 0, 3, 3, 2, 2, 4, 4 }, begins[16] = { 11, 11, 13, 13, 13, 13, 8, 8, 0, 0, 9, 9, 7, 7, 8, 8 }, eachPentium[16] = { 3, 3, 4, 4, 1, 1, 4, 4, 0, 0, 1, 1, 3, 3, 4, 4 };
+	x86eOwn_(!repeat ? pentium[kind] + (kind < 4 ? x86ePortTime_() : 0) : kind < 4 ? begins[kind] + x86ePortTime_() : !some ? (kind < 6 || kind == 10 || kind == 11 ? 6 : 7) : begins[kind] + (compares && repeat == 0xf2));
 	if (repeat) {
 		x86eClocks_(op < 0x70 ? 12 : 5, !(x86.r[X86_CX] & reach) ? 5 : op < 0x6e ? 16 : op < 0x70 ? 17 : (op & 0xfe) == 0xa4 ? 12 : 7);
 		if (!(x86.r[X86_CX] & reach)) {
@@ -1023,7 +1061,7 @@ static void x86eString_(uint8_t op, unsigned repeat) {
 		}
 		uint32_t const count = (x86.r[X86_CX] - 1) & reach;
 		x86.r[X86_CX] = (x86.r[X86_CX] & ~reach) | count;
-		x86eClocks_(each[kind], eachLater[kind]);
+		x86eClocksOf_(each[kind], eachLater[kind], eachPentium[kind]);
 		if (!count || (compares && !(x86.flags & X86_ZF) == (repeat == 0xf3))) {
 			return;
 		}
@@ -1060,7 +1098,7 @@ static void x86eFar_(uint32_t selector, uint32_t ip, bool call) {
 		if (!x86pIsCode_(d.access) || (x86pIsOpen_(d.access) ? level > x86.cpl : level != x86.cpl || asked > x86.cpl)) {
 			x86pRefuse_(X86P_GP, selector, 0);
 		}
-		x86eClocks_(call ? 17 : 15, 2);
+		x86eClocksOf_(call ? 17 : 15, 2, 0);
 	} else {
 		bool const task = (type & 7) == X86P_TSS, through = (type & 7) == X86P_CALL_GATE;
 		if ((!task && !through && type != X86P_TASK_GATE) || level < x86.cpl || level < asked) {
@@ -1071,13 +1109,13 @@ static void x86eFar_(uint32_t selector, uint32_t ip, bool call) {
 		}
 		if (task) {
 			x86eTask_(selector, d, call ? X86P_CALL : X86P_JUMP, 0);
-			x86eClocks_(280, call ? 181 : 187);
+			x86eClocksOf_(280, call ? 181 : 187, 101);
 			return;
 		}
 		struct X86eGate const gate = x86eGateOf_(&d);
 		if (!through) {
 			x86eTaskGate_(gate.selector, call ? X86P_CALL : X86P_JUMP, X86P_GP, 0);
-			x86eClocks_(290, call ? 182 : 188);
+			x86eClocksOf_(290, call ? 182 : 188, 102);
 			return;
 		}
 		selector = gate.selector;
@@ -1090,7 +1128,7 @@ static void x86eFar_(uint32_t selector, uint32_t ip, bool call) {
 			x86pRefuse_(X86P_GP, selector, 0);
 		}
 		inner = call && !x86pIsOpen_(d.access) && level < x86.cpl;
-		x86eClocks_(inner ? 69 + (words ? 8 + 4 * words : 0) : call ? 35 : 33, inner ? 51 + (words ? 8 + 4 * words : 0) : call ? 17 : 15);
+		x86eClocksOf_(inner ? 69 + (words ? 8 + 4 * words : 0) : call ? 35 : 33, inner ? 51 + (words ? 8 + 4 * words : 0) : call ? 17 : 15, inner ? 40 + (words ? 1 + 2 * words : 0) : call ? 18 : 15);
 	}
 	if (!(d.access & X86P_PRESENT)) {
 		x86pRefuse_(X86P_NP, selector, 0);
@@ -1160,7 +1198,7 @@ static void x86eReturnFar_(uint32_t more, bool interrupt) {
 		}
 		x86.r[X86_SP] = given[0];
 		x86eBothFlags_();
-		x86eClocks_(38, 0);
+		x86eClocksOf_(38, 0, 17);
 		return;
 	}
 	unsigned const level = selector & 3;
@@ -1198,7 +1236,7 @@ static void x86eReturnFar_(uint32_t more, bool interrupt) {
 	}
 	if (!outer) {
 		x86eDrop_(words * n + more);
-		x86eClocks_(16, interrupt ? 5 : 4);
+		x86eClocksOf_(16, interrupt ? 5 : 4, 0);
 		return;
 	}
 	x86eCache_(X86_SS, stack.selector, &stack.d);
@@ -1215,7 +1253,7 @@ static void x86eReturnFar_(uint32_t more, bool interrupt) {
 			x86pNoSegment_(others[i], 0);
 		}
 	}
-	x86eClocks_(interrupt ? 60 : 50, interrupt ? 21 : 22);
+	x86eClocksOf_(interrupt ? 60 : 50, interrupt ? 21 : 22, interrupt ? 17 : 19);
 }
 static void x86eReturnInterrupt_(void) {
 	if (x86eOwnStack_()) {
@@ -1238,7 +1276,7 @@ static void x86eReturnInterrupt_(void) {
 		x86pRefuse_(X86P_NP, selector, 0);
 	}
 	x86eTask_(selector, d, X86P_RETURN, 0);
-	x86eClocks_(250, 179);
+	x86eClocksOf_(250, 179, 85);
 }
 
 // Whether the selector's descriptor may be looked at from here
@@ -1407,6 +1445,7 @@ static void x86eEnter_(void) {
 	}
 	x86eSetReg_(X86_BP, n, (x86.r[X86_SP] & ~span) | frame);
 	x86eSetSp_(at - size);
+	x86eOwn_(level < 2 ? 11 + 4 * (int) level : 15 + 2 * (int) level);
 	x86eClocks_(level == 0 ? 10 : level == 1 ? 12 : 11 + 4 * level, level == 0 ? 14 : level == 1 ? 17 : 17 + 3 * level);
 }
 
@@ -1468,27 +1507,28 @@ static void x86eCounters_(uint32_t op) {
 		if (which == 0x10) {
 			x86.began = X86P_TIME() - data;
 		} else if (which == 0x11) {
-			uint64_t const now[2] = { x86eCounter_(0), x86eCounter_(1) };
+			uint64_t const so[2] = { x86eCounter_(0), x86eCounter_(1) };
 			x86.events = (uint32_t) data & 0x03ff03ff;
 			for (unsigned n = 0; n < 2; n++) {
-				x86.counters[n] = x86eCountsClocks_(n) ? X86P_TIME() - now[n] : now[n];
+				x86.counters[n] = x86eCountsClocks_(n) ? X86P_TIME() - so[n] : so[n];
 			}
 		} else if (which > 0x11) {
 			x86.counters[which & 1] = x86eCountsClocks_(which & 1) ? X86P_TIME() - data : data & 0xffffffffff;
 		}
-		x86eClocks_(0, 30);
+		x86eOwn_(30);
 		return;
 	}
 	data = which == 0x10 ? X86P_TIME() - x86.began : which == 0x11 ? x86.events : which > 0x11 ? x86eCounter_(which & 1) : 0;
 	x86.r[X86_AX] = (uint32_t) data;
 	x86.r[X86_DX] = (uint32_t) (data >> 32);
-	x86eClocks_(0, op == 0x31 ? (x86.cr0 & X86_PE && x86.cpl ? 11 : 6) : 20);
+	x86eOwn_(op == 0x31 ? (x86.cr0 & X86_PE && x86.cpl ? 11 : 6) : 20);
 }
 
 // The two-byte ones
 static void x86eTwo_(void) {
 	uint32_t const op = x86eFetch_(1);
 	unsigned const n = x86eNow_.size;
+	x86eNow_.op = (uint16_t) (0x100 | op);
 	switch (op) {
 	case 0x01: {
 		struct X86eOperand const o = x86eModRm_();
@@ -1516,7 +1556,7 @@ static void x86eTwo_(void) {
 		case 7: {
 			uint32_t const at = x86.base[o.segment] + o.offset;
 			x86.tlb[at >> 12 & 63][0] = x86.tlb[at >> 12 & 63][1] = 0;
-			x86pSpend_(12);
+			x86eClocks_(0, 12);
 			break;
 		}
 		default: x86.cr0 = (x86.cr0 & ~14u) | (x86eGet_(&o, 2) & 15); x86eTime_(&o, 10, 13, 13, 13); break;
@@ -1539,7 +1579,10 @@ static void x86eTwo_(void) {
 			x86pUndefined_();
 		}
 		x86pPrivileged_();
-		x86pSpend_(op & 1 ? 5 : 4);
+		x86eClocks_(0, op & 1 ? 5 : 4);
+		if (op & 1) {
+			x86eOwn_(2000);
+		}
 		break;
 	case 0xb0: case 0xb1: {          // CMPXCHG
 		if (!x86eLater_()) {
@@ -1554,7 +1597,7 @@ static void x86eTwo_(void) {
 		if (!same) {
 			x86eSetReg_(X86_AX, size, a);
 		}
-		x86pSpend_(!o.memory ? 6 : same ? 7 : 10);
+		x86eClocks_(0, !o.memory ? 6 : same ? 7 : 10);
 		break;
 	}
 	case 0xc0: case 0xc1: {          // XADD
@@ -1571,7 +1614,7 @@ static void x86eTwo_(void) {
 			x86eSetReg_(o.reg, size, a);
 			x86ePut_(&o, size, sum);     // (a register added to itself)
 		}
-		x86pSpend_(o.memory ? 4 : 3);
+		x86eClocks_(0, o.memory ? 4 : 3);
 		break;
 	}
 	case 0xc7: {                     // CMPXCHG8B
@@ -1609,10 +1652,11 @@ static void x86eTwo_(void) {
 			x86pUndefined_();
 		}
 		x86eSetReg_(op & 7, n, n == 4 ? __builtin_bswap32(x86.r[op & 7]) : 0);
-		x86pSpend_(1);
+		x86eClocks_(0, 1);
 		break;
 	case 0x20 ... 0x24: case 0x26: {
 		uint32_t const byte = x86eFetch_(1);
+		x86eNow_.byte = (uint8_t) byte;
 		x86pPrivileged_();
 		unsigned const which = byte >> 3 & 7, reg = byte & 7;
 		if (op & 4) {
@@ -1759,6 +1803,7 @@ static void x86eTwo_(void) {
 			x86eSetReg_(o.reg, n, at);
 			// (The 80486 finds the byte, then its half, then the bit)
 			x86eClocks_(10 + 3 * (op & 1 ? 8 * n - 1 - at : at), op & 1 ? 7 + 3 * (32 - at) : 8 + 4 * (at / 8 + 1) + 3 * (at / 4 % 2 + 1) + 3 * (at % 4 + 1));
+			x86eOwn_((int) (op & 1 ? 7 + 2 * (32 - at) : 8 + 4 * (at / 8 + 1) + 3 * (at / 4 % 2 + 1) + 3 * (at % 4 + 1)) + o.memory);
 		}
 		if (!a) {
 			x86eClocks_(10, 6);
@@ -1795,6 +1840,8 @@ static void x86eInstruction_(void) {
 	bool const wide = x86.rights[X86_CS] & X86_BIG;
 	x86pFirst_ = x86.ip;
 	x86eNow_.over = -1;
+	x86eNow_.ended = false;
+	x86eNow_.prefixes = x86eNow_.others = 0;
 	x86eNow_.size = wide ? 4 : 2;
 	x86eNow_.reach = wide ? 0xffffffff : 0xffff;
 	for (;;) {
@@ -1815,7 +1862,10 @@ static void x86eInstruction_(void) {
 			break;
 		}
 		x86eClocks_(0, 1);
+		x86eNow_.prefixes++;
+		x86eNow_.others += (op & 0xfe) != 0x66;
 	}
+	x86eNow_.op = (uint16_t) op;
 	if (__builtin_expect(locked, 0) && !x86eLockable_(op)) {
 		x86pUndefined_();
 	}
@@ -2038,6 +2088,7 @@ static void x86eInstruction_(void) {
 			x86ePush_(x86.flags & ~(uint32_t) (X86_RF | X86_VM), size);
 		}
 		x86eClocks_(4, x86eProtected_() ? 3 : 4);
+		x86eOwn_(x86eProtected_() ? 9 : 3);
 		break;
 	case 0x9d: {
 		bool const own = x86eOwnStack_();
@@ -2052,6 +2103,7 @@ static void x86eInstruction_(void) {
 			x86.flags &= ~(uint32_t) (X86_VIF | X86_VIP);
 		}
 		x86eClocks_(5, x86eProtected_() ? 6 : 9);
+		x86eOwn_(x86eProtected_() ? 14 : 4);
 		break;
 	}
 	case 0x9e: x86pFlags_(X86_ARITHMETIC & 0xff, X86P_R8(4) & X86_ARITHMETIC); x86eClocks_(3, 2); break;
@@ -2115,27 +2167,30 @@ static void x86eInstruction_(void) {
 		break;
 	}
 	case 0xca: case 0xcb: x86eReturnFar_(op & 1 ? 0 : x86eFetch_(2), false); x86eClocks_(20, 13); break;
-	case 0xcc: x86eInterrupt_(3, x86.ip, X86P_SOFTWARE); x86eClocks_(33, 26); break;
+	case 0xcc: x86eOwn_((int) x86eRealTime_() + 5); x86eInterrupt_(3, x86.ip, X86P_SOFTWARE); x86eClocks_(33, 26); break;
 	case 0xcd: {
 		uint32_t const vector = x86eFetch_(1);
 		if (x86.cr4 & X86_VME && x86.flags & X86_VM && x86eOwnInterrupt_(vector)) {
-			x86eClocks_(0, 30);
+			x86eOwn_(6 + 13);
 			break;
 		}
 		x86eVirtualTrust_();
+		x86eOwn_((int) x86eRealTime_() + 6);
 		x86eInterrupt_(vector, x86.ip, X86P_SOFTWARE);
 		x86eClocks_(37, 30);
 		break;
 	}
 	case 0xce:
 		if (x86.flags & X86_OF) {
+			x86eOwn_((int) x86eRealTime_() + 5);
 			x86eInterrupt_(4, x86.ip, X86P_SOFTWARE);
 			x86eClocks_(35, 28);
 		} else {
 			x86eClocks_(3, 3);
+			x86eOwn_(4);
 		}
 		break;
-	case 0xcf: x86eReturnInterrupt_(); x86eClocks_(22, 15); break;
+	case 0xcf: x86eOwn_(x86eProtected_() ? 10 : 7); x86eReturnInterrupt_(); x86eClocks_(22, 15); break;
 	case 0xd4: {
 		uint32_t const by = x86eFetch_(1), a = X86P_R8(0);
 		x86eClocks_(17, 15);
@@ -2177,6 +2232,7 @@ static void x86eInstruction_(void) {
 			x86eGo_(x86.ip + by);
 		}
 		x86.r[X86_CX] = (x86.r[X86_CX] & ~reach) | count;
+		x86eOwn_((op == 0xe2 ? 5 : op == 0xe3 ? 6 : 7) + (op == 0xe3 ? -!yes : !yes));
 		x86eClocks_(op == 0xe3 ? (yes ? 11 : 5) : 13, op == 0xe3 ? (yes ? 8 : 5) : op == 0xe2 ? (yes ? 7 : 6) : yes ? 9 : 6);
 		break;
 	}
@@ -2184,6 +2240,7 @@ static void x86eInstruction_(void) {
 		uint16_t const port = op & 8 ? X86P_R16(X86_DX) : (uint16_t) x86eFetch_(1);
 		x86ePort_(port, n);
 		x86eClocks_(op & 8 ? 13 : 12, 14);
+		x86eOwn_(7 + x86ePortTime_());
 		x86eSetReg_(X86_AX, n, n == 1 ? X86P_IN8(port) : n == 2 ? X86P_IN16(port) : X86P_IN32(port));
 		break;
 	}
@@ -2191,6 +2248,7 @@ static void x86eInstruction_(void) {
 		uint16_t const port = op & 8 ? X86P_R16(X86_DX) : (uint16_t) x86eFetch_(1);
 		x86ePort_(port, n);
 		x86eClocks_(op & 8 ? 11 : 10, 16);
+		x86eOwn_(12 + x86ePortTime_());
 		if (n == 1) {
 			X86P_OUT8(port, X86P_R8(0));
 		} else if (n == 2) {
@@ -2220,7 +2278,7 @@ static void x86eInstruction_(void) {
 		x86eClocks_(14, 17);
 		break;
 	}
-	case 0xf1: x86eInterrupt_(X86P_DB, x86.ip, X86P_HARDWARE); x86eClocks_(33, 26); break;   // (not in the manual)
+	case 0xf1: x86eOwn_((int) x86eRealTime_() + 5); x86eInterrupt_(X86P_DB, x86.ip, X86P_HARDWARE); x86eClocks_(33, 26); break;   // (not in the manual)
 	case 0xf4: x86pPrivileged_(); x86.halted = 1; x86eClocks_(5, 4); break;
 	case 0xf5: x86.flags ^= X86_CF; x86eClocks_(2, 2); break;
 	case 0xf6: case 0xf7: x86eGroup3_(n); break;
@@ -2289,18 +2347,24 @@ static inline __attribute__((always_inline)) void x86eStep_(void) {
 		if (x86.trapped) {
 			x86.dr[6] |= x86.trapped & 1 ? 0x4000 : 0;
 			x86.trapped = 0;
+			x86eClocksOf_(0, 0, x86eRealTime_() + 5);
+			x86.pipe = 0;
 			x86eInterrupt_(X86P_DB, x86.ip, X86P_HARDWARE);
 			x86eClocks_(33, 26);
 			return;
 		}
 		if (x86.nmi) {
 			x86.nmi = x86.halted = 0;
+			x86eClocksOf_(0, 0, x86eRealTime_() + 6);
+			x86.pipe = 0;
 			x86eInterrupt_(X86P_NMI_VECTOR, x86.ip, X86P_HARDWARE);
 			x86eClocks_(33, 29);
 			return;
 		}
 		if (x86.flags & X86_IF && !inhibit) {
 			x86.halted = 0;
+			x86eClocksOf_(0, 0, x86eRealTime_() + 14);
+			x86.pipe = 0;
 			x86eInterrupt_(X86P_ACKNOWLEDGE(), x86.ip, X86P_HARDWARE);
 			x86eClocks_(33, 37);
 			return;
@@ -2317,6 +2381,7 @@ static inline __attribute__((always_inline)) void x86eStep_(void) {
 	}
 	x86.flags &= ~(uint32_t) X86_RF;
 	x86eInstruction_();
+	x86eOwn_(-1);
 }
 static __attribute__((unused)) void x86eRun(void) {
 	if (setjmp(x86pOut_)) {
@@ -2345,6 +2410,7 @@ static __attribute__((unused)) void x86ePower(enum X86Model model) {
 static __attribute__((cold, unused)) void x86eLoaded(void) {
 	x86.model = x86.model > X86_PENTIUM_MMX ? X86_PENTIUM_MMX : x86.model;
 	x86.cr4 = x86ePentium_() ? x86.cr4 & 0x5f : 0;
+	x86.pipe = x86ePentium_() ? x86.pipe : 0;
 	x86.events &= 0x03ff03ff;
 	x86.flags = (x86.flags & x86eFlags_()) | 2;
 	x86.cpl &= 3;

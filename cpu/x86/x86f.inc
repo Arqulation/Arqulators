@@ -18,9 +18,11 @@ static bool x86fReady_(void) {
 	}
 	x86.ip = x86pFirst_;
 	x86.trapped = 0;
+	x86eNow_.ended = true;
 	if (x86.flags & X86_IF) {
 		x86eInterrupt_(X86P_ERROR(), x86.ip, X86P_HARDWARE);
-		x86pSpend_(37);
+		x86.pipe = 0;
+		x86eClocksOf_(0, 37, x86eRealTime_() + 14);
 	} else {
 		X86P_DOZE();
 	}
@@ -287,7 +289,7 @@ static void x86fEscape_(unsigned op) {
 			}
 			clocks = byte == 0xe2 ? 7 : 3;   // (and what the 8087 and 80287 had: nothing now)
 		}
-		x86pSpend_(clocks);
+		x86eClocks_(0, clocks);
 		return;
 	}
 	x87Begin_();
@@ -300,5 +302,5 @@ static void x86fEscape_(unsigned op) {
 		x86.fpu.data = o.offset;
 		x86.fpu.ds = x86.s[o.segment];
 	}
-	x86pSpend_(clocks);
+	x86eClocks_(0, clocks);
 }

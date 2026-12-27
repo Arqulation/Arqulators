@@ -112,7 +112,8 @@ struct X86 {
 	uint32_t events;      // what its two counters are asked to count
 	uint64_t counters[2]; // (those of clocks: from when they began)
 	uint64_t began;       // when the time stamp counter was 0
+	uint64_t pipe;        // what its two pipes are doing: struct X86tPipe
 };
-_Static_assert(sizeof(struct X86) == 116 + 24 + 8 + 4 + 8 + 8 + 16 + 40 + 512 + sizeof(struct X87) + 32, "struct X86 has no padding");
+_Static_assert(sizeof(struct X86) == 116 + 24 + 8 + 4 + 8 + 8 + 16 + 40 + 512 + sizeof(struct X87) + 40, "struct X86 has no padding");
 
 #endif
