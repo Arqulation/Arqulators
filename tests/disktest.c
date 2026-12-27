@@ -1292,8 +1292,9 @@ static void nibTurnInCells(void) {
 }
 
 // A 1 every fourth cell is what a drive makes of disk that nothing was written to: there's nothing there. Where data follows with no sync
-// between, or it's only for a few bytes, it stays.
-static void nibBlanks(void) {
+// between, or it's only for a few bytes, it stays. The
+// 1s go on a cell off where the drive heard something, here every few bytes the second time.
+static void nibBlanksOf(bool slips) {
 	enum { TURN = 7142, TRACK = 8192, FROM = 3000, BYTES = 200, SHORT = 5000, FEW = 4, NO_SYNC = 1000, SYNC = 5 };
 	static const uint8_t bytes[8] = { 0x49, 0x65, 0xA9, 0xD6, 0x5A, 0xB5, 0x96, 0xAD };
 	static uint8_t nib[256 + TRACK];
@@ -1306,7 +1307,7 @@ static void nibBlanks(void) {
 		uint32_t const at = k % TURN;
 		bool const sync = at < SYNC || (at >= FROM + BYTES && at < FROM + BYTES + SYNC) || (at >= SHORT + FEW && at < SHORT + FEW + SYNC);
 		bool const blank = (at >= FROM && at < FROM + BYTES) || (at >= SHORT && at < SHORT + FEW) || (at >= NO_SYNC && at < NO_SYNC + BYTES);
-		nib[256 + k] = sync ? 0xFF : blank ? 0x44 : bytes[seed >> 16 & 7];
+		nib[256 + k] = sync ? 0xFF : blank ? (slips && at >= FROM && at < FROM + BYTES - 10 && at >> 2 & 1 ? 0x22 : 0x44) : bytes[seed >> 16 & 7];
 	}
 	struct ArqDisk* const disk = arqDiskOpenCommodore(nib, sizeof(nib));
 	const struct ArqDiskTrack* const t = disk ? arqDiskTrack(disk, 0, 0) : NULL;
@@ -1325,6 +1326,11 @@ static void nibBlanks(void) {
 	check("a few such bytes stay", few, FEW);
 	check("and so do those with no sync after them", stay, BYTES);
 	arqDiskClose(disk);
+}
+
+static void nibBlanks(void) {
+	nibBlanksOf(false);
+	nibBlanksOf(true);
 }
 
 // Tracks that each have one very long sync begin after it, wherever in the file it is. Where no sync is so long they begin as they did.

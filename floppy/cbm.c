@@ -510,9 +510,11 @@ static void nibSyncs(struct ArqDiskTrack* t) {
 
 // Where nothing was ever written, a 1541 reads a 1 every fourth cell, of its own making. A file has them as if they were on the disk, but how many
 // go by depends on the speed the drive is set to, and a protection can count them. So they're taken out again, and the drive puts in its own:
-// but only before a sync, where its bytes begin anew. Without one, those after would begin a cell off.
+// but only before a sync, where its bytes begin anew. Without one, those after would begin a cell off. Now and then the drive heard something
+// after all, and its 1s went on a cell or two off. No code has 1s that far apart even a few times over, so short stretches count as well,
+// where there's a long one among them.
 static void nibBlank(struct ArqDiskTrack* t) {
-	enum { EVERY = 4, LEAST = 12, KEPT = 32, NEAR = 24, SYNC = 10 };
+	enum { EVERY = 4, SHORT = 5, LEAST = 12, KEPT = 128, NEAR = 24, SYNC = 10 };
 	uint32_t from[KEPT], to[KEPT], kept = 0;  // the first and last 1 of each stretch since the last sync
 	uint32_t last = 0, first = 0, ones = 0;
 	for (uint32_t n = 0; n < t->count; n++) {
@@ -523,21 +525,23 @@ static void nibBlank(struct ArqDiskTrack* t) {
 		ones++;
 		if (n - last != EVERY) {
 			first = n;
-		} else if (n - first >= LEAST * EVERY) {
-			kept += n - first == LEAST * EVERY;
+		} else if (n - first >= SHORT * EVERY) {
+			kept += n - first == SHORT * EVERY;
 			from[(kept - 1) % KEPT] = first, to[(kept - 1) % KEPT] = n;
 		}
 		last = n;
 		if (ones < SYNC) {
 			continue;
 		}
-		uint32_t edge = n + 1 - ones;
+		uint32_t edge = n + 1 - ones, end = 0;
+		bool blank = false;
 		for (uint32_t k = kept; ones == SYNC && k && kept - k < KEPT && to[(k - 1) % KEPT] + NEAR >= edge; k--) {
-			edge = from[(k - 1) % KEPT];
-			// (The first of them may be the end of what was written, and the last the beginning)
-			for (uint32_t one = edge + EVERY; one < to[(k - 1) % KEPT]; one += EVERY) {
-				t->cells[one >> 3] &= (uint8_t) ~(0x80 >> (one & 7));
-			}
+			edge = from[(k - 1) % KEPT], end = end ? end : to[(k - 1) % KEPT];
+			blank = blank || to[(k - 1) % KEPT] - edge >= LEAST * EVERY;
+		}
+		// (The first 1 may be the end of what was written, and the last the beginning)
+		for (uint32_t one = edge + 1; blank && one < end; one++) {
+			t->cells[one >> 3] &= (uint8_t) ~(0x80 >> (one & 7));
 		}
 		kept = 0;
 	}
