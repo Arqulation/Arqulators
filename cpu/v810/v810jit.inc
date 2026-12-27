@@ -48,6 +48,13 @@
 //   V810JIT_MISSED(m, a, most)
 //                           the clocks from now to have a word of program at a, or -1 with nothing done if they're over most
 //   V810JIT_JUMP_CLOCKS     V810_JUMP_CLOCKS with the cache on: a constant
+// and, if it likes, for loads from the RAM without a call (all these or none):
+//   V810JIT_FREE_AT, V810JIT_REFRESH_AT, V810JIT_STORES_AT
+//                           where it keeps when the bus is free, when it's next wanted by something but a store (both 32
+//                           bits, in clocks), and how many stores wait (8 bits), as offsets from its struct V810
+//   V810JIT_RAM_CLOCKS(n)   what n bytes take on the bus
+//   V810JIT_IN_ROW(v)       whether a variant is a load right after one, V810JIT_ROW one that is, and
+//   V810JIT_AFTER_LOAD(row) the clocks from the bus's end to the next instruction
 //
 // and V810JIT_MISS, V810JIT_WROTE and V810JIT_RAM_WAITS aren't asked for. Programs with the cache off run exactly.
 //

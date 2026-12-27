@@ -66,6 +66,9 @@ static uint8_t* stubAgain;    // w0 the branch's address
 #ifdef V810_OWN_BUS
 static uint8_t* stubMissed;   // w0 the word's address, w1 the clocks ahead, w2 the info
 #endif
+#ifdef V810JIT_STORES_AT
+static uint8_t* stubQuiet[V810JIT_KINDS][2]; // loads by their kind, and whether one went right before: w0 the address, w2 the info
+#endif
 
 #define BYTES(p) ((uint8_t*) (p))
 #define CODE(p) ((a64ins*) (void*) (p))
@@ -346,6 +349,62 @@ static void missStub(struct A64* e, unsigned clocks) {
 	a64_ret(e);
 }
 
+#ifdef V810JIT_STORES_AT
+// A load from the RAM when nothing else wants the bus and nothing is due so soon that the block would be left: all of it
+// here, with no register lost. Any other goes on to stubLoad.
+static uint8_t* quietLoad(struct A64* e, unsigned kind, bool row) {
+	uint8_t* const at = BYTES(e->p);
+	uint32_t const size = kind == V810JIT_32 ? 4 : kind == V810JIT_S16 ? 2 : 1, after = V810JIT_AFTER_LOAD(row);
+	a64_mov_w_imm(e, W3, V810JIT_RAM_AT);
+	a64_eor_w(e, W3, W0, W3);
+	emitTest(e, W3, ~(uint32_t) (V810JIT_RAM_SIZE - 1) | (size - 1));
+	a64ins* const elsewhere = a64_bcond(e, A64_NE);
+	a64_ldrb_w(e, W1, RCPU, V810JIT_STORES_AT);
+	a64ins* const stores = a64_cbnz_w(e, W1);
+	emitStoreW(e, RROOM, RMAP, HEAD(room)); // (one register more)
+	emitLoadW(e, W1, RMAP, HEAD(limit));
+	a64_sub_w(e, W1, W1, RROOM);
+	a64_ubfm_w(e, W3, W2, 0, 15);
+	a64_add_w(e, W1, W1, W3);
+	// It starts now or when the bus is free
+	a64_ldr_w(e, W3, RCPU, V810JIT_FREE_AT);
+	a64_cmp_w(e, W1, W3);
+	a64ins* const now = a64_bcond(e, A64_GE);
+	a64_mov_w(e, W1, W3);
+	emitTo(now, e->p);
+	a64_ldr_w(e, W3, RCPU, V810JIT_REFRESH_AT);
+	a64_cmp_w(e, W1, W3);
+	a64ins* const refresh = a64_bcond(e, A64_GE);
+	a64_add_w_imm(e, W1, W1, V810JIT_RAM_CLOCKS(size) + after);
+	emitLoadW(e, RROOM, RMAP, HEAD(limit));
+	a64_sub_w(e, RROOM, RROOM, W1);
+	a64_lsr_w_imm(e, W3, W2, 16);
+	a64_cmp_w(e, RROOM, W3);
+	a64ins* const due = a64_bcond(e, A64_LE);
+	a64_ubfm_w(e, W3, W2, 0, 15);
+	a64_add_w(e, RROOM, RROOM, W3);
+	if (after) {
+		a64_sub_w_imm(e, W1, W1, after);
+	}
+	a64_str_w(e, W1, RCPU, V810JIT_FREE_AT);
+	a64_mov_w_imm(e, W3, V810JIT_RAM_AT);
+	a64_eor_w(e, W3, W0, W3);
+	emitLoad(e, kind, W0, W3);
+#ifdef __arm__
+	a64_mov_w_imm(e, W1, 0); // (as what a helper gives back: not to leave)
+#endif
+	a64_ret(e);
+	emitTo(refresh, e->p);
+	emitTo(due, e->p);
+	emitLoadW(e, RROOM, RMAP, HEAD(room));
+	emitTo(elsewhere, e->p);
+	emitTo(stores, e->p);
+	a64_mov_w_imm(e, W1, kind | (row ? V810JIT_ROW : 0u) << 4);
+	emitGo(e, stubLoad);
+	return at;
+}
+#endif
+
 static void stubs(struct Jit* j, struct A64* e) {
 	j->enter = (void (*)(void*, void*)) (void*) e->p;
 #ifdef __arm__
@@ -425,6 +484,13 @@ static void stubs(struct Jit* j, struct A64* e) {
 
 	stubLoad = helper(e, (const void*) jitHelpLoad, false, false);
 	stubStore = helper(e, (const void*) jitHelpStore, false, true);
+#ifdef V810JIT_STORES_AT
+	for (unsigned row = 0; row < 2; row++) {
+		stubQuiet[V810JIT_S8][row] = quietLoad(e, V810JIT_S8, row);
+		stubQuiet[V810JIT_S16][row] = quietLoad(e, V810JIT_S16, row);
+		stubQuiet[V810JIT_32][row] = quietLoad(e, V810JIT_32, row);
+	}
+#endif
 	stubWritten = helper(e, (const void*) jitHelpWritten, false, false);
 	stubStep = helper(e, (const void*) jitHelpStep, true, false);
 	stubAgain = helper(e, (const void*) jitHelpAgain, true, false);
@@ -1210,9 +1276,16 @@ static void access(struct Ctx* x, const struct Inst* i) {
 		emitTo(slow, c->p);
 		aim(c);
 	}
+#ifdef V810JIT_STORES_AT
+	const uint8_t* const quiet = load ? stubQuiet[i->access][V810JIT_IN_ROW(i->variant)] : NULL;
+#else
+	const uint8_t* const quiet = NULL;
+#endif
 	if (load) {
 #ifdef V810_OWN_BUS
-		a64_mov_w_imm(s, W1, i->access | (uint32_t) i->variant << 4);
+		if (!quiet) {
+			a64_mov_w_imm(s, W1, i->access | (uint32_t) i->variant << 4);
+		}
 #else
 		a64_mov_w_imm(s, W1, i->access);
 #endif
@@ -1221,7 +1294,7 @@ static void access(struct Ctx* x, const struct Inst* i) {
 		a64_mov_w_imm(s, W3, i->access);
 	}
 	a64_mov_w_imm(s, W2, info(x, cost, i));
-	emitCall(s, load ? stubLoad : stubStore);
+	emitCall(s, quiet ? quiet : load ? stubLoad : stubStore);
 	retag(x, s);
 	askedToLeave(s);
 	if (load && i->r2) {
