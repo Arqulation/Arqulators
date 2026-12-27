@@ -457,6 +457,7 @@ static void frames(void) {
 		get(0);
 	}
 	check("a wait", (uint32_t) (now - asked <= period + 2000), 1);
+	sst1Settle(&s);
 	check("white", m.bytes[(uint32_t) s.front * 150 * 4096], 0xff);
 	uint64_t const first = s.synced;
 	while (s.front != front) {
@@ -464,6 +465,7 @@ static void frames(void) {
 		get(0);
 	}
 	check("another picture", (uint32_t) (s.synced - first), (uint32_t) period);
+	sst1Settle(&s);
 	check("black", m.bytes[(uint32_t) s.front * 150 * 4096], 0);
 	check("none pending", get(0) >> 28 & 7, 0);
 	put(0x128, 1 | 2 << 1);
@@ -490,14 +492,16 @@ static void frames(void) {
 	// A state in the middle of it goes on as it would have
 	put(0x128, 1);
 	put(0x148, 0x123456);
+	sst1Settle(&s);
 	struct Sst1 const kept = s;
 	uint8_t* const memory = malloc(SST1_MEMORY);
 	memcpy(memory, m.bytes, SST1_MEMORY);
 	uint64_t const at = now;
 	settle();
 	uint64_t const ended = now;
+	sst1Settle(&s);
 	s = kept;
-	sst1Loaded(&s);
+	sst1Loaded(&s, &m);
 	memcpy(m.bytes, memory, SST1_MEMORY);
 	now = at;
 	settle();
@@ -510,11 +514,25 @@ int main(void) {
 	m.bytes = malloc(SST1_MEMORY);
 	m.touched = malloc(SST1_MEMORY >> SST1_PAGE);
 	m.picture = calloc(SST1_WIDTH * SST1_HEIGHT, 4);
-	start();
-	frames();
-	pipeline();
-	edges();
-	textures();
+	uint32_t sums[2] = { 0 };
+	for (int thread = 0; thread < 2; thread++) {
+		sst1Thread(thread);
+		seed = 1;
+		start();
+		frames();
+		pipeline();
+		edges();
+		textures();
+		sst1Settle(&s);
+		for (uint32_t n = 0; n < SST1_MEMORY; n++) {
+			sums[thread] = (sums[thread] ^ m.bytes[n]) * 16777619;
+		}
+		for (unsigned n = 0; n < sizeof(s); n++) {
+			sums[thread] = (sums[thread] ^ ((uint8_t*) &s)[n]) * 16777619;
+		}
+	}
+	sst1Thread(false);
+	check("the same on a thread", sums[1], sums[0]);
 	printf(failed ? "%u wrong\n" : "the SST-1 is as specified\n", failed);
 	free(m.bytes);
 	free(m.touched);

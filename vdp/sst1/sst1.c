@@ -3,6 +3,9 @@
  * SPDX-License-Identifier: GPL-2.0-or-later */
 #include "sst1.h"
 
+#include <pthread.h>
+#include <sched.h>
+#include <stdatomic.h>
 #include <string.h>
 
 enum {   // the registers, by address
@@ -605,18 +608,26 @@ static void sample(const struct Sst1* s, const struct Sst1Memory* m, const struc
 
 // The first pixel whose middle is at or past a place in sixteenths
 static inline int32_t firstAt(int32_t v) { return (v + 7) >> 4; }
-static inline int32_t ceilDivide(int64_t a, int64_t b) {
-	int64_t const q = a / b;
-	return (int32_t) clamp((int32_t) (q + (a % b != 0 && (a < 0) == (b < 0)) > 1 << 20 ? 1 << 20 : q < -(1 << 20) ? -(1 << 20) : q + (a % b != 0 && (a < 0) == (b < 0))), -(1 << 20), 1 << 20);
-}
-// The first pixel at or right of an edge, in the middle of row y
-static inline int32_t crossing(const int32_t* from, const int32_t* to, int32_t y) {
+// An edge's first pixel at or right of it, in the middle of each row in turn
+struct Edge { int64_t over, step, by; int32_t x, whole; };   // x is that pixel, and `over` how far past it the edge is, 0 to by - 1
+static inline int64_t floorOf(int64_t a, int64_t b) { return a / b - (a % b < 0); }
+static struct Edge edgeOf(const int32_t* from, const int32_t* to, int32_t y) {
 	int64_t const dx = to[0] - from[0], dy = to[1] - from[1];
-	if (!dy) {
-		return firstAt(from[0]);
+	if (dy <= 0) {
+		return (struct Edge) { 0, 0, 1, firstAt(from[0]), 0 };
 	}
 	// x = from.x + (16y + 8 - from.y) dx/dy, and the pixel is the first with 16p + 8 >= x
-	return ceilDivide((int64_t) (from[0] - 8) * dy + ((int64_t) y * 16 + 8 - from[1]) * dx, dy * 16);
+	int64_t const by = dy * 16, last = -((int64_t) (from[0] - 8) * dy + ((int64_t) y * 16 + 8 - from[1]) * dx);
+	int64_t const x = floorOf(last, by), whole = floorOf(-dx * 16, by);
+	return (struct Edge) { last - x * by, -dx * 16 - whole * by, by, (int32_t) -x, (int32_t) -whole };
+}
+static inline void nextRow(struct Edge* e) {
+	e->x += e->whole;
+	e->over += e->step;
+	if (e->over >= e->by) {
+		e->over -= e->by;
+		e->x--;
+	}
 }
 
 static int32_t detailOf(const struct Sst1* s) {
@@ -653,12 +664,12 @@ static struct Texture* textureOf(const struct Sst1* s) {
 	return t;
 }
 
-static uint64_t triangle(struct Sst1* s, const struct Sst1Memory* m) {
+static uint64_t triangle(struct Sst1* s, const struct Sst1Memory* m, bool draws) {
 	int32_t const* const a = s->vertex[0];
 	int32_t const* const b = s->vertex[1];
 	int32_t const* const c = s->vertex[2];
 	uint32_t const mode = REG(FBZ_MODE), path = REG(COLOR_PATH);
-	bool const adjust = path >> 26 & 1, textured = path >> 27 & 1 && !(REG(INIT3) & 0x40);
+	bool const adjust = path >> 26 & 1, textured = draws && path >> 27 & 1 && !(REG(INIT3) & 0x40);
 	bool const right = s->regs[TRIANGLE / 4] >> 31;   // the longest edge, from A to C, is at the right of a triangle of negative area
 	if (adjust) {
 		// (In place: a triangle whose start isn't written again is moved again)
@@ -679,23 +690,28 @@ static uint64_t triangle(struct Sst1* s, const struct Sst1Memory* m) {
 		high = (int32_t) (REG(CLIP_Y) & 1023);
 	}
 	int32_t const x0 = a[0] >> 4, y0 = a[1] >> 4;
-	uint32_t const row = rowOf(s), draws = bufferAt(s, (mode >> 14 & 1) ^ s->front), depths = bufferAt(s, 2);
+	uint32_t const row = rowOf(s), into = bufferAt(s, (mode >> 14 & 1) ^ s->front), depths = bufferAt(s, 2);
 	uint32_t const color0 = REG(COLOR0), color1 = REG(COLOR1);
 	uint64_t pixels = 0, rows = 0;
 	unsigned const bits = path >> 8 & 0x1ff, bitsA = path >> 17 & 0x1ff;
 	bool const hasLocal = usesLocal(bits), iterates = !(path & 3) || (hasLocal && (path & 0x90) != 0x10);
 	top = top > -1024 ? top : -1024;
 	end = end < 2048 ? end : 2048;
-	for (int32_t y = top; y < end; y++) {
+	struct Edge longest = edgeOf(a, c, top), other = edgeOf(a, b, top);
+	bool below = false;
+	for (int32_t y = top; y < end; y++, nextRow(&longest), nextRow(&other)) {
+		if (!below && y * 16 + 8 >= b[1]) {
+			below = true;
+			other = edgeOf(b, c, y);
+		}
 		int32_t const line = mode & 1 << 17 ? (int32_t) (REG(INIT3) >> 22) - y : y;
-		int32_t const longer = crossing(a, c, y), other = y * 16 + 8 < b[1] ? crossing(a, b, y) : crossing(b, c, y);
-		int32_t from = right ? other : longer, to = right ? longer : other;
+		int32_t from = right ? other.x : longest.x, to = right ? longest.x : other.x;
 		if (from >= to) {            // (a triangle that lies about its area would never end)
 			continue;
 		}
 		rows++;
 		pixels += (uint64_t) (to - from);
-		if (line < low || line >= high) {
+		if (!draws || line < low || line >= high) {
 			continue;
 		}
 		from = from > left ? from : left;
@@ -704,7 +720,7 @@ static uint64_t triangle(struct Sst1* s, const struct Sst1Memory* m) {
 			continue;
 		}
 		s->counted[PIXELS_IN] += (uint32_t) (to - from);
-		struct Target const target = { draws + (uint32_t) line * row, depths + (uint32_t) line * row, (unsigned) line };
+		struct Target const target = { into + (uint32_t) line * row, depths + (uint32_t) line * row, (unsigned) line };
 		for (int32_t x = from; x < to; x += N) {
 			struct Pixels p;
 			Lane texels[4];
@@ -839,13 +855,13 @@ static uint64_t triangle(struct Sst1* s, const struct Sst1Memory* m) {
 
 // --- The other commands
 
-static uint64_t fastfill(struct Sst1* s, const struct Sst1Memory* m) {
+static uint64_t fastfill(struct Sst1* s, const struct Sst1Memory* m, bool draws) {
 	uint32_t const mode = REG(FBZ_MODE), color = REG(COLOR1), row = rowOf(s), to = bufferAt(s, (mode >> 14 & 1) ^ s->front), depths = bufferAt(s, 2);
 	uint32_t const left = REG(CLIP_X) >> 16 & 1023, right = REG(CLIP_X) & 1023, low = REG(CLIP_Y) >> 16 & 1023, high = REG(CLIP_Y) & 1023;
 	if (left >= right || low >= high) {
 		return 1;
 	}
-	for (uint32_t y = low; y < high; y++) {
+	for (uint32_t y = low; draws && y < high; y++) {
 		uint32_t const line = mode & 1 << 17 ? flipped(s, y) : y;
 		if (mode & 1 << 9) {
 			uint16_t four[4];
@@ -1053,7 +1069,7 @@ static int32_t fixed(uint32_t bits, int scale) {
 }
 static int32_t signed24(uint32_t v) { return (int32_t) (v << 8) >> 8; }
 
-static uint64_t registerWrite(struct Sst1* s, const struct Sst1Memory* m, uint32_t at, uint32_t data) {
+static uint64_t registerWrite(struct Sst1* s, const struct Sst1Memory* m, uint32_t at, uint32_t data, bool draws) {
 	unsigned const reg = at & 0x3fc, chip = at >> 10 & 15;
 	bool const fbi = !chip || chip & 1, trex = !chip || chip & 2;
 	if (reg >= VERTICES && reg < F_TRIANGLE && reg != TRIANGLE && reg != TRIANGLE + 4) {
@@ -1087,12 +1103,16 @@ static uint64_t registerWrite(struct Sst1* s, const struct Sst1Memory* m, uint32
 		}
 		if (reg >= NCC + 16 && reg < NCC + 48 && data >> 31) {
 			s->palette[(data >> 23 & 0xfe) | ((reg - NCC) >> 2 & 1)] = data & 0xffffff;
-			kept.of = NULL;
+			if (draws) {
+				kept.of = NULL;
+			}
 			return 1;
 		}
 		if (s->texture[(reg - TEXTURE_MODE) / 4] != data) {
 			s->texture[(reg - TEXTURE_MODE) / 4] = data;
-			kept.of = NULL;
+			if (draws) {
+				kept.of = NULL;
+			}
 		}
 		return 1;
 	}
@@ -1104,14 +1124,14 @@ static uint64_t registerWrite(struct Sst1* s, const struct Sst1Memory* m, uint32
 	}
 	s->regs[reg / 4] = data;
 	switch (reg) {
-	case F_TRIANGLE: REG(TRIANGLE) = data; return triangle(s, m);
-	case TRIANGLE: return triangle(s, m);
+	case F_TRIANGLE: REG(TRIANGLE) = data; return triangle(s, m, draws);
+	case TRIANGLE: return triangle(s, m, draws);
 	case NOP:
 		if (data & 1) {
 			memset(s->counted, 0, sizeof(s->counted));
 		}
 		return 1;
-	case FASTFILL: return fastfill(s, m);
+	case FASTFILL: return fastfill(s, m, draws);
 	case SWAP: s->waiting = 1; return 0;
 	default: return 1;
 	}
@@ -1137,8 +1157,7 @@ static void timing(struct Sst1* s) {
 	s->period = right ? (uint32_t) period : SST1_CLOCK / 60;
 	s->active = right && down ? (uint32_t) (period * (REG(V_SYNC) & 0xfff) / down) : s->period / 260;
 }
-static void show(struct Sst1* s, const struct Sst1Memory* m) {
-	s->shown++;
+static void show(const struct Sst1* s, const struct Sst1Memory* m) {
 	if (!m->picture || !sst1Shows(s)) {
 		return;
 	}
@@ -1171,16 +1190,173 @@ static void show(struct Sst1* s, const struct Sst1Memory* m) {
 // --- The engine and its FIFO
 
 struct Entry { uint32_t at, data; };     // (the address's top bits say how much of it was written)
-static uint64_t perform(struct Sst1* s, const struct Sst1Memory* m, struct Entry e) {
-	uint32_t const at = e.at & 0xffffff;
+static uint64_t perform(struct Sst1* s, const struct Sst1Memory* m, struct Entry e, bool draws) {
+	uint32_t const at = e.at & 0xffffff, halves = e.at >> 24 & 3;
 	switch (at >> 22) {
-	case 0: return registerWrite(s, m, at, e.data);
-	case 1: return frameWrite(s, m, at & 0x3fffff, e.at >> 24 & 3, e.data);
-	default: return textureWrite(s, m, at & 0x7fffff, e.data);
+	case 0: return registerWrite(s, m, at, e.data, draws);
+	case 1: return draws ? frameWrite(s, m, at & 0x3fffff, halves, e.data) : (uint64_t) (1 + (halves == 3 && (REG(LFB_MODE) & 15) % 15 < 3));
+	default: return draws ? textureWrite(s, m, at & 0x7fffff, e.data) : 1;
 	}
+}
+
+// --- The drawing on a thread of its own. Everything that is done goes there too in its order, to a second card that does no more than draw:
+// this one has only its registers and the time it takes. They are the same again when the thread has done all it was given
+
+enum { ROOM = 1 << 16, FRONT = 1 << 28, SHOW = 2 << 28, IMMEDIATE = 3 << 28, KINDS = 3 << 28 };
+static struct {
+	struct Sst1 card;
+	struct Sst1Memory memory;
+	const struct Sst1* of;           // the one it draws for, or NULL
+	struct Entry entries[ROOM];
+	atomic_uint given, done;
+	unsigned next, shows;            // written but not given yet; and where the last picture is
+	pthread_t thread;
+	pthread_mutex_t mutex;
+	pthread_cond_t wake;
+	atomic_bool asleep, stops;
+	bool runs;
+} far = { .mutex = PTHREAD_MUTEX_INITIALIZER, .wake = PTHREAD_COND_INITIALIZER };
+
+static inline void relax(void) {
+#if defined(__x86_64__) || defined(__i386__)
+	__builtin_ia32_pause();
+#elif defined(__aarch64__) || defined(__arm__)
+	__asm__ volatile("yield");
+#endif
+}
+static void drawOne(struct Entry e) {
+	struct Sst1* const s = &far.card;
+	switch (e.at & KINDS) {
+	case FRONT: s->front = (uint8_t) e.data; break;
+	case SHOW: show(s, &far.memory); break;
+	case IMMEDIATE:
+		if ((e.at & 0x3fc) == CLUT) {
+			s->clut[e.data >> 24 & 63] = e.data & 0xffffff;
+		} else {
+			s->regs[(e.at & 0x3fc) / 4] = e.data;
+		}
+		break;
+	default: perform(s, &far.memory, e, true); break;
+	}
+}
+static void* drawer(void* unused) {
+	(void) unused;
+	unsigned at = atomic_load(&far.done), idle = 0;
+	while (!atomic_load(&far.stops)) {
+		unsigned const to = atomic_load_explicit(&far.given, memory_order_acquire);
+		if (at == to) {
+			if (++idle < 3000) {
+				relax();
+			} else if (idle < 3100) {
+				sched_yield();
+			} else {
+				pthread_mutex_lock(&far.mutex);
+				atomic_store(&far.asleep, true);
+				while (atomic_load(&far.given) == at && !atomic_load(&far.stops)) {
+					pthread_cond_wait(&far.wake, &far.mutex);
+				}
+				atomic_store(&far.asleep, false);
+				pthread_mutex_unlock(&far.mutex);
+				idle = 0;
+			}
+			continue;
+		}
+		idle = 0;
+		// (Told often enough that one who waits for it needn't long)
+		for (unsigned n = 0; n < 64 && at != to; n++) {
+			drawOne(far.entries[at++ & (ROOM - 1)]);
+		}
+		atomic_store_explicit(&far.done, at, memory_order_release);
+	}
+	return NULL;
+}
+static void give(void) {
+	atomic_store(&far.given, far.next);
+	if (atomic_load(&far.asleep)) {
+		pthread_mutex_lock(&far.mutex);
+		pthread_cond_signal(&far.wake);
+		pthread_mutex_unlock(&far.mutex);
+	}
+}
+static void waitFor(unsigned place) {
+	if (atomic_load(&far.given) != far.next) {
+		give();
+	}
+	for (unsigned n = 0; (int) (atomic_load_explicit(&far.done, memory_order_acquire) - place) < 0; n++) {
+		if (n < 3000) {
+			relax();
+		} else {
+			sched_yield();
+		}
+	}
+}
+static void pass(uint32_t at, uint32_t data) {
+	if (far.next - atomic_load_explicit(&far.done, memory_order_acquire) >= ROOM) {
+		waitFor(far.next - ROOM / 2);
+	}
+	far.entries[far.next++ & (ROOM - 1)] = (struct Entry) { at, data };
+	if (far.next - atomic_load_explicit(&far.given, memory_order_relaxed) >= 128) {
+		give();
+	}
+}
+static inline bool isFar(const struct Sst1* s) { return far.of == s; }
+void sst1Settle(struct Sst1* s) {
+	if (isFar(s)) {
+		waitFor(far.next);
+		memcpy(s->counted, far.card.counted, sizeof(s->counted));
+		REG(STIPPLE) = far.card.regs[STIPPLE / 4];
+	}
+}
+void sst1Shown(struct Sst1* s) {
+	if (isFar(s)) {
+		waitFor(far.shows);
+	}
+}
+// From a state that is whole, to a thread that has nothing to do
+static void bind(const struct Sst1* s, const struct Sst1Memory* m) {
+	kept.of = NULL;
+	if (far.of) {
+		waitFor(far.next);
+	}
+	far.of = far.runs ? s : NULL;
+	far.card = *s;
+	far.memory = *m;
+	far.shows = far.next;
+}
+void sst1Thread(bool wanted) {
+	if (wanted == far.runs) {
+		return;
+	}
+	if (!wanted) {
+		waitFor(far.next);
+		pthread_mutex_lock(&far.mutex);
+		atomic_store(&far.stops, true);
+		pthread_cond_signal(&far.wake);
+		pthread_mutex_unlock(&far.mutex);
+		pthread_join(far.thread, NULL);
+		far.runs = false;
+		far.of = NULL;
+		return;
+	}
+	atomic_store(&far.stops, false);
+	atomic_store(&far.asleep, false);
+	far.of = NULL;
+	far.runs = !pthread_create(&far.thread, NULL, drawer, NULL);
+}
+
+static uint64_t execute(struct Sst1* s, const struct Sst1Memory* m, struct Entry e) {
+	bool const elsewhere = isFar(s);
+	uint64_t const takes = perform(s, m, e, !elsewhere);
+	if (elsewhere) {
+		pass(e.at, e.data);
+	}
+	return takes;
 }
 static void swap(struct Sst1* s, uint64_t when) {
 	s->front = !s->front;
+	if (isFar(s)) {
+		pass(FRONT, s->front);
+	}
 	s->waiting = 0;
 	s->retraces = 0;
 	s->pending = (uint8_t) (s->pending - (s->pending != 0));
@@ -1201,7 +1377,13 @@ static void run(struct Sst1* s, const struct Sst1Memory* m, uint64_t now, bool a
 			next = s->free;
 		}
 		if (s->retrace <= next && (s->retrace <= now || (all && (s->waiting || s->count)))) {
-			show(s, m);
+			s->shown++;
+			if (!isFar(s)) {
+				show(s, m);
+			} else if (m->picture && sst1Shows(s)) {
+				pass(SHOW, 0);
+				far.shows = far.next;
+			}
 			s->synced = s->retrace;
 			s->retrace += s->period;
 			s->retraces = (uint8_t) (s->retraces + (s->retraces != 0xff));
@@ -1218,7 +1400,7 @@ static void run(struct Sst1* s, const struct Sst1Memory* m, uint64_t now, bool a
 		memcpy(&e, m->bytes + SST1_FIFO + s->first * 8, 8);
 		s->first = (s->first + 1) & (SST1_ENTRIES - 1);
 		s->count--;
-		s->free = next + perform(s, m, e);
+		s->free = next + execute(s, m, e);
 	}
 	uint64_t const at = all && s->free > now ? s->free : now;
 	s->now = at > s->now ? at : s->now;
@@ -1245,7 +1427,7 @@ static void push(struct Sst1* s, const struct Sst1Memory* m, uint32_t at, uint32
 		s->pending = (uint8_t) (s->pending + (s->pending < 7));
 	}
 	if (!s->count && !s->waiting && s->free <= *now) {
-		s->free = *now + perform(s, m, e);
+		s->free = *now + execute(s, m, e);
 		return;
 	}
 	uint32_t const to = SST1_FIFO + ((s->first + s->count) & (SST1_ENTRIES - 1)) * 8;
@@ -1318,6 +1500,9 @@ void sst1Write(struct Sst1* s, const struct Sst1Memory* m, uint32_t at, unsigned
 			data &= ~0x1f00u;
 		}
 		s->regs[reg / 4] = data;
+		if (isFar(s)) {
+			pass(IMMEDIATE | reg, data);
+		}
 		if (reg == INIT1) {
 			timing(s);
 		}
@@ -1329,11 +1514,17 @@ void sst1Write(struct Sst1* s, const struct Sst1Memory* m, uint32_t at, unsigned
 	case CLUT:
 		if (!(REG(INIT1) & 1 << 8) && (data >> 24 & 63) <= 32) {
 			s->clut[data >> 24 & 63] = data & 0xffffff;
+			if (isFar(s)) {
+				pass(IMMEDIATE | CLUT, data);
+			}
 		}
 		return;
 	case DAC: dacWrite(s, data); return;
 	case H_SYNC: case V_SYNC: case BACK_PORCH: case DIMENSIONS:
 		s->regs[reg / 4] = data;
+		if (isFar(s)) {
+			pass(IMMEDIATE | reg, data);
+		}
 		timing(s);
 		return;
 	default: return;
@@ -1355,6 +1546,7 @@ uint32_t sst1Read(struct Sst1* s, const struct Sst1Memory* m, uint32_t at, unsig
 		if (REG(INIT1) & 8) {
 			run(s, m, *now, true);
 			*now = s->free > *now ? s->free : *now;
+			sst1Settle(s);
 			data = frameRead(s, m, at & 0x3fffff);
 		}
 	} else if (at >> 22 == 0) {
@@ -1368,6 +1560,9 @@ uint32_t sst1Read(struct Sst1* s, const struct Sst1Memory* m, uint32_t at, unsig
 		case INIT2: data = s->init & 4 ? s->dacRead : REG(INIT2); break;
 		case INIT3: data = s->init & 4 ? 0 : REG(INIT3); break;
 		default:
+			if ((reg >= COUNTERS && reg < FOG_TABLE) || reg == STIPPLE) {
+				sst1Settle(s);
+			}
 			if (reg >= COUNTERS && reg < FOG_TABLE) {
 				data = s->counted[(reg - COUNTERS) / 4] & 0xffffff;
 			} else {
@@ -1415,7 +1610,7 @@ void sst1SetConfig(struct Sst1* s, unsigned at, unsigned bytes, uint32_t data) {
 
 void sst1Power(struct Sst1* s, const struct Sst1Memory* m) {
 	makeTables();
-	kept.of = NULL;
+	sst1Settle(s);
 	memset(s, 0, sizeof(*s));
 	memset(m->bytes, 0, SST1_MEMORY);
 	memset(m->touched, 0xff, SST1_MEMORY >> SST1_PAGE);
@@ -1435,10 +1630,10 @@ void sst1Power(struct Sst1* s, const struct Sst1Memory* m) {
 	}
 	timing(s);
 	s->retrace = s->period;
+	bind(s, m);
 }
-void sst1Loaded(struct Sst1* s) {
+void sst1Loaded(struct Sst1* s, const struct Sst1Memory* m) {
 	makeTables();
-	kept.of = NULL;
 	s->first &= SST1_ENTRIES - 1;
 	s->count = s->count < SST1_ENTRIES ? s->count : 0;
 	s->front &= 1;
@@ -1461,4 +1656,5 @@ void sst1Loaded(struct Sst1* s) {
 		s->free = s->now;
 	}
 	memset(s->reserved, 0, sizeof(s->reserved));
+	bind(s, m);
 }

@@ -81,7 +81,15 @@ void sst1SetConfig(struct Sst1* s, unsigned at, unsigned bytes, uint32_t data);
 static inline bool sst1Shows(const struct Sst1* s) { return s->regs[0x210 / 4] & 1; }
 unsigned sst1Width(const struct Sst1* s);
 unsigned sst1Height(const struct Sst1* s);
-// After a save state is put back: what it says brought into range
-void sst1Loaded(struct Sst1* s);
+// After a save state's registers are put back: what it says brought into range. (Its memory may come after)
+void sst1Loaded(struct Sst1* s, const struct Sst1Memory* m);
+
+// Drawing on a thread of its own, or not, from the next sst1Power or sst1Loaded on. What it all comes to is the same, but only for one card at
+// a time, and the machine has to ask before it looks:
+void sst1Thread(bool wanted);
+// at the memory, or to save the state or put one back, until all has been drawn,
+void sst1Settle(struct Sst1* s);
+// or at the picture, until the last one has
+void sst1Shown(struct Sst1* s);
 
 #endif
