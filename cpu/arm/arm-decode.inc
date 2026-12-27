@@ -17,6 +17,9 @@
 #ifndef ARM_V5TE
 #define ARM_V5TE 0
 #endif
+#ifndef ARM_V3
+#define ARM_V3 0
+#endif
 #ifndef ARM_COPROCESSOR
 #define ARM_COPROCESSOR 0
 #endif
@@ -115,7 +118,7 @@ void ARM(decodeArm)(struct Inst* in, uint32_t address, uint32_t opcode) {
 					in->setFlags = opcode & 0x00100000;
 					in->rd = (opcode >> 16) & 0xF;
 					in->rn = (opcode >> 12) & 0xF;
-				} else if ((opcode & 0x01800000) == 0x00800000) {
+				} else if (!ARM_V3 && (opcode & 0x01800000) == 0x00800000) {
 					in->kind = I_MULL;
 					in->signedMul = opcode & 0x00400000;
 					in->accumulate = opcode & 0x00200000;
@@ -127,6 +130,11 @@ void ARM(decodeArm)(struct Inst* in, uint32_t address, uint32_t opcode) {
 				}
 				return;
 			}
+#if ARM_V3
+			// ARMv4's halfword and signed transfers. What an ARM6 does with them isn't known: its data sheet
+			// only says not to use them.
+			return;
+#endif
 			// Halfword and signed transfers.
 			in->kind = I_MEM;
 			in->load = opcode & 0x00100000;
@@ -170,7 +178,7 @@ void ARM(decodeArm)(struct Inst* in, uint32_t address, uint32_t opcode) {
 			return;
 		}
 		if ((opcode & 0x01900000) == 0x01000000) {
-			if ((opcode & 0x0FFFFFF0) == 0x012FFF10) {
+			if (!ARM_V3 && (opcode & 0x0FFFFFF0) == 0x012FFF10) {
 				in->kind = I_BX;
 				return;
 			}

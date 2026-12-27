@@ -11,6 +11,7 @@
 
 #include "app-info.h"
 #include "libretro.h"
+#include "midi.h"
 
 #include <SDL.h>
 #include <stdbool.h>
@@ -114,6 +115,8 @@ struct Settings {
 	int mainDpi, secondDpi;
 	int volume;
 	int latency;
+	// What plays a core's MIDI, by its name (midi.h), "" for nothing.
+	char midiOutput[MIDI_NAME];
 	int runahead;
 	bool rewind;
 	int rewindMegabytes;

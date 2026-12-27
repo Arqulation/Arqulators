@@ -7,7 +7,7 @@
 
 # build.sh [emulator]: builds an emulator's standalone app (by default the one this is a submodule of)
 # for x86-64 and 64-bit ARM in the Debian 11 container (Dockerfile), into build-appimage/<arch>/ in
-# the emulator's folder. package.sh then makes the AppImages.
+# the emulator's folder. package.sh then makes the AppImages. COMPILER=clang builds with clang 19.
 set -e
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "${1:-$here/../../..}" && pwd)
@@ -15,13 +15,15 @@ out=$root/build-appimage
 mkdir -p "$out"
 cmake -DDESCRIPTOR="$root/app.cmake" -DOUT="$out/app.sh" -P "$here/../describe.cmake"
 . "$out/app.sh"
-docker build -q -t arqulators-appimage "$here" > /dev/null
+docker build -q --build-arg COMPILER="${COMPILER:-gcc}" -t arqulators-appimage "$here" > /dev/null
 docker run --rm -u "$(id -u):$(id -g)" -v "$root:/src" -w /src -e APP_ID="$APP_ID" -e OPTION="$APP_BUILD_OPTION" \
-	-e TARGET="$APP_BUILD_TARGET" -e ARGS="$APP_BUILD_ARGS" -e TOOLCHAIN="/src/${here#"$root"/}/aarch64.cmake" arqulators-appimage sh -c '
+	-e TARGET="$APP_BUILD_TARGET" -e ARGS="$APP_BUILD_ARGS" -e TOOLCHAIN="/src/${here#"$root"/}/aarch64.cmake" -e COMPILER="${COMPILER:-gcc}" arqulators-appimage sh -c '
 	set -e
 	for arch in x86_64 aarch64; do
 		toolchain=
+		[ "$COMPILER" = clang ] && toolchain="-DCMAKE_C_COMPILER=clang-19 -DCMAKE_CXX_COMPILER=clang++-19"
 		[ $arch = aarch64 ] && toolchain=-DCMAKE_TOOLCHAIN_FILE=$TOOLCHAIN
+		[ $arch = aarch64 ] && [ "$COMPILER" = clang ] && toolchain=-DCMAKE_TOOLCHAIN_FILE=${TOOLCHAIN%.cmake}-clang.cmake
 		cmake -S . -B build-appimage/build-$arch $toolchain -DCMAKE_BUILD_TYPE=Release -D$OPTION=ON $ARGS \
 			-DSDL2_INCLUDE_DIR=/opt/sdl2-$arch/include/SDL2 \
 			"-DSDL2_LIBRARY=/opt/sdl2-$arch/lib/libSDL2.a;-ldl;-lrt;-lpthread;-static-libstdc++;-static-libgcc" > /dev/null

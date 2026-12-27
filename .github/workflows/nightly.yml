@@ -36,6 +36,10 @@ on:
         description: Publish to the nightly pre-release; else the files stay with the run.
         type: boolean
         default: true
+      compiler:
+        description: gcc (Debian 11's GCC 10) or clang (clang 19, against the same libraries).
+        type: string
+        default: gcc
     secrets:
       keystore:
         description: The APK's signing keystore, base64, so a nightly installs over a release.
@@ -86,6 +90,7 @@ jobs:
       - shell: bash
         env:
           CORES: ${{ inputs.cores }}
+          COMPILER: ${{ inputs.compiler }}
         run: |
           git config --global --add safe.directory '*'
           arqulators/package/cores/deps.sh
@@ -99,6 +104,8 @@ jobs:
     needs: prep
     if: needs.prep.outputs.build == 'true' && inputs.app
     uses: Arqulation/Arqulators/.github/workflows/app.yml@main
+    with:
+      compiler: ${{ inputs.compiler }}
     secrets:
       keystore: ${{ secrets.keystore }}
 

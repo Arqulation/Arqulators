@@ -508,6 +508,28 @@ static void ports(void) {
 			CHECK(o.irq == (before > (!v->v9958 ? 28 : line ? 25 : 20)));
 		}
 	}
+	// The lines after the display have their interrupt too, into the next field: 235 of 192 lines' and 245 of 212's at 60 Hz
+	// wherever R#18 puts them, and all 256 at 50 Hz
+	for (int k = 0; k < 24; k++) {
+		int const last = k & 1 ? 244 : 234, up = (int) (rnd() & 0xF0);
+		power(V9938_G4);
+		set(9, k & 1 ? 0x80 : 0), set(18, up), set(23, k * 40), set(0, 0x16), set(15, 1);
+		for (int n = 0; n < 3; n++) {
+			bool const pal = n == 2;
+			set(9, (k & 1 ? 0x80 : 0) | (pal ? 2 : 0)), set(19, (pal ? 255 : last + n) + k * 40);
+			frame(), frame(), frame();
+			(void) tStatus(&o);
+			int came = 0;
+			for (int const now = o.frames; o.frames < now + 3;) {
+				tRun(&o, 100);
+				if (o.irq) {
+					came++;
+					(void) tStatus(&o);
+				}
+			}
+			CHECK(came == (n == 1 ? 0 : 3));
+		}
+	}
 	// Without its interrupt the line's flag is up from its line's right border to the next one's left, however often
 	// it's read, and turning the interrupt on after it doesn't cause one
 	power(V9938_G4);

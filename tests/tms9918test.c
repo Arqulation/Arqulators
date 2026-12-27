@@ -40,7 +40,74 @@ static void setRegister(struct Machine* m, unsigned n, uint8_t value) {
 	vdpControl(m, (uint8_t) (0x80 | n));
 }
 
+// The mixed modes: against the mode each is like, with the pattern tables it should pick, for every value of register 4
+static int mixedModes(void) {
+	static struct Machine m, like;
+	static uint8_t shot[193 * TMS9918_DOTS];
+	int bad = 0;
+	for (unsigned r4 = 0; r4 < 8; r4++) {
+		for (int text = 0; text < 2; text++) {
+			memset(shot, 0, sizeof(shot));
+			for (int third = 0; third < 3; third++) {
+				// The plain mode, with register 4 naming this third's table
+				memset(&like, 0, sizeof(like));
+				like.vdp.lines = TMS9918_LINES_NTSC;
+				vdpPower(&like);
+				unsigned const table = (r4 & 4) | ((unsigned) third & r4 & 3);
+				uint8_t const regs[8] = { 0, text ? 0x50 : 0x48, 0xF, 0, (uint8_t) table, 0x36, 7, 0x5C };
+				for (unsigned n = 0; n < 8; n++) {
+					setRegister(&like, n, regs[n]);
+				}
+				seed = 77;
+				for (int i = 0; i < 16384; i++) {
+					like.vdp.vram[i] = (uint8_t) (next() >> 8);
+				}
+				m = like;
+				do {
+					vdpStep(&like);
+				} while (like.vdp.io.vcounter != 192);
+				memcpy(shot + third * 64 * TMS9918_DOTS, like.picture + third * 64 * TMS9918_DOTS, 64 * TMS9918_DOTS);
+			}
+			setRegister(&m, 0, 2);
+			setRegister(&m, 4, (uint8_t) (r4 | 0xF8));
+			do {
+				vdpStep(&m);
+			} while (m.vdp.io.vcounter != 192);
+			if (memcmp(shot, m.picture, 192 * TMS9918_DOTS)) {
+				printf("mixed mode, text %d, register 4 %u: not like the plain one in thirds\n", text, r4);
+				bad = 1;
+			}
+		}
+	}
+	// Text and multicolor: 40 stripes, whatever's in the video RAM, and no sprites
+	for (int bitmap = 0; bitmap < 2; bitmap++) {
+		setRegister(&m, 0, bitmap ? 2 : 0);
+		setRegister(&m, 1, 0x58);
+		do {
+			vdpStep(&m);
+		} while (m.vdp.io.vcounter != 0);
+		do {
+			vdpStep(&m);
+		} while (m.vdp.io.vcounter != 192);
+		for (int y = 0; y < 192; y++) {
+			int stripes = 0, lit = 0;
+			for (int x = 0; x < TMS9918_DOTS; x++) {
+				uint8_t const dot = m.picture[y * TMS9918_DOTS + x];
+				lit += dot == 5;
+				stripes += dot == 5 && (!x || m.picture[y * TMS9918_DOTS + x - 1] != 5);
+				bad |= dot != 5 && dot != 0xC;
+			}
+			bad |= stripes != 40 || lit != 160;
+		}
+	}
+	printf("mixed modes: %s\n", bad ? "wrong" : "right");
+	return bad;
+}
+
 int main(int argc, char** argv) {
+	if (mixedModes()) {
+		return 1;
+	}
 	seed = argc > 1 ? (uint32_t) strtoul(argv[1], NULL, 0) | 1 : 1;
 	int const frames = argc > 2 ? atoi(argv[2]) : 400;
 	static struct Machine a, b;

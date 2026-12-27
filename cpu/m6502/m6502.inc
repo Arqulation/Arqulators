@@ -10,6 +10,9 @@
 //   M6502_CMOS          0 for the NMOS chip with its undocumented opcodes; 1 for a 65C02 without
 //                       the bit instructions (the 65SC02, Synertek's); 2 with them (Rockwell's);
 //                       3 with WAI and STP too (WDC's)
+//   M6502_NMI_HELD      (optional) 1 for a machine whose NMI line stays down until it's answered, where
+//                       one that comes late in another interrupt waits its turn; 0, the default, for a
+//                       short pulse (the Atari's), which is then lost
 // and gets M6502_NAME(Step), which runs one instruction or interrupt, M6502_NAME(Reset), and
 // M6502_NAME(Loaded)(c) to call after a save state is put back into c (a crafted one checked, a saved
 // one unchanged).
@@ -20,6 +23,9 @@
 
 #ifndef M6502_CMOS
 #define M6502_CMOS 0
+#endif
+#ifndef M6502_NMI_HELD
+#define M6502_NMI_HELD 0
 #endif
 
 #define RD(a) M6502_NAME(Read)(m, c, (uint16_t) (a))
@@ -65,7 +71,7 @@ static void M6502_NAME(Interrupt)(M6502_BUS* m, struct M6502* c, bool brk) {
 		vector = 0xFFFA;
 	}
 	PUSH((c->p & ~FLAG_B) | FLAG_U | (brk ? FLAG_B : 0));
-#if !M6502_CMOS
+#if !M6502_CMOS && !M6502_NMI_HELD
 	if (c->nmi && vector == 0xFFFE) {
 		// An NMI that comes on the cycle P is pushed is too late to take the vector over and is
 		// lost (Altirra's "blocked NMI", which Acid800 checks)

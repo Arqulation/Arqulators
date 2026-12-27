@@ -616,6 +616,10 @@ static bool environment(unsigned command, void* data) {
 	case RETRO_ENVIRONMENT_GET_RUMBLE_INTERFACE:
 		((struct retro_rumble_interface*) data)->set_rumble_state = setRumble;
 		return true;
+	case RETRO_ENVIRONMENT_GET_MIDI_INTERFACE:
+		midiInterface(data);
+		midiUse(settings.midiOutput);
+		return true;
 	case RETRO_ENVIRONMENT_GET_SENSOR_INTERFACE:
 		((struct retro_sensor_interface*) data)->set_sensor_state = setSensorState;
 		((struct retro_sensor_interface*) data)->get_sensor_input = getSensorInput;
@@ -1486,6 +1490,7 @@ void unloadGame(void) {
 	retro_unload_game();
 	hwStop();
 	retro_deinit();
+	midiForget();
 	gameSettingsEnd();
 	app.keyboard = NULL;
 	app.typing = false;
@@ -2703,6 +2708,7 @@ int main(int argc, char** argv) {
 		netScanIdle();
 		// Paused, in the menus or without a game: only the picture. Netplay runs on behind the menus.
 		bool const idle = !app.loaded || ((app.paused || app.menuOpen) && !netRunning());
+		midiHold(idle || app.rewinding);
 		if (idle) {
 			if (!app.loaded && netRunning()) {
 				netIdle();
@@ -2829,6 +2835,7 @@ int main(int argc, char** argv) {
 	if (audio) {
 		SDL_CloseAudioDevice(audio);
 	}
+	midiClose();
 	drawStop();
 	SDL_Quit();
 	return 0;

@@ -1143,6 +1143,7 @@ enum {
 	SET_FPS,
 	SET_VOLUME,
 	SET_LATENCY,
+	SET_MIDI_OUTPUT,
 	SET_REWIND,
 	SET_REWIND_SIZE,
 	SET_RUNAHEAD,
@@ -1228,6 +1229,18 @@ static void changeSetting(int which, int delta) {
 	case SET_LATENCY:
 		settings.latency = wrap(settings.latency - 1, d, 8) + 1;
 		break;
+	// None, then those there are now
+	case SET_MIDI_OUTPUT: {
+		int const count = (int) midiOutputs();
+		int at = 0;
+		for (int i = 0; i < count; ++i) {
+			at = !strcmp(midiOutput((unsigned) i), settings.midiOutput) ? i + 1 : at;
+		}
+		at = wrap(at, d, count + 1);
+		snprintf(settings.midiOutput, sizeof(settings.midiOutput), "%s", at ? midiOutput((unsigned) at - 1) : "");
+		midiUse(settings.midiOutput);
+		break;
+	}
 	case SET_REWIND:
 		settings.rewind = !settings.rewind;
 		rewindReset();
@@ -1372,6 +1385,12 @@ static void audioMenu(void) {
 	snprintf(text, sizeof(text), "%d %s (%d ms)", settings.latency, frames(settings.latency), (int) (settings.latency * 1000 / FRAME_RATE));
 	addValue("Latency", text, changeSetting, SET_LATENCY);
 	helpFor("How much sound waits to play. Less answers sooner but may crackle on a slow device.");
+#ifndef __ANDROID__
+	if (midiAsked()) {
+		addValue("MIDI Output", settings.midiOutput[0] ? settings.midiOutput : "None", changeSetting, SET_MIDI_OUTPUT);
+		helpFor("The device or program that plays the music programs send out by MIDI: a synthesizer, or one in software that's running.");
+	}
+#endif
 }
 
 // Fast-Forward and Rewind, as RetroArch's Frame Throttle, then Run-Ahead, as its Latency.

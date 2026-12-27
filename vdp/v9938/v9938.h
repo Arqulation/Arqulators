@@ -55,7 +55,7 @@ struct V9938 {
 
 	int32_t clock;                              // in the line
 	uint16_t line;                              // from the vertical sync
-	uint16_t y;                                 // from the first displayed line, or V9938_NOT_SHOWN before it
+	uint16_t y;                                 // from the first displayed line, on into the next field, or V9938_NOT_SHOWN before it
 	uint8_t display, field, stage;
 	uint8_t frameFlag, lineFlag, overflow, collision, lastSprite;
 	uint16_t frameUntil, lineUntil;             // the clocks of the line until which a read of its register clears each flag

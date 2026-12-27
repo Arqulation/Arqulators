@@ -1,0 +1,60 @@
+/* Copyright (c) 2026 Magnominus
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later */
+#include "mc6845.h"
+
+#include <string.h>
+
+// The bits each register keeps
+static const uint8_t kept[18] = {
+	0xFF, 0xFF, 0xFF, 0xFF, 0x7F, 0x1F, 0x7F, 0x7F, 0xFF, 0x1F, 0x7F, 0x1F, 0x3F, 0xFF, 0x3F, 0xFF, 0x3F, 0xFF,
+};
+
+void mc6845Power(struct Mc6845* c, unsigned type) {
+	memset(c, 0, sizeof(*c));
+	c->type = (uint8_t) (type < MC6845_TYPES ? type : 0);
+}
+
+void mc6845Write(struct Mc6845* c, uint8_t value) {
+	// R16 and R17, the light pen's, are only read
+	if (c->address < 16) {
+		c->regs[c->address] = value & kept[c->address];
+	}
+}
+
+uint8_t mc6845Read(const struct Mc6845* c) {
+	unsigned const r = c->address;
+	switch (c->type) {
+	case MC6845_HD6845S:
+		return r >= 12 && r < 18 ? c->regs[r] : 0;
+	case MC6845_UM6845R:
+		return r >= 14 && r < 18 ? c->regs[r] : r == 31 ? 0xFF : 0;
+	case MC6845_MC6845:
+		return r >= 14 && r < 18 ? c->regs[r] : 0;
+	default: {
+		// Amstrad's decode three bits of the address
+		static const uint8_t which[8] = { 16, 17, 10, 11, 12, 13, 14, 15 };
+		return c->regs[which[r & 7]];
+	}
+	}
+}
+
+uint8_t mc6845Status(const struct Mc6845* c) {
+	// The UM6845R's bit 5: outside the displayed rows. Amstrad's read a register here too.
+	return c->type == MC6845_UM6845R ? (c->down ? 0 : 0x20) : c->type >= MC6845_AMS40489 ? mc6845Read(c) : 0xFF;
+}
+
+void mc6845Loaded(struct Mc6845* c) {
+	c->type = c->type < MC6845_TYPES ? c->type : 0;
+	c->address &= 31;
+	for (unsigned i = 0; i < 18; i++) {
+		c->regs[i] &= kept[i];
+	}
+	c->line &= 31;
+	c->row &= 127;
+	c->adjust &= 31;
+	c->hsyncCount &= 15;
+	c->vsyncCount &= 15;
+	c->start &= 0x3FFF;
+	c->next &= 0x3FFF;
+}

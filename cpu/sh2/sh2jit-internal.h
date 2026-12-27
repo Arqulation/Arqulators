@@ -88,7 +88,7 @@ struct Sh2Jump {
 	uint32_t at;  // (JUMP_NONE: none)
 	void* fast;
 };
-#define JUMP_BITS 10
+#define JUMP_BITS 12
 #define JUMP_INDEX(at) (((at) >> 1) & ((1u << JUMP_BITS) - 1))
 // An address of another place's, which no jump that looks at place i goes to. (Not 0: games do jump there.)
 #define JUMP_NONE(i) (((uint32_t) (i) ^ 1) << 1)
@@ -129,6 +129,8 @@ extern bool WantStats;
 extern size_t IcEntryLen;
 
 int SlaveCatchUp(void);
+void* dispatchMiss(struct Sh2* c);
+bool dropStands(struct Sh2* c, const void* at);
 struct Entry* lookupOrCompile(struct Sh2* c, unsigned which, bool mayFlush);
 bool linkAdd(jitins* site, unsigned which, uint32_t pc, uint32_t pid, uint32_t pif, bool patched);
 void linksRollback(int32_t from);
@@ -140,6 +142,10 @@ void* linkTarget(const struct Entry* en);
 void blockKeep(unsigned which, const struct Sh2* c, uint32_t lo, uint32_t hi, const uint32_t* marks, unsigned nmarks, bool noFetch, void* code, void* fast);
 bool smcNear(uint32_t A, uint32_t n);
 bool noFetchAt(uint32_t A0);
+bool codeKept(uint32_t A);
+bool codeFixed(uint32_t A);
+bool codeKnown(uint32_t A, uint32_t n);
+bool literalKnown(uint32_t L);
 uintptr_t wordHost(unsigned which, uint32_t A);
 uint16_t wordAt(uint32_t A);
 bool compilableAddr(uint32_t A);
@@ -168,10 +174,13 @@ struct Poll {
 };
 
 struct Poll pollLoop(uint32_t T, uint32_t B);
+// The CPU's own FTCSR, where the other's signal shows (input capture): it changes at that and at the timer's
+// events, neither of which comes within a turn's limit, and reading it again does nothing more.
+#define POLL_FTCSR 0xFFFFFE11u
 // Fast: a countdown loop (from T to its bf or bf/s back at B, and its slot) of nops and one dt Rn, or
 // one add #-1,Rn and a tst Rn,Rn before the branch, for sh2JitCount.
 bool countLoopShape(uint32_t T, uint32_t B, bool slot, unsigned* n);
-#ifdef SH2_POLL_PORTS
+#ifdef SH2_SPINS
 // Fast: a wait loop (from T to its branch back at B) of one load, the constants and register ops
 // around it and nothing else, for sh2JitPoll; base and disp as above.
 struct Poll pollRoundShape(uint32_t T, uint32_t B);
@@ -179,6 +188,8 @@ struct Poll pollRoundShape(uint32_t T, uint32_t B);
 // addresses loaded each round), for sh2JitSpin: some way round it from T writes no memory, and no way
 // round reads a register the loop writes before writing it.
 bool spinLoop(uint32_t T, uint32_t B);
+// Whether the loop closed by the bf or bt at B is skipped or rounded without sh2JitSpin.
+bool pollTaken(uint32_t T, uint32_t B);
 #endif
 // Turbo's loops whose time goes on to the limit: pollLoop's, and with ports those of pollRoundShape whose
 // rounds each start from nothing the last one left.

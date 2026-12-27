@@ -131,7 +131,7 @@ GfxDevice* gfxGlCreate(const struct GfxGlOptions* options, char* error, size_t e
 	}
 	d->binaries = formats > 0 && d->cacheDirectory[0];
 	// Link programs in the background for gfxPrepare, on as many of the driver's threads as it likes.
-	d->parallel = d->gl.MaxShaderCompilerThreadsKHR &&
+	d->parallel = !options->compileThread && d->gl.MaxShaderCompilerThreadsKHR &&
 	              (gglHas(d, "GL_KHR_parallel_shader_compile") || gglHas(d, "GL_ARB_parallel_shader_compile"));
 	// Timer queries: timestamps from GL 3.3 or ARB_timer_query, or on GLES from EXT_disjoint_timer_query,
 	// whose timestamps may have no bits, leaving time elapsed alone. Mesa gives a GLES context the GL names
@@ -169,7 +169,9 @@ GfxDevice* gfxGlCreate(const struct GfxGlOptions* options, char* error, size_t e
 	}
 	// Framebuffer fetch, the coherent kind that needs no barrier between draws.
 	d->base.caps.framebufferFetch = gglHas(d, "GL_EXT_shader_framebuffer_fetch");
-	if (!gglHas(d, "GL_EXT_shader_framebuffer_fetch_non_coherent")) {
+	// The barrier before a pass that fetches (gglBeginPass) isn't sent on Broadcom's V3D (Raspberry Pi 4 and 5):
+	// it doesn't need it, and it took over 1% of a game's run time there.
+	if (!gglHas(d, "GL_EXT_shader_framebuffer_fetch_non_coherent") || (renderer && !strncmp(renderer, "V3D", 3))) {
 		d->gl.FramebufferFetchBarrierEXT = NULL;
 	}
 	d->base.caps.gl = true;
@@ -241,6 +243,7 @@ static void destroy(GfxDevice* device) {
 	while (d->programs) {
 		gglProgramFree(d, d->programs);
 	}
+	gglWorkerFree(d);
 	gglFramebuffersFree(d);
 	while (d->textures) {
 		gglTextureFree(d, d->textures);
@@ -339,6 +342,10 @@ int gfxGlErrors(GfxDevice* device) {
 
 int gfxGlProgramsLoaded(GfxDevice* device) {
 	return GGL(device)->programsLoaded;
+}
+
+int gfxGlProgramsThreaded(GfxDevice* device) {
+	return GGL(device)->worker.linked;
 }
 
 // ---- What gfx.c calls

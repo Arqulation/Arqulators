@@ -206,7 +206,8 @@ struct GfxEgl* gfxEglCreateShared(void* (*getProc)(const char* name), char* erro
 	g->api = (EGLenum) type;
 	EGLenum const api = g->eglQueryAPI();
 	g->eglBindAPI(g->api);
-	if (count) {
+	// A context made without a config has none to share, and its display takes that here too.
+	if (count || !configId) {
 		g->context = g->eglCreateContext(g->display, config, frontend, g->api == EGL_OPENGL_API ? core : es);
 	}
 	g->eglBindAPI(api);

@@ -13,6 +13,8 @@
 //                         V9938_DOTS long, or -1 for a line not shown
 //   V9938_IRQ(m, level)   the interrupt output now (1 asserted)
 //   V9938_FRAME(m)        the frame's last line ended
+//   V9938_ALL_SPRITES(m)  (optional) whether a line's sprites past its fourth or eighth are drawn too, which the
+//                         chip doesn't do. Its status and collisions stay the chip's
 // A V9958 is the same with v9958 set in its state, after Power and before Loaded. It adds what its Technical
 // Data Book lists: scrolling across, YJK colours, commands in every mode and a wait for the CPU.
 // and gets:
@@ -25,6 +27,10 @@
 //   V9938_NAME(Power)(m), which keeps the video RAM, and V9938_NAME(Loaded)(m), after a save state
 
 #include <string.h>
+
+#ifndef V9938_ALL_SPRITES
+#define V9938_ALL_SPRITES(m) 0
+#endif
 
 enum { V9938_NOT_SHOWN = 0xFFFF };
 // The modes, M1 to M5 from bit 0
@@ -117,6 +123,12 @@ static inline int V9938_NAME(Height)(const struct V9938* v) {
 static inline int V9938_NAME(FirstLine)(const struct V9938* v) {
 	int const up = (int8_t) v->reg[18] >> 4;
 	return V9938_TOP + (v->reg[9] & 2 ? 53 : 26) - (v->reg[9] & 0x80 ? 10 : 0) - up;
+}
+
+// The line of the next field in which the count of displayed lines ends. It goes on until then, through the sync, and a line
+// interrupt can be set for those lines too (measured: openMSX's doc/internal/vdp-status-race/nt-field.md)
+static inline int V9938_NAME(ResetLine)(const struct V9938* v) {
+	return 15 - ((int8_t) v->reg[18] >> 4);
 }
 
 static inline void V9938_NAME(Poll)(V9938_BUS* m) {
@@ -281,7 +293,7 @@ static void V9938_NAME(Collide)(struct V9938* v, int x) {
 
 // The line's sprites into v->sprites. All at once as its left border begins: the chip finds them through the
 // line before, and reads them in the border between.
-static void V9938_NAME(FindSprites)(struct V9938* v, int mode) {
+static void V9938_NAME(FindSprites)(struct V9938* v, int mode, bool all) {
 	v->spritesShown = 0;
 	if (!v->display || !(v->reg[1] & 0x40) || v->reg[8] & 2 || V9938_NAME(IsText)(mode)) {
 		return;
@@ -298,7 +310,7 @@ static void V9938_NAME(FindSprites)(struct V9938* v, int mode) {
 		int16_t x;
 		uint16_t bits;
 		uint8_t color;
-	} found[8];
+	} found[32];
 	int count = 0, n;
 	for (n = 0; n < 32; n++) {
 		uint32_t const place = attributes & ((second ? 0x1FE00u : 0x1FF80u) | (unsigned) n << 2);
@@ -315,7 +327,9 @@ static void V9938_NAME(FindSprites)(struct V9938* v, int mode) {
 				v->overflow = 1;
 				v->lastSprite = (uint8_t) n;
 			}
-			break;
+			if (!all) {
+				break;
+			}
 		}
 		unsigned const inside = row >> zoom;
 		unsigned const pattern = V9938_SPRITE_BYTE(place + 2) & (big ? 0xFC : 0xFF);
@@ -349,7 +363,7 @@ static void V9938_NAME(FindSprites)(struct V9938* v, int mode) {
 		if (second && !color && !zero) {
 			continue;
 		}
-		bool const collides = !second || !(found[i].color & 0x60);
+		bool const collides = i < most && (!second || !(found[i].color & 0x60));
 		unsigned bits = found[i].bits;
 		for (int x = found[i].x; bits & 0xFFFF; bits <<= 1) {
 			for (int times = 0; times <= zoom; times++, x++) {
@@ -782,6 +796,8 @@ static void V9938_NAME(BeginLine)(V9938_BUS* m) {
 	if (v->line == V9938_NAME(FirstLine)(v)) {
 		v->y = 0;
 		v->display = 1;
+	} else if (v->line == V9938_NAME(ResetLine)(v)) {
+		v->y = V9938_NOT_SHOWN;
 	} else if (v->y != V9938_NOT_SHOWN) {
 		v->y++;
 	}
@@ -795,7 +811,7 @@ static void V9938_NAME(BeginLine)(V9938_BUS* m) {
 	v->groups = 0;
 	int const row = (int) v->line - V9938_TOP, rows = v->reg[9] & 2 ? V9938_SHOWN_PAL : V9938_SHOWN_NTSC;
 	v->row = row < 0 || row >= rows ? -1 : V9938_ROW(m, row);
-	V9938_NAME(FindSprites)(v, mode);
+	V9938_NAME(FindSprites)(v, mode, V9938_ALL_SPRITES(m));
 }
 
 static void V9938_NAME(EndLine)(V9938_BUS* m) {
@@ -815,7 +831,6 @@ static void V9938_NAME(EndLine)(V9938_BUS* m) {
 		return;
 	}
 	v->line = 0;
-	v->y = V9938_NOT_SHOWN;
 	v->display = 0;
 	v->field ^= 1;
 	if (v->reg[13] && v->blinkLeft && !--v->blinkLeft) {

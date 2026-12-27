@@ -37,6 +37,10 @@ uint32_t sh2JitRead32I(struct Sh2* c, uint32_t A);
 void sh2JitWrite8(struct Sh2* c, uint32_t A, uint32_t V);
 void sh2JitWrite16(struct Sh2* c, uint32_t A, uint32_t V);
 void sh2JitWrite32(struct Sh2* c, uint32_t A, uint32_t V);
+// The same for Turbo.
+void sh2TurboWrite8(struct Sh2* c, uint32_t A, uint32_t V);
+void sh2TurboWrite16(struct Sh2* c, uint32_t A, uint32_t V);
+void sh2TurboWrite32(struct Sh2* c, uint32_t A, uint32_t V);
 void sh2JitMacL(struct Sh2* c, uint32_t nm);
 void sh2JitMacLSum(struct Sh2* c, uint32_t m1, uint32_t m0);
 void sh2JitMacW(struct Sh2* c, uint32_t nm);
@@ -45,7 +49,11 @@ void sh2JitLdcSr(struct Sh2* c, uint32_t v);
 void sh2JitCount(struct Sh2* c, uint32_t head, uint32_t n);
 #ifdef SH2_POLL_PORTS
 void sh2JitPoll(struct Sh2* c, uint32_t head, uint32_t A);
+#endif
+#ifdef SH2_SPINS
 void sh2JitSpin(struct Sh2* c, uint32_t head);
+bool sh2SpinStays(struct Sh2* c, int32_t until);
+void sh2SpinLeave(void);
 // Its loop goes from lo to hi: one too long for the wait loops' own check (sh2.c idleTry) isn't tried for it.
 void sh2SpinSpan(struct Sh2* c, uint32_t lo, uint32_t hi);
 #endif
