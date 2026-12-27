@@ -641,6 +641,9 @@ static uint8_t ownRead(struct H8* c, uint32_t at) {
 	}
 	switch (at) {
 	case 0xFEE012: return c->system;
+	case 0xFEE014: return c->edges;
+	case 0xFEE015: return c->enabled;
+	case 0xFEE016: return c->latched;
 	case 0xFEE018: return (uint8_t) c->priority;
 	case 0xFEE019: return (uint8_t) (c->priority >> 8);
 	case 0xFFFF60: return c->started;
@@ -708,6 +711,17 @@ static void ownWrite(struct H8* c, uint32_t at, uint8_t data) {
 	switch (at) {
 	case 0xFEE012:
 		c->system = data;
+		choose(c);
+		break;
+	case 0xFEE014: case 0xFEE015: case 0xFEE016:
+		if (at == 0xFEE014) {
+			c->edges = data;
+		} else if (at == 0xFEE015) {
+			c->enabled = data;
+		} else {
+			c->latched &= data;
+		}
+		pinsHeld(c);
 		choose(c);
 		break;
 	case 0xFEE018: c->priority = (uint16_t) ((c->priority & 0xFF00) | data); break;
@@ -912,34 +926,42 @@ static void store(struct H8* c, uint32_t at, uint8_t data) {
 			smallWrite(c, at, data);
 		}
 	} else if (c->kind == H8_3002) {
-		if (at > bus->romMask) {
+		if (at > bus->romMask || bus->written) {
 			bus->write(at, data);
 		}
 	} else if (at >= RAM_AT && at < RAM_END) {
 		c->ram[at - RAM_AT] = data;
 	} else if (own(at)) {
 		ownWrite(c, at, data);
-	} else if (at > bus->romMask) {
+	} else if (at > bus->romMask || bus->written) {
 		bus->write(at, data);
 	}
 }
 static void storeWord(struct H8* c, uint32_t at, uint16_t data) {
-	if (bus->writeWord && at > bus->romMask && (c->kind == H8_3002 ? at < SMALL_RAM_AT : !own(at) && (at < RAM_AT || at >= RAM_END))) {
+	if (bus->writeWord && (at > bus->romMask || bus->written) && (c->kind == H8_3002 ? at < SMALL_RAM_AT : !own(at) && (at < RAM_AT || at >= RAM_END))) {
 		bus->writeWord(at, data);
 	} else {
 		store(c, at, (uint8_t) (data >> 8));
 		store(c, at + 1, (uint8_t) data);
 	}
 }
+// With 20 address lines the chip's own part is at the top of 1 MB: it's taken to where the other modes have it
+static inline uint32_t placed(const struct H8* c, uint32_t at) {
+	if (c->kind != H8_3007_SMALL) {
+		return at & 0xFFFFFF;
+	}
+	at &= 0xFFFFF;
+	return at >= 0xE0000 ? at | 0xF00000 : at;
+}
 static uint8_t read8(struct H8* c, uint32_t at) {
 	c->clock += 2;
-	uint8_t const data = load(c, at & 0xFFFFFF);
+	uint8_t const data = load(c, placed(c, at));
 	catchUp(c);
 	return data;
 }
 static uint16_t read16(struct H8* c, uint32_t at) {
 	c->clock += 2;
-	at &= 0xFFFFFE;
+	at = placed(c, at) & 0xFFFFFE;
 	uint16_t const data = (uint16_t) (load(c, at) << 8);
 	uint16_t const all = data | load(c, at + 1);
 	catchUp(c);
@@ -948,12 +970,12 @@ static uint16_t read16(struct H8* c, uint32_t at) {
 #define read16i read16
 static void write8(struct H8* c, uint32_t at, uint8_t data) {
 	c->clock += 2;
-	store(c, at & 0xFFFFFF, data);
+	store(c, placed(c, at), data);
 	catchUp(c);
 }
 static void write16(struct H8* c, uint32_t at, uint16_t data) {
 	c->clock += 2;
-	at &= 0xFFFFFE;
+	at = placed(c, at) & 0xFFFFFE;
 	if (c->kind == H8_3002) {
 		if (at < SMALL_RAM_END || !smallWrite16(c, at, data)) {
 			storeWord(c, at, data);
