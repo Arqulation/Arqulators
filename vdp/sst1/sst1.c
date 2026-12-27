@@ -18,10 +18,10 @@ enum {   // the registers, by address
 enum { PIXELS_IN, CHROMA_FAIL, Z_FAIL, A_FAIL, PIXELS_OUT };
 
 // How many go through the pipeline together
-enum { N = 16 };
+enum { N = 8 };
 enum { FIVE_UP = 15, FIVE_BY = 63737, SIX_UP = 14, SIX_BY = 64765 };
 #define EACH for (int i = 0; i < N; i++)
-typedef int32_t Lane[N] __attribute__((aligned(64)));
+typedef int32_t Lane[N] __attribute__((aligned(32)));
 
 static inline int32_t clamp(int32_t v, int32_t least, int32_t most) { return v < least ? least : v > most ? most : v; }
 static inline void touch(const struct Sst1Memory* m, uint32_t at) { m->touched[at >> SST1_PAGE] = 0xff; }
@@ -436,7 +436,7 @@ static inline void look(uint32_t* to, const uint32_t* at, const struct Texture* 
 		EACH to[i] = ((to[i] & 0xf000) << 12 | (to[i] & 0xf00) << 8 | (to[i] & 0xf0) << 4 | (to[i] & 15)) * 0x11;
 	}
 }
-typedef uint32_t Words[N] __attribute__((aligned(64)));
+typedef uint32_t Words[N] __attribute__((aligned(32)));
 // All from one level
 static inline __attribute__((always_inline)) void filter(uint32_t* to, const struct Texture* t, const struct Level* v, unsigned n, const int32_t* s8, const int32_t* t8, bool four, const uint8_t* memory, enum Kind kind, int count) {
 	int32_t const across = v->across, down = v->down, row = (int32_t) v->row, half = four ? 128 : 0;
@@ -483,7 +483,7 @@ static void sample(const struct Sst1* s, const struct Sst1Memory* m, const struc
 	bool const same = !((mode >> 1 ^ mode >> 2) & 1), flat = t->least == t->most, needs = !flat || !same;
 	if (mode & 1) {
 		float const most = 1e9f;
-		float a[N] __attribute__((aligned(64))), b[N] __attribute__((aligned(64)));
+		float a[N] __attribute__((aligned(32))), b[N] __attribute__((aligned(32)));
 		Lane near;
 		if (w[0] > 0 && w[0] <= INT32_MAX && w[N - 1] > 0 && w[N - 1] <= INT32_MAX) {
 			EACH near[i] = (int32_t) w[i];
