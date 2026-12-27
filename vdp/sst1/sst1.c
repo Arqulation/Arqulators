@@ -19,6 +19,7 @@ enum { PIXELS_IN, CHROMA_FAIL, Z_FAIL, A_FAIL, PIXELS_OUT };
 
 // How many go through the pipeline together
 enum { N = 16 };
+enum { FIVE_UP = 15, FIVE_BY = 63737, SIX_UP = 14, SIX_BY = 64765 };
 #define EACH for (int i = 0; i < N; i++)
 typedef int32_t Lane[N] __attribute__((aligned(64)));
 
@@ -130,6 +131,19 @@ static inline void factor(Lane to, unsigned how, bool source, const int32_t* own
 	}
 }
 
+static inline void loads(Lane to, const struct Sst1Memory* m, uint32_t at) {
+	if (wrapped(at) <= SST1_FRAME_SIZE - N * 2) {
+		uint16_t v[N];
+		memcpy(v, m->bytes + wrapped(at), sizeof(v));
+		EACH to[i] = v[i];
+	} else {
+		EACH to[i] = load(m, at + (uint32_t) i * 2);
+	}
+}
+// Colours of eight bits in five and six, `by` being the place's of the dither. (The multipliers are 31 and 63 times 16/255, right for each of the 256)
+static inline int32_t fiveOf(int32_t c, int32_t by) { return ((c * FIVE_BY >> FIVE_UP) + by) >> 4; }
+static inline int32_t sixOf(int32_t c, int32_t by) { return ((c * SIX_BY >> SIX_UP) + by) >> 4; }
+
 static void finish(struct Sst1* s, const struct Sst1Memory* m, struct Pixels* p, const struct Target* t, int x) {
 	uint32_t const mode = REG(FBZ_MODE), alphaMode = REG(ALPHA_MODE), fogMode = REG(FOG_MODE);
 	int32_t* const alive = p->alive;
@@ -185,7 +199,7 @@ static void finish(struct Sst1* s, const struct Sst1Memory* m, struct Pixels* p,
 		EACH depth[i] = clamp(from[i] + bias, 0, 0xffff);
 	}
 	if (mode & (1 << 4 | 1 << 18)) {
-		EACH old[i] = load(m, t->depth + (uint32_t) (x + i) * 2);
+		loads(old, m, t->depth + (uint32_t) x * 2);
 	}
 	if (mode & 1 << 4) {
 		Lane passes;
@@ -244,7 +258,7 @@ static void finish(struct Sst1* s, const struct Sst1Memory* m, struct Pixels* p,
 	memcpy(newA, p->a, sizeof(Lane));
 	if (alphaMode & 1 << 4) {
 		Lane d[3], dA, f, h;
-		EACH under[i] = load(m, t->color + (uint32_t) (x + i) * 2);
+		loads(under, m, t->color + (uint32_t) x * 2);
 		EACH d[0][i] = (under[i] >> 8 & 0xf8) | (under[i] >> 13 & 7);
 		EACH d[1][i] = (under[i] >> 3 & 0xfc) | (under[i] >> 9 & 3);
 		EACH d[2][i] = (under[i] << 3 & 0xf8) | (under[i] >> 2 & 7);
@@ -278,10 +292,13 @@ static void finish(struct Sst1* s, const struct Sst1Memory* m, struct Pixels* p,
 		uint32_t const at = wrapped(t->color + (uint32_t) x * 2);
 		Lane out;
 		if (mode & 1 << 8) {
-			EACH {
-				unsigned const by = ditherAt(mode, (unsigned) (x + i), t->y);
-				out[i] = five[by][p->r[i]] << 11 | six[by][p->g[i]] << 5 | five[by][p->b[i]];
+			int32_t four[4];
+			Lane by;
+			for (unsigned i = 0; i < 4; i++) {
+				four[i] = (int32_t) ditherAt(mode, (unsigned) x + i, t->y);
 			}
+			EACH by[i] = four[i & 3];
+			EACH out[i] = fiveOf(p->r[i], by[i]) << 11 | sixOf(p->g[i], by[i]) << 5 | fiveOf(p->b[i], by[i]);
 		} else {
 			EACH out[i] = (p->r[i] & 0xf8) << 8 | (p->g[i] & 0xfc) << 3 | p->b[i] >> 3;
 		}
@@ -376,25 +393,6 @@ static void colorsOf(const struct Sst1* s, struct Texture* t) {
 		t->colors[n] = c;
 	}
 }
-static inline uint32_t texel(const struct Texture* t, const uint8_t* memory, uint32_t at) {
-	if (!t->wide) {
-		return t->colors[memory[at & (SST1_TEXTURE_SIZE - 1)]];
-	}
-	uint16_t v;
-	memcpy(&v, memory + (at & (SST1_TEXTURE_SIZE - 2)), 2);
-	switch (t->format) {
-	case 10: {
-		uint32_t const r = v >> 11, g = v >> 5 & 63, b = v & 31;
-		return 0xff000000 | (r << 3 | r >> 2) << 16 | (g << 2 | g >> 4) << 8 | (b << 3 | b >> 2);
-	}
-	case 11: {
-		uint32_t const r = v >> 10 & 31, g = v >> 5 & 31, b = v & 31;
-		return (v >> 15) * 0xff000000 | (r << 3 | r >> 2) << 16 | (g << 3 | g >> 2) << 8 | (b << 3 | b >> 2);
-	}
-	case 12: return ((v & 0xf000u) << 12 | (v & 0xf00u) << 8 | (v & 0xf0u) << 4 | (v & 15u)) * 0x11;
-	default: return (t->colors[v & 0xff] & 0xffffff) | (uint32_t) (v >> 8) << 24;
-	}
-}
 // Four texels in proportion, all their colours at once: two in each word
 static inline uint32_t between(uint32_t a, uint32_t b, uint32_t by) {
 	uint32_t const low = 0xff00ff, x = a & low, y = a >> 8 & low, u = b & low, v = b >> 8 & low;
@@ -408,20 +406,93 @@ static inline void combine(int32_t* to, unsigned bits, const int32_t* other, con
 	int32_t const own = bits & 0x40 ? -1 : 0, ownA = (bits & 0xc0) == 0x80 ? -1 : 0;
 	EACH to[i] = clamp((((other[i] & has) - (local[i] & less)) * ((by[i] ^ turn) + 1) >> 8) + (local[i] & own) + (localA[i] & ownA), 0, 255) ^ invert;
 }
+// Those that leave one of the two as it is
+static inline bool isOther(unsigned bits) { return !(bits & 0x1e3) && ((bits >> 2 & 7) == 0 || (bits >> 2 & 7) > 4); }
+static inline bool isLocal(unsigned bits) { return (bits & 0x143) == 0x41; }
+static inline bool usesLocal(unsigned bits) { return bits & 0x42 || (bits >> 2 & 7) == 1; }
 static Lane const none;
 
-static void sample(const struct Sst1* s, const struct Sst1Memory* m, const struct Texture* t, const int32_t* alive, const int32_t* su, const int32_t* tu, const int64_t* w, int x, unsigned y, Lane out[4]) {
+// Which way a texel is looked up: the ways differ in no more than this, so each has its own loop
+enum Kind { BYTES, RGB565, ARGB1555, ARGB4444, PAIRS };
+static inline enum Kind kindOf(const struct Texture* t) { return !t->wide ? BYTES : t->format == 10 ? RGB565 : t->format == 11 ? ARGB1555 : t->format == 12 ? ARGB4444 : PAIRS; }
+// (The texels' numbers from the texture's start to what is there, and that to colours)
+static inline void look(uint32_t* to, const uint32_t* at, const struct Texture* t, uint32_t base, const uint8_t* memory, enum Kind kind, int count) {
+	if (kind == BYTES) {
+		for (int i = 0; i < count; i++) {
+			to[i] = t->colors[memory[(base + at[i]) & (SST1_TEXTURE_SIZE - 1)]];
+		}
+		return;
+	}
+	for (int i = 0; i < count; i++) {
+		uint16_t v;
+		memcpy(&v, memory + ((base + at[i] * 2) & (SST1_TEXTURE_SIZE - 2)), 2);
+		to[i] = kind == PAIRS ? (t->colors[v & 0xff] & 0xffffff) | (uint32_t) (v >> 8) << 24 : v;
+	}
+	if (kind == RGB565) {
+		EACH to[i] = 0xff000000 | (to[i] & 0xf800) << 8 | (to[i] & 0xe000) << 3 | (to[i] & 0x7e0) << 5 | (to[i] & 0x600) >> 1 | (to[i] & 31) << 3 | (to[i] & 31) >> 2;
+	} else if (kind == ARGB1555) {
+		EACH to[i] = (to[i] >> 15) * 0xff000000 | (to[i] & 0x7c00) << 9 | (to[i] & 0x7000) << 4 | (to[i] & 0x3e0) << 6 | (to[i] & 0x380) << 1 | (to[i] & 31) << 3 | (to[i] & 31) >> 2;
+	} else if (kind == ARGB4444) {
+		EACH to[i] = ((to[i] & 0xf000) << 12 | (to[i] & 0xf00) << 8 | (to[i] & 0xf0) << 4 | (to[i] & 15)) * 0x11;
+	}
+}
+typedef uint32_t Words[N] __attribute__((aligned(64)));
+// All from one level
+static inline __attribute__((always_inline)) void filter(uint32_t* to, const struct Texture* t, const struct Level* v, unsigned n, const int32_t* s8, const int32_t* t8, bool four, const uint8_t* memory, enum Kind kind, int count) {
+	int32_t const across = v->across, down = v->down, row = (int32_t) v->row, half = four ? 128 : 0;
+	int32_t const mostS = t->mode & 0x40 ? across : INT32_MAX, leastS = t->mode & 0x40 ? 0 : INT32_MIN;
+	int32_t const mostT = t->mode & 0x80 ? down : INT32_MAX, leastT = t->mode & 0x80 ? 0 : INT32_MIN;
+	Lane sn, tn;
+	Words at, a;
+	EACH sn[i] = (s8[i] >> n) - half;
+	EACH tn[i] = (t8[i] >> n) - half;
+	EACH at[i] = (uint32_t) ((clamp(tn[i] >> 8, leastT, mostT) & down) * row + (clamp(sn[i] >> 8, leastS, mostS) & across));
+	look(a, at, t, v->at, memory, kind, count);
+	if (!four) {
+		memcpy(to, a, sizeof(a));
+		return;
+	}
+	Words b, c, d;
+	EACH at[i] = (uint32_t) ((clamp(tn[i] >> 8, leastT, mostT) & down) * row + (clamp((sn[i] >> 8) + 1, leastS, mostS) & across));
+	look(b, at, t, v->at, memory, kind, count);
+	EACH at[i] = (uint32_t) ((clamp((tn[i] >> 8) + 1, leastT, mostT) & down) * row + (clamp(sn[i] >> 8, leastS, mostS) & across));
+	look(c, at, t, v->at, memory, kind, count);
+	EACH at[i] = (uint32_t) ((clamp((tn[i] >> 8) + 1, leastT, mostT) & down) * row + (clamp((sn[i] >> 8) + 1, leastS, mostS) & across));
+	look(d, at, t, v->at, memory, kind, count);
+	EACH a[i] = between(a[i], b[i], (uint32_t) sn[i] & 0xff);
+	EACH c[i] = between(c[i], d[i], (uint32_t) sn[i] & 0xff);
+	EACH to[i] = between(a[i], c[i], (uint32_t) tn[i] & 0xff);
+}
+static void sampleLevel(uint32_t* to, const struct Texture* t, unsigned n, const int32_t* s8, const int32_t* t8, bool four, const uint8_t* memory, int count) {
+	struct Level const* const v = &t->levels[n];
+	switch (kindOf(t)) {
+	case BYTES: filter(to, t, v, n, s8, t8, four, memory, BYTES, count); break;
+	case RGB565: filter(to, t, v, n, s8, t8, four, memory, RGB565, count); break;
+	case ARGB1555: filter(to, t, v, n, s8, t8, four, memory, ARGB1555, count); break;
+	case ARGB4444: filter(to, t, v, n, s8, t8, four, memory, ARGB4444, count); break;
+	default: filter(to, t, v, n, s8, t8, four, memory, PAIRS, count); break;
+	}
+}
+
+// `count` of them are wanted
+static void sample(const struct Sst1* s, const struct Sst1Memory* m, const struct Texture* t, int count, const int32_t* su, const int32_t* tu, const int64_t* w, int x, unsigned y, Lane out[4]) {
 	uint8_t const* const memory = m->bytes + SST1_TEXTURES;
-	uint32_t const mode = t->mode;
-	Lane s8, t8, lod, texels;
+	uint32_t const mode = t->mode, tlod = TREX(T_LOD);
+	Lane s8, t8, lod;
+	Words texels;
+	bool const same = !((mode >> 1 ^ mode >> 2) & 1), flat = t->least == t->most, needs = !flat || !same;
 	if (mode & 1) {
 		float const most = 1e9f;
-		float a[N], b[N];
-		EACH {
-			float const by = (float) (1 << 20) / (float) (w[i] > 0 ? (w[i] < INT32_MAX ? (int32_t) w[i] : INT32_MAX) : w[i] < 0 ? (w[i] > INT32_MIN ? (int32_t) w[i] : INT32_MIN) : 1);
-			a[i] = (float) su[i] * by;
-			b[i] = (float) tu[i] * by;
+		float a[N] __attribute__((aligned(64))), b[N] __attribute__((aligned(64)));
+		Lane near;
+		if (w[0] > 0 && w[0] <= INT32_MAX && w[N - 1] > 0 && w[N - 1] <= INT32_MAX) {
+			EACH near[i] = (int32_t) w[i];
+		} else {
+			EACH near[i] = w[i] > INT32_MAX ? INT32_MAX : w[i] < INT32_MIN ? INT32_MIN : w[i] ? (int32_t) w[i] : 1;
 		}
+		EACH a[i] = b[i] = (float) (1 << 20) / (float) near[i];
+		EACH a[i] = (float) su[i] * a[i];
+		EACH b[i] = (float) tu[i] * b[i];
 		EACH a[i] = a[i] < -most ? -most : a[i] > most ? most : a[i];
 		EACH b[i] = b[i] < -most ? -most : b[i] > most ? most : b[i];
 		EACH s8[i] = (int32_t) a[i];
@@ -429,70 +500,64 @@ static void sample(const struct Sst1* s, const struct Sst1Memory* m, const struc
 		// (Rounded down, as the chip's are, and not to nought)
 		EACH s8[i] -= (float) s8[i] > a[i];
 		EACH t8[i] -= (float) t8[i] > b[i];
-		if (t->least < t->most) {
-			EACH lod[i] = t->lodBase - (logOf((uint64_t) (w[i] > 0 ? w[i] : 1)) - 30 * 256);
-		} else {
-			EACH lod[i] = t->least;
+		if (needs) {
+			for (int i = 0; i < count; i++) {
+				lod[i] = t->lodBase - (logOf((uint64_t) (w[i] > 0 ? w[i] : 1)) - 30 * 256);
+			}
 		}
 		if (mode & 8) {
-			EACH if (w[i] < 0) {
-				s8[i] = t8[i] = 0;
-			}
+			EACH s8[i] = w[i] < 0 ? 0 : s8[i];
+			EACH t8[i] = w[i] < 0 ? 0 : t8[i];
 		}
 	} else {
 		EACH s8[i] = su[i] >> 10;
 		EACH t8[i] = tu[i] >> 10;
 		EACH lod[i] = t->lodBase;
 	}
-	if (mode & 0x10) {
-		EACH lod[i] += (int32_t) order4[(y & 3) * 4 + ((unsigned) (x + i) & 3)] * 16;
-	}
-	EACH lod[i] += t->bias;
-	bool const same = !((mode >> 1 ^ mode >> 2) & 1);
-	uint32_t const tlod = TREX(T_LOD);
-	EACH {
-		if (!alive[i]) {
-			texels[i] = 0;
-			continue;
+	if (needs) {
+		if (mode & 0x10) {
+			for (int i = 0; i < count; i++) {
+				lod[i] += (int32_t) order4[(y & 3) * 4 + ((unsigned) (x + i) & 3)] * 16;
+			}
 		}
-		bool const far = lod[i] > t->least;
-		int32_t const l = clamp(lod[i], t->least, t->most);
-		lod[i] = l;
-		unsigned n = (unsigned) l >> 8;
+		// Most groups are of one level: those that aren't take each part of it with its own
+		int i = 0;
+		while (i < count) {
+			int const first = i;
+			unsigned level = 0;
+			bool four = false;
+			for (; i < count; i++) {
+				int32_t const own = lod[i] + t->bias, l = clamp(own, t->least, t->most);
+				bool const how = own > t->least ? mode & 2 : mode & 4;
+				unsigned n = (unsigned) l >> 8;
+				if (tlod >> 19 & 1 && (n & 1) != (tlod >> 18 & 1)) {
+					n = n < 8 ? n + 1 : 8;
+				}
+				if (i == first) {
+					level = n;
+					four = how;
+				} else if (n != level || how != four) {
+					break;
+				}
+				lod[i] = l;
+			}
+			Words part;
+			sampleLevel(first || i < count ? part : texels, t, level, s8, t8, four, memory, i);
+			if (first || i < count) {
+				memcpy(texels + first, part + first, (size_t) (i - first) * 4);
+			}
+		}
+	} else {
+		unsigned n = (unsigned) t->least >> 8;
 		if (tlod >> 19 & 1 && (n & 1) != (tlod >> 18 & 1)) {
 			n = n < 8 ? n + 1 : 8;
 		}
-		struct Level const* const v = &t->levels[n];
-		int32_t sn = s8[i] >> n, tn = t8[i] >> n;
-		if (same ? mode & 2 : far ? mode & 2 : mode & 4) {
-			sn -= 128;
-			tn -= 128;
-			int32_t s0 = sn >> 8, s1 = s0 + 1, t0 = tn >> 8, t1 = t0 + 1;
-			if (mode & 0x40) {
-				s0 = clamp(s0, 0, v->across);
-				s1 = clamp(s1, 0, v->across);
-			}
-			if (mode & 0x80) {
-				t0 = clamp(t0, 0, v->down);
-				t1 = clamp(t1, 0, v->down);
-			}
-			s0 &= v->across;
-			s1 &= v->across;
-			uint32_t const top = (uint32_t) (t0 & v->down) * v->row, low = (uint32_t) (t1 & v->down) * v->row;
-			uint32_t const a = between(texel(t, memory, v->at + ((top + (uint32_t) s0) << t->wide)), texel(t, memory, v->at + ((top + (uint32_t) s1) << t->wide)), (uint32_t) sn & 0xff);
-			uint32_t const b = between(texel(t, memory, v->at + ((low + (uint32_t) s0) << t->wide)), texel(t, memory, v->at + ((low + (uint32_t) s1) << t->wide)), (uint32_t) sn & 0xff);
-			texels[i] = (int32_t) between(a, b, (uint32_t) tn & 0xff);
-		} else {
-			sn >>= 8;
-			tn >>= 8;
-			if (mode & 0x40) {
-				sn = clamp(sn, 0, v->across);
-			}
-			if (mode & 0x80) {
-				tn = clamp(tn, 0, v->down);
-			}
-			texels[i] = (int32_t) texel(t, memory, v->at + (((uint32_t) (tn & v->down) * v->row + (uint32_t) (sn & v->across)) << t->wide));
-		}
+		EACH lod[i] = t->least;
+		sampleLevel(texels, t, n, s8, t8, mode & 2, memory, count);
+	}
+	for (int i = count; i < N; i++) {
+		texels[i] = 0;
+		lod[i] = 0;
 	}
 	Lane local[4];
 	EACH local[0][i] = texels[i] >> 16 & 0xff;
@@ -502,8 +567,11 @@ static void sample(const struct Sst1* s, const struct Sst1Memory* m, const struc
 	// Nothing comes in from another TREX
 	for (int c = 0; c < 4; c++) {
 		unsigned const bits = mode >> (c == 3 ? 21 : 12) & 0x1ff;
+		if ((bits & 0x142) == 0x40) {        // (what is there as it is, whatever nothing is multiplied by)
+			memcpy(out[c], local[c], sizeof(Lane));
+			continue;
+		}
 		Lane by;
-		unsigned turned = bits;
 		switch (bits >> 2 & 7) {
 		case 1: EACH by[i] = local[c][i]; break;
 		case 3: EACH by[i] = local[3][i]; break;
@@ -524,7 +592,7 @@ static void sample(const struct Sst1* s, const struct Sst1Memory* m, const struc
 				by[i] ^= 0xff;
 			}
 		}
-		combine(out[c], turned, none, local[c], local[3], by);
+		combine(out[c], bits, none, local[c], local[3], by);
 	}
 	if (t->direct) {
 		EACH out[0][i] = out[1][i] = 0;
@@ -563,6 +631,28 @@ static int32_t detailOf(const struct Sst1* s) {
 	return logOf(longest) / 2 - 18 * 256;
 }
 
+// What the TREX's registers say, kept until they change
+static struct { const struct Sst1* of; struct Texture texture; } kept;
+static struct Texture* textureOf(const struct Sst1* s) {
+	struct Texture* const t = &kept.texture;
+	if (kept.of == s) {
+		return t;
+	}
+	uint32_t const lod = TREX(T_LOD);
+	kept.of = s;
+	t->mode = TREX(TEXTURE_MODE);
+	t->format = t->mode >> 8 & 15;
+	levelsOf(s, t);
+	colorsOf(s, t);
+	int32_t const most = (int32_t) (lod >> 6 & 63) << 6;
+	t->least = (int32_t) (lod & 63) << 6;
+	t->most = most < 8 << 8 ? most : 8 << 8;
+	t->least = t->least < t->most ? t->least : t->most;
+	t->bias = (int32_t) (((lod >> 12 & 63) ^ 32) - 32) * 64;
+	t->direct = TREX(TREX_INIT1) >> 18 & 1;
+	return t;
+}
+
 static uint64_t triangle(struct Sst1* s, const struct Sst1Memory* m) {
 	int32_t const* const a = s->vertex[0];
 	int32_t const* const b = s->vertex[1];
@@ -577,20 +667,9 @@ static uint64_t triangle(struct Sst1* s, const struct Sst1Memory* m) {
 			s->start[n] = (int32_t) (s->start[n] + ((dx * s->dx[n] + dy * s->dy[n]) >> 4));
 		}
 	}
-	struct Texture texture;
+	struct Texture* const texture = textured ? textureOf(s) : NULL;
 	if (textured) {
-		texture.mode = TREX(TEXTURE_MODE);
-		texture.format = texture.mode >> 8 & 15;
-		uint32_t const lod = TREX(T_LOD);
-		levelsOf(s, &texture);
-		colorsOf(s, &texture);
-		texture.lodBase = detailOf(s);
-		int32_t const most = (int32_t) (lod >> 6 & 63) << 6;
-		texture.least = (int32_t) (lod & 63) << 6;
-		texture.most = most < 8 << 8 ? most : 8 << 8;
-		texture.least = texture.least < texture.most ? texture.least : texture.most;
-		texture.bias = (int32_t) (((lod >> 12 & 63) ^ 32) - 32) * 64;
-		texture.direct = TREX(TREX_INIT1) >> 18 & 1;
+		texture->lodBase = detailOf(s);
 	}
 	int32_t top = firstAt(a[1]), end = firstAt(c[1]), left = 0, over = 1024, low = 0, high = 1024;
 	if (mode & 1) {
@@ -603,6 +682,8 @@ static uint64_t triangle(struct Sst1* s, const struct Sst1Memory* m) {
 	uint32_t const row = rowOf(s), draws = bufferAt(s, (mode >> 14 & 1) ^ s->front), depths = bufferAt(s, 2);
 	uint32_t const color0 = REG(COLOR0), color1 = REG(COLOR1);
 	uint64_t pixels = 0, rows = 0;
+	unsigned const bits = path >> 8 & 0x1ff, bitsA = path >> 17 & 0x1ff;
+	bool const hasLocal = usesLocal(bits), iterates = !(path & 3) || (hasLocal && (path & 0x90) != 0x10);
 	top = top > -1024 ? top : -1024;
 	end = end < 2048 ? end : 2048;
 	for (int32_t y = top; y < end; y++) {
@@ -634,7 +715,7 @@ static uint64_t triangle(struct Sst1* s, const struct Sst1Memory* m) {
 			{
 				Lane* const into[4] = { &p.r, &p.g, &p.b, &p.iteratedA };
 				static uint8_t const which[4] = { SST1_R, SST1_G, SST1_B, SST1_A };
-				for (int n = 0; n < 4; n++) {
+				for (int n = iterates ? 0 : 3; n < 4; n++) {
 					uint32_t const v = (uint32_t) FROM(which[n]) << 8, d = (uint32_t) s->dx[which[n]] << 8;
 					EACH (*into[n])[i] = clamp((int32_t) (v + (uint32_t) i * d) >> 20, 0, 255);
 				}
@@ -643,7 +724,16 @@ static uint64_t triangle(struct Sst1* s, const struct Sst1Memory* m) {
 			}
 			if (mode & 8 || (REG(FOG_MODE) & 0x39) == 1) {
 				int64_t const v = FROM(SST1_W), d = s->dx[SST1_W];
-				EACH {
+				int64_t const last = v + (N - 1) * d;
+				if (v >= 0 && last >= 0 && v < 1 << 30 && last < 1 << 30) {
+					Words of;
+					EACH of[i] = ((uint32_t) v + (uint32_t) i * (uint32_t) d) * 4 >> 16;
+					EACH {
+						int32_t const e = __builtin_clz(of[i] | 1) - 16;
+						int32_t const f = (e << 12 | (int32_t) (~(of[i] << e >> 3) & 0xfff)) + 1;
+						p.w[i] = of[i] ? f < 0xffff ? f : 0xffff : 0xffff;
+					}
+				} else EACH {
 					int64_t const of = (v + i * d) * 4;   // 16.32
 					if (of >> 32) {
 						p.w[i] = 0;
@@ -665,7 +755,7 @@ static uint64_t triangle(struct Sst1* s, const struct Sst1Memory* m) {
 				EACH su[i] = (int32_t) (vs + (uint32_t) i * ds);
 				EACH tu[i] = (int32_t) (vt + (uint32_t) i * dt);
 				EACH w[i] = v + i * d;
-				sample(s, m, &texture, p.alive, su, tu, w, x, (unsigned) line, texels);
+				sample(s, m, texture, to - x < N ? to - x : N, su, tu, w, x, (unsigned) line, texels);
 			} else {
 				memset(texels, 0, sizeof(texels));
 			}
@@ -702,7 +792,21 @@ static uint64_t triangle(struct Sst1* s, const struct Sst1Memory* m) {
 				case 2: EACH other[i] = one; break;
 				default: EACH other[i] = 0; break;
 				}
-				EACH local[i] = (v[i] & ~ownColor[i]) | (zero & ownColor[i]);
+				if (isOther(bits)) {
+					memcpy(v, other, sizeof(Lane));
+					continue;
+				}
+				if (!hasLocal) {
+					memset(local, 0, sizeof(local));
+				} else if (!iterates) {
+					EACH local[i] = zero;
+				} else {
+					EACH local[i] = (v[i] & ~ownColor[i]) | (zero & ownColor[i]);
+				}
+				if (isLocal(bits)) {
+					memcpy(v, local, sizeof(Lane));
+					continue;
+				}
 				switch (path >> 10 & 7) {
 				case 1: EACH by[i] = local[i]; break;
 				case 2: EACH by[i] = otherA[i]; break;
@@ -710,15 +814,21 @@ static uint64_t triangle(struct Sst1* s, const struct Sst1Memory* m) {
 				case 4: EACH by[i] = texels[3][i]; break;
 				default: EACH by[i] = 0; break;
 				}
-				combine(v, path >> 8 & 0x1ff, other, local, localA, by);
+				combine(v, bits, other, local, localA, by);
 			}
-			switch (path >> 19 & 7) {
-			case 1: case 3: EACH by[i] = localA[i]; break;
-			case 2: EACH by[i] = otherA[i]; break;
-			case 4: EACH by[i] = texels[3][i]; break;
-			default: EACH by[i] = 0; break;
+			if (isOther(bitsA)) {
+				memcpy(p.a, otherA, sizeof(Lane));
+			} else if (isLocal(bitsA)) {
+				memcpy(p.a, localA, sizeof(Lane));
+			} else {
+				switch (path >> 19 & 7) {
+				case 1: case 3: EACH by[i] = localA[i]; break;
+				case 2: EACH by[i] = otherA[i]; break;
+				case 4: EACH by[i] = texels[3][i]; break;
+				default: EACH by[i] = 0; break;
+				}
+				combine(p.a, bitsA, otherA, localA, localA, by);
 			}
-			combine(p.a, path >> 17 & 0x1ff, otherA, localA, localA, by);
 			memcpy(p.keyA, otherA, sizeof(Lane));
 			finish(s, m, &p, &target, x);
 		}
@@ -977,9 +1087,13 @@ static uint64_t registerWrite(struct Sst1* s, const struct Sst1Memory* m, uint32
 		}
 		if (reg >= NCC + 16 && reg < NCC + 48 && data >> 31) {
 			s->palette[(data >> 23 & 0xfe) | ((reg - NCC) >> 2 & 1)] = data & 0xffffff;
+			kept.of = NULL;
 			return 1;
 		}
-		s->texture[(reg - TEXTURE_MODE) / 4] = data;
+		if (s->texture[(reg - TEXTURE_MODE) / 4] != data) {
+			s->texture[(reg - TEXTURE_MODE) / 4] = data;
+			kept.of = NULL;
+		}
 		return 1;
 	}
 	if (!fbi && reg != TRIANGLE && reg != F_TRIANGLE && reg != COLOR_PATH) {
@@ -1301,6 +1415,7 @@ void sst1SetConfig(struct Sst1* s, unsigned at, unsigned bytes, uint32_t data) {
 
 void sst1Power(struct Sst1* s, const struct Sst1Memory* m) {
 	makeTables();
+	kept.of = NULL;
 	memset(s, 0, sizeof(*s));
 	memset(m->bytes, 0, SST1_MEMORY);
 	memset(m->touched, 0xff, SST1_MEMORY >> SST1_PAGE);
@@ -1323,6 +1438,7 @@ void sst1Power(struct Sst1* s, const struct Sst1Memory* m) {
 }
 void sst1Loaded(struct Sst1* s) {
 	makeTables();
+	kept.of = NULL;
 	s->first &= SST1_ENTRIES - 1;
 	s->count = s->count < SST1_ENTRIES ? s->count : 0;
 	s->front &= 1;
