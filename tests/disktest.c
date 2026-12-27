@@ -1108,8 +1108,8 @@ static void nibPatch(void) {
 // between them
 static void nibJoin(void) {
 	enum { TURN = 7700, TRACK = 8192, AT = 3000 };
-	for (unsigned kind = 0; kind < 3; kind++) {
-		bool const same = kind == 1, sync = kind == 2;
+	for (unsigned kind = 0; kind < 4; kind++) {
+		bool const same = kind == 1, sync = kind == 2, slip = kind == 3;
 		static uint8_t nib[256 + TRACK];
 		memset(nib, 0, sizeof(nib));
 		memcpy(nib, "MNIB-1541-RAW\1\0\0", 16);
@@ -1121,7 +1121,7 @@ static void nibJoin(void) {
 			uint32_t const in = k % TURN;
 			nib[256 + k] = in >= TURN - 5 ? 0xFF : in == 0 ? 0x55 : bytes[seed >> 16 & 7];
 			if (in >= AT && in < AT + 401) {
-				nib[256 + k] = sync && in == AT + 199 ? 0x3F : in == AT + 200 ? sync ? 0xFF : 0x2C : in < AT + 200 || same ? 0x33 : 0xCC;
+				nib[256 + k] = sync && in == AT + 199 ? 0x3F : in == AT + 200 ? sync ? 0xFF : slip ? 0xA9 : 0x2C : in < AT + 200 || same ? slip ? 0xAA : 0x33 : slip ? 0x55 : 0xCC;
 			} else if (in == AT + 430 || in == AT + 431) {
 				nib[256 + k] = in == AT + 430 ? 0x7F : 0x55;
 			}
