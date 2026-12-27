@@ -591,6 +591,9 @@ void jumpSeen(struct Sh2* c, uint32_t target)
 	c->PC = target + 4;
 	c->Pipe_ID = w | (uint32_t) Decode[w] << 24;
 	c->Pipe_IF = sh2JitFetchWord(c, target + 2);
+	if (Jumps[c->which][JUMP_INDEX(target)].at == target) {
+		return; // (In its place: only the limit was reached.)
+	}
 	const struct Entry* en = &Table[c->which][TABLE_INDEX(c->PC)];
 	if (en->fast && en->pc == c->PC && en->pipe_id == c->Pipe_ID && en->pipe_if == c->Pipe_IF && (codeKept(target) || codeFixed(target)) && noFetchAt(target)) {
 		Jumps[c->which][JUMP_INDEX(target)] = (struct Sh2Jump) { target, en->fast };

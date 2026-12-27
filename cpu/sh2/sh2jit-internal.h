@@ -88,7 +88,7 @@ struct Sh2Jump {
 	uint32_t at;  // (JUMP_NONE: none)
 	void* fast;
 };
-#define JUMP_BITS 10
+#define JUMP_BITS 12
 #define JUMP_INDEX(at) (((at) >> 1) & ((1u << JUMP_BITS) - 1))
 // An address of another place's, which no jump that looks at place i goes to. (Not 0: games do jump there.)
 #define JUMP_NONE(i) (((uint32_t) (i) ^ 1) << 1)

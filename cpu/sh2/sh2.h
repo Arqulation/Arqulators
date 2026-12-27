@@ -241,6 +241,7 @@ struct Sh2 {
 	const uint8_t* ic_ptr[64];
 	// By set and way, the line held there when it holds what memory does (1: none known).
 	uint32_t ic_way[64][4];
+	uint64_t cache_used;  // the cache's sets written since its last purge, a bit each
 	uint32_t jit_ictmp;  // the recompiler's: a register kept over a fetch's lookup
 	uint32_t jit_ts0, jit_snap0;  // and the timestamp and snapshot where a branch's step began
 	uint32_t jit_icstep;  // nonzero: the code left a step for the interpreter to do
