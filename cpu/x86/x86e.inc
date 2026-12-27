@@ -32,7 +32,7 @@ enum { X86E_LENGTH = 15 };           // the longest instruction
 enum { X86E_PF = 14, X86E_MF = 16, X86E_AC = 17 };
 
 // The instruction being run: its operands' bytes when not 1, the bits its addresses have, and the segment asked for or -1
-static struct { unsigned size; uint32_t reach; int over; bool resumed, ended; uint16_t op; uint8_t byte, sib, prefixes, others; } x86eNow_;   // (from `ended` on for the Pentium's clocks)
+static struct { unsigned size; uint32_t reach; int over; bool resumed, ended, repeats; uint16_t op; uint8_t byte, sib, prefixes, others; } x86eNow_;   // (from `ended` on for the Pentium's clocks)
 
 // Protected mode with its segments; virtual-8086 mode has real mode's
 static inline bool x86eProtected_(void) { return (x86.cr0 & X86_PE) && !(x86.flags & X86_VM); }
@@ -56,7 +56,7 @@ static __attribute__((noinline)) void x86eEnd_(int own) {
 	}
 	x86eNow_.ended = true;
 	struct X86tInst const i = { .op = x86eNow_.op, .byte = x86eNow_.byte, .sib = x86eNow_.sib, .prefixes = x86eNow_.prefixes, .others = x86eNow_.others, .length = (uint8_t) (x86.ip - x86pFirst_), .size = (uint8_t) x86eNow_.size,
-		.narrow = x86eNow_.reach == 0xffff, .mmx = x86.model == X86_PENTIUM_MMX, .precision = (uint8_t) x86ePrecision_(), .own = (int16_t) own };
+		.narrow = x86eNow_.reach == 0xffff, .mmx = x86.model == X86_PENTIUM_MMX, .repeats = x86eNow_.repeats, .precision = (uint8_t) x86ePrecision_(), .own = (int16_t) own };
 	struct X86tPipe pipe;
 	memcpy(&pipe, &x86.pipe, 8);
 	unsigned const clocks = x86tTake_(&pipe, &i);
@@ -999,6 +999,7 @@ static void x86eString_(uint8_t op, unsigned repeat) {
 	#define X86E_MOVE(reg) (x86.r[reg] = (x86.r[reg] & ~reach) | ((x86.r[reg] + by) & reach))
 	bool const some = x86.r[X86_CX] & reach;
 	static uint8_t const pentium[16] = { 9, 9, 13, 13, 4, 4, 5, 5, 0, 0, 3, 3, 2, 2, 4, 4 }, begins[16] = { 11, 11, 13, 13, 13, 13, 8, 8, 0, 0, 9, 9, 7, 7, 8, 8 }, eachPentium[16] = { 3, 3, 4, 4, 1, 1, 4, 4, 0, 0, 1, 1, 3, 3, 4, 4 };
+	x86eNow_.repeats = repeat;
 	x86eOwn_(!repeat ? pentium[kind] + (kind < 4 ? x86ePortTime_() : 0) : kind < 4 ? begins[kind] + x86ePortTime_() : !some ? (kind < 6 || kind == 10 || kind == 11 ? 6 : 7) : begins[kind] + (compares && repeat == 0xf2));
 	if (repeat) {
 		x86eClocks_(op < 0x70 ? 12 : 5, !(x86.r[X86_CX] & reach) ? 5 : op < 0x6e ? 16 : op < 0x70 ? 17 : (op & 0xfe) == 0xa4 ? 12 : 7);
@@ -1840,7 +1841,7 @@ static void x86eInstruction_(void) {
 	bool const wide = x86.rights[X86_CS] & X86_BIG;
 	x86pFirst_ = x86.ip;
 	x86eNow_.over = -1;
-	x86eNow_.ended = false;
+	x86eNow_.ended = x86eNow_.repeats = false;
 	x86eNow_.prefixes = x86eNow_.others = 0;
 	x86eNow_.size = wide ? 4 : 2;
 	x86eNow_.reach = wide ? 0xffffffff : 0xffff;

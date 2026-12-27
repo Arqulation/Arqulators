@@ -2,7 +2,7 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
-// A recompiler for x86e.inc's 80386 and 80486, for the machine that includes this after it: x86jRun does what x86eRun does, to the clock.
+// A recompiler for x86e.inc's 80386, 80486 and Pentium, for the machine that includes this after it: x86jRun does what x86eRun does, to the clock.
 // Besides what x86e.inc asks for, the machine defines
 //   X86J_RAM, X86J_RAM_SIZE          the host's address of the memory, and its size; X86J_IS_RAM(at): there is some at this address
 //   X86J_LINES                       the address lines let through, as a mask
@@ -18,6 +18,9 @@
 //
 // Written with emit/'s generators through the few operations in x86j-a64.h, x86j-a32.h and x86j-x64.h. The program's registers have the host's for good. Its
 // flags are worked out only when something looks at them: until then the operands are kept, where they are if nothing overwrites them.
+//
+// The Pentium's clocks depend on what its pipes are doing (x86t.inc). So a block is for what they do where it starts, and all that follows is
+// known when it is compiled; what they do at each of its ends is written down there.
 
 #if (defined(__x86_64__) || defined(__aarch64__) || (defined(__arm__) && defined(__ARM_ARCH) && __ARM_ARCH >= 7)) && defined(__linux__)
 #define X86J_HERE 1
@@ -34,7 +37,7 @@
 #endif
 
 enum {
-	X86J_CODE = 32 << 20, X86J_BLOCKS = 1 << 16, X86J_HASH = 1 << 15, X86J_LOOKUP = 1 << 14, X86J_MOST = 32, X86J_VIEWS = 1 << 10,
+	X86J_CODE = 32 << 20, X86J_BLOCKS = 1 << 16, X86J_HASH = 1 << 15, X86J_LOOKUP = 1 << 14, X86J_MOST = 32, X86J_VIEWS = 1 << 10, X86J_PIPES = 1 << 12,
 	X86J_COST = 160,                 // the clocks a block may take, but for its last instruction
 	X86J_ROOM = 48 << 10,            // of code memory, more than any block takes
 	X86J_AFTER = 6,                  // times a place is come to before it is compiled
@@ -67,10 +70,11 @@ struct X86jFrame {
 	uint32_t ip, view, flags;
 	uint32_t base[6], selector[6];
 	uint32_t last[6][3];                      // where an operand of 1, 2 and 4 bytes may start at most
+	uint32_t pipe;                            // what the Pentium's pipes do, by its number
 };
 
 struct X86jBlock {
-	uint32_t ip, view, at, size;              // where it starts, in what the code segment and the mode were, by its physical address, and its bytes
+	uint32_t ip, view, at, size;              // where it starts, in what the code segment and the mode were (with what the pipes do above X86J_VIEWS), by its physical address, and its bytes
 	uint8_t *checked, *entry, *stale;         // (checked: from another page, first whether this one is still where it was)
 	int32_t hash, page[2];                    // the next in each list
 	struct { uint16_t at, size; } loose[4];   // the fields that aren't in the code
@@ -79,7 +83,7 @@ struct X86jBlock {
 	bool dead, none;                          // (none: its first instruction is the interpreter's)
 };
 
-struct X86jView { uint32_t mode, base, limit, lines, world, next; };   // (world: the first view that differs only in where it starts)
+struct X86jView { uint32_t mode, base, limit, lines, cpu, world, next; };   // (world: the first view that differs only in where it starts)
 enum { J_BIG = 1, J_BIG_STACK = 2, J_LATER = 4, J_PAGED = 8, J_USER = 16, J_GUARDED = 32, J_TRUSTED = 64, J_IN_REAL = 128, J_SEGMENTS = 8 };
 // (GUARDED: a supervisor's writes too; TRUSTED: CLI and STI are let; IN_REAL: real mode, as it is after a reset, or with PAGED, which that
 // never has, virtual-8086 mode)
@@ -100,6 +104,9 @@ static struct {
 	uint8_t** rewritten;                      // and how often it has been written since
 	struct X86jView views[X86J_VIEWS];
 	uint32_t viewCount, view, lines, viewHash[256];
+	uint64_t pipes[X86J_PIPES];               // what the Pentium's pipes have been found to do: the first is nothing
+	uint32_t pipeCount;
+	uint16_t pipeNext[X86J_PIPES], pipeHash[1 << 10];
 	uint8_t about[6 * 4 * 2 + 6 + 2];         // the segments the view and the frame are for
 	uint32_t kinds[6];                        // and what each is in a view's mode
 	uint64_t done;                            // the clocks spent in compiled code so far
@@ -118,26 +125,29 @@ struct X86jFlags {
 struct X86jInst {
 	uint32_t ip, at, imm, disp;
 	uint16_t op;                              // 0x100 more for those after 0Fh
-	uint8_t length, prefixes, size, n;
+	uint8_t length, prefixes, others, size, n;   // (others: the prefixes that aren't for a size)
 	bool repeats;
 	uint8_t mode, reg, rm, segment, scale;
 	int8_t base, index, over;
 	uint8_t immAt, immSize, dispAt, dispSize;
 	bool narrow, memory, looseImm, looseDisp; // (16-bit addresses; fields the program rewrites, to be read when it runs)
 	uint16_t cost;                            // the most clocks it takes, its prefixes' with them
-	uint8_t less;                             // and how many fewer when it doesn't jump
+	uint8_t less, more;                       // and how many fewer when it doesn't jump, and when it does
+	uint8_t sib;
 };
 struct X86jCold { enum { J_COLD_READ, J_COLD_WRITE, J_COLD_MODIFY, J_COLD_MAP, J_COLD_BAIL } what; uint8_t *site, *back; int d, address, data; uint32_t how; int inst; struct X86jFlags flags; };
-struct X86jLink { uint8_t* site; uint32_t ip; bool away; };
+struct X86jLink { uint8_t* site; uint32_t ip, pipe; bool away; };
 static struct {
 	struct Emitter e;
 	struct X86jInst insts[X86J_MOST];
 	struct X86jCold cold[X86J_MOST * 8];
 	struct X86jLink links[4];
 	unsigned count, colds, linkCount, now;
-	uint32_t before[X86J_MOST + 1], cost, mode, next, limit, view, world, page, base;   // (the page by its linear address)
+	uint32_t before[X86J_MOST + 1], cost, mode, next, limit, view, world, cpu, page, base;   // (the page by its linear address)
+	uint32_t pipes[X86J_MOST + 1];            // what the pipes do before each, and after the last
 	struct X86jFlags flags;
 } j_;
+static inline bool x86jPentium_(void) { return (j_.cpu & 3) >= X86_PENTIUM; }
 
 #if defined(__aarch64__)
 #include "x86j-a64.h"
@@ -516,7 +526,7 @@ static bool x86jMath_(void) {
 	} else {
 		x86eMultiply_(b, what == J_IMUL, n);
 	}
-	if (f->how & 8) {
+	if (f->how & 8 && !x86ePentium_()) {
 		// (It was charged for all of the multiplier's bits)
 		f->left += (int32_t) ((x86eLater_() ? 10 : 6) + bits - (what != J_MUL) - x86eMultiplyTime_(b, what != J_MUL, n));
 	}
@@ -555,6 +565,9 @@ static bool x86jFloat_(void) {
 			if (all == 015) {
 				uint16_t control;
 				memcpy(&control, data, 2);
+				if (x86ePentium_() && (control >> 8 & 3) != x86ePrecision_()) {
+					return true;     // (a division takes another time from here on)
+				}
 				x86.fpu.control = (control & 0x1f3f) | 0x40;
 				x87Summary_();
 			} else {
@@ -595,7 +608,7 @@ static bool x86jFloat_(void) {
 	x86.fpu.ip = ip;
 	x86.fpu.cs = (uint16_t) f->selector[X86_CS];
 	x86.fpu.opcode = (uint16_t) (op << 8 | byte);
-	f->left += (int32_t) ((how >> 16) - clocks);
+	f->left += x86ePentium_() ? 0 : (int32_t) ((how >> 16) - clocks);
 	return false;
 }
 static unsigned x86jFloatMost_(unsigned op, unsigned byte) {
@@ -640,10 +653,10 @@ static bool x86jString_(void) {
 	bool const moves = f->how & 8, down = f->flags & X86_DF;
 	uint32_t const reach = f->how & 16 ? 0xffff : 0xffffffff, count = f->r[X86_CX] & reach, code = f->data, size = count * n;
 	if (!count) {
-		f->left += !x86eLater_() ? 0 : moves ? 7 : 2;
+		f->left += x86ePentium_() ? (moves ? 7 : 3) : !x86eLater_() ? 0 : moves ? 7 : 2;
 		return false;
 	}
-	int32_t const clocks = (int32_t) (count < 0x10000 ? count : 0x10000) * (moves ? (x86eLater_() ? 3 : 4) : (x86eLater_() ? 4 : 5));
+	int32_t const clocks = (int32_t) (count < 0x10000 ? count : 0x10000) * (x86ePentium_() ? 1 : moves ? (x86eLater_() ? 3 : 4) : (x86eLater_() ? 4 : 5));
 	if (count > 0x8000 || clocks > f->left) {
 		return true;
 	}
@@ -692,7 +705,7 @@ static uint32_t x86jRest_(void) {
 	// (A string instruction has taken its clocks by then)
 	struct X86jInst const* const i = &j_.insts[j_.now];
 	bool const early = i->op >= 0xa4 && i->op <= 0xad && i->op != 0xa8 && i->op != 0xa9;
-	return j_.cost - j_.before[j_.now] - (early ? i->cost : j_.mode & J_LATER ? i->prefixes : 0);
+	return j_.cost - j_.before[j_.now] - (early ? i->cost : j_.mode & J_LATER && !x86jPentium_() ? i->prefixes : 0);
 }
 static void x86jBailIf_(uint8_t* site) { x86jLater_(J_COLD_BAIL, site); }
 
@@ -1104,6 +1117,7 @@ static void x86jReadModRm_(struct X86jInst* i, struct X86jReader* r) {
 			uint32_t const sib = x86jNext_(r, 1);
 			base = sib & 7;
 			i->scale = (uint8_t) (sib >> 6);
+			i->sib = (uint8_t) sib;
 			i->index = (sib >> 3 & 7) == 4 ? -1 : (int8_t) (sib >> 3 & 7);
 			if (i->index < 0 && !(j_.mode & J_LATER) && i->scale) {
 				r->over = true;          // (the 80386's multiplied base)
@@ -1160,6 +1174,7 @@ static enum X86jShape x86jRead1_(struct X86jInst* i, uint32_t ip, uint32_t at) {
 		if (r.over) {
 			return J_ENDS;
 		}
+		i->others += (op & 0xe7) == 0x26 || op == 0x64 || op == 0x65 || (op & 0xfe) == 0xf2;
 		if ((op & 0xe7) == 0x26) {
 			i->over = (int8_t) (op >> 3 & 3);
 		} else if (op == 0x66) {
@@ -1174,7 +1189,7 @@ static enum X86jShape x86jRead1_(struct X86jInst* i, uint32_t ip, uint32_t at) {
 			break;
 		}
 	}
-	if (i->repeats && (op & 0xf6) != 0xa4 && (op & 0xfe) != 0xaa) {
+	if (i->repeats && (op & 0xfe) != 0xa4 && (op & 0xfe) != 0xaa) {
 		return J_ENDS;
 	}
 	unsigned const size = i->size;
@@ -1545,14 +1560,21 @@ static enum X86jShape x86jRead1_(struct X86jInst* i, uint32_t ip, uint32_t at) {
 // --- Compiling them
 
 static void x86jLink_(uint32_t ip) {
-	j_.links[j_.linkCount++] = (struct X86jLink) { jJump(NULL), ip, j_.mode & J_PAGED && (j_.base + ip) >> 12 != j_.page >> 12 };
+	j_.links[j_.linkCount++] = (struct X86jLink) { jJump(NULL), ip, j_.pipes[j_.now + 1], j_.mode & J_PAGED && (j_.base + ip) >> 12 != j_.page >> 12 };
 }
 static void x86jDone_(void) {
 	x86jPark_(&j_.flags);
 	x86jKind_(&j_.flags);
 }
+// (Such a jump leaves the pipes with nothing)
+static void x86jIdle_(void) {
+	if (x86jPentium_()) {
+		jStoreI(offsetof(struct X86jFrame, pipe), 4, 0);
+	}
+}
 static void x86jFind_(void) {
 	jLook(offsetof(struct X86jFrame, lookup), j_.view);
+	x86jIdle_();
 	jStoreFrame(offsetof(struct X86jFrame, ip), J_T0);
 	jLeave(J_LOOK);
 }
@@ -1714,6 +1736,7 @@ static void x86jFindFar_(void) {
 	jStoreFrame(offsetof(struct X86jFrame, ip), J_T2);
 	x86jDone_();
 	jLook(offsetof(struct X86jFrame, far), j_.world);
+	x86jIdle_();
 	jLeave(J_LOOK);
 }
 // With the helper: DIV and MUL of AX and DX by J_T2, and a rotate
@@ -1874,7 +1897,7 @@ static void x86jStep1_(const struct X86jInst* i, bool memory, unsigned reg, unsi
 static void x86jTimes_(const struct X86jInst* i, struct X86jPlace by, bool timed) {
 	jMov(J_A, i->op == 0x1af ? (int) i->reg : i->memory ? J_T0 : (int) i->rm);
 	x86jMove_(J_B, &by);
-	if (timed) {
+	if (timed && !x86jPentium_()) {
 		jRefundBits(J_B, true);
 	}
 	j_.flags = (struct X86jFlags) { .kind = J_TIMES, .n = 4, .stepSize = 1, .a = x86jOwn_(J_A), .b = x86jOwn_(J_B) };
@@ -2030,14 +2053,16 @@ static void x86jEmit1_(const struct X86jInst* i) {
 		struct X86jTest const t = x86jCondition_(op);
 		x86jDone_();
 		if (t.always) {
-			if (!t.yes) {
+			if (!t.yes && i->less) {
 				jRefund(i->less);
 			}
 			x86jLink_(t.yes ? x86jTarget_(i) : j_.next);
 			break;
 		}
 		uint8_t* const site = t.y < 0 ? jBranchI(t.cond, t.x, t.value) : jBranch(t.cond, t.x, t.y);
-		jRefund(i->less);
+		if (i->less) {
+			jRefund(i->less);
+		}
 		x86jLink_(j_.next);
 		jHere(site);
 		x86jLink_(x86jTarget_(i));
@@ -2073,7 +2098,9 @@ static void x86jEmit1_(const struct X86jInst* i) {
 					jMov(J_B, i->rm);
 				}
 				jMov(J_A, X86_AX);
-				jRefundBits(J_B, isSigned);
+				if (!x86jPentium_()) {
+					jRefundBits(J_B, isSigned);
+				}
 				j_.flags = (struct X86jFlags) { .kind = isSigned ? J_TIMES : J_MULTIPLIED, .n = 4, .stepSize = 1, .a = x86jOwn_(J_A), .b = x86jOwn_(J_B) };
 				jMulWide(J_T0, J_T2, J_A, J_B, isSigned);
 				x86jSet_(X86_AX, 4, J_T0);
@@ -2147,7 +2174,7 @@ static void x86jEmit1_(const struct X86jInst* i) {
 		if (how & J_MEMORY) {
 			jStoreFrame(offsetof(struct X86jFrame, at), x86jAddress_(i, 1));
 		}
-		jStoreI(offsetof(struct X86jFrame, how), 4, how | (how ? (uint32_t) (i->cost - i->prefixes) << 16 : 0));
+		jStoreI(offsetof(struct X86jFrame, how), 4, how | (how && !x86jPentium_() ? (uint32_t) (i->cost - i->prefixes) << 16 : 0));
 		jStoreI(offsetof(struct X86jFrame, to), 4, i->ip);
 		jStoreI(offsetof(struct X86jFrame, ip), 4, j_.page);
 		jCall(J_CALL_FLOAT);
@@ -2327,6 +2354,9 @@ static void x86jEmit1_(const struct X86jInst* i) {
 		}
 		x86jLink_(j_.next);
 		jHere(site);
+		if (i->more) {
+			jRefund(i->more);
+		}
 		x86jLink_(x86jTarget_(i));
 		break;
 	}
@@ -2391,7 +2421,7 @@ static void x86jEmit1_(const struct X86jInst* i) {
 		} else {
 			x86jSet_(i->rm, 1, J_T2);
 		}
-		if (j_.mode & J_LATER) {
+		if (j_.mode & J_LATER && !x86jPentium_()) {
 			if (!i->memory) {
 				jOpI(J_XOR, J_T2, J_T2, 1);
 			}
@@ -2448,7 +2478,10 @@ static void x86jEmit1_(const struct X86jInst* i) {
 	}
 }
 
-static void x86jLeaveAt_(uint32_t ip, enum X86jReason why) {
+static void x86jLeaveAt_(uint32_t ip, uint32_t pipe, enum X86jReason why) {
+	if (x86jPentium_()) {
+		jStoreI(offsetof(struct X86jFrame, pipe), 4, pipe);
+	}
 	jStoreI(offsetof(struct X86jFrame, ip), 4, ip);
 	jLeave(why);
 }
@@ -2481,8 +2514,68 @@ static void x86jColds_(void) {
 		x86jPark_(&c->flags);
 		x86jKind_(&c->flags);
 		jRefund(j_.cost - j_.before[c->inst]);
-		x86jLeaveAt_(i->ip, J_BAIL);
+		x86jLeaveAt_(i->ip, j_.pipes[c->inst], J_BAIL);
 	}
+}
+
+// --- The Pentium's clocks
+
+static uint32_t x86jPipe_(uint64_t pipe) {
+	if (!pipe) {
+		return 0;
+	}
+	uint16_t* const first = &x86j_.pipeHash[(pipe * 0x9e3779b97f4a7c15u) >> 54];
+	uint32_t n = *first;
+	while (n && x86j_.pipes[n] != pipe) {
+		n = x86j_.pipeNext[n];
+	}
+	if (!n) {
+		// (There is always room: x86jRoom_)
+		n = x86j_.pipeCount++;
+		x86j_.pipes[n] = pipe;
+		x86j_.pipeNext[n] = *first;
+		*first = (uint16_t) n;
+	}
+	return n;
+}
+static inline bool x86jRoom_(void) { return x86j_.pipeCount < X86J_PIPES - X86J_MOST - 2; }
+
+// Those that x86e.inc has the clocks of and x86tFacts_ doesn't, as they are in the modes they are compiled in
+static int x86jOwnTime_(const struct X86jInst* i) {
+	bool const real = j_.mode & J_IN_REAL;
+	int const port = x86jVirtual_(j_.mode) ? 12 : real ? 0 : -3;
+	switch (i->op) {
+	case 0x9c: return real ? 3 : 9;
+	case 0x9d: return real ? 4 : 14;
+	case 0xa4: case 0xa5: return i->repeats ? 13 : 4;
+	case 0xaa: case 0xab: return i->repeats ? 9 : 3;
+	case 0xcc: return 16;
+	case 0xcd: return 17;
+	case 0xcf: return 7;
+	case 0xe4: case 0xe5: case 0xec: case 0xed: return 7 + port;
+	case 0xe6: case 0xe7: case 0xee: case 0xef: return 12 + port;
+	default: return -1;
+	}
+}
+static void x86jPentiumTime_(struct X86jInst* i, uint64_t* state) {
+	struct X86tInst t = { .op = i->op, .byte = (uint8_t) (i->mode << 6 | i->reg << 3 | i->rm), .sib = i->sib, .prefixes = i->prefixes, .others = i->others, .length = i->length, .size = i->size,
+		.narrow = i->narrow, .mmx = (j_.cpu & 3) == X86_PENTIUM_MMX, .repeats = i->repeats, .precision = (uint8_t) (j_.cpu >> 2), .own = (int16_t) x86jOwnTime_(i) };
+	struct X86tPipe pipe, other;
+	memcpy(&pipe, state, 8);
+	i->less = i->more = 0;
+	if (i->op == 0xe2) {
+		other = pipe;
+		t.own = 5;
+		unsigned const jumps = x86tTake_(&other, &t);
+		t.own = 6;
+		unsigned const goes = x86tTake_(&pipe, &t);
+		i->cost = (uint16_t) (jumps > goes ? jumps : goes);
+		i->less = (uint8_t) (i->cost - goes);
+		i->more = (uint8_t) (i->cost - jumps);
+	} else {
+		i->cost = (uint16_t) x86tTake_(&pipe, &t);
+	}
+	memcpy(state, &pipe, 8);
 }
 
 // --- The blocks
@@ -2530,6 +2623,8 @@ static void x86jForget(void) {
 	memset(x86j_.viewHash, 0, sizeof(x86j_.viewHash));
 	x86j_.count = 0;
 	x86j_.viewCount = 1;
+	memset(x86j_.pipeHash, 0, sizeof(x86j_.pipeHash));
+	x86j_.pipeCount = 1;
 	x86j_.next = x86j_.start;
 	memset(x86j_.about, 0xff, sizeof(x86j_.about));
 	x86jForgetWrites();
@@ -2553,7 +2648,7 @@ static void x86jKill_(int32_t index) {
 	if (e->ip == b->ip && e->view == b->view) {
 		e->view = 0;
 	}
-	struct X86jView const* const v = &x86j_.views[b->view];
+	struct X86jView const* const v = &x86j_.views[b->view % X86J_VIEWS];
 	struct X86jEntry* const f = &x86jFrame_->far[b->ip & (X86J_LOOKUP - 1)];
 	if (v->mode & J_IN_REAL && f->ip == (b->ip | v->base << 12)) {
 		f->view = 0;
@@ -2606,15 +2701,18 @@ static bool x86jWhere_(uint32_t ip, uint32_t* at) {
 	}
 	return true;
 }
+// (By where the pipes are as well, which for the others is always at nothing)
+static inline uint32_t x86jKey_(void) { return x86j_.view | x86jPipe_(x86.pipe) * X86J_VIEWS; }
 static int32_t x86jFindBlock_(uint32_t ip, uint32_t at) {
-	int32_t index = x86j_.hash[x86jHash_(ip, x86j_.view)];
-	while (index >= 0 && (x86j_.blocks[index].ip != ip || x86j_.blocks[index].view != x86j_.view || x86j_.blocks[index].at != at)) {
+	uint32_t const key = x86jKey_();
+	int32_t index = x86j_.hash[x86jHash_(ip, key)];
+	while (index >= 0 && (x86j_.blocks[index].ip != ip || x86j_.blocks[index].view != key || x86j_.blocks[index].at != at)) {
 		index = x86j_.blocks[index].hash;
 	}
 	return index;
 }
 static int32_t x86jCompile_(uint32_t ip, uint32_t start) {
-	if (x86j_.count == X86J_BLOCKS || x86j_.end - x86j_.next < X86J_ROOM) {
+	if (x86j_.count == X86J_BLOCKS || !x86jRoom_() || x86j_.end - x86j_.next < X86J_ROOM) {
 		x86jForget();
 		return -2;
 	}
@@ -2622,14 +2720,17 @@ static int32_t x86jCompile_(uint32_t ip, uint32_t start) {
 	memset(&j_.flags, 0, sizeof(j_.flags));
 	j_.count = j_.colds = j_.linkCount = j_.now = 0;
 	j_.mode = v.mode;
+	j_.cpu = v.cpu;
 	j_.limit = v.limit;
 	j_.view = x86j_.view;
 	j_.world = v.world;
 	j_.cost = 0;
 	j_.next = ip;
-	struct X86jBlock b = { .ip = ip, .view = x86j_.view, .at = start };
+	struct X86jBlock b = { .ip = ip, .view = x86jKey_(), .at = start };
 	j_.base = v.base;
 	j_.page = (v.base + ip) & 0xfffff000;
+	uint64_t pipe = x86.pipe;
+	j_.pipes[0] = x86jPipe_(pipe);
 	enum X86jShape shape = J_GOES;
 	while (shape == J_GOES && j_.count < X86J_MOST && j_.cost < X86J_COST) {
 		struct X86jInst* const i = &j_.insts[j_.count];
@@ -2674,6 +2775,10 @@ static int32_t x86jCompile_(uint32_t ip, uint32_t start) {
 			shape = J_ENDS;
 			break;
 		}
+		if (x86jPentium_()) {
+			x86jPentiumTime_(i, &pipe);
+			j_.pipes[j_.count + 1] = x86jPipe_(pipe);
+		}
 		j_.before[j_.count++] = j_.cost;
 		j_.cost += i->cost;
 		j_.next += i->length;
@@ -2705,23 +2810,23 @@ static int32_t x86jCompile_(uint32_t ip, uint32_t start) {
 		if (shape != J_ENDS) {
 			x86jLink_(end);
 		} else {
-			x86jLeaveAt_(end, J_BAIL);
+			x86jLeaveAt_(end, j_.pipes[j_.count], J_BAIL);
 		}
 	}
 	x86jColds_();
 	for (unsigned k = 0; k < j_.linkCount; k++) {
 		jHere(j_.links[k].site);
 		jStoreI(offsetof(struct X86jFrame, site), 4, (uint32_t) (j_.links[k].site - x86j_.code));
-		x86jLeaveAt_(j_.links[k].ip, j_.links[k].away ? J_LINK_AWAY : J_LINK);
+		x86jLeaveAt_(j_.links[k].ip, j_.links[k].pipe, j_.links[k].away ? J_LINK_AWAY : J_LINK);
 	}
 	jHere(few);
 	jRefund(j_.cost);
-	x86jLeaveAt_(ip, J_SHORT);
+	x86jLeaveAt_(ip, j_.pipes[0], J_SHORT);
 	b.stale = j_.e.p;
 	for (unsigned k = 0; k < movedCount; k++) {
 		jHere(moved[k]);
 	}
-	x86jLeaveAt_(ip, J_LOOK);
+	x86jLeaveAt_(ip, j_.pipes[0], J_LOOK);
 	if (j_.e.p > j_.e.end) {
 		x86jForget();
 		return -2;
@@ -2821,11 +2926,12 @@ static bool x86jView_(void) {
 	memcpy(about + 24, x86.limit, 24);
 	// (Put together in a register: read back whole, separate bytes would have to be waited for)
 	uint64_t last = 0;
+	uint32_t const x86jCpu = x86.model | (x86ePentium_() ? x86ePrecision_() << 2 : 0);
 	for (unsigned s = 0; s < 6; s++) {
 		last |= (uint64_t) x86.rights[s] << 8 * s;
 	}
-	last |= (uint64_t) (uint8_t) (x86.model | (x86.cpl == 3) << 1 | (x86.cr0 & X86_PG ? 4 : 0) | (x86.cr0 & X86_WP ? 8 : 0) | (x86.cpl ? 16 : 0) | (x86.cr0 & X86_PE ? 32 : 0)) << 48;
-	last |= (uint64_t) ((X86J_LINES >> 20 & 1) | (x86.flags & X86_VM ? 2 : 0) | (x86.flags & X86_VM && x86pIopl_() == 3 ? 4 : 0)) << 56;
+	last |= (uint64_t) (uint8_t) ((x86.cpl == 3) << 1 | (x86.cr0 & X86_PG ? 4 : 0) | (x86.cr0 & X86_WP ? 8 : 0) | (x86.cpl ? 16 : 0) | (x86.cr0 & X86_PE ? 32 : 0)) << 48;
+	last |= (uint64_t) ((X86J_LINES >> 20 & 1) | (x86.flags & X86_VM ? 2 : 0) | (x86.flags & X86_VM && x86pIopl_() == 3 ? 4 : 0) | x86jCpu << 3) << 56;
 	memcpy(about + 48, &last, 8);
 	if (!memcmp(about, x86j_.about, sizeof(about))) {
 		return true;
@@ -2840,8 +2946,8 @@ static bool x86jView_(void) {
 		}
 		x86jForgetWrites();
 	}
-	struct X86jView v = { .base = x86.base[X86_CS], .limit = x86.limit[X86_CS], .lines = x86jLines };
-	v.mode = (x86.rights[X86_CS] & X86_BIG ? J_BIG : 0) | (x86.rights[X86_SS] & X86_BIG ? J_BIG_STACK : 0) | (x86.model == X86_486 ? J_LATER : 0) |
+	struct X86jView v = { .base = x86.base[X86_CS], .limit = x86.limit[X86_CS], .lines = x86jLines, .cpu = x86jCpu };
+	v.mode = (x86.rights[X86_CS] & X86_BIG ? J_BIG : 0) | (x86.rights[X86_SS] & X86_BIG ? J_BIG_STACK : 0) | (x86eLater_() ? J_LATER : 0) |
 		(!(x86.cr0 & X86_PG) ? 0 : J_PAGED | (x86.cpl == 3 ? J_USER : 0) | (x86.cr0 & X86_WP ? J_GUARDED : 0));
 	if (!(x86.cr0 & X86_PE)) {
 		v.mode |= v.limit == 0xffff && x86.rights[X86_CS] == (X86_READABLE | X86_WRITABLE | X86_CODE) ? J_TRUSTED | J_IN_REAL : 0;   // (else little is let)
@@ -2880,7 +2986,7 @@ static bool x86jView_(void) {
 		}
 		view = x86j_.viewCount++;
 		v.world = 1;
-		while (v.world < view && (x86j_.views[v.world].mode != v.mode || x86j_.views[v.world].limit != v.limit || x86j_.views[v.world].lines != v.lines)) {
+		while (v.world < view && (x86j_.views[v.world].mode != v.mode || x86j_.views[v.world].limit != v.limit || x86j_.views[v.world].lines != v.lines || x86j_.views[v.world].cpu != v.cpu)) {
 			v.world++;
 		}
 		v.next = *first;
@@ -2898,6 +3004,10 @@ static int x86jBlocks_(void) {
 	x86jView_();
 	uint32_t at;
 	if (!x86jWhere_(x86.ip, &at)) {
+		return 0;
+	}
+	if (!x86jRoom_()) {
+		x86jForget();
 		return 0;
 	}
 	int32_t index = x86jFindBlock_(x86.ip, at);
@@ -2927,16 +3037,20 @@ static int x86jBlocks_(void) {
 		f->selector[n] = x86.s[n];
 	}
 	f->left = x86j_.from;
+	f->pipe = 0;
 	enum X86jReason why;
 	for (;;) {
 		struct X86jBlock const* const b = &x86j_.blocks[index];
-		f->lookup[b->ip & (X86J_LOOKUP - 1)] = (struct X86jEntry) { b->ip, b->view, (uintptr_t) b->checked };
-		if (x86j_.views[b->view].mode & J_IN_REAL) {
+		if (b->view < X86J_VIEWS) {
+			f->lookup[b->ip & (X86J_LOOKUP - 1)] = (struct X86jEntry) { b->ip, b->view, (uintptr_t) b->checked };
+		}
+		if (b->view < X86J_VIEWS && x86j_.views[b->view].mode & J_IN_REAL) {
 			f->far[b->ip & (X86J_LOOKUP - 1)] = (struct X86jEntry) { b->ip | x86j_.views[b->view].base << 12, x86j_.views[b->view].world, (uintptr_t) b->checked };
 		}
 		enum X86jReason (*enter)(void*);
 		memcpy(&enter, &x86j_.enter, sizeof(enter));
 		why = enter(b->entry);
+		x86.pipe = x86j_.pipes[f->pipe];
 		if (x86j_.views[x86j_.view].mode & J_IN_REAL) {
 			for (unsigned n = 0; n < 6; n++) {
 				x86.s[n] = (uint16_t) f->selector[n];
@@ -2951,6 +3065,10 @@ static int x86jBlocks_(void) {
 			}
 		}
 		if (why > J_LOOK || !x86jWhere_(f->ip, &at)) {
+			break;
+		}
+		if (!x86jRoom_()) {
+			x86jForget();
 			break;
 		}
 		index = x86jFindBlock_(f->ip, at);

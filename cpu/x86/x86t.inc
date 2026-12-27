@@ -36,7 +36,7 @@ struct X86tInst {
 	uint8_t byte, sib;                // ModRM and what follows it
 	uint8_t prefixes, others, length; // (others: those that aren't for a size; the length has them all)
 	uint8_t size;                     // its operands' bytes when not 1
-	bool narrow, mmx;                 // 16-bit addresses; the processor is one with MMX
+	bool narrow, mmx, repeats;        // 16-bit addresses; the processor is one with MMX; a string instruction that is repeated
 	uint8_t precision;                // the control word's
 	int16_t own;                      // its clocks, for those whose clocks x86tFacts_ doesn't know, or -1
 };
@@ -313,7 +313,7 @@ static bool x86tMultiplies_(const struct X86tInst* i) {
 }
 // The clocks this one takes besides those already counted, and what the pipes are after it
 static unsigned x86tTake_(struct X86tPipe* p, const struct X86tInst* i) {
-	unsigned const op = i->op, before = i->prefixes + (!i->mmx && op >= 0x100 && (op & 0x1f0) != 0x180);
+	unsigned const op = i->op, before = i->prefixes - i->repeats + (!i->mmx && op >= 0x100 && (op & 0x1f0) != 0x180);
 	bool const floats = op >= 0xd8 && op < 0xe0;
 	if (floats) {
 		if (op == 0xd9 && (i->byte & 0xf8) == 0xc8) {
@@ -365,5 +365,10 @@ static unsigned x86tTake_(struct X86tPipe* p, const struct X86tInst* i) {
 	*p = (struct X86tPipe) { .mate = waits, .changes = waits && f.changes, .stack = waits ? f.stack : 0, .waited = waits && stall, .first = waits ? (own - 1) & 3 : 0,
 		.writes = waits ? f.writes : 0, .earlier = waits && !before ? fresh : 0, .fresh = waits ? 0 : f.writes,
 		.results = p->results, .compared = p->compared, .busy = p->busy };
+	if (i->repeats) {
+		// (How often isn't known here: whatever else was being done is taken to be done by then)
+		*p = (struct X86tPipe) { 0 };
+		return clocks;
+	}
 	return x86tLeaves_(i) ? clocks + x86tJump_(p, jumps) : clocks;
 }
