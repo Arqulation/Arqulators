@@ -1256,6 +1256,39 @@ static void nibSyncLength(void) {
 	}
 }
 
+// Without syncs, the second time around begins anywhere in a byte: a turn is as many cells as it is, not whole bytes. Filler has no length
+// that can be told.
+static void nibTurnInCells(void) {
+	enum { TURN = 62543, TRACK = 8192 };
+	static const uint8_t bytes[8] = { 0x49, 0x65, 0xA9, 0xD6, 0x5A, 0xB5, 0x96, 0xAD };
+	static uint8_t nib[256 + TRACK], line[TURN / 8 + 2];
+	for (unsigned filler = 0; filler < 2; filler++) {
+		memset(nib, 0, sizeof(nib));
+		memcpy(nib, "MNIB-1541-RAW\1\0\0", 16);
+		nib[16] = 2, nib[17] = 0x43;
+		uint32_t seed = 29;
+		for (uint32_t k = 0; k < sizeof(line); k++) {
+			seed = seed * 1103515245 + 12345;
+			line[k] = filler ? 0x55 : bytes[seed >> 16 & 7];
+		}
+		for (uint32_t n = 0; n < TRACK * 8; n++) {
+			uint32_t const at = n % TURN;
+			nib[256 + (n >> 3)] |= (uint8_t) ((line[at >> 3] >> (~at & 7) & 1) << (~n & 7));
+		}
+		uint8_t const first = nib[256];
+		nib[256] ^= filler ? 0 : 0x30;
+		struct ArqDisk* const disk = arqDiskOpenCommodore(nib, sizeof(nib));
+		const struct ArqDiskTrack* const t = disk ? arqDiskTrack(disk, 0, 0) : NULL;
+		if (filler) {
+			check("filler isn't given a length in cells", t ? t->count % 8 : 1, 0);
+		} else {
+			check("a turn without syncs is as many cells as it is", t ? t->count : 0, TURN);
+			check("and begins with a whole byte", t ? t->cells[0] : 0, first);
+		}
+		arqDiskClose(disk);
+	}
+}
+
 int main(void) {
 	sectorImage(80, 2, 9);
 	sectorImage(80, 1, 9);
@@ -1282,6 +1315,7 @@ int main(void) {
 	nibAlike();
 	nibFirstByte();
 	nibSyncLength();
+	nibTurnInCells();
 	dmkDisk();
 	trdDisk();
 	d88Disk();

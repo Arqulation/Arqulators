@@ -503,6 +503,39 @@ static uint32_t nibLostSync(const uint8_t* b, uint32_t again) {
 	return b[0] & 0x80 || ones >= 10 ? 0 : ones >= 2 ? 1 : 2;
 }
 
+// Where a track has no syncs, the bytes of the second time around needn't begin where those of the first do: how many cells its turn has, found
+// cell by cell, or 0 where that can't be told (all of it filler, or nothing that comes again)
+static uint32_t nibTurnCells(const uint8_t* b, unsigned speed) {
+	enum { CELLS = NIB_TRACK * 8, FIRST = 16, FEWEST = 1024 };
+	uint32_t const usual = cbmTurn(speed) * 8, least = usual - usual / 20, room = CELLS - FIRST - FEWEST;
+	uint32_t const most = usual + usual / 20 < room ? usual + usual / 20 : room;
+	for (uint32_t n = 0, ones = 0; n < CELLS; n++) {
+		ones = bitOf(b, n) ? ones + 1 : 0;
+		if (ones == 10) {
+			return 0;
+		}
+	}
+	uint32_t best = 0, others = UINT32_MAX, bestWrong = UINT32_MAX;  // wrong cells in 4096
+	for (uint32_t turn = least; turn <= most; turn++) {
+		uint32_t const bytes = (CELLS - FIRST - turn) / 8, shift = turn & 7;
+		uint32_t wrong = 0;
+		for (uint32_t k = 0; k < bytes; k++) {
+			const uint8_t* const two = b + ((FIRST + turn) >> 3) + k;
+			uint8_t const second = (uint8_t) (two[0] << shift | (shift ? two[1] >> (8 - shift) : 0));
+			for (uint8_t x = b[FIRST / 8 + k] ^ second; x; x &= (uint8_t) (x - 1)) {
+				wrong++;
+			}
+		}
+		wrong = wrong * 4096 / (bytes * 8);
+		if (wrong < bestWrong) {
+			others = bestWrong, bestWrong = wrong, best = turn;
+		} else if (wrong < others) {
+			others = wrong;
+		}
+	}
+	return bestWrong <= 4096 / 50 && others >= 4096 / 20 ? best : 0;
+}
+
 static bool nibTrack(const uint8_t* file, size_t size, unsigned half, struct ArqDiskTrack* out) {
 	unsigned speed, above;
 	const uint8_t* b = nibFind(file, size, half, &speed);
@@ -518,6 +551,21 @@ static bool nibTrack(const uint8_t* file, size_t size, unsigned half, struct Arq
 	uint32_t start, again;
 	uint32_t const length = nibTurn(b, speed, &start, &again);
 	uint8_t turn[NIB_TRACK + 3];
+	uint32_t const cells = nibTurnCells(b, speed);
+	if (cells && cells != length * 8) {
+		// (Its first byte is often half of another: the second time it's whole)
+		memcpy(turn, b, (cells + 7) / 8);
+		for (uint32_t n = 0; n < 8; n++) {
+			turn[0] = (uint8_t) (turn[0] << 1 | bitOf(b, cells + n));
+		}
+		if (!finish(out, turn, (cells + 7) / 8)) {
+			return false;
+		}
+		out->count = cells;
+		nibPatches(out);
+		nibJoins(out);
+		return true;
+	}
 	uint32_t const before = again - start, lost = nibLostSync(b, again);
 	memcpy(turn, b + start, before);
 	// (On a track without syncs the program began anywhere, and its first byte is often half of another. The second time it's whole)
