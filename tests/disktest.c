@@ -1325,6 +1325,64 @@ static void nibBlanks(void) {
 	arqDiskClose(disk);
 }
 
+// Tracks that each have one very long sync begin after it, wherever in the file it is. Where no sync is so long they begin as they did.
+static void nibAligned(void) {
+	enum { TURN = 7142, TRACK = 8192, LONG = 60, SYNC = 5, BLOCK = 649 };
+	static const uint8_t bytes[8] = { 0x49, 0x65, 0xA9, 0xD6, 0x5A, 0xB5, 0x96, 0xAD };
+	static const uint32_t places[3] = { 1300, 4000, 6400 };
+	static uint8_t nib[256 + 3 * TRACK], line[TURN];
+	for (unsigned without = 0; without < 2; without++) {
+		memset(nib, 0, sizeof(nib));
+		memcpy(nib, "MNIB-1541-RAW\1\0\0", 16);
+		uint32_t seed = 41;
+		for (uint32_t k = 0; k < TURN; k++) {
+			seed = seed * 1103515245 + 12345;
+			line[k] = (k >= TURN - LONG && !without) || k % BLOCK >= BLOCK - SYNC ? 0xFF : bytes[seed >> 16 & 7];
+		}
+		// (what comes after the long one, and nowhere else)
+		line[0] = 0x52, line[1] = 0x4B;
+		for (unsigned i = 0; i < 3; i++) {
+			nib[16 + 2 * i] = (uint8_t) (2 + 2 * i), nib[17 + 2 * i] = 2;
+			for (uint32_t k = 0; k < TRACK; k++) {
+				nib[256 + i * TRACK + k] = line[(k + places[i]) % TURN];
+			}
+		}
+		struct ArqDisk* const disk = arqDiskOpenCommodore(nib, sizeof(nib));
+		unsigned aligned = 0;
+		for (unsigned i = 0; disk && i < 3; i++) {
+			const struct ArqDiskTrack* const t = arqDiskTrack(disk, 2 * i, 0);
+			aligned += t && t->count == TURN * 8 && t->cells[0] == 0x52 && t->cells[1] == 0x4B;
+		}
+		check("tracks with one long sync begin after it", aligned, without ? 0 : 3);
+		arqDiskClose(disk);
+	}
+}
+
+// Filler up to a long sync is no place where two fillers meet: nothing of it is weak
+static void nibFillerSync(void) {
+	enum { TURN = 7142, TRACK = 8192, FROM = 3000, FILLER = 200, LONG = 128 };
+	static const uint8_t bytes[8] = { 0x49, 0x65, 0xA9, 0xD6, 0x5A, 0xB5, 0x96, 0xAD };
+	static uint8_t nib[256 + TRACK];
+	memset(nib, 0, sizeof(nib));
+	memcpy(nib, "MNIB-1541-RAW\1\0\0", 16);
+	nib[16] = 2, nib[17] = 2;
+	uint32_t seed = 7;
+	for (uint32_t k = 0; k < TRACK; k++) {
+		seed = (k % TURN ? seed : 7) * 1103515245 + 12345;
+		uint32_t const at = k % TURN;
+		nib[256 + k] = at >= FROM && at < FROM + FILLER ? 0x55 : at >= FROM + FILLER && at < FROM + FILLER + LONG ? 0xFF : bytes[seed >> 16 & 7];
+	}
+	struct ArqDisk* const disk = arqDiskOpenCommodore(nib, sizeof(nib));
+	const struct ArqDiskTrack* const t = disk ? arqDiskTrack(disk, 0, 0) : NULL;
+	unsigned weak = 0;
+	for (uint32_t k = 0; t && t->weak && k < t->count / 8; k++) {
+		weak += t->weak[k] != 0;
+	}
+	check("filler up to a sync has a track", t != NULL, 1);
+	check("and nothing of it is weak", weak, 0);
+	arqDiskClose(disk);
+}
+
 int main(void) {
 	sectorImage(80, 2, 9);
 	sectorImage(80, 1, 9);
@@ -1353,6 +1411,8 @@ int main(void) {
 	nibSyncLength();
 	nibTurnInCells();
 	nibBlanks();
+	nibAligned();
+	nibFillerSync();
 	dmkDisk();
 	trdDisk();
 	d88Disk();

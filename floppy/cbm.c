@@ -381,7 +381,8 @@ static void nibJoins(struct ArqDiskTrack* t) {
 		while (end < size && b[end] == b[n]) {
 			end++;
 		}
-		if (end - n >= FILLER) {
+		// (A sync is no filler: where one begins is where it was written)
+		if (end - n >= FILLER && b[n] != 0xFF) {
 			if (ended && n - ended <= ODD && b[n] != was) {
 				setWeak(t, (ended - AROUND) * 8, (n + AROUND) * 8);
 			}
@@ -485,6 +486,47 @@ static void nibBlank(struct ArqDiskTrack* t) {
 		}
 		kept = 0;
 	}
+}
+
+// A file doesn't tell where on the disk a track of it began. A disk that was made with all of them side by side can have a sync much longer
+// than its others at the beginning of each, and a protection that steps across them finds whether they still are: so that's where they begin.
+static void nibAlign(struct ArqDiskTrack* t) {
+	enum { LONG = 200, MOST = 2 };
+	uint32_t longest = 0, at = 0;
+	unsigned others = 0;
+	for (unsigned again = 0; again < 2; again++) {
+		// (twice around, as one can go across the end: its first part is known by the second time)
+		for (uint32_t n = 0, ones = 0; n < 2 * t->count; n++) {
+			uint32_t const cell = n % t->count;
+			if (bitOf(t->cells, cell)) {
+				ones++;
+				continue;
+			}
+			if (n >= t->count && !again && ones > longest) {
+				longest = ones, at = cell;
+			}
+			others += n >= t->count && again && ones * 2 >= longest;
+			ones = 0;
+		}
+	}
+	if (longest < LONG || others > MOST || !at) {
+		return;
+	}
+	uint8_t* const old[2] = { t->cells, t->weak };
+	uint8_t* now[2] = { NULL, NULL };
+	for (unsigned i = 0; i < 2 && old[i]; i++) {
+		now[i] = calloc((t->count + 7) / 8, 1);
+		if (!now[i]) {
+			free(now[0]);
+			return;
+		}
+		for (uint32_t n = 0, from = at; n < t->count; n++, from = from + 1 < t->count ? from + 1 : 0) {
+			now[i][n >> 3] |= (uint8_t) (bitOf(old[i], from) << (~n & 7));
+		}
+	}
+	free(old[0]);
+	free(old[1]);
+	t->cells = now[0], t->weak = now[1];
 }
 
 static const uint8_t* nibFind(const uint8_t* file, size_t size, unsigned half, unsigned* speed) {
@@ -625,6 +667,7 @@ static bool nibTrack(const uint8_t* file, size_t size, unsigned half, struct Arq
 	nibJoins(out);
 	nibSyncs(out);
 	nibBlank(out);
+	nibAlign(out);
 	return true;
 }
 
