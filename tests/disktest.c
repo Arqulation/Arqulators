@@ -1020,7 +1020,7 @@ static void nibShortSync(void) {
 	nib[16] = 2, nib[17] = 3;
 	uint32_t seed = 1;
 	for (uint32_t k = 0; k < TRACK; k++) {
-		static const uint8_t bytes[8] = { 0x49, 0x65, 0xA9, 0xD6, 0x5B, 0xB5, 0x96, 0xAD };
+		static const uint8_t bytes[8] = { 0x49, 0x65, 0xA9, 0xD6, 0x5A, 0xB5, 0x96, 0xAD };
 		seed = k == TURN ? 1 : seed;
 		seed = seed * 1103515245 + 12345;
 		nib[256 + k] = k % TURN < 6 ? 0x49 : bytes[seed >> 16 & 7];
@@ -1046,7 +1046,7 @@ static void nibLongTurn(void) {
 	nib[16] = 2, nib[17] = 3;
 	uint32_t seed = 5;
 	for (uint32_t k = 0; k < TURN; k++) {
-		static const uint8_t bytes[8] = { 0x49, 0x65, 0xA9, 0xD6, 0x5B, 0xB5, 0x96, 0xAD };
+		static const uint8_t bytes[8] = { 0x49, 0x65, 0xA9, 0xD6, 0x5A, 0xB5, 0x96, 0xAD };
 		seed = seed * 1103515245 + 12345;
 		uint32_t const in = k < FIRST ? k : (k - FIRST) % BLOCK;
 		bool const sync = k >= TURN - 5 || (k >= FIRST && k < FIRST + 20 * BLOCK && in < 5);
@@ -1073,7 +1073,7 @@ static void nibPatch(void) {
 		nib[16] = 2, nib[17] = 3;
 		uint32_t seed = 3;
 		for (uint32_t k = 0; k < TRACK; k++) {
-			static const uint8_t bytes[8] = { 0x55, 0x65, 0xA9, 0xD6, 0x5B, 0xB5, 0x96, 0xAD };
+			static const uint8_t bytes[8] = { 0x55, 0x65, 0xA9, 0xD6, 0x5A, 0xB5, 0x96, 0xAD };
 			seed = (k == TURN ? 3 : seed) * 1103515245 + 12345;
 			uint32_t const in = k % TURN;
 			nib[256 + k] = in >= TURN - 5 ? 0xFF : in == 0 ? 0x55 : bytes[seed >> 16 & 7];
@@ -1109,7 +1109,7 @@ static void nibJoin(void) {
 		nib[16] = 2, nib[17] = 3;
 		uint32_t seed = 9;
 		for (uint32_t k = 0; k < TRACK; k++) {
-			static const uint8_t bytes[8] = { 0x55, 0x65, 0xA9, 0xD6, 0x5B, 0xB5, 0x96, 0xAD };
+			static const uint8_t bytes[8] = { 0x55, 0x65, 0xA9, 0xD6, 0x5A, 0xB5, 0x96, 0xAD };
 			seed = (k == TURN ? 9 : seed) * 1103515245 + 12345;
 			uint32_t const in = k % TURN;
 			nib[256 + k] = in >= TURN - 5 ? 0xFF : in == 0 ? 0x55 : bytes[seed >> 16 & 7];
@@ -1140,7 +1140,7 @@ static void nibNoisyGap(void) {
 	nib[16] = 2, nib[17] = 3;
 	uint32_t seed = 11;
 	for (uint32_t k = 0; k < TURN; k++) {
-		static const uint8_t bytes[8] = { 0x49, 0x65, 0xA9, 0xD6, 0x5B, 0xB5, 0x96, 0xAD };
+		static const uint8_t bytes[8] = { 0x49, 0x65, 0xA9, 0xD6, 0x5A, 0xB5, 0x96, 0xAD };
 		seed = seed * 1103515245 + 12345;
 		uint32_t const in = k < FIRST ? BLOCK - FIRST + k : (k - FIRST) % BLOCK;
 		turn[k] = in >= BLOCK - 5 && (k < FIRST || k > GAP_ENDS + 100) ? 0xFF : bytes[seed >> 16 & 7];
@@ -1166,7 +1166,7 @@ static void nibMidSector(void) {
 	nib[16] = 2, nib[17] = 2;
 	uint32_t seed = 13;
 	for (uint32_t k = 0; k < TURN; k++) {
-		static const uint8_t bytes[8] = { 0x49, 0x65, 0xA9, 0xD6, 0x5B, 0xB5, 0x96, 0xAD };
+		static const uint8_t bytes[8] = { 0x49, 0x65, 0xA9, 0xD6, 0x5A, 0xB5, 0x96, 0xAD };
 		seed = seed * 1103515245 + 12345;
 		uint32_t const in = k < FIRST ? BLOCK - FIRST + k : (k - FIRST) % BLOCK;
 		turn[k] = k && in >= BLOCK - 5 ? 0xFF : k ? bytes[seed >> 16 & 7] : 0x5A;
@@ -1188,7 +1188,7 @@ static void nibAlike(void) {
 	memset(nib, 0, sizeof(nib));
 	memcpy(nib, "MNIB-1541-RAW\1\0\0", 16);
 	nib[16] = 2, nib[17] = 3;
-	static const uint8_t bytes[8] = { 0x49, 0x65, 0xA9, 0xD6, 0x5B, 0xB5, 0x96, 0xAD };
+	static const uint8_t bytes[8] = { 0x49, 0x65, 0xA9, 0xD6, 0x5A, 0xB5, 0x96, 0xAD };
 	for (uint32_t k = 0; k < TURN; k++) {
 		bool const gap = k >= GAP && k < GAP + GAP_LONG;
 		uint32_t const at = (k < GAP ? k : k - GAP_LONG) + BLOCK - FIRST, in = at % BLOCK, number = at / BLOCK % 21;
@@ -1207,7 +1207,7 @@ static void nibAlike(void) {
 // On a track without syncs, a first byte that was heard wrong is taken from where it comes again
 static void nibFirstByte(void) {
 	enum { TURN = 7212, TRACK = 8192 };
-	static const uint8_t bytes[8] = { 0x49, 0x65, 0xA9, 0xD6, 0x5B, 0xB5, 0x96, 0xAD };
+	static const uint8_t bytes[8] = { 0x49, 0x65, 0xA9, 0xD6, 0x5A, 0xB5, 0x96, 0xAD };
 	static uint8_t nib[256 + TRACK];
 	memset(nib, 0, sizeof(nib));
 	memcpy(nib, "MNIB-1541-RAW\1\0\0", 16);
@@ -1224,6 +1224,36 @@ static void nibFirstByte(void) {
 	check("a turn without syncs is as long as it is", t ? t->count : 0, TURN * 8);
 	check("and has its first byte as it's heard the second time", t ? t->cells[0] : 0, first);
 	arqDiskClose(disk);
+}
+
+// A sync that cuts off the byte before it, where that ends in the sync's first 1s, is as long as it was written: 40 cells here. A single 1
+// before a sync belongs to the gap, and stays.
+static void nibSyncLength(void) {
+	enum { TURN = 7168, TRACK = 8192, BLOCK = 512, SYNC = 5 };
+	static const uint8_t bytes[8] = { 0x49, 0x65, 0xA9, 0xD6, 0x5A, 0xB5, 0x96, 0xAD };
+	static const struct { uint8_t before; uint32_t less; } cases[] = { { 0x57, 3 }, { 0x4B, 2 }, { 0x55, 0 }, { 0x4A, 0 } };
+	for (unsigned c = 0; c < sizeof(cases) / sizeof(*cases); c++) {
+		static uint8_t nib[256 + TRACK];
+		memset(nib, 0, sizeof(nib));
+		memcpy(nib, "MNIB-1541-RAW\1\0\0", 16);
+		nib[16] = 2, nib[17] = 2;
+		uint32_t seed = 5;
+		for (uint32_t k = 0; k < TRACK; k++) {
+			seed = (k % TURN ? seed : 5) * 1103515245 + 12345;
+			uint32_t const in = k % TURN % BLOCK;
+			nib[256 + k] = in >= BLOCK - SYNC ? 0xFF : in == BLOCK - SYNC - 1 ? cases[c].before : in ? bytes[seed >> 16 & 7] : 0x52;
+		}
+		struct ArqDisk* const disk = arqDiskOpenCommodore(nib, sizeof(nib));
+		const struct ArqDiskTrack* const t = disk ? arqDiskTrack(disk, 0, 0) : NULL;
+		check("a sync's first 1s aren't there twice", t ? t->count : 0, TURN * 8 - TURN / BLOCK * cases[c].less);
+		uint32_t longest = 0;
+		for (uint32_t i = 0, run = 0; t && i < t->count; i++) {
+			run = t->cells[i >> 3] >> (7 - (i & 7)) & 1 ? run + 1 : 0;
+			longest = run > longest ? run : longest;
+		}
+		check("and it's as long as it was written", longest, SYNC * 8 + (cases[c].before == 0x55));
+		arqDiskClose(disk);
+	}
 }
 
 int main(void) {
@@ -1251,6 +1281,7 @@ int main(void) {
 	nibMidSector();
 	nibAlike();
 	nibFirstByte();
+	nibSyncLength();
 	dmkDisk();
 	trdDisk();
 	d88Disk();

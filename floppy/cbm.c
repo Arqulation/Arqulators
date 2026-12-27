@@ -422,6 +422,36 @@ static uint32_t nibCutSync(const uint8_t* b, uint32_t size) {
 	return 0;
 }
 
+// A file has a sync's length in whole bytes only. Where the byte before was cut off by the sync, and ends in its first 1s, those come on top,
+// and a protection that times syncs finds them too long. A sync is written as whole bytes, so they're left out. (Not where it's a single 1,
+// which the gaps before syncs end in, nor of a sync of one or two bytes: it may be no longer than it has to be.)
+static void nibSyncs(struct ArqDiskTrack* t) {
+	enum { FEWEST = 3 };
+	uint32_t const size = t->count / 8;
+	uint32_t count = 0;
+	for (uint32_t n = 0; n < size; n++) {
+		uint32_t bits = 8;
+		uint8_t const byte = t->cells[n];
+		if (byte != 0xFF && n + FEWEST < size && t->cells[n + 1] == 0xFF && t->cells[n + 2] == 0xFF && t->cells[n + 3] == 0xFF) {
+			while (byte >> (8 - bits) & 1) {
+				bits--;
+			}
+			bits = bits == 7 ? 8 : bits;
+		}
+		uint8_t const weak = t->weak ? t->weak[n] : 0;
+		for (uint32_t i = 0; i < bits; i++, count++) {
+			uint8_t const mask = (uint8_t) (0x80 >> (count & 7));
+			uint8_t* const cell = t->cells + (count >> 3);
+			*cell = (uint8_t) ((*cell & ~mask) | (byte << i & 0x80 ? mask : 0));
+			if (t->weak) {
+				uint8_t* const w = t->weak + (count >> 3);
+				*w = (uint8_t) ((*w & ~mask) | (weak << i & 0x80 ? mask : 0));
+			}
+		}
+	}
+	t->count = count;
+}
+
 static const uint8_t* nibFind(const uint8_t* file, size_t size, unsigned half, unsigned* speed) {
 	for (unsigned n = 0; 0x11 + n * 2 < NIB_HEAD && NIB_HEAD + (size_t) (n + 1) * NIB_TRACK <= size; n++) {
 		if (file[0x10 + n * 2] == half + 2) {
@@ -509,6 +539,7 @@ static bool nibTrack(const uint8_t* file, size_t size, unsigned half, struct Arq
 	nibWeak(out, b, start, again, lost, cut);
 	nibPatches(out);
 	nibJoins(out);
+	nibSyncs(out);
 	return true;
 }
 
