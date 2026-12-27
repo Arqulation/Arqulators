@@ -21,6 +21,9 @@ io/z80:
   src/devices/machine/z80ctc.cpp                Copyright Wilbert Pol
   src/devices/machine/z80dma.cpp                Copyright Couriersud
 
+snd/k054539:
+  src/devices/sound/k054539.cpp, k054539.h      Copyright Olivier Galibert
+
 snd/msm6295:
   src/devices/sound/okim6295.cpp, okim6295.h    Copyright Mirko Buffoni, Aaron Giles
   src/devices/sound/okiadpcm.cpp, okiadpcm.h    Copyright Andrew Gardner, Aaron Giles

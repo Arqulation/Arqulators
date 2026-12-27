@@ -48,6 +48,8 @@ void ataControl(const struct AtaDisk* d, struct Ata* a, uint8_t data, int64_t no
 bool ataDmaAsks(const struct Ata* a);  // whether a DMA read has a word to take, with ataRead(ATA_DATA)
 uint32_t ataPlace(const struct Ata* a); // while it does, the number of the sector the words are from
 bool ataSector(struct AtaDisk* d, const struct AtaKept* k, uint32_t number, uint8_t* data);  // one read at once, for a board that fills its memory again
+bool ataSectorPut(const struct AtaDisk* d, struct AtaKept* k, uint32_t number, const uint8_t* data);  // and one written: the two are enough for a disk on another bus
+uint32_t ataSectors(const struct AtaDisk* d);  // how many it has
 bool ataIrq(const struct Ata* a);     // its interrupt line, after any of these
 void ataHappen(struct AtaDisk* d, struct Ata* a, struct AtaKept* k, int64_t now);
 void ataFrame(struct Ata* a, int64_t units);
