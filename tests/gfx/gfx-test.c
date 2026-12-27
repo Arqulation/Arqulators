@@ -1503,6 +1503,69 @@ static void testGlBottomUp(GfxDevice* d, struct Programs* p, GfxReadback* r) {
 	gfxDestroyProgram(d, coord);
 }
 
+// The compile thread, on a device made to use it: programs prepared on it become ready, one still being
+// linked is waited for by the dispatch that needs it, a program can go before its links are done, and
+// they're all kept for the next run, the ones never drawn with too.
+static void testGlThread(const char* folder) {
+	enum { MANY = 12 };
+	char error[256] = "";
+	for (int run = 0; run < 2; ++run) {
+		GfxDevice* d = gfxGlCreate(&(struct GfxGlOptions) { .getProcAddress = glFunction, .log = logged, .debug = true, .cacheDirectory = folder, .compileThread = true },
+		                           error, sizeof error);
+		CHECK(d, "no device: %s", error);
+		struct Programs p, gone;
+		CHECK(programs(d, &p) && programs(d, &gone), "no programs");
+		struct GfxState s[MANY] = { 0 }, never = { 0 };
+		never.specs[0] = 1000;
+		int const before = gfxGlProgramsLoaded(d);
+		for (uint32_t i = 0; i < MANY; ++i) {
+			s[i].specs[0] = 100 + i;
+			gfxPrepare(d, p.fill, &s[i], NULL);
+		}
+		CHECK(!gfxPrepared(d, p.fill, &never, NULL), "a program never asked for is ready");
+		// The last one first, so it's likely not begun.
+		GfxBuffer* b = gfxCreateBuffer(d, &(struct GfxBufferInfo) { 64 * 4, GFX_BUFFER_STORAGE, GFX_MEMORY_GPU });
+		GfxReadback* r = gfxCreateReadback(d, 64 * 4);
+		for (int i = MANY - 1; i >= 0; --i) {
+			bool ready = i >= MANY / 2;
+			for (int wait = 0; wait < 1000 && !(ready = ready || gfxPrepared(d, p.fill, &s[i], NULL)); ++wait) {
+				nanosleep(&(struct timespec) { 0, 10 * 1000 * 1000 }, NULL);
+			}
+			CHECK(ready, "program %d isn't ready after ten seconds", i);
+			uint32_t const add = 5;
+			gfxUse(d, p.fill, &s[i]);
+			gfxConstants(d, &add, sizeof add);
+			gfxBindBuffer(d, 0, (GfxRef) { b, 0 }, 64 * 4);
+			gfxDispatch(d, 1, 1, 1);
+			gfxReadBuffer(d, r, (GfxRef) { b, 0 }, 64 * 4);
+			const uint32_t* words = gfxReadbackWait(d, r);
+			CHECK(words && words[3] == 3 * (100 + (uint32_t) i) + 5, "program %d wrote %u", i, words ? words[3] : 0);
+		}
+		int const threaded = gfxGlProgramsThreaded(d), loaded = gfxGlProgramsLoaded(d) - before;
+		// A driver that gives no binaries back links them all again.
+		CHECK(threaded + loaded == MANY && (run || threaded == MANY), "run %d: %d programs from the thread, %d from the cache", run, threaded, loaded);
+		printf("[%s] run %d: %d programs from the compile thread, %d from the cache\n", config, run, threaded, loaded);
+		struct GfxState other = { 0 };
+		for (uint32_t i = 0; i < MANY; ++i) {
+			other.specs[0] = 200 + i;
+			gfxPrepare(d, gone.fill, &other, NULL);
+		}
+		gfxDestroyProgram(d, gone.fill);
+		gfxDestroyProgram(d, gone.color);
+		gfxDestroyProgram(d, gone.textured);
+		// These are still being linked as the device goes.
+		for (uint32_t i = 0; i < MANY; ++i) {
+			other.specs[0] = 300 + i;
+			gfxPrepare(d, p.fill, &other, NULL);
+		}
+		gfxDestroyReadback(d, r);
+		gfxDestroyBuffer(d, b);
+		int const errors = gfxGlErrors(d);
+		CHECK(!errors, "%d GL errors", errors);
+		gfxDestroy(d);
+	}
+}
+
 static void runGl(const char* name, bool es) {
 	config = name;
 	EGLDisplay const display = eglGetPlatformDisplay(EGL_PLATFORM_SURFACELESS_MESA, EGL_DEFAULT_DISPLAY, NULL);
@@ -1579,6 +1642,7 @@ static void runGl(const char* name, bool es) {
 			gfxDestroyProgram(c, q.fill);
 			gfxDestroy(c);
 		}
+		testGlThread(folder);
 		char command[256];
 		snprintf(command, sizeof command, "rm -rf %s", folder);
 		(void) !system(command);

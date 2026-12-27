@@ -172,7 +172,7 @@ void zsg2Loaded(struct Zsg2* z) {
 	z->place &= 0x3FFFFFFF;
 	for (unsigned n = 0; n < ZSG2_VOICES; n++) {
 		struct Zsg2Voice* const v = &z->voices[n];
-		v->part = v->part > 0x10000 ? 0 : v->part;
+		v->part = v->part > 0x1FFFF ? 0 : v->part;  // (a voice that has ended stays past its block)
 		v->step = v->step > 0x10000 ? 0x10000 : v->step;
 		v->before = v->before < -(1 << 24) || v->before > 1 << 24 ? 0 : v->before;
 	}

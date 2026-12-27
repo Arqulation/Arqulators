@@ -1130,7 +1130,7 @@ static void emitChainOrExit(struct Ctx* x, uint32_t pc, unsigned what, const str
 	struct Emitter* e = &x->e;
 	stat(x, what);
 	// (A state in memory may carry pending exceptions in Pipe_ID: Turbo's link compares it first.)
-	if (x->noFetch && (lazy || Lean) && codeKept(pc) && !(pc & 1) && !smcNear(pc - 4, 2)) {
+	if (x->noFetch && (lazy || Lean) && !(pc & 1) && codeKnown(pc - 4, 2)) {
 		const uint16_t w = *(const uint16_t*) hostAt(x, pc - 4);
 		const uint32_t pid = w | (uint32_t) Decode[w] << 24;
 		const uint32_t pif = *(const uint16_t*) hostAt(x, pc - 2);
@@ -1984,14 +1984,17 @@ static void emitPcRel(struct Ctx* x, unsigned op, uint16_t w, uint32_t pc)
 		wbCheck(x, 0);
 	}
 	const uint32_t L = (word ? pc : (pc & ~3u)) + disp;
-	if (op != OP_MOVA_PCREL_REG0 && Lean && pc != ~0u && x->noFetch && (L >> 25) == 3 && !SH2_RAM_CACHED(L) && !smcNear(L, 4) && x->nmarks + 2 <= sizeof(x->marks) / sizeof(x->marks[0])) {
-		// A literal of the work RAM's: its words are marks, so a write over them drops the block.
+	if (op != OP_MOVA_PCREL_REG0 && Lean && pc != ~0u && x->noFetch && literalKnown(L) && x->nmarks + 2 <= sizeof(x->marks) / sizeof(x->marks[0])) {
+		// A literal of the work RAM's (its words are marks, so a write over them drops the block) or the ROM's.
 		x->marks[x->nmarks++] = L;
 		if (word) {
 			imm(x, 0, (uint32_t) (int16_t) wordAt(L));
 		} else {
 			x->marks[x->nmarks++] = L + 2;
 			imm(x, 0, (uint32_t) wordAt(L) << 16 | wordAt(L + 2));
+		}
+		if (codeFixed(L)) {
+			tsStep(x);  // (from the cache)
 		}
 		tsStep(x);
 		st(x, 0, OFF_R(n));
@@ -2291,7 +2294,7 @@ static void emitSlotAndOn(struct Ctx* x, uint32_t constTarget, uint16_t slotWord
 // into memory: the place's block is branched to, and the state written only where it has to be.
 static bool lazyTarget(const struct Ctx* x, uint32_t T)
 {
-	return x->noFetch && T != ~0u && !(T & 1) && codeKept(T) && codeKept(T + 2) && !smcNear(T, 2) &&
+	return x->noFetch && T != ~0u && !(T & 1) && codeKnown(T, 2) &&
 	       x->nmarks + 2 <= sizeof(x->marks) / sizeof(x->marks[0]);
 }
 

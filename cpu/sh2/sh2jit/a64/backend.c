@@ -63,6 +63,9 @@ static a64ins* StubBoundary[2];  // a boundary's slow path: x9 the state writer 
 static a64ins* StubResume[2];
 void* ResumeStub[2];
 static a64ins* StubDiv[2];       // Turbo's: the division unit's register at w1 read into w0, or (1) written with w2
+#ifdef SH2_WINDOW
+static a64ins* StubWindow[2][3];  // Turbo's: a write of w2 at w1, of 1, 2 or 4 bytes
+#endif
 static a64ins* StubJump[2];      // Turbo's: a jump to w2 that found no block (jumpSeen), or the limit reached
 // Ic: w1 a line's address; w0 = 0 when a way of its set holds it as memory does (sh2.h ic_way), the
 // lookup then done (the LRU bits, ic_ok, ic_k, ic_ptr); 1 otherwise.
@@ -800,6 +803,139 @@ void backendStubs(void)
 		a64_cmp_w(e, 9, WZR);
 		a64_ret(e);
 	}
+
+#ifdef SH2_WINDOW
+	// Window: a write to where the machine takes them as plain memory (sh2config.h SH2_WINDOW), as sh2.c
+	// MemWrite() and directBusWrite() have it, the limit brought in as the helper's way back would. "Not
+	// equal" when it's something else, and nothing has been done. (x0, x9-x12 and x15-x17.)
+	for (unsigned w = 0; Lean && w < 2; w++) {
+		for (unsigned k = 0; k < 3; k++) {
+			const unsigned size = 1u << k;
+			a64ins* fail[8];
+			unsigned nfail = 0;
+			StubWindow[w][k] = e->p;
+			a64_and_w_imm(e, 9, 1, ~0x20000000u);
+			a64_lsr_w_imm(e, 9, 9, 25);
+			a64_cmp_w_imm(e, 9, 0x04000000 >> 25);
+			fail[nfail++] = a64_bcond(e, A64_NE);
+			// (Through the cache: not if one of its lines may hold it, which the write brings up to date.)
+			a64ins* const past = a64_tbnz(e, 1, 29);
+			a64_ubfm_w(e, 9, 1, 4, 9);
+			a64_add_x_lsl(e, 16, RC, 9, 6);
+			a64_add_x_lsl(e, 16, 16, 9, 4);
+			a64_mov_x_imm(e, 10, OFF(Cache) + offsetof(struct Sh2CacheEntry, Tag));
+			a64_add_x(e, 16, 16, 10);
+			a64_and_w_imm(e, 9, 1, 0x1FFFFC00);
+			a64_ldp_w(e, 10, 11, 16, 0);
+			a64_ldp_w(e, 12, 15, 16, 8);
+			a64_cmp_w(e, 9, 10);
+			a64_ccmp_w(e, 9, 11, 4, A64_NE);
+			a64_ccmp_w(e, 9, 12, 4, A64_NE);
+			a64_ccmp_w(e, 9, 15, 4, A64_NE);
+			fail[nfail++] = a64_bcond(e, A64_EQ);
+			a64_patch(past, e->p);
+			if (size > 1) {
+				a64_tst_w_imm(e, 1, size - 1);
+				fail[nfail++] = a64_bcond(e, A64_NE);
+			}
+			a64_mov_x_imm(e, 16, (uintptr_t) &SH2_WINDOW);
+			a64_ldr_x(e, 17, 16, 0);
+			fail[nfail++] = a64_cbz_x(e, 17);
+			// (Zero bytes don't always go through.)
+			if (size == 1) {
+				a64_tst_w_imm(e, 2, 0xFF);
+				fail[nfail++] = a64_bcond(e, A64_EQ);
+			} else {
+				a64ins* const plain = a64_tbz(e, 1, 17);
+				a64_mov_w_imm(e, 9, size == 2 ? 0x0101 : 0x01010101);
+				a64_mov_w(e, 10, 2);
+				if (size == 2) {
+					a64_uxth_w(e, 10, 2);
+				}
+				a64_sub_w(e, 9, 10, 9);
+				a64_mvn_w(e, 10, 10);
+				a64_and_w(e, 9, 9, 10);
+				a64_tst_w_imm(e, 9, 0x80808080);
+				fail[nfail++] = a64_bcond(e, A64_NE);
+				a64_patch(plain, e->p);
+			}
+			// w15: when the bus takes it.
+			a64_ldr_w(e, 11, 16, 8);
+			a64_cmp_w(e, RMEM, RTS);
+			a64_csel_w(e, 15, RMEM, RTS, A64_GT);
+			a64_ldr_w(e, 12, RC, OFF(BSC.last_mem_time));
+			a64_ldr_w(e, 10, RC, OFF(BSC.last_mem_type));
+			a64_cmp_w(e, 15, 12);
+			a64_csel_w(e, 10, 10, WZR, A64_EQ);
+			a64_and_w_imm(e, 10, 10, 1);
+			a64_add_w(e, 15, 15, 10);
+			a64_cmp_w(e, 15, 11);
+			fail[nfail++] = a64_bcond(e, A64_LT);
+			a64_ldr_w(e, 9, RC, OFF(DMA_PenaltyKludgeAmount));
+			fail[nfail++] = a64_cbnz_w(e, 9);
+
+			// The write, and what the data lines hold after it.
+			a64_mov_x_imm(e, 16, (uintptr_t) &SH7095_DB);
+			a64_ubfm_w(e, 9, 1, 0, 16);
+			if (size == 4) {
+				a64_str_w(e, 2, 16, 0);
+				a64_ror_w_imm(e, 10, 2, 16);
+				a64_str_w_reg(e, 10, 17, 9);
+			} else if (size == 2) {
+				a64_strh_w_reg(e, 2, 17, 9);
+				a64_and_w_imm(e, 9, 1, 2);
+				a64_eor_w_imm(e, 9, 9, 2);
+				a64_strh_w_reg(e, 2, 16, 9);
+			} else {
+				a64_eor_w_imm(e, 9, 9, 1);
+				a64_strb_w_reg(e, 2, 17, 9);
+				a64_and_w_imm(e, 9, 1, 3);
+				a64_eor_w_imm(e, 9, 9, 3);
+				a64_strb_w_reg(e, 2, 16, 9);
+			}
+			a64_ldr_w(e, 9, RC, OFF(park_ops));
+			a64_add_w_imm(e, 9, 9, 1);
+			a64_str_w(e, 9, RC, OFF(park_ops));
+			a64_mov_x_imm(e, 16, (uintptr_t) sh2IdleDirtyAt());
+			a64_mov_w_imm(e, 9, 3);
+			a64_strb_w(e, 9, 16, 0);
+
+			// The CPU goes on once its last access and the write before this one are over.
+			a64_ldr_w(e, 10, RC, OFF(MA_until));
+			a64_add_w_imm(e, RTS, RTS, 1);
+			a64_cmp_w(e, RTS, 10);
+			a64_csel_w(e, RTS, 10, RTS, A64_LT);
+			a64_ldr_w(e, 10, RC, OFF(write_finish_timestamp));
+			a64_add_w_imm(e, 10, 10, 1);
+			a64_cmp_w(e, RTS, 10);
+			a64_csel_w(e, RTS, 10, RTS, A64_LT);
+			a64_str_w(e, RTS, RC, OFF(MA_until));
+			a64_add_w_imm(e, RMEM, 15, size == 4 ? 2 * SH2_WINDOW_TIME : SH2_WINDOW_TIME);
+			a64_str_w(e, RMEM, RMEMP, 0);
+			a64_str_w(e, RMEM, RC, OFF(write_finish_timestamp));
+			a64_str_w(e, RMEM, RC, OFF(BSC.last_mem_time));
+			a64_and_w_imm(e, 9, 1, 0x07FFFFFF);
+			a64_str_w(e, 9, RC, OFF(BSC.last_mem_addr));
+			a64_str_w(e, WZR, RC, OFF(BSC.last_mem_type));
+			a64_str_w(e, RLIM, RC, OFF(jit_lim));
+			if (w == 0) {
+				a64_ldr_x(e, 16, RC, OFF(jit_next_event));
+				a64_ldr_w(e, 12, 16, 0);
+				a64_movz_w(e, 9, 0x8000, 1);
+				a64_cmp_w(e, RMEM, 12);
+				a64_csel_w(e, RLIM, 9, RLIM, A64_GE);
+			}
+			a64_cmp_w(e, WZR, WZR);
+			a64_ret(e);
+			for (unsigned i = 0; i < nfail; i++) {
+				a64_patch(fail[i], e->p);
+			}
+			a64_mov_w_imm(e, 9, 1);
+			a64_cmp_w(e, 9, WZR);
+			a64_ret(e);
+		}
+	}
+#endif
 
 	for (unsigned w = 0; Lean && w < 2; w++) {
 		StubJump[w] = e->p;
@@ -1645,7 +1781,7 @@ static void emitChainOrExit(struct Ctx* x, uint32_t pc, unsigned what, const str
 		regsFlush(x);
 	}
 	// (A state in memory may carry pending exceptions in Pipe_ID: Turbo's link compares it first.)
-	if (x->noFetch && (lazy || Lean) && codeKept(pc) && !(pc & 1) && !smcNear(pc - 4, 2)) {
+	if (x->noFetch && (lazy || Lean) && !(pc & 1) && codeKnown(pc - 4, 2)) {
 		const uint16_t w = *(const uint16_t*) (SH7095_FastMap[(pc - 4) >> SH7095_EXT_MAP_GRAN_BITS] + (pc - 4));
 		const uint32_t pid = w | (uint32_t) Decode[w] << 24;
 		const uint32_t pif = *(const uint16_t*) (SH7095_FastMap[(pc - 2) >> SH7095_EXT_MAP_GRAN_BITS] + (pc - 2));
@@ -2514,14 +2650,17 @@ static void emitPcRel(struct Ctx* x, unsigned op, uint16_t w, uint32_t pc)
 		wbCheck(x, 0);
 	}
 	const uint32_t L = (word ? pc : (pc & ~3u)) + disp;
-	if (op != OP_MOVA_PCREL_REG0 && Lean && pc != ~0u && x->noFetch && (L >> 25) == 3 && !SH2_RAM_CACHED(L) && !smcNear(L, 4) && x->nmarks + 2 + 2 * x->njoins <= sizeof(x->marks) / sizeof(x->marks[0])) {
-		// A literal of the work RAM's: its words are marks, so a write over them drops the block.
+	if (op != OP_MOVA_PCREL_REG0 && Lean && pc != ~0u && x->noFetch && literalKnown(L) && x->nmarks + 2 + 2 * x->njoins <= sizeof(x->marks) / sizeof(x->marks[0])) {
+		// A literal of the work RAM's (its words are marks, so a write over them drops the block) or the ROM's.
 		x->marks[x->nmarks++] = L;
 		if (word) {
 			regSet(x, n, (uint32_t) (int16_t) wordAt(L));
 		} else {
 			x->marks[x->nmarks++] = L + 2;
 			regSet(x, n, (uint32_t) wordAt(L) << 16 | wordAt(L + 2));
+		}
+		if (codeFixed(L)) {
+			tsStep(x);  // (from the cache)
 		}
 		tsStep(x);
 		return;
@@ -2884,7 +3023,7 @@ static void turboJump(struct Ctx* x)
 // into memory: the place's block is branched to, and the state written only where it has to be.
 static bool lazyTarget(const struct Ctx* x, uint32_t T)
 {
-	return x->noFetch && T != ~0u && !(T & 1) && codeKept(T) && codeKept(T + 2) && !smcNear(T, 2) &&
+	return x->noFetch && T != ~0u && !(T & 1) && codeKnown(T, 2) &&
 	       x->nmarks + 2 + 2 * x->njoins <= sizeof(x->marks) / sizeof(x->marks[0]);
 }
 
@@ -3515,6 +3654,32 @@ static void* compileBlock(struct Sh2* c, unsigned which, void** fast, const stru
 				if (bfLazy) {
 					icAbort(&x, constTarget, exBefore, true, (op == OP_BF || op == OP_BT) && !((constTarget + 2) & 2) && ((constTarget + 2) & ~0xFu) != (constTarget & ~0xFu) ? constTarget + 2 : 0);
 				}
+				if (Lean && !x.noFetch && constTarget == x.pageAddr && SH2_JIT_IN_RAM(constTarget)) {
+					// Round a block that compares its instructions with memory: while the two at its head, fetched
+					// by the branch, are as compiled, without leaving it.
+					a64_mov_x_imm(e, 16, host);
+					a64_ldr_w(e, 9, 16, 0);
+					imm(&x, 10, (uint32_t) wordAt(constTarget + 2) << 16 | wordAt(constTarget));
+					a64_cmp_w(e, 9, 10);
+					a64ins* const other = a64_bcond(e, A64_NE);
+					const uint16_t pend = x.tsPend;
+					// (Another word after the branch doesn't matter now.)
+					a64_mov_w(e, RSNAP, WZR);
+					x.missed = false;
+					fetchTiming(&x, constTarget, true);
+					if (op == OP_BF || op == OP_BT) {
+						fetchTiming(&x, constTarget + 2, false);
+						emitOnLazy(&x, constTarget, true);
+					} else {
+						emitSlotLazy(&x, constTarget, w1);
+					}
+					(a64_patch)(other, e->p);
+					x.tsPend = pend;
+					x.regs = regs;
+					x.wrote = wrote;
+					x.missed = missed;
+					x.srChecks = srChecks;
+				}
 				if (lz) {
 					if (op == OP_BF || op == OP_BT) {
 						fetchTiming(&x, constTarget, true);
@@ -3611,7 +3776,7 @@ static void* compileBlock(struct Sh2* c, unsigned which, void** fast, const stru
 	}
 	if (x.again) {
 		*found = x.end;
-		regsLoop(found);
+		regsLoop(found, x.noFetch);
 		linksRollback(link0);
 		return NULL;
 	}

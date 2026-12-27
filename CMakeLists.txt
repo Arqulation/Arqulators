@@ -41,6 +41,12 @@ target_compile_options(arqulators-h8 PRIVATE -Wall -Wextra)
 add_library(arqulators-mn10200 INTERFACE)
 target_include_directories(arqulators-mn10200 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/cpu/mn10200)
 
+# Analog Devices' ADSP-2105 and 2181 (cpu/adsp21xx).
+add_library(arqulators-adsp21xx STATIC cpu/adsp21xx/adsp21xx.c)
+target_include_directories(arqulators-adsp21xx PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/cpu/adsp21xx)
+set_target_properties(arqulators-adsp21xx PROPERTIES C_STANDARD 11 POSITION_INDEPENDENT_CODE ON)
+target_compile_options(arqulators-adsp21xx PRIVATE -Wall -Wextra)
+
 # The 65C816 (cpu/w65816), the same way: w65816.h has its registers, w65816.inc its instructions.
 add_library(arqulators-w65816 INTERFACE)
 target_include_directories(arqulators-w65816 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/cpu/w65816)
@@ -313,6 +319,13 @@ endif()
 if(NOT TARGET miniz)
 	add_subdirectory(deps/libchdr/deps/miniz-3.1.1 EXCLUDE_FROM_ALL)
 endif()
+
+# A hard disk on an ATA bus, out of a CHD (io/ata): a library, whose state is the machine's.
+add_library(arqulators-ata STATIC EXCLUDE_FROM_ALL io/ata/ata.c)
+target_include_directories(arqulators-ata PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/io/ata)
+target_link_libraries(arqulators-ata PRIVATE chdr-static)
+set_target_properties(arqulators-ata PROPERTIES C_STANDARD 11 POSITION_INDEPENDENT_CODE ON)
+target_compile_options(arqulators-ata PRIVATE -O2 -Wall -Wextra)
 
 # A .zip's members read where they are (disc/inplace.h): the discs in archives below, and the other files
 # a game brings in its zip (arqSNES's MSU-1 tracks).

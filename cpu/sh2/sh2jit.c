@@ -343,6 +343,31 @@ static unsigned cacheLine(uint32_t A)
 	return ((A >> 10) & 3) << 6 | ((A >> 4) & 0x3F);
 }
 
+// Turbo: the cartridge's ROM (sh2config.h SH2_JIT_ROM), which no write reaches: code from it is compiled as it
+// stands. (The machine calls sh2CodeChanged() if it changes it all the same.)
+bool codeFixed(uint32_t A)
+{
+#ifdef SH2_JIT_ROM
+	return Lean && A < 0x40000000 && (A & 0x1FFFFFFF) - SH2_JIT_ROM < SH2_JIT_ROM_SIZE;
+#else
+	(void) A;
+	return false;
+#endif
+}
+
+// Whether the words from A to A + n are ones compiled code can take as they are: a write over them takes it out,
+// or there's none.
+bool codeKnown(uint32_t A, uint32_t n)
+{
+	return (codeKept(A) && codeKept(A + n) && !smcNear(A, n)) || (codeFixed(A) && codeFixed(A + n));
+}
+
+// The same of a literal, read in no more time than the ROM's in the cache.
+bool literalKnown(uint32_t L)
+{
+	return ((L >> 25) == 3 && !SH2_RAM_CACHED(L) && !smcNear(L, 4)) || (L < 0x20000000 && codeFixed(L) && codeFixed(L + 2));
+}
+
 static void cacheWord(unsigned which, uint32_t a)
 {
 	sh2CacheCode[which][cacheLine(a)] |= 1u << ((a >> 1) & 7);
@@ -409,7 +434,7 @@ static void blkCount(const struct Blk* b, int d)
 		}
 		return;
 	}
-	for (uint32_t a = b->lo; a <= b->hi; a += 2) {
+	for (uint32_t a = b->lo; !codeFixed(b->lo) && a <= b->hi; a += 2) {
 		blkCountWord(a, d);
 	}
 	for (unsigned i = 0; i < b->nmarks; i++) {
@@ -423,7 +448,7 @@ static bool blkUses(const struct Blk* b, uint32_t off)
 	if (off < b->slo || off > b->shi) {
 		return false;
 	}
-	if (!((off ^ sh2CodeOff(b->lo)) >> SH2_JIT_RAM_BITS) && ((off - b->lo) & SH2_JIT_RAM_MASK) <= ((b->hi - b->lo) & SH2_JIT_RAM_MASK)) {
+	if (!codeFixed(b->lo) && !((off ^ sh2CodeOff(b->lo)) >> SH2_JIT_RAM_BITS) && ((off - b->lo) & SH2_JIT_RAM_MASK) <= ((b->hi - b->lo) & SH2_JIT_RAM_MASK)) {
 		return true;
 	}
 	for (unsigned i = 0; i < b->nmarks; i++) {
@@ -446,6 +471,17 @@ static void blkJoin(int32_t id, uint32_t a)
 
 void blockKeep(unsigned which, const struct Sh2* c, uint32_t lo, uint32_t hi, const uint32_t* marks, unsigned nmarks, bool noFetch, void* code, void* fast)
 {
+	// (The ROM's words need no marks.)
+	uint32_t kept[2 * BLOCK_MAX + 8];
+	unsigned n = 0;
+	for (unsigned i = 0; i < nmarks; i++) {
+		if (!codeFixed(marks[i])) {
+			kept[n++] = marks[i];
+		}
+	}
+	marks = kept;
+	nmarks = n;
+	const bool fixed = codeFixed(lo);
 	const int32_t id = BlkCount++;
 	struct Blk* b = &Blks[id];
 	b->code = code;
@@ -459,7 +495,10 @@ void blockKeep(unsigned which, const struct Sh2* c, uint32_t lo, uint32_t hi, co
 	b->src = SrcUsed;
 	b->slo = sh2CodeOff(lo) & ~1u;
 	b->shi = sh2CodeOff(hi) & ~1u;
-	if (b->shi < b->slo) {
+	if (fixed) {
+		b->slo = SH2_CODE_SPAN - 2;
+		b->shi = 0;
+	} else if (b->shi < b->slo) {
 		b->slo = 0;
 		b->shi = SH2_CODE_SPAN - 2;
 	}
@@ -483,7 +522,7 @@ void blockKeep(unsigned which, const struct Sh2* c, uint32_t lo, uint32_t hi, co
 	BlkHeads[BLK_HASH(which, b->pc)] = id;
 	if (noFetch) {
 		// (With the word past the last instruction, a delay slot or what the end's state carries.)
-		for (uint32_t a = lo; a <= hi; a += 2) {
+		for (uint32_t a = lo; !fixed && a <= hi; a += 2) {
 			blkJoin(id, a);
 		}
 		for (unsigned i = 0; i < nmarks; i++) {
@@ -548,7 +587,7 @@ void jumpSeen(struct Sh2* c, uint32_t target)
 	c->Pipe_ID = w | (uint32_t) Decode[w] << 24;
 	c->Pipe_IF = sh2JitFetchWord(c, target + 2);
 	const struct Entry* en = &Table[c->which][TABLE_INDEX(c->PC)];
-	if (en->fast && en->pc == c->PC && en->pipe_id == c->Pipe_ID && en->pipe_if == c->Pipe_IF && codeKept(target) && noFetchAt(target)) {
+	if (en->fast && en->pc == c->PC && en->pipe_id == c->Pipe_ID && en->pipe_if == c->Pipe_IF && (codeKept(target) || codeFixed(target)) && noFetchAt(target)) {
 		Jumps[c->which][JUMP_INDEX(target)] = (struct Sh2Jump) { target, en->fast };
 	}
 }
@@ -563,7 +602,7 @@ bool codeKept(uint32_t A)
 bool noFetchAt(uint32_t A0)
 {
 	// (Code an SH-2 keeps writing over gets the compare back; a cache's array has no compare.)
-	return (codeKept(A0) && !smcNear(A0, BLOCK_MAX * 2 + 8)) || (A0 >> 29) == 6;
+	return (codeKept(A0) && !smcNear(A0, BLOCK_MAX * 2 + 8)) || (codeFixed(A0) && codeFixed(A0 + BLOCK_MAX * 2 + 8)) || (A0 >> 29) == 6;
 }
 
 // The words of a line of a cache's data array (as sh2.h sh2CacheCode) that a block taken from it uses.
@@ -654,15 +693,17 @@ static void* blockAgain(const struct Sh2* c, unsigned which, void** fast)
 		for (uint32_t a = b->lo; same && a <= b->hi; a += 2) {
 			same = *src++ == wordAt(a);
 		}
+		uint32_t at = b->lo;
 		for (unsigned k = 0; same && k < b->nmarks; k++, src += 2) {
 			same = src[1] == wordAt(src[0]);
+			at = same || !codeFixed(at) ? at : src[0];
 		}
 		if (!same) {
 			// (An SH-2 wrote other instructions over it and they run: code that changes itself, by
 			// 256 bytes as sh2CodeSmc counts it.)
 			if (b->byCpu) {
 				b->byCpu = false;
-				uint8_t* const n = &sh2CodeSmc[sh2CodeOff(b->lo) >> 8];
+				uint8_t* const n = &sh2CodeSmc[sh2CodeOff(at) >> 8];
 				*n += *n < 255;
 			}
 			continue;
@@ -1203,6 +1244,10 @@ static bool spinOp(uint16_t w, uint32_t* reads, uint32_t* writes, bool* load)
 		return true;
 	case 0xC: {
 		const unsigned kind = (w >> 8) & 0xF;
+		if (kind == 0xC) {
+			*reads = 1 | 1u << SPIN_GBR, *writes = t, *load = true;  // tst.b #imm,@(R0,GBR)
+			return true;
+		}
 		if (kind >= 4 && kind <= 6) {
 			*reads = 1u << SPIN_GBR, *writes = 1, *load = true;  // mov.x @(disp,GBR),R0
 			return true;
@@ -1220,8 +1265,15 @@ static bool spinSlotOp(uint16_t w, uint32_t* reads, uint32_t* writes, bool* load
 	return (w & 0xB000) != 0x9000 && spinOp(w, reads, writes, load);
 }
 
+// Whether an instruction gives a register a new value from its old one (else a round that starts with what the
+// last one left in it can come to leave the same).
+static inline bool spinSum(uint16_t w)
+{
+	return (w >> 12) == 0x7 || (w & 0xF00B) == 0x3008 || ((w >> 12) == 0x4 && (w & 0xFF) != 0x11 && (w & 0xFF) != 0x15);
+}
+
 struct Spin {
-	uint32_t head, needs, written;
+	uint32_t head, needs, written, sums;
 	unsigned ops;
 	bool back, load;
 };
@@ -1254,6 +1306,7 @@ static void spinWalk(struct Spin* s, uint32_t pc, uint32_t written, uint32_t nee
 			bool ok = true, slotLoad = false;
 			if (slot) {
 				ok = spinSlotOp(wordAt(pc + 2), &reads, &writes, &slotLoad);
+				s->sums |= ok && spinSum(wordAt(pc + 2)) ? writes : 0;
 				wants |= ok ? reads & ~after : 0;
 				after |= ok ? writes : 0;
 			}
@@ -1277,6 +1330,7 @@ static void spinWalk(struct Spin* s, uint32_t pc, uint32_t written, uint32_t nee
 		}
 		needs |= reads & ~written;
 		written |= writes;
+		s->sums |= spinSum(w) ? writes : 0;
 		load |= loads;
 		pc += 2;
 	}
@@ -1289,11 +1343,22 @@ bool spinLoop(uint32_t T, uint32_t B)
 	}
 	struct Spin s = { .head = T };
 	spinWalk(&s, T, 0, 0, false, true);
+#ifdef SH2_POLL_PORTS
+	return s.back && s.load && s.ops < SPIN_OPS && !(s.needs & s.written & s.sums);
+#else
 	return s.back && s.load && s.ops < SPIN_OPS && !(s.needs & s.written);
+#endif
 }
 
 // Whether the round worked out looked for the other CPU's signal.
 static bool SpinSignal;
+
+#ifdef SH2_POLL_TIMED_WORD
+// The time up to which what the round read stays, and whether it reads the bits that only time moves the
+// other way round.
+static int32_t SpinUntil;
+static bool SpinTimed, SpinFlip;
+#endif
 
 // What a read gives, if it's of something that stays as it is while this CPU's turn lasts.
 static bool spinRead(unsigned which, uint32_t A, unsigned size, uint32_t* v)
@@ -1324,6 +1389,16 @@ static bool spinRead(unsigned which, uint32_t A, unsigned size, uint32_t* v)
 		} else if ((A >> 4) == (SH2_POLL_PORTS >> 4)) {
 			word[i] = SH2_POLL_PORT(which, at);
 #endif
+#ifdef SH2_POLL_TIMED_WORD
+		} else if ((A >> 4) == (SH2_POLL_TIMED >> 4)) {
+			int32_t until;
+			if (!SH2_POLL_TIMED_WORD(which, at, MAX(SH7095_mem_timestamp, CPU[which].timestamp), &word[i], &until)) {
+				return false;
+			}
+			SpinTimed = true;
+			SpinUntil = MIN(SpinUntil, until);
+			word[i] ^= SpinFlip ? SH2_POLL_TIMED_BITS : 0;
+#endif
 		} else if ((A >> 6) == (0xFFFFFF40u >> 6) && size > 1) {
 			word[i] = 0;  // (the user break controller's, which sh2.c doesn't have: OnChipRegRead)
 		} else {
@@ -1345,8 +1420,9 @@ enum { SPIN_READS = 12, SPIN_SEEN = 4, SPIN_PIECES = 6 };
 struct SpinSeen {
 	uint32_t head, needs, lo, hi;
 	unsigned reads, words, pieces;  // (pieces: 0 with nothing seen)
+	bool either;  // the bits that time moves make no difference (out of the reads' masks)
 	uint32_t r[SPIN_REGS];
-	struct { uint32_t at, size, value; } read[SPIN_READS];
+	struct { uint32_t at, size, value, mask; } read[SPIN_READS];
 	struct { uint32_t pc; unsigned words; uintptr_t host; } piece[SPIN_PIECES];  // the code, straight on
 	uint16_t code[2 * SPIN_ROUND];  // (a round's most: each step a word and its slot's)
 };
@@ -1363,6 +1439,7 @@ static bool spinNoted(unsigned which, uint32_t A, unsigned size, uint32_t* v)
 		s->read[s->reads].at = A;
 		s->read[s->reads].size = size;
 		s->read[s->reads].value = *v;
+		s->read[s->reads].mask = ~0u;
 	}
 	s->reads++;
 	return true;
@@ -1394,9 +1471,18 @@ static uint32_t spinReg(const struct Sh2* c, unsigned n)
 	return n < 16 ? c->R[n] : n == SPIN_T ? c->SR & 1 : c->GBR;
 }
 
-static bool spinAgain(const struct Sh2* c, const struct SpinSeen* s, uint32_t head)
+static inline void spinStart(void)
 {
 	SpinSignal = false;
+#ifdef SH2_POLL_TIMED_WORD
+	SpinUntil = INT32_MAX;
+	SpinTimed = SpinFlip = false;
+#endif
+}
+
+static bool spinAgain(const struct Sh2* c, const struct SpinSeen* s, uint32_t head)
+{
+	spinStart();
 	if (s->head != head || !s->pieces) {
 		return false;
 	}
@@ -1408,7 +1494,7 @@ static bool spinAgain(const struct Sh2* c, const struct SpinSeen* s, uint32_t he
 	}
 	for (unsigned i = 0; i < s->reads; i++) {
 		uint32_t v;
-		if (!spinRead(c->which, s->read[i].at, s->read[i].size, &v) || v != s->read[i].value) {
+		if (!spinRead(c->which, s->read[i].at, s->read[i].size, &v) || ((v ^ s->read[i].value) & s->read[i].mask)) {
 			return false;
 		}
 	}
@@ -1515,6 +1601,13 @@ static bool spinStep(unsigned which, uint32_t* r, uint32_t pc, uint16_t w)
 			r[SPIN_T] = !(r[0] & (w & 0xFF));
 			return true;
 		}
+		if (n == 0xC) {
+			if (!spinNoted(which, r[0] + r[SPIN_GBR], 1, &v)) {
+				return false;
+			}
+			r[SPIN_T] = !(v & (w & 0xFF));
+			return true;
+		}
 		if (n > 8) {
 			r[0] = n == 9 ? r[0] & (w & 0xFF) : n == 0xA ? r[0] ^ (w & 0xFF) : r[0] | (w & 0xFF);
 			return true;
@@ -1529,7 +1622,7 @@ static bool spinStep(unsigned which, uint32_t* r, uint32_t pc, uint16_t w)
 	return true;
 }
 
-// The round just looked at comes back to its head: on to the turn's limit.
+// The round just looked at comes back to its head: on to the turn's limit (or to when what it reads changes).
 static void spinSkip(struct Sh2* c, uint32_t lo, uint32_t hi)
 {
 	if (SpinSignal && c == &CPU[1] && !(c->FRT.FTCSR & 0x80)) {
@@ -1537,31 +1630,27 @@ static void spinSkip(struct Sh2* c, uint32_t lo, uint32_t hi)
 		// filled (sh2.c closeSteps).
 		CPU[0].jit_close_until = c->timestamp;
 	}
-	c->timestamp = c->jit_lim;
+	int32_t t = c->jit_lim;
+#ifdef SH2_POLL_TIMED_WORD
+	t = MIN(t, SpinUntil);
+#endif
+	c->timestamp = MAX(c->timestamp, t);
 	sh2SpinSpan(c, lo, hi);
 }
 
-// At the branch back to head (spinLoop took it), before the branch's delay slot. The code may have been
-// written over since: what a round reads and writes is looked at again.
-void sh2JitSpin(struct Sh2* c, uint32_t head)
+// One round from the CPU's state as it is, noted in s: whether it comes back to head. The code may have been
+// written over since spinLoop took it: what a round reads and writes is looked at again.
+static bool spinRound(struct Sh2* c, struct SpinSeen* s, uint32_t head)
 {
 	const unsigned which = c->which;
 	uint32_t r[SPIN_REGS];
 	uint32_t needs = 0, written = 0, reads, writes, pc = head, lo = head, hi = head;
 	bool load;
-	if (c->timestamp >= c->jit_lim) {
-		return;
-	}
-	struct SpinSeen* const s = &SpinSeen[which][(head >> 1 ^ head >> 4) & (SPIN_SEEN - 1)];
-	if (spinAgain(c, s, head)) {
-		spinSkip(c, s->lo, s->hi);
-		return;
-	}
-	SpinSignal = false;
 	for (unsigned n = 0; n < SPIN_REGS; n++) {
 		r[n] = s->r[n] = spinReg(c, n);
 	}
 	SpinNote = s;
+	s->either = false;
 	s->head = head;
 	s->reads = s->words = s->pieces = 0;
 	for (unsigned i = 0; i < SPIN_ROUND; i++) {
@@ -1592,15 +1681,24 @@ void sh2JitSpin(struct Sh2* c, uint32_t head)
 			}
 			pc = bra ? braTarget(pc, w) : pc + 4 + ((uint32_t) (int8_t) w << 1);
 			if (pc == head) {
-				if (needs & written) {
-					break;
+#ifdef SH2_POLL_PORTS
+				// (What the next round starts with from this one: the same again.)
+				for (uint32_t m = needs & written; m; m &= m - 1) {
+					const unsigned n = (unsigned) __builtin_ctz(m);
+					if (r[n] != s->r[n]) {
+						return false;
+					}
 				}
+#else
+				if (needs & written) {
+					return false;
+				}
+#endif
 				s->needs = needs, s->lo = lo, s->hi = hi;
 				if (s->reads > SPIN_READS || s->pieces > SPIN_PIECES) {
 					s->pieces = 0;
 				}
-				spinSkip(c, lo, hi);
-				return;
+				return true;
 			}
 			continue;
 		}
@@ -1611,7 +1709,56 @@ void sh2JitSpin(struct Sh2* c, uint32_t head)
 		written |= writes;
 		pc += 2;
 	}
-	s->pieces = 0;
+	return false;
+}
+
+#ifdef SH2_POLL_TIMED_WORD
+// Whether the round in s comes back too with the bits that time moves the other way round, by the same reads:
+// then they're out of what the next is compared by.
+static bool spinEither(struct Sh2* c, struct SpinSeen* s, uint32_t head)
+{
+	static struct SpinSeen other;
+	SpinFlip = true;
+	const bool back = spinRound(c, &other, head);
+	SpinFlip = false;
+	if (!back || !s->pieces || other.reads != s->reads) {
+		return false;
+	}
+	for (unsigned i = 0; i < s->reads; i++) {
+		if (other.read[i].at != s->read[i].at || other.read[i].size != s->read[i].size) {
+			return false;
+		}
+	}
+	for (unsigned i = 0; i < s->reads; i++) {
+		s->read[i].mask = ~(s->read[i].value ^ other.read[i].value);
+	}
+	return true;
+}
+#endif
+
+// At the branch back to head (spinLoop took it), before the branch's delay slot.
+void sh2JitSpin(struct Sh2* c, uint32_t head)
+{
+	if (c->timestamp >= c->jit_lim) {
+		return;
+	}
+	struct SpinSeen* const s = &SpinSeen[c->which][(head >> 1 ^ head >> 4) & (SPIN_SEEN - 1)];
+	if (!spinAgain(c, s, head)) {
+		spinStart();
+		if (!spinRound(c, s, head)) {
+			s->pieces = 0;
+			return;
+		}
+#ifdef SH2_POLL_TIMED_WORD
+		s->either = SpinTimed && spinEither(c, s, head);
+#endif
+	}
+#ifdef SH2_POLL_TIMED_WORD
+	if (s->either) {
+		SpinUntil = INT32_MAX;
+	}
+#endif
+	spinSkip(c, s->lo, s->hi);
 }
 #endif
 

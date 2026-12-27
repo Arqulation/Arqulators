@@ -276,6 +276,7 @@ bool sh2SlaveStorm(int32_t bound);
 extern uint32_t SH7095_BusLock;
 // The last value on the external data bus.
 extern uint32_t SH7095_DB;
+uint8_t* sh2IdleDirtyAt(void);  // for compiled code that writes past the bus's functions
 
 void sh2Init(struct Sh2* c, unsigned which, unsigned dmaEvent, uint8_t (*exIVecFetch)(void));
 void sh2TruePowerOn(struct Sh2* c);
