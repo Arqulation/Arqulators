@@ -116,6 +116,14 @@ set_target_properties(arqulators-gm PROPERTIES C_STANDARD 11 POSITION_INDEPENDEN
 target_compile_options(arqulators-gm PRIVATE -O2 -Wall -Wextra)
 target_link_libraries(arqulators-gm PUBLIC m)
 
+# Roland's MT-32 and CM-32L (snd/mt32), ported from Munt: a library, whose state is the machine's.
+add_library(arqulators-mt32 STATIC EXCLUDE_FROM_ALL snd/mt32/mt32.c)
+target_include_directories(arqulators-mt32 PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/snd/mt32)
+set_target_properties(arqulators-mt32 PROPERTIES C_STANDARD 11 POSITION_INDEPENDENT_CODE ON)
+# (Without joined multiplications and additions it sounds the same, to the bit, on every processor)
+target_compile_options(arqulators-mt32 PRIVATE -O2 -ffp-contract=off -Wall -Wextra)
+target_link_libraries(arqulators-mt32 PUBLIC m)
+
 # The V9990 (vdp/v9990): a library, whose state is the machine's.
 add_library(arqulators-v9990 STATIC vdp/v9990/v9990.c)
 target_include_directories(arqulators-v9990 PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/vdp/v9990)

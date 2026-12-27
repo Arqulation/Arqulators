@@ -207,6 +207,11 @@ add_executable(gmtest gmtest.c)
 target_link_libraries(gmtest arqulators-gm)
 add_test(NAME gm COMMAND gmtest)
 
+# The MT-32 (snd/mt32) with ROMs made in the test (tests/mt32test.c); it takes real ones too.
+add_executable(mt32test mt32test.c)
+target_link_libraries(mt32test arqulators-mt32)
+add_test(NAME mt32 COMMAND mt32test)
+
 add_test(NAME opll COMMAND opllfuzz 1 1000000)
 set_tests_properties(opll PROPERTIES PASS_REGULAR_EXPRESSION "1000000 140 afebf9d96d1b7a8d")
 add_test(NAME opll-vrc7 COMMAND opllfuzz-vrc7 1 1000000)

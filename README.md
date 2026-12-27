@@ -118,6 +118,10 @@ layout every core's options follow, in RetroArch and in the app alike.
 - `snd/gm`: a General MIDI synthesizer (`arqulators-gm`), from arqDOS: 64 voices of a SoundFont 2 file the player brings, with
   the format's own modulators and GS's reset and drum parts; no chorus, nor modulators from the file. It takes a MIDI
   cable's bytes and gives samples at 48 kHz, and its state is flat. `tests/gmtest.c` checks it with a font of its own.
+- `snd/mt32`: Roland's MT-32 and CM-32L (`arqulators-mt32`), from arqDOS: a port to C of Munt's mt32emu, its 16-bit model of the
+  LA32 with the reverb and the output's filter. It needs the machine's two ROMs, which the player brings. It takes a MIDI cable's
+  bytes and gives samples at 48 kHz, and its state is flat. What it plays was compared with Munt's, sample for sample;
+  `tests/mt32test.c` checks it with ROMs of its own.
 - `snd/qsound`: Capcom's QSound, the DL-1425 (`arqulators-qsound`), a port of MAME's high-level emulation of
   its DSP's program, for arcade boards: sixteen voices of samples and three of ADPCM placed in stereo, with
   its echo, filters and delays. `qsound.h` has its state and `qsound.inc` its steps, which the emulator
@@ -300,7 +304,8 @@ when `ARQULATORS_SPIRV_TOOL` names one.
 Licensed under the GNU General Public License, version 2 or (at your option) any later version (`LICENSE`),
 with the parts of `gb/` that follow SameBoy under its Expat license too (`LICENSES/SameBoy.txt`) and
 `cpu/m68k`, `cpu/v30`, `cpu/w65816`, `snd/opn`, `snd/sn76489` and `vdp/tms9918`, ported from ares, under ares's ISC license too (`LICENSES/ISC-ares.txt`), `snd/opll`, made from emu2413 (MIT, `LICENSES/MIT-emu2413.txt`) and ares (ISC), `snd/opm` and `snd/opl4`, ported from
-ymfm (BSD-3-Clause, `LICENSES/BSD-3-Clause-ymfm.txt`), and `snd/msm6295`, `snd/qsound` and `io/z80`, ported from MAME, under
+ymfm (BSD-3-Clause, `LICENSES/BSD-3-Clause-ymfm.txt`), `snd/mt32`, ported from Munt (LGPL-2.1-or-later,
+`LICENSES/LGPL-2.1-Munt.txt`), and `snd/msm6295`, `snd/qsound` and `io/z80`, ported from MAME, under
 their BSD-3-Clause license too (`LICENSES/BSD-3-Clause-MAME.txt`), except
 `libretro/vulkan/libretro_vulkan.h` (MIT, its own header), `app/stb_truetype.h`
 (public domain or MIT), `app/gfx/sgsr.frag` (BSD-3-Clause, from Qualcomm's Snapdragon Game Super Resolution:
