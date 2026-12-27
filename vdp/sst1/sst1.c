@@ -68,7 +68,8 @@ static inline unsigned ditherAt(uint32_t mode, unsigned x, unsigned y) { return 
 
 // --- The frame buffer: rows one after another in each buffer, the third being the depth's or the alpha's
 
-static inline uint32_t rowOf(const struct Sst1* s) { return ((REG(INIT1) >> 4 & 15) ? (REG(INIT1) >> 4 & 15) * 128 : 1024) * 2; }
+// (A row has that many tiles of 64, counted in halves of two)
+static inline uint32_t rowOf(const struct Sst1* s) { return ((REG(INIT1) >> 4 & 15) ? (REG(INIT1) >> 4 & 15) * 64 : 1024) * 2; }
 static inline uint32_t bufferAt(const struct Sst1* s, unsigned n) { return n * (REG(INIT2) >> 11 & 0x1ff) * 4096; }
 static inline uint32_t flipped(const struct Sst1* s, uint32_t y) { return ((REG(INIT3) >> 22) - y) & 1023; }
 // (Within the memory, two bytes at a time)
@@ -1016,7 +1017,8 @@ static void timing(struct Sst1* s) {
 	uint64_t const across = (REG(H_SYNC) & 0xff) + (REG(H_SYNC) >> 16 & 0x3ff) + 2, down = (REG(V_SYNC) & 0xfff) + (REG(V_SYNC) >> 16 & 0xfff);
 	// The DAC's first clock: 14.31818 MHz by M + 2 over N + 2 and a power of two
 	uint64_t const m = (s->pll[0][0] & 0x7f) + 2, n = (uint64_t) ((s->pll[0][1] & 31) + 2) << (s->pll[0][1] >> 5 & 3);
-	uint64_t const dots = across * down, period = dots * n * 220 / (63 * m);
+	// (It gives two of them for each dot, if they are divided here)
+	uint64_t const dots = across * down * ((REG(INIT1) >> 20 & 3) == 1 ? 2 : 1), period = dots * n * 220 / (63 * m);
 	bool const right = period > SST1_CLOCK / 150 && period < SST1_CLOCK / 40;
 	s->period = right ? (uint32_t) period : SST1_CLOCK / 60;
 	s->active = right && down ? (uint32_t) (period * (REG(V_SYNC) & 0xfff) / down) : s->period / 260;
@@ -1202,6 +1204,9 @@ void sst1Write(struct Sst1* s, const struct Sst1Memory* m, uint32_t at, unsigned
 			data &= ~0x1f00u;
 		}
 		s->regs[reg / 4] = data;
+		if (reg == INIT1) {
+			timing(s);
+		}
 		if (reg == INIT0 && data & 6) {
 			s->count = s->pending = s->waiting = 0;
 			s->free = *now;

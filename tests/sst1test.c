@@ -44,14 +44,14 @@ static void start(void) {
 	check("size", sst1Config(&s, now, 0x10), 0xff000000);
 	sst1SetConfig(&s, 0x40, 4, 3);
 	put(0x210, 1);
-	put(0x214, 5 << 4 | 8);              // 640 across
+	put(0x214, 10 << 4 | 8 | 1 << 20);              // 640 across
 	put(0x218, 150 << 11 | 0x40);
 	put(0x21c, 479u << 22);
 	put(0x20c, 480 << 16 | 639);
 	put(0x220, 704 << 16 | 95);          // 800 by 525
 	put(0x224, 523 << 16 | 2);
 	sst1Write(&s, &m, 0x22c, 4, 0x400, &now);   // the first clock: 25.2 MHz
-	sst1Write(&s, &m, 0x22c, 4, 0x500 | (51 - 2), &now);
+	sst1Write(&s, &m, 0x22c, 4, 0x500 | (102 - 2), &now);
 	sst1Write(&s, &m, 0x22c, 4, 0x500 | (29 - 2), &now);
 }
 
