@@ -229,8 +229,8 @@ static uint32_t nibTurn(const uint8_t* b, unsigned speed, uint32_t* start, uint3
 		known = bestScore >= ENOUGH || (!lenient && bestScore - nextScore >= CLEAR);
 	}
 	*start = from;
-	if (known && bestEnd > NIB_TRACK) {
-		// (A long turn from there isn't all in the file. From the file's own start it is.)
+	if (known && bestEnd >= NIB_TRACK) {
+		// (A long turn from there isn't all in the file, or the file ends within its last sync. From the file's own start it is.)
 		*start = from = 0, bestEnd = best;
 	} else if (!known || bestEnd > NIB_TRACK) {
 		best = usual < NIB_TRACK - from ? usual : NIB_TRACK - from, bestEnd = from + best;
