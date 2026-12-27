@@ -11,6 +11,7 @@
 // and may define:
 //   NEC_KIND                         NEC_V20, NEC_V30, NEC_V33, NEC_V25 (without it) or NEC_V35
 //   NEC_FETCH(a)                     a byte of the program; NEC_READ without it
+//   NEC_FETCH16(a)                   two bytes of it at once, at odd addresses too (else they come one by one)
 //   NEC_READ16(a), NEC_WRITE16(a, data)    a word of memory at once, at odd addresses too (else it comes as two bytes)
 //   NEC_IN(port), NEC_OUT(port, data)      a byte of I/O (nothing is there without them)
 //   NEC_IN16(port), NEC_OUT16(port, data)  and a word (else two bytes)
@@ -213,17 +214,24 @@ static inline uint32_t necSeg(unsigned segment) {  // for operands, which a pref
 	return nec.prefixed && (segment == NEC_DS0 || segment == NEC_SS) ? nec.base : (uint32_t) NEC_W(segment) << 4;
 }
 
-static uint8_t necFetch(void) {
+static inline __attribute__((always_inline)) uint8_t necFetch(void) {
 	nec.queue--;
 	return NEC_FETCH((((uint32_t) NEC_W(NEC_PS) << 4) + nec.ip++) & 0xFFFFF);
 }
 
-static uint16_t necFetch16(void) {
+static inline __attribute__((always_inline)) uint16_t necFetch16(void) {
+	#ifdef NEC_FETCH16
+	uint16_t const ip = nec.ip;
+	if (__builtin_expect(ip != 0xFFFF, 1)) {
+		nec.queue -= 2, nec.ip = (uint16_t) (ip + 2);
+		return NEC_FETCH16((((uint32_t) NEC_W(NEC_PS) << 4) + ip) & 0xFFFFF);
+	}
+	#endif
 	uint8_t const low = necFetch();
 	return (uint16_t) (low | necFetch() << 8);
 }
 
-static uint8_t necFetchOpcode(void) {
+static inline uint8_t necFetchOpcode(void) {
 	uint8_t const op = necFetch();
 	return NEC_SECURE && !nec.md ? NEC_OPCODES[op] : op;
 }
@@ -319,7 +327,7 @@ static uint32_t necAddress(unsigned m) {
 	return nec.ea = necSeg(segment) + nec.eo;
 }
 
-static uint32_t necRm(unsigned m, bool word) {
+static inline __attribute__((always_inline)) uint32_t necRm(unsigned m, bool word) {
 	if (m >= 0xC0) {
 		return word ? NEC_W(15 - (m & 7)) : necB(m & 7);
 	}
@@ -1664,23 +1672,24 @@ static void necOp(uint8_t op) {
 // bus alone
 static void necPrefetch(void) {
 	uint32_t const each = NEC_KIND == NEC_V33 ? 1 : NEC_WIDE ? 2 : 4;
-	int8_t const size = NEC_WIDE ? 6 : 4;
+	int const size = NEC_WIDE ? 6 : 4;
+	int queue = nec.queue;
 	uint32_t rest = necCycles;
-	for (; nec.queue < 0; nec.queue++) {
-		if (rest > each) {
-			rest -= each;
-		} else {
-			necSpent += each;
-		}
+	if (queue < 0) {
+		uint32_t const lacks = (uint32_t) -queue, room = rest ? (rest - 1) / each : 0, hidden = lacks < room ? lacks : room;
+		rest -= hidden * each, necSpent += (lacks - hidden) * each;
+		queue = 0;
 	}
 	if (nec.emptied) {
 		nec.queue = 0;
 		nec.emptied = 0;
 		return;
 	}
-	for (; rest >= each && nec.queue < size; nec.queue++) {
-		rest -= each;
+	if (queue < size) {
+		uint32_t const more = rest / each, room = (uint32_t) (size - queue);
+		queue += (int) (more < room ? more : room);
 	}
+	nec.queue = (int8_t) queue;
 }
 
 static void necTook(void) {
@@ -1690,8 +1699,12 @@ static void necTook(void) {
 
 #if NEC_ON_CHIP
 
-static void necTimers(void) {
+static inline void necTimers(void) {
 	static const uint32_t sources[NEC_TIMERS] = { NEC_FROM_TU0, NEC_FROM_TU1, NEC_FROM_TU1 | NEC_FROM_TU2, NEC_FROM_TB };
+	int64_t const now = nec.clock;
+	if (__builtin_expect(!((nec.at[0] <= now) | (nec.at[1] <= now) | (nec.at[2] <= now) | (nec.at[3] <= now)), 1)) {
+		return;
+	}
 	for (unsigned i = 0; i < NEC_TIMERS; i++) {
 		while (nec.at[i] <= nec.clock) {
 			nec.pending |= sources[i];
@@ -1726,31 +1739,36 @@ static bool necParts(void) {
 #endif
 
 #ifdef NEC_LOUD
-// Once a round of a short loop has left the whole chip as it was, without a write and without reading anything that may change, all further ones up
-// to the next timer or the end of the run do too.
+// Once some rounds of a short loop have left the whole chip as it was, without a write and without reading anything that may change, all further
+// ones up to the next timer or the end of the run do too. It may take several to come back to the same, as with a loop in a loop: the chip is kept
+// at the 1st, 2nd, 4th, 8th round and so on, and each round is compared with the last one kept.
 static struct {
-	struct Nec chip;       // at the loop's start, a round ago
-	bool whole;            // chip is of this loop
+	struct Nec chip;       // some rounds ago
+	uint32_t rounds, keep; // since the last write or change, 0 while there is no chip here; at which of them it is kept next
 } necTurn;
 
 static void necTurnEnds(void) {
 	size_t const clock = sizeof(nec.clock);
 	_Static_assert(offsetof(struct Nec, clock) == 0, "the clock comes first");
-	if (NEC_LOUD || necTurn.chip.ip != nec.ip || ((nec.dmaMode[0] | nec.dmaMode[1]) & 0x0C)) {
-		necTurn.chip.ip = nec.ip, necTurn.whole = false;
-	} else if (necTurn.whole && !memcmp((const char*) &necTurn.chip + clock, (const char*) &nec + clock, sizeof(nec) - clock)) {
+	if (NEC_LOUD || ((nec.dmaMode[0] | nec.dmaMode[1]) & 0x0C)) {
+		NEC_LOUD = 0;
+		necTurn.rounds = 0, necTurn.keep = 1;
+		return;
+	}
+	if (necTurn.rounds && necTurn.chip.ip == nec.ip && !memcmp((const char*) &necTurn.chip + clock, (const char*) &nec + clock, sizeof(nec) - clock)) {
 		int64_t const length = nec.clock - necTurn.chip.clock;
 		int64_t until = necUntil;
 		for (unsigned i = 0; i < NEC_TIMERS; i++) {
 			until = nec.at[i] < until ? nec.at[i] : until;
 		}
 		nec.clock += until > nec.clock ? (until - 1 - nec.clock) / length * length : 0;
-		necTurn.whole = false;
-	} else {
-		memcpy(&necTurn.chip, &nec, sizeof(nec));
-		necTurn.whole = true;
+		necTurn.rounds = 0, necTurn.keep = 1;
+		return;
 	}
-	NEC_LOUD = 0;
+	if (++necTurn.rounds >= necTurn.keep) {
+		memcpy(&necTurn.chip, &nec, sizeof(nec));
+		necTurn.rounds = necTurn.keep, necTurn.keep = necTurn.keep < 1u << 30 ? necTurn.keep * 2 : necTurn.keep;
+	}
 }
 #endif
 

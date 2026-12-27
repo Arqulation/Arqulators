@@ -43,6 +43,7 @@ static const uint8_t* table;
 #define nec core
 #define NEC_READ(a) memory[0][a]
 #define NEC_WRITE(a, data) put(0, (a), (uint8_t) (data))
+#define NEC_FETCH16(a) ((uint16_t) (memory[0][a] | memory[0][((a) + 1) & 0xFFFFF] << 8))
 #define NEC_IN(port) input(0, (port))
 #define NEC_OUT(port, data) put(0, SIZE + (port), (uint8_t) (data))
 #define NEC_VECTOR() ((uint8_t) salt)
