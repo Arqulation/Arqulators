@@ -1349,6 +1349,36 @@ static void nibTurnPastFiller(void) {
 	arqDiskClose(disk);
 }
 
+// A long sync was counted in FFs a little shorter than a byte is at speed 2
+static void nibLongSync(void) {
+	enum { TRACK = 8192, AT = 3000 };
+	static const struct { uint8_t speed; uint32_t ones, wanted; } cases[] = {
+		{ 2, 121, 117 }, { 2, 132, 127 }, { 2, 133, 128 }, { 2, 40, 40 }, { 1, 132, 132 }, { 3, 132, 132 },
+	};
+	for (unsigned c = 0; c < sizeof(cases) / sizeof(*cases); c++) {
+		static uint8_t nib[256 + TRACK];
+		memset(nib, 0, sizeof(nib));
+		memcpy(nib, "MNIB-1541-RAW\1\0\0", 16);
+		nib[16] = 2, nib[17] = cases[c].speed;
+		uint32_t seed = 3;
+		for (uint32_t k = 0; k < TRACK; k++) {
+			static const uint8_t bytes[8] = { 0x49, 0x65, 0xA9, 0xD6, 0x5A, 0xB4, 0x96, 0xAC };
+			seed = seed * 1103515245 + 12345;
+			nib[256 + k] = k >= AT && k < AT + cases[c].ones ? 0xFF : k == AT - 1 ? 0x4A : k == AT + cases[c].ones ? 0x52 : bytes[seed >> 16 & 7];
+		}
+		struct ArqDisk* const disk = arqDiskOpenCommodore(nib, sizeof(nib));
+		const struct ArqDiskTrack* const t = disk ? arqDiskTrack(disk, 0, 0) : NULL;
+		uint32_t longest = 0;
+		for (uint32_t i = 0, run = 0; t && i < 2 * t->count; i++) {
+			uint32_t const n = i % t->count;
+			run = t->cells[n >> 3] >> (7 - (n & 7)) & 1 ? run + 1 : 0;
+			longest = run > longest ? run : longest;
+		}
+		check("a long sync is as long as it was on the disk", longest, cases[c].wanted * 8);
+		arqDiskClose(disk);
+	}
+}
+
 // Filler all round with a single sync that comes later than a usual turn is long: the turn has it all the same
 static void nibLateSync(void) {
 	enum { TRACK = 8192, USUAL = 6250, SYNC = 7 };
@@ -1446,7 +1476,7 @@ static void nibUnwritten(void) {
 
 // Tracks that each have one very long sync begin after it, wherever in the file it is. Where no sync is so long they begin as they did.
 static void nibAligned(void) {
-	enum { TURN = 7142, TRACK = 8192, LONG = 60, SYNC = 5, BLOCK = 649 };
+	enum { TURN = 7142, TRACK = 8192, LONG = 50, SYNC = 5, BLOCK = 649 };
 	static const uint8_t bytes[8] = { 0x49, 0x65, 0xA9, 0xD6, 0x5A, 0xB5, 0x96, 0xAD };
 	static const uint32_t places[3] = { 1300, 4000, 6400 };
 	static uint8_t nib[256 + 3 * TRACK], line[TURN];
@@ -1576,6 +1606,7 @@ int main(void) {
 	nibTurnInCells();
 	nibTurnPastFiller();
 	nibLateSync();
+	nibLongSync();
 	nibBlanks();
 	nibUnwritten();
 	nibAligned();

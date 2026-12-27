@@ -4,8 +4,6 @@
 
 #include "cbm.h"
 
-#include "crc32.h"
-
 #include <stdlib.h>
 #include <string.h>
 
@@ -762,35 +760,26 @@ static uint32_t nibTurnCells(const uint8_t* b, unsigned speed) {
 	return bestWrong <= 4096 / 50 && others >= 4096 / 20 ? best : fits >= FEWEST / 8 && fits >= next + CLEAR ? farthest : 0;
 }
 
-// Repairs of single tracks that a file is known to have wrong, by the CRC of the track there: its longest sync has so many bytes.
-// The program on the disk measures that sync: 1004 to 1039 cells are right, which 128 bytes are in the middle of, and the file has 132 and a bit.
-static const struct { uint32_t crc; uint16_t bytes; } nibRepairs[] = {
-	{ 0x6DBA7FFE, 127 },  // (and the 1s before them, which become the first)
-};
-
-static bool nibMend(const uint8_t* b, uint8_t* mended) {
-	uint32_t const crc = arqCrc32(b, NIB_TRACK);
-	for (unsigned r = 0; r < sizeof(nibRepairs) / sizeof(*nibRepairs); r++) {
-		if (nibRepairs[r].crc != crc) {
-			continue;
+// A drive hands over no bytes within a sync, so what wrote the file put an FF there every 27 cycles or so for as long as it lasted. At speed
+// 2 a byte takes 28, and long syncs came out too long: 132 or 133 bytes where a protection takes 1004 to 1039 cells, which 128 are in the
+// middle of, and 121 where another takes 114 to 117.
+static void nibLongSyncs(const uint8_t* b, uint8_t* out) {
+	enum { LONG = 60, TAKEN = 27, REAL = 28 };
+	uint32_t to = 0;
+	for (uint32_t n = 0; n < NIB_TRACK;) {
+		uint32_t end = n;
+		while (end < NIB_TRACK && b[end] == 0xFF) {
+			end++;
 		}
-		uint32_t at = 0, longest = 0;
-		for (uint32_t n = 0, ones = 0; n < NIB_TRACK; n++) {
-			ones = b[n] == 0xFF ? ones + 1 : 0;
-			if (ones > longest) {
-				longest = ones, at = n + 1 - ones;
-			}
+		uint32_t const ones = end - n, real = ones < LONG ? ones : (ones * TAKEN + REAL / 2) / REAL;
+		memset(out + to, 0xFF, real);
+		to += real, n = end;
+		if (n < NIB_TRACK) {
+			out[to++] = b[n++];
 		}
-		if (longest < nibRepairs[r].bytes) {
-			return false;
-		}
-		uint32_t const from = at + longest, to = at + nibRepairs[r].bytes, rest = NIB_TRACK - from;
-		memcpy(mended, b, to);
-		memcpy(mended + to, b + from, rest);
-		memset(mended + to + rest, b[NIB_TRACK - 1], longest - nibRepairs[r].bytes);
-		return true;
 	}
-	return false;
+	// (What is left at the end is as much as the track had there)
+	memset(out + to, b[NIB_TRACK - 1], NIB_TRACK - to);
 }
 
 static bool nibTrack(const uint8_t* file, size_t size, unsigned half, struct ArqDiskTrack* out) {
@@ -805,8 +794,11 @@ static bool nibTrack(const uint8_t* file, size_t size, unsigned half, struct Arq
 	if (!b) {
 		return false;
 	}
-	uint8_t mended[NIB_TRACK];
-	b = nibMend(b, mended) ? mended : b;
+	uint8_t real[NIB_TRACK];
+	if (speed == 2) {
+		nibLongSyncs(b, real);
+		b = real;
+	}
 	uint32_t start, again;
 	uint32_t const length = nibTurn(b, speed, &start, &again);
 	uint8_t turn[NIB_TRACK + 3];
