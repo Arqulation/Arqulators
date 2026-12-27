@@ -1289,9 +1289,10 @@ static void nibTurnInCells(void) {
 	}
 }
 
-// A 1 every fourth cell is what a drive makes of disk that nothing was written to: there's nothing there. Where it's only for a few bytes it stays.
+// A 1 every fourth cell is what a drive makes of disk that nothing was written to: there's nothing there. Where data follows with no sync
+// between, or it's only for a few bytes, it stays.
 static void nibBlanks(void) {
-	enum { TURN = 7142, TRACK = 8192, FROM = 3000, BYTES = 200, SHORT = 5000, FEW = 4 };
+	enum { TURN = 7142, TRACK = 8192, FROM = 3000, BYTES = 200, SHORT = 5000, FEW = 4, NO_SYNC = 1000, SYNC = 5 };
 	static const uint8_t bytes[8] = { 0x49, 0x65, 0xA9, 0xD6, 0x5A, 0xB5, 0x96, 0xAD };
 	static uint8_t nib[256 + TRACK];
 	memset(nib, 0, sizeof(nib));
@@ -1301,23 +1302,26 @@ static void nibBlanks(void) {
 	for (uint32_t k = 0; k < TRACK; k++) {
 		seed = (k % TURN ? seed : 3) * 1103515245 + 12345;
 		uint32_t const at = k % TURN;
-		bool const blank = (at >= FROM && at < FROM + BYTES) || (at >= SHORT && at < SHORT + FEW);
-		nib[256 + k] = at < 5 ? 0xFF : blank ? 0x44 : bytes[seed >> 16 & 7];
+		bool const sync = at < SYNC || (at >= FROM + BYTES && at < FROM + BYTES + SYNC) || (at >= SHORT + FEW && at < SHORT + FEW + SYNC);
+		bool const blank = (at >= FROM && at < FROM + BYTES) || (at >= SHORT && at < SHORT + FEW) || (at >= NO_SYNC && at < NO_SYNC + BYTES);
+		nib[256 + k] = sync ? 0xFF : blank ? 0x44 : bytes[seed >> 16 & 7];
 	}
 	struct ArqDisk* const disk = arqDiskOpenCommodore(nib, sizeof(nib));
 	const struct ArqDiskTrack* const t = disk ? arqDiskTrack(disk, 0, 0) : NULL;
-	// (The track begins after its sync)
-	unsigned ones = 0, few = 0, weak = 0;
-	for (uint32_t k = 0; t && k < BYTES - 2; k++) {
-		ones += t->cells[FROM - 5 + 1 + k] != 0;
-		weak += t->weak && t->weak[FROM - 5 + 1 + k];
+	// (The track begins after its first sync)
+	unsigned ones = 0, few = 0, weak = 0, stay = 0;
+	for (uint32_t k = 0; t && k < BYTES; k++) {
+		ones += k && k < BYTES - 1 && t->cells[FROM - SYNC + k] != 0;
+		weak += t->weak && t->weak[FROM - SYNC + k];
+		stay += t->cells[NO_SYNC - SYNC + k] == 0x44;
 	}
 	for (uint32_t k = 0; t && k < FEW; k++) {
-		few += t->cells[SHORT - 5 + k] == 0x44;
+		few += t->cells[SHORT - SYNC + k] == 0x44;
 	}
 	check("disk that nothing was written to has nothing on it", ones, 0);
 	check("and isn't noise either", weak, 0);
 	check("a few such bytes stay", few, FEW);
+	check("and so do those with no sync after them", stay, BYTES);
 	arqDiskClose(disk);
 }
 
