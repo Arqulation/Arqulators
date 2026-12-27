@@ -1289,6 +1289,38 @@ static void nibTurnInCells(void) {
 	}
 }
 
+// A 1 every fourth cell is what a drive makes of disk that nothing was written to: there's nothing there. Where it's only for a few bytes it stays.
+static void nibBlanks(void) {
+	enum { TURN = 7142, TRACK = 8192, FROM = 3000, BYTES = 200, SHORT = 5000, FEW = 4 };
+	static const uint8_t bytes[8] = { 0x49, 0x65, 0xA9, 0xD6, 0x5A, 0xB5, 0x96, 0xAD };
+	static uint8_t nib[256 + TRACK];
+	memset(nib, 0, sizeof(nib));
+	memcpy(nib, "MNIB-1541-RAW\1\0\0", 16);
+	nib[16] = 2, nib[17] = 2;
+	uint32_t seed = 3;
+	for (uint32_t k = 0; k < TRACK; k++) {
+		seed = (k % TURN ? seed : 3) * 1103515245 + 12345;
+		uint32_t const at = k % TURN;
+		bool const blank = (at >= FROM && at < FROM + BYTES) || (at >= SHORT && at < SHORT + FEW);
+		nib[256 + k] = at < 5 ? 0xFF : blank ? 0x44 : bytes[seed >> 16 & 7];
+	}
+	struct ArqDisk* const disk = arqDiskOpenCommodore(nib, sizeof(nib));
+	const struct ArqDiskTrack* const t = disk ? arqDiskTrack(disk, 0, 0) : NULL;
+	// (The track begins after its sync)
+	unsigned ones = 0, few = 0, weak = 0;
+	for (uint32_t k = 0; t && k < BYTES - 2; k++) {
+		ones += t->cells[FROM - 5 + 1 + k] != 0;
+		weak += t->weak && t->weak[FROM - 5 + 1 + k];
+	}
+	for (uint32_t k = 0; t && k < FEW; k++) {
+		few += t->cells[SHORT - 5 + k] == 0x44;
+	}
+	check("disk that nothing was written to has nothing on it", ones, 0);
+	check("and isn't noise either", weak, 0);
+	check("a few such bytes stay", few, FEW);
+	arqDiskClose(disk);
+}
+
 int main(void) {
 	sectorImage(80, 2, 9);
 	sectorImage(80, 1, 9);
@@ -1316,6 +1348,7 @@ int main(void) {
 	nibFirstByte();
 	nibSyncLength();
 	nibTurnInCells();
+	nibBlanks();
 	dmkDisk();
 	trdDisk();
 	d88Disk();

@@ -452,6 +452,26 @@ static void nibSyncs(struct ArqDiskTrack* t) {
 	t->count = count;
 }
 
+// Where nothing was ever written, a 1541 reads a 1 every fourth cell, of its own making. A file has them as if they were on the disk, but how many
+// go by depends on the speed the drive is set to, and a protection can count them. So they're taken out again: the drive puts in its own.
+static void nibBlank(struct ArqDiskTrack* t) {
+	enum { EVERY = 4, LEAST = 12 };
+	uint32_t last = 0, times = 0;
+	for (uint32_t n = 0; n < t->count; n++) {
+		if (!bitOf(t->cells, n)) {
+			continue;
+		}
+		times = times && n - last == EVERY ? times + 1 : 1;
+		last = n;
+		if (times > LEAST) {
+			// (The first of them may be the end of what was written, and the last the beginning)
+			for (uint32_t one = times == LEAST + 1 ? n - (LEAST - 1) * EVERY : n - EVERY; one < n; one += EVERY) {
+				t->cells[one >> 3] &= (uint8_t) ~(0x80 >> (one & 7));
+			}
+		}
+	}
+}
+
 static const uint8_t* nibFind(const uint8_t* file, size_t size, unsigned half, unsigned* speed) {
 	for (unsigned n = 0; 0x11 + n * 2 < NIB_HEAD && NIB_HEAD + (size_t) (n + 1) * NIB_TRACK <= size; n++) {
 		if (file[0x10 + n * 2] == half + 2) {
@@ -564,6 +584,7 @@ static bool nibTrack(const uint8_t* file, size_t size, unsigned half, struct Arq
 		out->count = cells;
 		nibPatches(out);
 		nibJoins(out);
+		nibBlank(out);
 		return true;
 	}
 	uint32_t const before = again - start, lost = nibLostSync(b, again);
@@ -588,6 +609,7 @@ static bool nibTrack(const uint8_t* file, size_t size, unsigned half, struct Arq
 	nibPatches(out);
 	nibJoins(out);
 	nibSyncs(out);
+	nibBlank(out);
 	return true;
 }
 
