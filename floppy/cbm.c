@@ -408,9 +408,19 @@ static void nibEnds(struct ArqDiskTrack* t) {
 	}
 }
 
+static bool hasSync(const uint8_t* cells, uint32_t from, uint32_t to) {
+	enum { SYNC = 10 };
+	unsigned ones = 0;
+	for (uint32_t n = from; n < to && ones < SYNC; n++) {
+		ones = bitOf(cells, n) ? ones + 1 : 0;
+	}
+	return ones >= SYNC;
+}
+
 // Filler of one byte for long, a few odd ones, then filler of another: writing stopped there and began again. A drive comes out of such a
 // place some cells early or late, not the same each time, and what follows, up to a sync, is in step with its bytes only now and then. A
-// protection without syncs waits for the turn when it is.
+// protection without syncs waits for the turn when it is. (Where the odd ones have a sync themselves, what follows is in step again at once. The DOS
+// needs that one where the way to the next is longer than it waits.)
 static void nibJoins(struct ArqDiskTrack* t) {
 	enum { FILLER = 64, ODD = 8, AROUND = 8 };
 	const uint8_t* const b = t->cells;
@@ -424,7 +434,7 @@ static void nibJoins(struct ArqDiskTrack* t) {
 		}
 		// (A sync is no filler: where one begins is where it was written)
 		if (end - n >= FILLER && b[n] != 0xFF) {
-			if (ended && n - ended <= ODD && b[n] != was) {
+			if (ended && n - ended <= ODD && b[n] != was && !hasSync(b, ended * 8, n * 8)) {
 				setWeak(t, (ended - AROUND) * 8, (n + AROUND) * 8);
 			}
 			ended = end, was = b[n];
@@ -468,15 +478,24 @@ static uint32_t nibCutSync(const uint8_t* b, uint32_t size) {
 // and a protection that times syncs finds them too long or too short. A sync is written as whole bytes, so it's made the nearest number of
 // them, and in the middle between two the one closer to the DOS's five. (Not where it's a single 1, which the gaps before syncs end in, nor a
 // sync of one or two bytes: it may be no longer than it has to be.)
+// A sync before one of the DOS's headers that has a single byte, on a track where most have more, lost one: they were written alike. The DOS
+// looks for a sync every 13 cycles or so, and would miss it. So it gets one byte back.
 static void nibSyncs(struct ArqDiskTrack* t) {
-	enum { FEWEST = 3, USUAL = 5, HALF = 4 };
-	uint32_t const size = t->count / 8, room = size + size / FEWEST + 1;  // (no sync gets longer by a byte)
+	enum { FEWEST = 3, USUAL = 5, HALF = 4, HEADER = 0x52 };
+	uint32_t const size = t->count / 8, room = size + size / 2 + 1;  // (a sync gets longer by a byte at most, and is two apart from the next)
 	uint8_t* const cells = calloc(1, room);
 	uint8_t* const weak = t->weak ? calloc(1, room) : NULL;
 	if (!cells || (t->weak && !weak)) {
 		free(cells);
 		free(weak);
 		return;
+	}
+	uint32_t single = 0, longer = 0;
+	for (uint32_t n = 0, sync = 0; n < size; n++) {
+		if (t->cells[n] == HEADER && sync) {
+			single += sync == 1, longer += sync > 1;
+		}
+		sync = t->cells[n] == 0xFF ? sync + 1 : 0;
 	}
 	uint32_t count = 0;
 	for (uint32_t n = 0; n < size; n++) {
@@ -494,6 +513,8 @@ static void nibSyncs(struct ArqDiskTrack* t) {
 			} else if (ones > 1) {
 				bits -= ones;
 			}
+		} else if (byte != 0xFF && longer > single && t->cells[(n + 1) % size] == 0xFF && t->cells[(n + 2) % size] == HEADER) {
+			more = 8;
 		}
 		for (uint32_t i = 0; i < bits + more; i++, count++) {
 			uint8_t const mask = (uint8_t) (0x80 >> (count & 7));

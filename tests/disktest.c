@@ -1099,10 +1099,12 @@ static void nibPatch(void) {
 	}
 }
 
-// Two long fillers that meet out of step are joined by weak cells; the same filler on both sides of an odd byte isn't
+// Two long fillers that meet out of step are joined by weak cells; the same filler on both sides of an odd byte isn't, nor fillers with a sync
+// between them
 static void nibJoin(void) {
 	enum { TURN = 7700, TRACK = 8192, AT = 3000 };
-	for (unsigned same = 0; same < 2; same++) {
+	for (unsigned kind = 0; kind < 3; kind++) {
+		bool const same = kind == 1, sync = kind == 2;
 		static uint8_t nib[256 + TRACK];
 		memset(nib, 0, sizeof(nib));
 		memcpy(nib, "MNIB-1541-RAW\1\0\0", 16);
@@ -1114,7 +1116,7 @@ static void nibJoin(void) {
 			uint32_t const in = k % TURN;
 			nib[256 + k] = in >= TURN - 5 ? 0xFF : in == 0 ? 0x55 : bytes[seed >> 16 & 7];
 			if (in >= AT && in < AT + 401) {
-				nib[256 + k] = in == AT + 200 ? 0x2C : in < AT + 200 || same ? 0x33 : 0xCC;
+				nib[256 + k] = sync && in == AT + 199 ? 0x3F : in == AT + 200 ? sync ? 0xFF : 0x2C : in < AT + 200 || same ? 0x33 : 0xCC;
 			} else if (in == AT + 430 || in == AT + 431) {
 				nib[256 + k] = in == AT + 430 ? 0x7F : 0x55;
 			}
@@ -1125,7 +1127,7 @@ static void nibJoin(void) {
 		for (uint32_t n = 0; t && t->weak && n < t->count; n++) {
 			weak += t->weak[n >> 3] >> (~n & 7) & 1;
 		}
-		check("fillers out of step have weak cells between them alone", weak, same ? 0 : 17 * 8);
+		check("fillers out of step have weak cells between them alone", weak, kind ? 0 : 17 * 8);
 		check("the sync after them that the file has cut short is whole", t ? t->count : 0, (TURN + !same) * 8);
 		arqDiskClose(disk);
 	}
@@ -1254,6 +1256,29 @@ static void nibSyncLength(void) {
 			longest = run > longest ? run : longest;
 		}
 		check("and it's as long as it was written", longest, SYNC * 8 + (cases[c].before == 0x55));
+		arqDiskClose(disk);
+	}
+}
+
+// Where most headers' syncs have two bytes, one that has a single one gets the other back. Where most have one, that's how they were written.
+static void nibHeaderSync(void) {
+	enum { TURN = 7168, TRACK = 8192, BLOCK = 512, BLOCKS = TURN / BLOCK };
+	static const uint8_t bytes[8] = { 0x49, 0x65, 0xA9, 0xD6, 0x5A, 0xB5, 0x96, 0xAD };
+	static const struct { unsigned single; uint8_t header; unsigned added; } cases[] = { { 0, 0x52, 0 }, { 3, 0x52, 3 }, { 3, 0x55, 0 }, { BLOCKS - 3, 0x52, 0 } };
+	for (unsigned c = 0; c < sizeof(cases) / sizeof(*cases); c++) {
+		static uint8_t nib[256 + TRACK];
+		memset(nib, 0, sizeof(nib));
+		memcpy(nib, "MNIB-1541-RAW\1\0\0", 16);
+		nib[16] = 2, nib[17] = 2;
+		uint32_t seed = 5;
+		for (uint32_t k = 0; k < TRACK; k++) {
+			seed = (k % TURN ? seed : 5) * 1103515245 + 12345;
+			uint32_t const in = k % TURN % BLOCK, sync = k % TURN / BLOCK < cases[c].single ? 1 : 2;
+			nib[256 + k] = in >= BLOCK - sync ? 0xFF : in == BLOCK - sync - 1 ? 0x4A : in ? bytes[seed >> 16 & 7] : cases[c].header;
+		}
+		struct ArqDisk* const disk = arqDiskOpenCommodore(nib, sizeof(nib));
+		const struct ArqDiskTrack* const t = disk ? arqDiskTrack(disk, 0, 0) : NULL;
+		check("only a header's sync that lost a byte gets it back", t ? t->count : 0, (TURN + cases[c].added) * 8);
 		arqDiskClose(disk);
 	}
 }
@@ -1488,6 +1513,7 @@ int main(void) {
 	nibAlike();
 	nibFirstByte();
 	nibSyncLength();
+	nibHeaderSync();
 	nibTurnInCells();
 	nibBlanks();
 	nibUnwritten();
