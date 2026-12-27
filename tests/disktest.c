@@ -1383,6 +1383,50 @@ static void nibFillerSync(void) {
 	arqDiskClose(disk);
 }
 
+// Writing stopped right after a sector: what a drive hears there is weak, and only after a sector whose sum is right
+static void nibSectorEnd(void) {
+	enum { TURN = 7142, TRACK = 8192, BLOCK = 361 };
+	static const uint8_t bytes[8] = { 0x49, 0x65, 0xA9, 0xD6, 0x5A, 0xB5, 0x96, 0xAD }, codes[16] = { 10, 11, 18, 19, 14, 15, 22, 23, 9, 25, 26, 27, 13, 29, 30, 21 };
+	static const uint8_t end[] = { 0xA0, 0xE1, 0xD2, 0xD2, 0xCC, 0xCA, 0xCD, 0x40, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55 };
+	for (unsigned good = 0; good < 2; good++) {
+		static uint8_t turn[TURN], nib[256 + TRACK];
+		uint32_t seed = 7;
+		for (uint32_t k = 0; k < TURN; k++) {
+			seed = seed * 1103515245 + 12345;
+			turn[k] = k % BLOCK < 5 && k < TURN - 20 ? 0xFF : bytes[seed >> 16 & 7];
+		}
+		// The third block is a sector, with the end of its 325 bytes and more than that lost
+		uint8_t* const at = turn + 2 * BLOCK + 5;
+		uint8_t sector[260] = { 7 };
+		for (unsigned k = 1; k < 257; k++) {
+			sector[k] = (uint8_t) (k * 29);
+			sector[257] ^= sector[k];
+		}
+		sector[257] ^= good ? 0 : 1;
+		memset(at, 0, 325);
+		for (unsigned k = 0; k < 2600; k++) {
+			unsigned const nibble = k / 5, value = nibble & 1 ? sector[nibble / 2] & 15 : sector[nibble / 2] >> 4;
+			at[k / 8] |= (uint8_t) ((codes[value] >> (4 - k % 5) & 1) << (7 - k % 8));
+		}
+		memcpy(at + 323, end, sizeof(end));
+		memset(nib, 0, sizeof(nib));
+		memcpy(nib, "MNIB-1541-RAW\1\0\0", 16);
+		nib[16] = 2, nib[17] = 2;
+		for (uint32_t k = 0; k < TRACK; k++) {
+			nib[256 + k] = turn[(k + 5) % TURN];
+		}
+		struct ArqDisk* const disk = arqDiskOpenCommodore(nib, sizeof(nib));
+		const struct ArqDiskTrack* const t = disk ? arqDiskTrack(disk, 0, 0) : NULL;
+		unsigned weak = 0;
+		for (uint32_t k = 0; t && t->weak && k < t->count; k++) {
+			weak += t->weak[k >> 3] >> (~k & 7) & 1;
+		}
+		check("a sector's end has a track", t != NULL, 1);
+		check(good ? "and what follows a good sector is weak" : "and what follows a bad one isn't", weak >= 50 && weak <= 64, good);
+		arqDiskClose(disk);
+	}
+}
+
 int main(void) {
 	sectorImage(80, 2, 9);
 	sectorImage(80, 1, 9);
@@ -1413,6 +1457,7 @@ int main(void) {
 	nibBlanks();
 	nibAligned();
 	nibFillerSync();
+	nibSectorEnd();
 	dmkDisk();
 	trdDisk();
 	d88Disk();

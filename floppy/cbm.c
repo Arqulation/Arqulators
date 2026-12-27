@@ -367,6 +367,47 @@ static void nibPatches(struct ArqDiskTrack* t) {
 	}
 }
 
+// The same right after a sector of DOS's whose sum is right, where writing stopped: there two such runs are enough. They can begin in the two
+// bytes after the sum already, which say nothing. A protection reads on past the sector, and wants the bytes there to change.
+static void nibEnds(struct ArqDiskTrack* t) {
+	enum { SYNC = 10, SECTOR = 325, SUMMED = 258 * 10, FAR = 24 * 8, LONG = 5 };
+	for (uint32_t n = 0, ones = 0; n + SECTOR * 8 < t->count; n++) {
+		if (bitOf(t->cells, n)) {
+			ones++;
+			continue;
+		}
+		bool const sync = ones >= SYNC;
+		ones = 0;
+		if (!sync) {
+			continue;
+		}
+		uint8_t block[SECTOR];
+		for (unsigned i = 0; i < SECTOR; i++) {
+			unsigned const at = n + i * 8, shift = at & 7;
+			block[i] = (uint8_t) ((t->cells[at >> 3] << 8 | (shift ? t->cells[(at >> 3) + 1] : 0)) >> (8 - shift));
+		}
+		if (!nibGood(block, SECTOR)) {
+			continue;
+		}
+		uint32_t from = 0, last = 0, runs = 0, zeros = 0, longest = 0;
+		for (uint32_t k = n + SUMMED, high = 0; k < t->count && k < n + SUMMED + FAR && high < SYNC; k++) {
+			if (!bitOf(t->cells, k)) {
+				zeros++, high = 0;
+				continue;
+			}
+			if (zeros >= 3) {
+				from = runs++ ? from : k - zeros;
+				longest = zeros > longest ? zeros : longest;
+				last = k;
+			}
+			zeros = 0, high++;
+		}
+		if (runs >= 2 && longest >= LONG && !nibFiller(t->cells, from, last)) {
+			setWeak(t, from, last);
+		}
+	}
+}
+
 // Filler of one byte for long, a few odd ones, then filler of another: writing stopped there and began again. A drive comes out of such a
 // place some cells early or late, not the same each time, and what follows, up to a sync, is in step with its bytes only now and then. A
 // protection without syncs waits for the turn when it is.
@@ -664,6 +705,7 @@ static bool nibTrack(const uint8_t* file, size_t size, unsigned half, struct Arq
 	}
 	nibWeak(out, b, start, again, lost, cut);
 	nibPatches(out);
+	nibEnds(out);
 	nibJoins(out);
 	nibSyncs(out);
 	nibBlank(out);
