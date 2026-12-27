@@ -81,7 +81,9 @@ struct X86jBlock {
 
 struct X86jView { uint32_t mode, base, limit, lines, world, next; };   // (world: the first view that differs only in where it starts)
 enum { J_BIG = 1, J_BIG_STACK = 2, J_LATER = 4, J_PAGED = 8, J_USER = 16, J_GUARDED = 32, J_TRUSTED = 64, J_IN_REAL = 128, J_SEGMENTS = 8 };
-// (GUARDED: a supervisor's writes too; TRUSTED: CLI and STI are let; IN_REAL: real mode, as it is after a reset)
+// (GUARDED: a supervisor's writes too; TRUSTED: CLI and STI are let; IN_REAL: real mode, as it is after a reset, or with PAGED, which that
+// never has, virtual-8086 mode)
+static inline bool x86jVirtual_(uint32_t mode) { return (mode & (J_IN_REAL | J_PAGED)) == (J_IN_REAL | J_PAGED); }
 enum { J_FLAT, J_REAL, J_LIMITED, J_NOWHERE };   // of a segment, with from bit 2 on whether it can be read and written
 
 static struct X86jFrame* x86jFrame_;
@@ -329,12 +331,31 @@ static bool x86jWrite_(void) {
 }
 
 // IN and OUT, which are always a block's last: what comes due may be another time, and an interrupt may want to be let after it
+// Virtual-8086 mode's ports, by the map in the task's state segment
+static bool x86jAllowed_(uint32_t port, unsigned n) {
+	uint32_t at = 102, data = 0;
+	if (!x86.taskWide || x86.tssLimit < 103) {
+		return false;
+	}
+	for (unsigned step = 0; step < 2; step++) {
+		uint32_t const linear = x86.tss + at, * const known = x86.tlb[linear >> 12 & 63], place = (known[1] & 0xfffff000) | (linear & 0xfff);
+		if (known[0] != ((linear & 0xfffff000) | 1) || (linear & 0xfff) == 0xfff || !x86jPlain_(place, 2)) {
+			return false;
+		}
+		data = x86ePhysicalLoad_(place, 2);
+		at = step ? at : data + (port >> 3);
+		if (at >= x86.tssLimit) {
+			return false;
+		}
+	}
+	return !(data >> (port & 7) & ((1u << n) - 1));
+}
 static bool x86jPort_(void) {
 	struct X86jFrame* const f = x86jFrame_;
 	uint16_t const port = (uint16_t) f->at;
 	unsigned const n = f->how & 7;
 	bool const write = f->how & J_STRICT;
-	if (!X86J_PORT(port, write) || !X86J_PORT((uint16_t) (port + n - 1), write) || !x86jSync_(0)) {
+	if ((x86.flags & X86_VM && !x86jAllowed_(port, n)) || !X86J_PORT(port, write) || !X86J_PORT((uint16_t) (port + n - 1), write) || !x86jSync_(0)) {
 		return true;
 	}
 	if (!write) {
@@ -590,7 +611,7 @@ static bool x86jFlags_(void) {
 	struct X86jFrame* const f = x86jFrame_;
 	x86.flags = f->flags;
 	x86ePopFlags_(f->data & ~(uint32_t) X86_RF, f->how);
-	if (x86.flags & (X86_TF | X86_AC | X86_VM) || (f->irq && x86.flags & X86_IF)) {
+	if (x86.flags & (X86_TF | X86_AC) || (f->irq && x86.flags & X86_IF)) {
 		return true;
 	}
 	f->flags = x86.flags;
@@ -1292,7 +1313,7 @@ static enum X86jShape x86jRead1_(struct X86jInst* i, uint32_t ip, uint32_t at) {
 			if (!(op & 8)) {
 				i->imm = x86jNext_(&r, 1);
 			}
-			if (!(j_.mode & J_TRUSTED) || i->n == 4) {
+			if (!(j_.mode & J_TRUSTED || x86jVirtual_(j_.mode)) || i->n == 4) {
 				return J_ENDS;
 			}
 			x86jClocks_(i, (op & 2 ? 10 : 12) + (op >> 3 & 1), op & 2 ? 16 : 14);
@@ -1414,7 +1435,7 @@ static enum X86jShape x86jRead1_(struct X86jInst* i, uint32_t ip, uint32_t at) {
 			x86jClocks_(i, 6, 1);
 			break;
 		case 0x9c: case 0x9d:
-			if (!(j_.mode & (J_TRUSTED | (op & 1 ? 0 : J_USER)))) {
+			if (!(j_.mode & (J_TRUSTED | (op & 1 || x86jVirtual_(j_.mode) ? 0 : J_USER)))) {
 				return J_ENDS;
 			}
 			x86jClocks_(i, op & 1 ? 5 : 4, op & 1 ? (j_.mode & J_IN_REAL ? 9 : 6) : j_.mode & J_IN_REAL ? 4 : 3);
@@ -1435,14 +1456,14 @@ static enum X86jShape x86jRead1_(struct X86jInst* i, uint32_t ip, uint32_t at) {
 		}
 		case 0xcc: case 0xcd:
 			i->imm = op & 1 ? x86jNext_(&r, 1) : 3;
-			if (!(j_.mode & J_IN_REAL)) {
+			if (!(j_.mode & J_IN_REAL) || x86jVirtual_(j_.mode)) {
 				return J_ENDS;
 			}
 			x86jClocks_(i, op & 1 ? 37 : 33, op & 1 ? 30 : 26);
 			shape = J_JUMPS;
 			break;
 		case 0xcf:
-			if (!(j_.mode & J_IN_REAL) || size != 2) {
+			if (!(j_.mode & J_IN_REAL) || !(j_.mode & J_TRUSTED) || size != 2) {
 				return J_ENDS;
 			}
 			x86jClocks_(i, 22, 15);
@@ -2804,7 +2825,7 @@ static bool x86jView_(void) {
 		last |= (uint64_t) x86.rights[s] << 8 * s;
 	}
 	last |= (uint64_t) (uint8_t) (x86.model | (x86.cpl == 3) << 1 | (x86.cr0 & X86_PG ? 4 : 0) | (x86.cr0 & X86_WP ? 8 : 0) | (x86.cpl ? 16 : 0) | (x86.cr0 & X86_PE ? 32 : 0)) << 48;
-	last |= (uint64_t) (X86J_LINES >> 20 & 1) << 56;
+	last |= (uint64_t) ((X86J_LINES >> 20 & 1) | (x86.flags & X86_VM ? 2 : 0) | (x86.flags & X86_VM && x86pIopl_() == 3 ? 4 : 0)) << 56;
 	memcpy(about + 48, &last, 8);
 	if (!memcmp(about, x86j_.about, sizeof(about))) {
 		return true;
@@ -2824,6 +2845,8 @@ static bool x86jView_(void) {
 		(!(x86.cr0 & X86_PG) ? 0 : J_PAGED | (x86.cpl == 3 ? J_USER : 0) | (x86.cr0 & X86_WP ? J_GUARDED : 0));
 	if (!(x86.cr0 & X86_PE)) {
 		v.mode |= v.limit == 0xffff && x86.rights[X86_CS] == (X86_READABLE | X86_WRITABLE | X86_CODE) ? J_TRUSTED | J_IN_REAL : 0;   // (else little is let)
+	} else if (x86.flags & X86_VM) {
+		v.mode |= J_IN_REAL | (x86pIopl_() == 3 ? J_TRUSTED : 0);
 	} else {
 		v.mode |= x86.cpl ? 0 : J_TRUSTED;
 	}
@@ -2967,7 +2990,7 @@ static __attribute__((unused)) void x86jRun(void) {
 	}
 	while (X86P_MORE) {
 		if (x86j_.fresh && !(x86.inhibit | x86.shut | x86.halted | x86.trapped | x86.nmi | (x86.care & ~X86_PAGED)) &&
-				!(x86.irq && x86.flags & X86_IF) && !(x86.flags & (X86_TF | X86_RF | X86_VM))) {
+				!(x86.irq && x86.flags & X86_IF) && !(x86.flags & (X86_TF | X86_RF)) && (!(x86.flags & X86_VM) || x86.care & X86_PAGED)) {
 			int const why = x86jBlocks_();
 			if (why && why <= J_LOOK) {
 				continue;
