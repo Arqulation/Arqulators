@@ -173,6 +173,11 @@ static bool placeKept(struct Sh2* c)
 int SlaveCatchUp(void)
 {
 	struct Sh2* const s = &CPU[1];
+#ifdef SH2_PARKS
+	if (Lean && CPU[0].timestamp > s->timestamp && sh2SpinStays(s, CPU[0].timestamp)) {
+		return 0;
+	}
+#endif
 	while (LIKELY(CPU[0].timestamp > s->timestamp)) {
 		if (UNLIKELY(s->jit_icstep)) {
 			s->jit_icstep = 0;
@@ -1459,18 +1464,9 @@ static inline void spinStart(void)
 #endif
 }
 
-static bool spinAgain(const struct Sh2* c, const struct SpinSeen* s, uint32_t head)
+// Whether what the round in s read, and its code, are as they were.
+static bool spinSame(const struct Sh2* c, const struct SpinSeen* s)
 {
-	spinStart();
-	if (s->head != head || !s->pieces) {
-		return false;
-	}
-	for (uint32_t m = s->needs; m; m &= m - 1) {
-		const unsigned n = (unsigned) __builtin_ctz(m);
-		if (spinReg(c, n) != s->r[n]) {
-			return false;
-		}
-	}
 	for (unsigned i = 0; i < s->reads; i++) {
 		uint32_t v;
 		if (!spinRead(c->which, s->read[i].at, s->read[i].size, &v) || ((v ^ s->read[i].value) & s->read[i].mask)) {
@@ -1487,6 +1483,21 @@ static bool spinAgain(const struct Sh2* c, const struct SpinSeen* s, uint32_t he
 		code += words;
 	}
 	return true;
+}
+
+static bool spinAgain(const struct Sh2* c, const struct SpinSeen* s, uint32_t head)
+{
+	spinStart();
+	if (s->head != head || !s->pieces) {
+		return false;
+	}
+	for (uint32_t m = s->needs; m; m &= m - 1) {
+		const unsigned n = (unsigned) __builtin_ctz(m);
+		if (spinReg(c, n) != s->r[n]) {
+			return false;
+		}
+	}
+	return spinSame(c, s);
 }
 
 // One instruction that spinOp takes, on r (R0-R15, T, GBR).
@@ -1715,6 +1726,52 @@ static bool spinEither(struct Sh2* c, struct SpinSeen* s, uint32_t head)
 }
 #endif
 
+#ifdef SH2_PARKS
+// The slave left in such a loop at its limit, with nothing in it that time moves: until it runs on, it's still
+// there while what it reads stays the same, and needn't be entered to go round.
+static const struct SpinSeen* SpinLeft;
+static int32_t SpinLeftTs;  // when
+
+void sh2SpinLeave(void)
+{
+	SpinLeft = NULL;
+}
+
+// The slave's turn up to a time, if it only goes round the loop it was left in. (It stops a few clocks after the
+// skip to its limit, in the code of the round: later or elsewhere, it has gone on.)
+bool sh2SpinStays(struct Sh2* c, int32_t until)
+{
+	const struct SpinSeen* const s = SpinLeft;
+	if (!s) {
+		return false;
+	}
+	bool there = c->timestamp >= SpinLeftTs && c->timestamp - SpinLeftTs < 32 && !c->EPending && until < c->FRT_WDT_NextTS && !c->jit_drop && !c->DMA_PenaltyKludgeAccum;
+	if (there) {
+		there = false;
+		for (unsigned i = 0; i < s->pieces; i++) {
+			there |= c->PC - s->piece[i].pc < 2 * s->piece[i].words + 4;  // (PC: up to two words on from what runs next)
+		}
+	}
+	if (there) {
+		spinStart();
+		there = spinSame(c, s);
+	}
+	if (!there) {
+		SpinLeft = NULL;
+		return false;
+	}
+	if (SpinSignal && !(c->FRT.FTCSR & 0x80)) {
+		CPU[0].jit_close_until = c->timestamp;  // (as spinSkip)
+	}
+	if (c->jit_again_ts == c->timestamp) {
+		c->jit_again_ts = until;  // (it goes on from the same place after: placeKept)
+	}
+	c->timestamp = SpinLeftTs = until;
+	return true;
+}
+
+#endif
+
 // At the branch back to head (spinLoop took it), before the branch's delay slot.
 void sh2JitSpin(struct Sh2* c, uint32_t head)
 {
@@ -1738,6 +1795,13 @@ void sh2JitSpin(struct Sh2* c, uint32_t head)
 	}
 #endif
 	spinSkip(c, s->lo, s->hi);
+#ifdef SH2_PARKS
+	if (c == &CPU[1] && s->pieces && c->timestamp >= c->jit_lim) {
+		SpinLeftTs = c->timestamp;
+		SpinLeft = !SpinTimed || s->either ? s : NULL;
+	}
+#endif
+
 }
 #endif
 

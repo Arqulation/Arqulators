@@ -4185,6 +4185,9 @@ void sh2FrameStart(void)
 	MasterAway = 0;
 	IdleTick = 1;
 	CPU[1].jit_again = NULL;
+#ifdef SH2_PARKS
+	sh2SpinLeave();
+#endif
 }
 
 static void jitIdleTick(void)
@@ -4379,6 +4382,11 @@ static inline __attribute__((always_inline)) int32_t jitTurnsMode(const int32_t*
 			}
 			if (LIKELY(!IdleMode[1])) {
 				while (LIKELY(m->timestamp > CPU[1].timestamp)) {
+#ifdef SH2_PARKS
+					if (turbo && sh2SpinStays(&CPU[1], m->timestamp)) {
+						break;
+					}
+#endif
 					if (UNLIKELY(((CPU[1].Pipe_ID >> 24) | 0x80) == 0xFF) && SH2_STORMS && sh2SlaveStorm(m->timestamp)) {
 						break;
 					}

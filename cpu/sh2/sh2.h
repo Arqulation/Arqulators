@@ -35,6 +35,10 @@
 #if defined(SH2_POLL_PORTS) || defined(SH2_SPIN_LOOPS)
 #define SH2_SPINS
 #endif
+// With ports, the slave stays in one from turn to turn, not entered, while what it reads stays the same.
+#if defined(SH2_POLL_PORTS) && defined(SH2_POLL_TIMED_WORD)
+#define SH2_PARKS
+#endif
 
 // A machine may have 16 bytes of ports that only a write changes, at SH2_POLL_PORTS (cache-through):
 // in Fast, a wait loop on one goes round only as often as it must (sh2JitPoll). So may a work RAM that
