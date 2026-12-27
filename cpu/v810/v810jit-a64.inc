@@ -65,6 +65,10 @@ static uint8_t* stubStep;     // w0 the address, w1 the next, w2 the info
 static uint8_t* stubAgain;    // w0 the branch's address
 #ifdef V810_OWN_BUS
 static uint8_t* stubMissed;   // w0 the word's address, w1 the clocks ahead, w2 the info
+#ifdef V810JIT_PROGRAM
+static uint8_t* stubRun;      // w0 the address, w1 and w3 the run, w2 the info
+static uint8_t* stubJumped;   // w2 the info
+#endif
 #endif
 #ifdef V810JIT_STORES_AT
 static uint8_t* stubQuiet[V810JIT_KINDS][2]; // loads by their kind, and whether one went right before: w0 the address, w2 the info
@@ -229,9 +233,33 @@ static bool lost(int h) { // in a call
 #endif
 }
 
+// Whether this one and the next go in one instruction
+static bool paired(unsigned n, bool all) {
+#ifdef __aarch64__
+	_Static_assert(REGS + 4 * 31 < 256, "in reach of a pair");
+	return n < 31 && host[n + 1] && (all || lost(host[n + 1]));
+#else
+	(void) n;
+	(void) all;
+	return false;
+#endif
+}
+
+#ifndef __aarch64__
+static void a64_stp_w(struct A64* e, int rt, int rt2, int rn, int off) { // (never asked for)
+	(void) e, (void) rt, (void) rt2, (void) rn, (void) off;
+}
+#define a64_ldp_w a64_stp_w
+#endif
+
 static void saveRegs(struct A64* e, bool all) {
 	for (unsigned n = 1; n < 32; n++) {
 		if (host[n] && (all || lost(host[n]))) {
+			if (paired(n, all)) {
+				a64_stp_w(e, host[n], host[n + 1], RCPU, REGS + 4 * (int) n);
+				n++;
+				continue;
+			}
 			a64_str_w(e, host[n], RCPU, REGS + 4 * n);
 		}
 	}
@@ -240,6 +268,11 @@ static void saveRegs(struct A64* e, bool all) {
 static void loadRegs(struct A64* e, bool all) {
 	for (unsigned n = 1; n < 32; n++) {
 		if (host[n] && (all || lost(host[n]))) {
+			if (paired(n, all)) {
+				a64_ldp_w(e, host[n], host[n + 1], RCPU, REGS + 4 * (int) n);
+				n++;
+				continue;
+			}
 			a64_ldr_w(e, host[n], RCPU, REGS + 4 * n);
 		}
 	}
@@ -496,6 +529,10 @@ static void stubs(struct Jit* j, struct A64* e) {
 	stubAgain = helper(e, (const void*) jitHelpAgain, true, false);
 #ifdef V810_OWN_BUS
 	stubMissed = helper(e, (const void*) jitHelpMiss, false, false);
+#ifdef V810JIT_PROGRAM
+	stubRun = helper(e, (const void*) jitHelpRun, false, true);
+	stubJumped = helper(e, (const void*) jitHelpJumped, false, false);
+#endif
 #endif
 }
 
@@ -590,6 +627,9 @@ static unsigned condReads(unsigned cond) {
 // before the one ahead of it (cacheAhead)
 static bool asks(const struct Ctx* x, unsigned n) {
 	const struct Inst* const i = &x->in[n];
+	if (x->b->uncached) {
+		return !n || i->run;
+	}
 	return !n || (i->pc + i->len - 1) >> 2 != (i->pc - 1) >> 2;
 }
 #endif
@@ -928,8 +968,46 @@ static void cache(struct Ctx* x, unsigned n, uint32_t word) {
 	emitGo(&x->c, e->p);
 }
 
+#ifdef V810JIT_PROGRAM
+// With the cache off, the fetches from the instruction being compiled on
+static void fetches(struct Ctx* x) {
+	const struct Inst* const i = &x->in[x->at];
+	struct A64* const e = &x->e;
+	if (!i->run) {
+		return;
+	}
+	a64_mov_w_imm(e, W0, i->pc);
+	a64_mov_w_imm(e, W1, (uint32_t) i->run);
+	a64_mov_w_imm(e, W3, (uint32_t) (i->run >> 32));
+	a64_mov_w_imm(e, W2, x->cost | (uint32_t) (x->b->careful ? 0 : i->rest + i->cost + i->wait) << 16);
+	emitCall(e, stubRun);
+	retag(x, e);
+	x->fresh = 0;
+	askedToLeave(e);
+	emitTo(a64_cbnz_w(e, W3), x->c.p);
+	coldExit(x, i->pc, x->at ? afterOf(i - 1) : x->b->before);
+}
+
+// ... and when a branch on a condition is taken, in either part of the code
+static void jumped(struct Ctx* x, struct A64* e) {
+	if (x->b->uncached) {
+		a64_mov_w_imm(e, W2, x->cost);
+		emitCall(e, stubJumped);
+		retag(x, e);
+	}
+}
+#endif
+
 static void cacheInst(struct Ctx* x, unsigned n) {
 	const struct Inst* const i = &x->in[n];
+#ifdef V810JIT_PROGRAM
+	if (x->b->uncached) {
+		if (n == x->at) {
+			fetches(x);
+		}
+		return;
+	}
+#endif
 #ifdef V810_OWN_BUS
 	// (Its second halfword comes after the wait. The next one's first comes after all of this one.)
 	unsigned const ahead = n != x->at ? x->in[x->at].wait + x->in[x->at].cost : 0;
@@ -1277,7 +1355,7 @@ static void access(struct Ctx* x, const struct Inst* i) {
 		aim(c);
 	}
 #ifdef V810JIT_STORES_AT
-	const uint8_t* const quiet = load ? stubQuiet[i->access][V810JIT_IN_ROW(i->variant)] : NULL;
+	const uint8_t* const quiet = load && !x->b->uncached ? stubQuiet[i->access][V810JIT_IN_ROW(i->variant)] : NULL;
 #else
 	const uint8_t* const quiet = NULL;
 #endif
@@ -1327,12 +1405,18 @@ static void branch(struct Ctx* x, const struct Inst* i, bool last) {
 		int const cond = condition(x, i->cond);
 		if (!last) {
 			emitTo(a64_bcond(e, cond), c->p);
+#ifdef V810JIT_PROGRAM
+			jumped(x, c);
+#endif
 			takeRoom(c, x->cost + V810JIT_JUMP_CLOCKS);
 			coldLink(x, c, i->imm, afterJump(i));
 			x->cost += 1;
 			return;
 		}
 		past = a64_bcond(e, cond ^ 1);
+#ifdef V810JIT_PROGRAM
+		jumped(x, e);
+#endif
 	}
 	takeRoom(e, x->cost + V810JIT_JUMP_CLOCKS);
 	if (x->b->idle && i->imm <= i->pc) {

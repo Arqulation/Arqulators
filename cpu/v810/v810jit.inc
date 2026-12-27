@@ -56,7 +56,14 @@
 //   V810JIT_IN_ROW(v)       whether a variant is a load right after one, V810JIT_ROW one that is, and
 //   V810JIT_AFTER_LOAD(row) the clocks from the bus's end to the next instruction
 //
-// and V810JIT_MISS, V810JIT_WROTE and V810JIT_RAM_WAITS aren't asked for. Programs with the cache off run exactly.
+// and for programs with the cache off, which otherwise run exactly (both or neither):
+//   V810JIT_PROGRAM(m, a, run, most)
+//                           the clocks waited in a run of fetches from a on (setRuns has its form), without the run's own
+//                           between them, or -1 with nothing done if they're over most. If it ends in a jump, that too,
+//                           but for V810JIT_JUMP_CLOCKS
+//   V810JIT_JUMPED(m)       V810_JUMP_CLOCKS, which have to be V810JIT_JUMP_CLOCKS
+//
+// V810JIT_MISS, V810JIT_WROTE and V810JIT_RAM_WAITS aren't asked for.
 //
 // It may define V810JIT_RAM_WAITS(kind), clocks that the RAM adds to an access, V810JIT_MISS_MOST, and V810_MORE if
 // v810.inc has it too.
@@ -194,7 +201,7 @@ static uint32_t keyAfter(const V810JIT_BUS* f, uint32_t pc, uint32_t before) {
 
 // The key of where the processor is
 #ifdef V810_OWN_BUS
-#define KEY_NOW(f, c, pc) keyAfter(f, pc, V810JIT_BEFORE(f))
+#define KEY_NOW(f, c, pc) (keyAfter(f, pc, V810JIT_BEFORE(f)) ^ ((c)->chcw & 2 ? 0 : (uint32_t) VARIANT_UNCACHED << 28))
 #else
 #define KEY_NOW(f, c, pc) jitKey(f, pc, (c)->loaded, (c)->stored)
 #endif
@@ -420,6 +427,40 @@ static bool among(const uint32_t* list, uint32_t pc) {
 	return list[pc >> 1 & 63] == pc;
 }
 
+#ifdef V810JIT_PROGRAM
+// With the cache off: where the fetches are asked for, and which. An instruction's work doesn't depend on the time but for
+// loads, stores and those left to the exact processor, so all the fetches up to such a one, or a branch, are asked for
+// at once. A run has the clocks from each halfword's fetch to the next, plus one, in four bits each from the lowest
+// on, and at the top whether it ends in a jump. (In a careful copy each instruction is one.) Returns the clocks all of
+// them wait if the bus does nothing else, about.
+static unsigned setRuns(struct Inst* in, unsigned count, bool careful) {
+	enum { MOST = 15 };
+	struct Inst* first = NULL;
+	unsigned n = 0;
+	for (struct Inst* i = in; i < in + count; i++) {
+		if (i->kind == K_STEP) {
+			first = NULL;
+			continue;
+		}
+		if (!first || careful || n + i->len / 2 > MOST) {
+			first = i;
+			n = 0;
+		}
+		bool const jump = i->kind == K_JR || i->kind == K_JAL || i->kind == K_JMP || (i->kind == K_BCOND && i->cond == 5);
+		unsigned const work = jump || i->kind == K_BCOND ? 0 : i->cost; // (a branch that isn't taken takes its clock later)
+		if (i->len == 4) {
+			first->run |= (uint64_t) (i->wait + 1) << 4 * n++;
+			first->run |= (uint64_t) (work + 1) << 4 * n++;
+		} else {
+			first->run |= (uint64_t) (i->wait + work + 1) << 4 * n++;
+		}
+		first->run |= (uint64_t) jump << 60;
+		first = i->kind == K_LOAD || i->kind == K_STORE || i->kind == K_BCOND ? NULL : first;
+	}
+	return (in[count - 1].pc - in->pc) / 2 * 4;
+}
+#endif
+
 static struct Block* compile(struct Jit* j, uint32_t key, bool careful) {
 	V810JIT_BUS* const f = j->f;
 	uint32_t const pc = pcOf(key);
@@ -506,6 +547,10 @@ static struct Block* compile(struct Jit* j, uint32_t key, bool careful) {
 	for (unsigned n = 0; n < count; n++) {
 		in[n].rest = n + 1 < count ? (uint16_t) (before[count - 1] - before[n + 1]) : 0;
 	}
+	unsigned most = before[count - 1];
+#ifdef V810JIT_PROGRAM
+	most += uncached ? setRuns(in, count, careful) : 0;
+#endif
 	struct Block* const b = calloc(1, sizeof *b);
 	if (!b) {
 		return NULL;
@@ -551,7 +596,7 @@ static struct Block* compile(struct Jit* j, uint32_t key, bool careful) {
 	for (unsigned tries = 0; ; tries++) {
 		const uint8_t* const hot = j->hot;
 		const uint8_t* const cold = j->cold;
-		if (j->hotEnd - hot >= HOT_ROOM && j->coldEnd - cold >= COLD_ROOM && backendCompile(j, b, in, count, before[count - 1])) {
+		if (j->hotEnd - hot >= HOT_ROOM && j->coldEnd - cold >= COLD_ROOM && backendCompile(j, b, in, count, most)) {
 			b->size = (uint32_t) ((j->hot - hot) + (j->cold - cold));
 			break;
 		}
@@ -689,6 +734,41 @@ static uint64_t jitHelpMiss(V810JIT_BUS* f, uint32_t a, uint32_t ahead) {
 	uint32_t* const tag = &c->tag[a >> 3 & 127];
 	*tag = ((*tag ^ a) & ~UINT32_C(1023) ? 0 : *tag & 3) | 1u << (a >> 2 & 1) | (a & ~UINT32_C(1023));
 	c->clock += clocks;
+	j->h.room = V810JIT_LIMIT(f) - c->clock + pending;
+	return 0;
+}
+#endif
+
+#ifdef V810JIT_PROGRAM
+// The fetches of a run (setRuns), or none of them if something would be due before the block can go on. The run's own
+// clocks are the block's.
+static uint64_t jitHelpRun(V810JIT_BUS* f, uint32_t a, uint64_t run) {
+	struct Jit* const j = V810JIT_SLOT(f);
+	struct V810* const c = V810JIT_CPU(f);
+	int32_t const pending = j->h.info & 0xFFFF, need = (int32_t) (j->h.info >> 16);
+	c->clock += pending;
+	int32_t const most = V810JIT_LIMIT(f) - c->clock - need - 1;
+	int32_t const clocks = most < 0 ? -1 : V810JIT_PROGRAM(f, a, run, most);
+	j->h.limit = V810JIT_LIMIT(f);
+	if (clocks < 0) {
+		j->h.room = V810JIT_LIMIT(f) - c->clock;
+		return UINT64_C(1) << 32;
+	}
+	c->clock += clocks;
+	j->h.room = V810JIT_LIMIT(f) - c->clock + pending;
+	return 0;
+}
+
+// A branch on a condition is taken, with the cache off
+static uint64_t jitHelpJumped(V810JIT_BUS* f, uint32_t a, uint32_t none) {
+	struct Jit* const j = V810JIT_SLOT(f);
+	struct V810* const c = V810JIT_CPU(f);
+	int32_t const pending = j->h.info & 0xFFFF;
+	(void) a;
+	(void) none;
+	c->clock += pending;
+	V810JIT_JUMPED(f);
+	j->h.limit = V810JIT_LIMIT(f);
 	j->h.room = V810JIT_LIMIT(f) - c->clock + pending;
 	return 0;
 }
@@ -833,7 +913,7 @@ bool V810JIT_NAME(Run)(V810JIT_BUS* f) {
 		j->refused[c->halted ? 0 : c->psw & V810_AE ? 6 : !V810JIT_SOURCE(f, pc) ? 7 : 2]++;
 		return false;
 	}
-#ifdef V810_OWN_BUS
+#if defined V810_OWN_BUS && !defined V810JIT_PROGRAM
 	if (!(c->chcw & 2)) {
 		j->refused[1]++;
 		return false;
@@ -917,6 +997,11 @@ bool V810JIT_NAME(Run)(V810JIT_BUS* f) {
 	// (From inside a block, the exact processor goes on until a branch)
 	uint32_t const now = c->pc;
 	j->next = now;
+#ifdef V810_OWN_BUS
+	if (!j->h.raw && j->h.after == V810JIT_AFTER(0x06u << 10)) {
+		j->next = 1; // where a JMP goes and no block is yet, one may start
+	}
+#endif
 	if (++j->exits[1] % IDLE_SAMPLE == 0) {
 		nominate(j, now);
 	}

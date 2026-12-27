@@ -42,6 +42,7 @@ struct Inst {
 #ifdef V810_OWN_BUS
 	uint32_t after;   // what it leaves for the next (V810JIT_AFTER)
 	uint8_t wait, variant; // V810JIT_WAITS and V810JIT_VARIANT, after the one before it
+	uint64_t run;     // with the cache off: the fetches from here to the next that has to know the time, if they're asked for here
 #endif
 };
 
@@ -177,6 +178,10 @@ static uint64_t jitHelpStep(V810JIT_BUS* f, uint32_t pc, uint32_t next);
 static uint64_t jitHelpAgain(V810JIT_BUS* f, uint32_t from);
 #ifdef V810_OWN_BUS
 static uint64_t jitHelpMiss(V810JIT_BUS* f, uint32_t a, uint32_t ahead);
+#ifdef V810JIT_PROGRAM
+static uint64_t jitHelpRun(V810JIT_BUS* f, uint32_t a, uint64_t run);
+static uint64_t jitHelpJumped(V810JIT_BUS* f, uint32_t a, uint32_t none);
+#endif
 #endif
 
 // Backend
