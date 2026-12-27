@@ -1399,6 +1399,46 @@ static void nibLongSync(void) {
 	}
 }
 
+// Blocks with no syncs between them, where the drive gained or lost a byte from one to the next the second time: the turn is as long as the
+// first block says. Blocks that are all alike don't say.
+static void nibBlockTurn(void) {
+	enum { TURN = 7152, TRACK = 8192, BLOCK = 298, USUAL = 7142 };
+	static const uint8_t bytes[8] = { 0x49, 0x65, 0xA9, 0xD6, 0x5A, 0xB5, 0x96, 0xAD };
+	for (int slip = -1; slip <= 1; slip++) {
+		for (unsigned alike = 0; alike < 2; alike++) {
+			static uint8_t nib[256 + TRACK + 8], once[TURN];
+			memset(nib, 0, sizeof(nib));
+			memcpy(nib, "MNIB-1541-RAW\1\0\0", 16);
+			nib[16] = 2, nib[17] = 2;
+			uint32_t seed = 5;
+			for (uint32_t k = 0; k < TURN; k++) {
+				seed = (alike && k % BLOCK == 0 ? 5 : seed) * 1103515245 + 12345;
+				// (Ten 1s in a row at the start of each, across bytes)
+				once[k] = k % BLOCK == 0 ? 0x3F : k % BLOCK == 1 ? 0xFF : bytes[seed >> 16 & 7];
+			}
+			uint32_t to = 0;
+			for (uint32_t k = 0; to < TRACK; k++) {
+				bool const edge = k > TURN && (k - TURN) % BLOCK == 0;
+				if (edge && slip < 0) {
+					continue;
+				}
+				if (edge && slip > 0) {
+					nib[256 + to++] = 0x55;
+				}
+				nib[256 + to++] = once[k % TURN];
+			}
+			struct ArqDisk* const disk = arqDiskOpenCommodore(nib, 256 + TRACK);
+			const struct ArqDiskTrack* const t = disk ? arqDiskTrack(disk, 0, 0) : NULL;
+			if (!alike) {
+				check("a turn without syncs is as long as a block of it says", t ? t->count : 0, TURN * 8);
+			} else if (slip) {
+				check("and as long as usual where all are alike", t ? t->count : 0, USUAL * 8);
+			}
+			arqDiskClose(disk);
+		}
+	}
+}
+
 // Filler all round with a single sync that comes later than a usual turn is long: the turn has it all the same
 static void nibLateSync(void) {
 	enum { TRACK = 8192, USUAL = 6250, SYNC = 7 };
@@ -1626,6 +1666,7 @@ int main(void) {
 	nibTurnInCells();
 	nibTurnPastFiller();
 	nibLateSync();
+	nibBlockTurn();
 	nibLongSync();
 	nibAllSync();
 	nibBlanks();

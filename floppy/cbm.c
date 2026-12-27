@@ -190,6 +190,26 @@ static uint32_t nibOnlySync(const uint8_t* b, uint32_t after) {
 	return 0;
 }
 
+// Where blocks have no syncs between them, the drive can gain or lose a byte from one to the next, another time the second time around. So a
+// block tells how long the turn is only as far as it goes. This is the one length whose bytes stay the same for long from a place on, 0 where
+// there is none, or another that does for half as long as is enough: blocks can be alike. (Filler tells nothing here either.)
+static uint32_t nibTurnBlock(const uint8_t* b, uint32_t from, uint32_t least, uint32_t most) {
+	enum { ENOUGH = 100 };
+	uint32_t best = 0, bestSame = 0, nextSame = 0;
+	for (uint32_t length = least; length <= most; length++) {
+		uint32_t same = 0;
+		for (uint32_t one = from; one + length < NIB_TRACK && b[one] == b[one + length]; one++) {
+			same += one > from + 4 && b[one] != b[one - 5] && b[one] != b[one - 1];
+		}
+		if (same > bestSame) {
+			nextSame = bestSame, bestSame = same, best = length;
+		} else if (same > nextSame) {
+			nextSame = same;
+		}
+	}
+	return bestSame >= ENOUGH && nextSame < ENOUGH / 2 ? best : 0;
+}
+
 // A .nib has 8 KB of each track, which is more than a turn: how long the turn is shows where its start comes again. The drive took the bytes
 // in from the last sync, so they are the same until the next, and that can be a byte longer the second time. Sectors are often alike but for
 // their headers: a length that has those wrong is wrong, however much else is the same, and filler (GCR's comes again every five bytes) tells
@@ -242,6 +262,10 @@ static uint32_t nibTurn(const uint8_t* b, unsigned speed, uint32_t* start, uint3
 			}
 		}
 		known = bestScore >= ENOUGH || (!lenient && bestScore - nextScore >= CLEAR);
+	}
+	uint32_t const block = known ? 0 : nibTurnBlock(b, from, least, most);
+	if (block) {
+		known = true, best = block, bestEnd = from + block;
 	}
 	*start = from;
 	if (known && bestEnd >= NIB_TRACK) {
