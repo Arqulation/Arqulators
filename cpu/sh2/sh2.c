@@ -440,6 +440,37 @@ static INLINE uint32_t BSC_BusRead(struct Sh2* c, uint32_t A, unsigned size, boo
 	return ret;
 }
 
+#ifdef SH2_CS0_RAM
+// BSC_BusRead() of a RAM in area 0 (sh2config.h SH2_CS0_RAM), which is 16 bits wide. Not inlined: ExtBusRead stays small.
+static NO_INLINE uint32_t ramBusRead(struct Sh2* c, uint32_t A, unsigned size, bool BurstHax)
+{
+	const void* const m = (const void*) SH7095_FastMap[A >> SH7095_EXT_MAP_GRAN_BITS];
+	int32_t t = SH7095_mem_timestamp;
+	if (!BurstHax) {
+		t += (t == c->BSC.last_mem_time) & (bool) ((c->BSC.last_mem_addr ^ A) & 0x06000000);
+	}
+	uint32_t ret, low;
+	if (size == 4) {
+		const uint32_t hi = ne16_rbo_be16(m, A & ~1u);
+		low = ne16_rbo_be16(m, (A | 2) & ~1u);
+		ret = hi << 16 | low;
+		t += 2 * SH2_CS0_RAM_CYCLES;
+	} else {
+		low = ne16_rbo_be16(m, A & ~1u);
+		ret = size == 2 ? low : (low >> ((~A & 1) << 3)) & 0xFF;
+		t += SH2_CS0_RAM_CYCLES;
+	}
+	SH7095_DB = (SH7095_DB & 0xFFFF0000) | low;
+	SH7095_mem_timestamp = t;
+	if (!BurstHax) {
+		c->BSC.last_mem_addr = A;
+		c->BSC.last_mem_type = 1;
+		c->BSC.last_mem_time = t;
+	}
+	return ret;
+}
+#endif
+
 static NO_INLINE uint32_t ExtBusRead(struct Sh2* c, uint32_t A, unsigned size, bool BurstHax)
 {
 	c->park_ops++;
@@ -451,6 +482,11 @@ static NO_INLINE uint32_t ExtBusRead(struct Sh2* c, uint32_t A, unsigned size, b
 	if (!BurstHax) {
 		c->DMA_PenaltyKludgeAccum += c->DMA_PenaltyKludgeAmount;
 	}
+#ifdef SH2_CS0_RAM
+	if (SH2_CS0_RAM(A)) {
+		return ramBusRead(c, A, size, BurstHax);
+	}
+#endif
 	return BSC_BusRead(c, A, size, BurstHax, NULL);
 }
 
