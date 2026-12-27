@@ -1226,12 +1226,14 @@ static void nibFirstByte(void) {
 	arqDiskClose(disk);
 }
 
-// A sync that cuts off the byte before it, where that ends in the sync's first 1s, is as long as it was written: 40 cells here. A single 1
-// before a sync belongs to the gap, and stays.
+// A sync that cuts off the byte before it, where that ends in the sync's first 1s, is as long as it was written: 40 cells here, whether the
+// file has five bytes of it or four. A single 1 before a sync belongs to the gap, and stays.
 static void nibSyncLength(void) {
 	enum { TURN = 7168, TRACK = 8192, BLOCK = 512, SYNC = 5 };
 	static const uint8_t bytes[8] = { 0x49, 0x65, 0xA9, 0xD6, 0x5A, 0xB5, 0x96, 0xAD };
-	static const struct { uint8_t before; uint32_t less; } cases[] = { { 0x57, 3 }, { 0x4B, 2 }, { 0x55, 0 }, { 0x4A, 0 } };
+	static const struct { uint8_t before; uint32_t sync; int more; } cases[] = {
+		{ 0x57, 5, -3 }, { 0x4B, 5, -2 }, { 0xAF, 5, -4 }, { 0x55, 5, 0 }, { 0x4A, 5, 0 }, { 0xAF, 4, 4 }, { 0xBF, 4, 2 },
+	};
 	for (unsigned c = 0; c < sizeof(cases) / sizeof(*cases); c++) {
 		static uint8_t nib[256 + TRACK];
 		memset(nib, 0, sizeof(nib));
@@ -1241,11 +1243,11 @@ static void nibSyncLength(void) {
 		for (uint32_t k = 0; k < TRACK; k++) {
 			seed = (k % TURN ? seed : 5) * 1103515245 + 12345;
 			uint32_t const in = k % TURN % BLOCK;
-			nib[256 + k] = in >= BLOCK - SYNC ? 0xFF : in == BLOCK - SYNC - 1 ? cases[c].before : in ? bytes[seed >> 16 & 7] : 0x52;
+			nib[256 + k] = in >= BLOCK - cases[c].sync ? 0xFF : in == BLOCK - cases[c].sync - 1 ? cases[c].before : in ? bytes[seed >> 16 & 7] : 0x52;
 		}
 		struct ArqDisk* const disk = arqDiskOpenCommodore(nib, sizeof(nib));
 		const struct ArqDiskTrack* const t = disk ? arqDiskTrack(disk, 0, 0) : NULL;
-		check("a sync's first 1s aren't there twice", t ? t->count : 0, TURN * 8 - TURN / BLOCK * cases[c].less);
+		check("a sync's first 1s aren't there twice", t ? t->count : 0, (uint32_t) (TURN * 8 + TURN / BLOCK * cases[c].more));
 		uint32_t longest = 0;
 		for (uint32_t i = 0, run = 0; t && i < t->count; i++) {
 			run = t->cells[i >> 3] >> (7 - (i & 7)) & 1 ? run + 1 : 0;

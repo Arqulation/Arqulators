@@ -465,33 +465,47 @@ static uint32_t nibCutSync(const uint8_t* b, uint32_t size) {
 }
 
 // A file has a sync's length in whole bytes only. Where the byte before was cut off by the sync, and ends in its first 1s, those come on top,
-// and a protection that times syncs finds them too long. A sync is written as whole bytes, so they're left out. (Not where it's a single 1,
-// which the gaps before syncs end in, nor of a sync of one or two bytes: it may be no longer than it has to be.)
+// and a protection that times syncs finds them too long or too short. A sync is written as whole bytes, so it's made the nearest number of
+// them, and in the middle between two the one closer to the DOS's five. (Not where it's a single 1, which the gaps before syncs end in, nor a
+// sync of one or two bytes: it may be no longer than it has to be.)
 static void nibSyncs(struct ArqDiskTrack* t) {
-	enum { FEWEST = 3 };
-	uint32_t const size = t->count / 8;
+	enum { FEWEST = 3, USUAL = 5, HALF = 4 };
+	uint32_t const size = t->count / 8, room = size + size / FEWEST + 1;  // (no sync gets longer by a byte)
+	uint8_t* const cells = calloc(1, room);
+	uint8_t* const weak = t->weak ? calloc(1, room) : NULL;
+	if (!cells || (t->weak && !weak)) {
+		free(cells);
+		free(weak);
+		return;
+	}
 	uint32_t count = 0;
 	for (uint32_t n = 0; n < size; n++) {
-		uint32_t bits = 8;
 		uint8_t const byte = t->cells[n];
-		if (byte != 0xFF && n + FEWEST < size && t->cells[n + 1] == 0xFF && t->cells[n + 2] == 0xFF && t->cells[n + 3] == 0xFF) {
-			while (byte >> (8 - bits) & 1) {
-				bits--;
-			}
-			bits = bits == 7 ? 8 : bits;
+		uint32_t bits = 8, more = 0, sync = 0, ones = 0;
+		while (byte != 0xFF && n + 1 + sync < size && t->cells[n + 1 + sync] == 0xFF) {
+			sync++;
 		}
-		uint8_t const weak = t->weak ? t->weak[n] : 0;
-		for (uint32_t i = 0; i < bits; i++, count++) {
+		if (sync >= FEWEST) {
+			while (byte >> ones & 1) {
+				ones++;
+			}
+			if (ones > HALF || (ones == HALF && sync < USUAL)) {
+				more = 8 - ones;
+			} else if (ones > 1) {
+				bits -= ones;
+			}
+		}
+		for (uint32_t i = 0; i < bits + more; i++, count++) {
 			uint8_t const mask = (uint8_t) (0x80 >> (count & 7));
-			uint8_t* const cell = t->cells + (count >> 3);
-			*cell = (uint8_t) ((*cell & ~mask) | (byte << i & 0x80 ? mask : 0));
-			if (t->weak) {
-				uint8_t* const w = t->weak + (count >> 3);
-				*w = (uint8_t) ((*w & ~mask) | (weak << i & 0x80 ? mask : 0));
+			cells[count >> 3] |= i >= bits || byte << i & 0x80 ? mask : 0;
+			if (weak) {
+				weak[count >> 3] |= i < bits && t->weak[n] << i & 0x80 ? mask : 0;
 			}
 		}
 	}
-	t->count = count;
+	free(t->cells);
+	free(t->weak);
+	t->cells = cells, t->weak = weak, t->count = count;
 }
 
 // Where nothing was ever written, a 1541 reads a 1 every fourth cell, of its own making. A file has them as if they were on the disk, but how many
