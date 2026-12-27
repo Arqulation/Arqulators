@@ -109,6 +109,13 @@ set_target_properties(arqulators-opl4 PROPERTIES C_STANDARD 11 POSITION_INDEPEND
 target_compile_options(arqulators-opl4 PRIVATE -Wall -Wextra)
 target_link_libraries(arqulators-opl4 PUBLIC m)
 
+# A General MIDI synthesizer for SoundFont 2 files (snd/gm): a library, whose state is the machine's.
+add_library(arqulators-gm STATIC EXCLUDE_FROM_ALL snd/gm/gm.c)
+target_include_directories(arqulators-gm PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/snd/gm)
+set_target_properties(arqulators-gm PROPERTIES C_STANDARD 11 POSITION_INDEPENDENT_CODE ON)
+target_compile_options(arqulators-gm PRIVATE -O2 -Wall -Wextra)
+target_link_libraries(arqulators-gm PUBLIC m)
+
 # The V9990 (vdp/v9990): a library, whose state is the machine's.
 add_library(arqulators-v9990 STATIC vdp/v9990/v9990.c)
 target_include_directories(arqulators-v9990 PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/vdp/v9990)

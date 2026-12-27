@@ -115,6 +115,9 @@ layout every core's options follow, in RetroArch and in the app alike.
   the YMF278B, 24 voices of samples from a ROM and a RAM, and the YMF262 (OPL3) in it. A library rather than
   steps to include; the emulator keeps its state and gives it the time and its memory. After ymfm, corrected
   by the chip's Application Manual, against which `tests/opl4test.c` checks it.
+- `snd/gm`: a General MIDI synthesizer (`arqulators-gm`), from arqDOS: 64 voices of a SoundFont 2 file the player brings, with
+  the format's own modulators and GS's reset and drum parts; no chorus, nor modulators from the file. It takes a MIDI
+  cable's bytes and gives samples at 48 kHz, and its state is flat. `tests/gmtest.c` checks it with a font of its own.
 - `snd/qsound`: Capcom's QSound, the DL-1425 (`arqulators-qsound`), a port of MAME's high-level emulation of
   its DSP's program, for arcade boards: sixteen voices of samples and three of ADPCM placed in stereo, with
   its echo, filters and delays. `qsound.h` has its state and `qsound.inc` its steps, which the emulator

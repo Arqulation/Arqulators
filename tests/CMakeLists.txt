@@ -202,6 +202,11 @@ add_executable(opl4test opl4test.c)
 target_link_libraries(opl4test arqulators-opl4)
 add_test(NAME opl4-manual COMMAND opl4test)
 
+# The General MIDI synthesizer (snd/gm) with a font made in the test (tests/gmtest.c).
+add_executable(gmtest gmtest.c)
+target_link_libraries(gmtest arqulators-gm)
+add_test(NAME gm COMMAND gmtest)
+
 add_test(NAME opll COMMAND opllfuzz 1 1000000)
 set_tests_properties(opll PROPERTIES PASS_REGULAR_EXPRESSION "1000000 140 afebf9d96d1b7a8d")
 add_test(NAME opll-vrc7 COMMAND opllfuzz-vrc7 1 1000000)
