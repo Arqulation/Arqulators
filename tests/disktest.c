@@ -1309,6 +1309,8 @@ static void nibTurnInCells(void) {
 		}
 		uint8_t const first = nib[256];
 		nib[256] ^= filler ? 0 : 0x30;
+		uint8_t const third = nib[258];
+		nib[258] ^= filler ? 0 : 0x18;
 		struct ArqDisk* const disk = arqDiskOpenCommodore(nib, sizeof(nib));
 		const struct ArqDiskTrack* const t = disk ? arqDiskTrack(disk, 0, 0) : NULL;
 		if (filler) {
@@ -1316,9 +1318,31 @@ static void nibTurnInCells(void) {
 		} else {
 			check("a turn without syncs is as many cells as it is", t ? t->count : 0, TURN);
 			check("and begins with a whole byte", t ? t->cells[0] : 0, first);
+			check("and with the ones after it right", t ? t->cells[2] : 0, third);
 		}
 		arqDiskClose(disk);
 	}
+}
+
+// The same with filler of two bytes all round but for a few places, and a cell too many on the way the second time around: what tells the length
+// is how far it fits until then
+static void nibTurnPastFiller(void) {
+	enum { TURN = 52936, BLOCK = TURN / 4, MARK = 8192, BEGIN = 1744, TRACK = 8192, EXTRA = TURN + 7000 };
+	static const uint8_t mark[12] = { 0x55, 0xAE, 0x9B, 0x55, 0xAD, 0x55, 0xCB, 0xAE, 0x6B, 0xAB, 0xAD, 0xAF };
+	static uint8_t nib[256 + TRACK];
+	memset(nib, 0, sizeof(nib));
+	memcpy(nib, "MNIB-1541-RAW\1\0\0", 16);
+	nib[16] = 2, nib[17] = 0x41;
+	for (uint32_t n = 0; n < TRACK * 8; n++) {
+		// (The file begins within filler. One block of the four is longer than the others)
+		uint32_t const at = (n - (n >= EXTRA) + BEGIN) % TURN, in = at < BLOCK * 2 + 800 ? at % (BLOCK + 400) : (at - 800) % BLOCK;
+		uint8_t const byte = in >= MARK && in < MARK + sizeof(mark) * 8 ? mark[(in - MARK) / 8] : in < MARK ? in / 8 % 2 ? 0xAD : 0xCC : 0xD7;
+		nib[256 + (n >> 3)] |= (uint8_t) ((byte >> (~in & 7) & 1) << (~n & 7));
+	}
+	struct ArqDisk* const disk = arqDiskOpenCommodore(nib, sizeof(nib));
+	const struct ArqDiskTrack* const t = disk ? arqDiskTrack(disk, 0, 0) : NULL;
+	check("a turn is told by what comes after its filler", t ? t->count : 0, TURN);
+	arqDiskClose(disk);
 }
 
 // A 1 every fourth cell is what a drive makes of disk that nothing was written to: there's nothing there. Where data follows with no sync
@@ -1520,6 +1544,7 @@ int main(void) {
 	nibSyncLength();
 	nibHeaderSync();
 	nibTurnInCells();
+	nibTurnPastFiller();
 	nibBlanks();
 	nibUnwritten();
 	nibAligned();

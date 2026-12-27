@@ -690,9 +690,10 @@ static uint32_t nibLostSync(const uint8_t* b, uint32_t again) {
 }
 
 // Where a track has no syncs, the bytes of the second time around needn't begin where those of the first do: how many cells its turn has, found
-// cell by cell, or 0 where that can't be told (all of it filler, or nothing that comes again)
+// cell by cell, or 0 where that can't be told (all of it filler, or nothing that comes again). Where the drive lost or gained a cell on the
+// way, what follows never fits. Then it's the turn that fits clearly the longest before: past filler, that is, which fits in many places.
 static uint32_t nibTurnCells(const uint8_t* b, unsigned speed) {
-	enum { CELLS = NIB_TRACK * 8, FIRST = 16, FEWEST = 1024 };
+	enum { CELLS = NIB_TRACK * 8, FIRST = 16, FEWEST = 1024, NEAR = 8, BAD = 4, CLEAR = 8 };
 	uint32_t const usual = cbmTurn(speed) * 8, least = usual - usual / 20, room = CELLS - FIRST - FEWEST;
 	uint32_t const most = usual + usual / 20 < room ? usual + usual / 20 : room;
 	for (uint32_t n = 0, ones = 0; n < CELLS; n++) {
@@ -702,15 +703,29 @@ static uint32_t nibTurnCells(const uint8_t* b, unsigned speed) {
 		}
 	}
 	uint32_t best = 0, others = UINT32_MAX, bestWrong = UINT32_MAX;  // wrong cells in 4096
+	uint32_t farthest = 0, fits = 0, next = 0;  // (in bytes)
 	for (uint32_t turn = least; turn <= most; turn++) {
 		uint32_t const bytes = (CELLS - FIRST - turn) / 8, shift = turn & 7;
-		uint32_t wrong = 0;
+		uint32_t wrong = 0, fit = bytes;
+		uint8_t bad = 0;  // which of the last eight bytes were
 		for (uint32_t k = 0; k < bytes; k++) {
 			const uint8_t* const two = b + ((FIRST + turn) >> 3) + k;
 			uint8_t const second = (uint8_t) (two[0] << shift | (shift ? two[1] >> (8 - shift) : 0));
+			bad = (uint8_t) (bad << 1 | (b[FIRST / 8 + k] != second));
+			unsigned count = 0;
+			for (uint8_t x = bad; x; x &= (uint8_t) (x - 1)) {
+				count++;
+			}
+			fit = fit == bytes && count >= BAD ? k + 1 - NEAR : fit;
 			for (uint8_t x = b[FIRST / 8 + k] ^ second; x; x &= (uint8_t) (x - 1)) {
 				wrong++;
 			}
+		}
+		fit = fit > bytes ? 0 : fit;
+		if (fit > fits) {
+			next = fits, fits = fit, farthest = turn;
+		} else if (fit > next) {
+			next = fit;
 		}
 		wrong = wrong * 4096 / (bytes * 8);
 		if (wrong < bestWrong) {
@@ -719,7 +734,7 @@ static uint32_t nibTurnCells(const uint8_t* b, unsigned speed) {
 			others = wrong;
 		}
 	}
-	return bestWrong <= 4096 / 50 && others >= 4096 / 20 ? best : 0;
+	return bestWrong <= 4096 / 50 && others >= 4096 / 20 ? best : fits >= FEWEST / 8 && fits >= next + CLEAR ? farthest : 0;
 }
 
 // Repairs of single tracks that a file is known to have wrong, by the CRC of the track there: its longest sync has so many bytes.
@@ -772,10 +787,11 @@ static bool nibTrack(const uint8_t* file, size_t size, unsigned half, struct Arq
 	uint8_t turn[NIB_TRACK + 3];
 	uint32_t const cells = nibTurnCells(b, speed);
 	if (cells && cells != length * 8) {
-		// (Its first byte is often half of another: the second time it's whole)
+		// (Its first byte is often half of another, and the next ones can be a cell off: the second time they're whole)
+		enum { UNSURE = 4 };
 		memcpy(turn, b, (cells + 7) / 8);
-		for (uint32_t n = 0; n < 8; n++) {
-			turn[0] = (uint8_t) (turn[0] << 1 | bitOf(b, cells + n));
+		for (uint32_t n = 0; n < UNSURE * 8; n++) {
+			turn[n / 8] = (uint8_t) (turn[n / 8] << 1 | bitOf(b, cells + n));
 		}
 		if (!finish(out, turn, (cells + 7) / 8)) {
 			return false;
