@@ -19,7 +19,12 @@ enum {
 	COMPILE_AFTER = 2,
 	IDLE_SAMPLE = 8,   // one event in this many is looked at
 	IDLE_NOMINATE = 2, // of those, in a loop in a frame
-	IDLE_GIVE_UP = 256, // rounds without anything passed over
+	// Rounds without anything passed over
+#ifdef V810_OWN_BUS
+	IDLE_GIVE_UP = 1024, // (the bus may take hundreds to be as it was)
+#else
+	IDLE_GIVE_UP = 256,
+#endif
 };
 
 enum Kind {
