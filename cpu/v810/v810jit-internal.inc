@@ -128,6 +128,11 @@ struct Jit {
 	uint32_t idle[64];   // branches whose loops look like waiting ones, and those that weren't
 	uint32_t notIdle[64];
 	uint16_t idleRounds[64];
+#ifdef V810_OWN_BUS
+	struct Loop {
+		uint32_t to, at, key; // where it goes back to, the branch that does, and its block
+	} loops[1024];           // outside the RAM, by every 16 bytes of them
+#endif
 	bool killed;
 	void (*enter)(void* map, void* code);
 	bool stats;

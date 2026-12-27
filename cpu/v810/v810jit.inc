@@ -520,6 +520,17 @@ static struct Block* compile(struct Jit* j, uint32_t key, bool careful) {
 		b->backTo = last->imm;
 		b->backAt = last->pc;
 		b->idle = among(j->idle, last->pc);
+#ifdef V810_OWN_BUS
+		if (!inRam(pc) && b->backAt - b->backTo <= 1024) {
+			for (uint32_t p = b->backTo >> 4; p <= b->backAt >> 4; p++) {
+				struct Loop* const l = &j->loops[p & 1023];
+				// (Of loops in loops the innermost)
+				if (l->at < p << 4 || l->to >= (p + 1) << 4 || l->at - l->to >= b->backAt - b->backTo) {
+					*l = (struct Loop) { b->backTo, b->backAt, key };
+				}
+			}
+		}
+#endif
 	}
 	b->bytes = malloc(at - pc);
 	b->out = calloc(links + 2, sizeof *b->out);
@@ -729,16 +740,15 @@ static uint64_t jitHelpAgain(V810JIT_BUS* f, uint32_t from) {
 static void nominate(struct Jit* j, uint32_t pc) {
 #ifdef V810_OWN_BUS
 	// A program that never leaves its ROM waits there, and no page leads to its blocks
-	for (unsigned h = 0; h < sizeof j->hash / sizeof *j->hash && !inRam(pc); h++) {
-		for (struct Block* b = j->hash[h]; b; b = b->hashNext) {
-			if (b->valid && !(b->backTo & 1) && pc >= b->backTo && pc <= b->backAt && b->backAt - b->backTo <= 1024 && !b->idle &&
-				!among(j->notIdle, b->backAt) && ++b->hits >= IDLE_NOMINATE) {
-				j->idle[b->backAt >> 1 & 63] = b->backAt;
-				j->idleRounds[b->backAt >> 1 & 63] = 0;
-				removeBlock(j, b);
-				return;
-			}
+	const struct Loop* const l = &j->loops[pc >> 4 & 1023];
+	if (!inRam(pc)) {
+		struct Block* const b = pc >= l->to && pc <= l->at ? find(j, l->key) : NULL;
+		if (b && b->backAt == l->at && !b->idle && !among(j->notIdle, b->backAt) && ++b->hits >= IDLE_NOMINATE) {
+			j->idle[b->backAt >> 1 & 63] = b->backAt;
+			j->idleRounds[b->backAt >> 1 & 63] = 0;
+			removeBlock(j, b);
 		}
+		return;
 	}
 #endif
 	for (struct PageNode* n = inRam(pc) ? j->pages[(pc - V810JIT_RAM_AT) >> 10] : NULL; n; n = n->next) {
