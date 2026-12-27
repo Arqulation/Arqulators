@@ -547,6 +547,33 @@ static void nibBlank(struct ArqDiskTrack* t) {
 	}
 }
 
+// Blank disk with data after it and no sync between is what a drive makes of it, another time every time: a protection reads such a sector twice
+// and wants it to change. What gives it away is that its 1s, every fourth cell, go on a cell or two off now and then. Filler never does.
+static void nibNoise(struct ArqDiskTrack* t) {
+	enum { EVERY = 4, SHORT = 5, NEAR = 24, STRETCHES = 4, LEAST = 256 };
+	uint32_t from = 0, to = 0, stretches = 0, last = 0, first = 0;
+	for (uint32_t n = 0; n <= t->count; n++) {
+		if (n < t->count && !bitOf(t->cells, n)) {
+			continue;
+		}
+		if (n < t->count && n - last == EVERY) {
+			last = n;
+			continue;
+		}
+		if (last - first >= SHORT * EVERY) {
+			if (stretches && first - to > NEAR) {
+				stretches = 0;
+			}
+			from = stretches++ ? from : first, to = last;
+		}
+		if (stretches >= STRETCHES && to - from >= LEAST && (n == t->count || n - to > NEAR)) {
+			setWeak(t, from + 1, to);
+			stretches = 0;
+		}
+		first = last = n;
+	}
+}
+
 // A file doesn't tell where on the disk a track of it began. A disk that was made with all of them side by side can have a sync much longer
 // than its others at the beginning of each, and a protection that steps across them finds whether they still are: so that's where they begin.
 static void nibAlign(struct ArqDiskTrack* t) {
@@ -701,6 +728,7 @@ static bool nibTrack(const uint8_t* file, size_t size, unsigned half, struct Arq
 		nibPatches(out);
 		nibJoins(out);
 		nibBlank(out);
+		nibNoise(out);
 		return true;
 	}
 	uint32_t const before = again - start, lost = nibLostSync(b, again);
@@ -727,6 +755,7 @@ static bool nibTrack(const uint8_t* file, size_t size, unsigned half, struct Arq
 	nibJoins(out);
 	nibSyncs(out);
 	nibBlank(out);
+	nibNoise(out);
 	nibAlign(out);
 	return true;
 }

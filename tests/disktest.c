@@ -1333,6 +1333,33 @@ static void nibBlanks(void) {
 	nibBlanksOf(true);
 }
 
+// The same with data after it and no sync between is weak where the 1s go on a cell off now and then. Filler of the same byte all along isn't.
+static void nibUnwritten(void) {
+	enum { TURN = 7142, TRACK = 8192, FROM = 3000, BYTES = 200, FILLER = 1000, SYNC = 5 };
+	static const uint8_t bytes[8] = { 0x49, 0x65, 0xA9, 0xD6, 0x5A, 0xB5, 0x96, 0xAD };
+	static uint8_t nib[256 + TRACK];
+	memset(nib, 0, sizeof(nib));
+	memcpy(nib, "MNIB-1541-RAW\1\0\0", 16);
+	nib[16] = 2, nib[17] = 2;
+	uint32_t seed = 3;
+	for (uint32_t k = 0; k < TRACK; k++) {
+		seed = (k % TURN ? seed : 3) * 1103515245 + 12345;
+		uint32_t const at = k % TURN;
+		bool const blank = at >= FROM && at < FROM + BYTES, filler = at >= FILLER && at < FILLER + BYTES;
+		nib[256 + k] = at < SYNC ? 0xFF : blank ? (at >> 4 & 1 ? 0x22 : 0x44) : filler ? 0x44 : bytes[seed >> 16 & 7];
+	}
+	struct ArqDisk* const disk = arqDiskOpenCommodore(nib, sizeof(nib));
+	const struct ArqDiskTrack* const t = disk ? arqDiskTrack(disk, 0, 0) : NULL;
+	unsigned weak = 0, steady = 0;
+	for (uint32_t k = 1; t && k < BYTES - 1; k++) {
+		weak += t->weak && t->weak[FROM - SYNC + k] == 0xFF;
+		steady += !t->weak || !t->weak[FILLER - SYNC + k];
+	}
+	check("blank disk with data right after it is weak", weak, BYTES - 2);
+	check("filler isn't", steady, BYTES - 2);
+	arqDiskClose(disk);
+}
+
 // Tracks that each have one very long sync begin after it, wherever in the file it is. Where no sync is so long they begin as they did.
 static void nibAligned(void) {
 	enum { TURN = 7142, TRACK = 8192, LONG = 60, SYNC = 5, BLOCK = 649 };
@@ -1463,6 +1490,7 @@ int main(void) {
 	nibSyncLength();
 	nibTurnInCells();
 	nibBlanks();
+	nibUnwritten();
 	nibAligned();
 	nibFillerSync();
 	nibSectorEnd();
