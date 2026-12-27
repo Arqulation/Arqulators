@@ -32,6 +32,9 @@ struct GfxGlOptions {
 	// Keep clip space's depth from 0 to 1 where the context can (GfxCaps' depthZeroToOne). It's set for
 	// each pass and put back after it, so a frontend's own drawing isn't changed.
 	bool zeroToOne;
+	// Link gfxPrepare's programs on gfx's own thread even where the driver can in the background, which is
+	// for testing that thread. Otherwise it's only used where the driver can't.
+	bool compileThread;
 };
 
 GfxDevice* gfxGlCreate(const struct GfxGlOptions* options, char* error, size_t errorSize);
@@ -79,3 +82,5 @@ int gfxGlVersion(GfxDevice* device, bool* es);
 int gfxGlErrors(GfxDevice* device);
 // The number of programs loaded from the cache folder instead of compiled, for tests and messages.
 int gfxGlProgramsLoaded(GfxDevice* device);
+// Returns how many programs its compile thread has linked for it so far (tests check it).
+int gfxGlProgramsThreaded(GfxDevice* device);
