@@ -124,6 +124,12 @@ set_target_properties(arqulators-mt32 PROPERTIES C_STANDARD 11 POSITION_INDEPEND
 target_compile_options(arqulators-mt32 PRIVATE -O2 -ffp-contract=off -Wall -Wextra)
 target_link_libraries(arqulators-mt32 PUBLIC m)
 
+# 3Dfx's SST-1, the Voodoo Graphics (vdp/sst1): a library, whose state and memory are the machine's.
+add_library(arqulators-sst1 STATIC EXCLUDE_FROM_ALL vdp/sst1/sst1.c)
+target_include_directories(arqulators-sst1 PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/vdp/sst1)
+set_target_properties(arqulators-sst1 PROPERTIES C_STANDARD 11 POSITION_INDEPENDENT_CODE ON)
+target_compile_options(arqulators-sst1 PRIVATE -Wall -Wextra -O3 -ffp-contract=off -fno-math-errno -fno-trapping-math)
+
 # The V9990 (vdp/v9990): a library, whose state is the machine's.
 add_library(arqulators-v9990 STATIC vdp/v9990/v9990.c)
 target_include_directories(arqulators-v9990 PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/vdp/v9990)

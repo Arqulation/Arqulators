@@ -448,6 +448,12 @@ add_executable(v9938test v9938test.c)
 target_link_libraries(v9938test arqulators-v9938)
 add_test(NAME v9938 COMMAND v9938test 1)
 
+# 3Dfx's SST-1 against its specification (tests/sst1test.c)
+add_executable(sst1test sst1test.c)
+target_compile_options(sst1test PRIVATE -Wall -Wextra)
+target_link_libraries(sst1test arqulators-sst1)
+add_test(NAME sst1 COMMAND sst1test)
+
 # The V9990 (vdp/v9990) by its manuals: its modes, sprites, cursors, commands, interrupts, and crafted states
 add_executable(v9990test v9990test.c)
 target_link_libraries(v9990test arqulators-v9990)
