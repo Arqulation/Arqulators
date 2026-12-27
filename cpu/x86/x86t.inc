@@ -11,23 +11,26 @@
 // Written from Intel's Pentium Processor Family Developer's Manual, volume 3, appendix F (the clocks, when all is in the caches), and the
 // Intel Architecture Optimization Manual (242816-003), chapters 3 and 5 (which go together, and what waits for what). Left out: the caches and
 // what misses them, two accesses to the same bank of one, and branches guessed wrong: they are all taken to be guessed right. A
-// division that isn't done at a jump is waited for there.
+// division that isn't done at a jump is waited for there. Going from MMX to floating point or back takes a time that Intel gives no number of,
+// and none here.
 
 enum X86tKind { X86T_ALONE, X86T_EITHER, X86T_FIRST, X86T_SECOND, X86T_FLOATS, X86T_SWAPS };   // which pipe it can be in when two go together
 enum X86tStack { X86T_NO_STACK, X86T_PUSHES, X86T_POPS, X86T_CALLS };
 
 struct X86tPipe {
-	uint64_t mate : 2;                // the instruction before waits for one: 1 of the whole numbers', 2 of the floating point's
-	uint64_t changes : 1;             // and it changes memory: the second begins with its last clock
-	uint64_t stack : 2, waited : 1, first : 2;   // how it uses the stack, whether it waited for an address, its clocks less one
-	uint64_t writes : 8;              // the registers it writes
+	uint64_t mate : 2;                // the instruction before waits for one: 1 of the whole numbers', 2 of the floating point's, 3 of MMX's
+	uint64_t changes : 1;             // and it changes memory: the second begins with its last clock (of MMX's: it uses memory or the other registers)
+	uint64_t stack : 2, waited : 1, first : 2;   // how it uses the stack (of MMX's: 1 it shifts, 2 it multiplies), whether it waited for an address, its clocks less one
+	uint64_t writes : 8;              // the registers it writes (MMX's own are others)
 	uint64_t earlier : 8;             // and those written in the clocks before it
 	uint64_t fresh : 8;               // those written in the clock that has just been
-	uint64_t results : 12;            // places from the stack's top whose results are 3, 2 and 1 clocks away from being stored, each with 8 when there is one
+	uint64_t results : 12;            // places from the stack's top whose results are 3, 2 and 1 clocks away from being stored, each with 8 when there is one;
+	                                  // or MMX's products by their registers
 	uint64_t compared : 2;            // clocks until a comparison is in the status word
 	uint64_t multiplied : 1;
 	uint64_t busy : 7;                // clocks the floating-point unit still divides
-	uint64_t none : 10;
+	uint64_t recent : 8;              // the MMX registers written in the clock that has just been
+	uint64_t none : 2;
 };
 _Static_assert(sizeof(struct X86tPipe) == 8, "the pipes are 64 bits");
 
@@ -183,6 +186,7 @@ static void x86tPass_(struct X86tPipe* p, unsigned clocks) {
 	p->compared = clocks > p->compared ? 0 : p->compared - clocks;
 	p->busy = clocks > p->busy ? 0 : p->busy - clocks;
 	p->multiplied = p->multiplied && !clocks;
+	p->recent = clocks ? 0 : p->recent;
 }
 
 // The floating-point unit's: the clocks before the next can begin, and what it leaves. A result can be used 3 clocks after its instruction began,
@@ -296,6 +300,51 @@ static unsigned x86tFloat_(struct X86tPipe* p, const struct X86tInst* i, bool* f
 	return wait + issue;
 }
 
+static bool x86mIs_(unsigned op);
+static inline bool x86tIsVector_(const struct X86tInst* i) { return i->mmx && i->op >= 0x160 && x86mIs_(i->op & 0xff); }
+// How long there is to wait for products: a bit for each register that is needed, and that is stored, which takes one clock more
+static unsigned x86tWait_(const struct X86tPipe* p, unsigned needs, unsigned stores) {
+	unsigned wait = 0;
+	for (unsigned n = 0; n < 3; n++) {
+		unsigned const place = p->results >> 4 * n & 15;
+		if (place & 8) {
+			unsigned const until = stores >> (place & 7) & 1 ? n + 1 : needs >> (place & 7) & 1 ? n : 0;
+			wait = until > wait ? until : wait;
+		}
+	}
+	return wait;
+}
+// MMX's: a clock each, a product to be used two after that. Those with memory or the other registers go first
+static unsigned x86tVector_(struct X86tPipe* p, const struct X86tInst* i) {
+	unsigned const op = i->op & 0xff, reg = 1u << (i->byte >> 3 & 7), rm = i->byte < 0xc0 ? 0 : 1u << (i->byte & 7), low = op & 15, high = op >> 4;
+	bool const touches = i->byte < 0xc0 || op == 0x6e || op == 0x7e, empties = op == 0x77, byNumber = op >= 0x71 && op <= 0x73;
+	unsigned const unit = op == 0xd5 || op == 0xe5 || op == 0xf5 ? 2 : op < 0x64 || (op > 0x66 && op < 0x6c) || byNumber || (high > 12 && low && low < 4) ? 1 : 0;
+	unsigned const stores = (op == 0x7e || op == 0x7f) && touches ? reg : 0;
+	unsigned const reads = empties || op == 0x6e || stores ? 0 : byNumber ? rm : op == 0x6f ? rm : op == 0x7f ? reg : reg | rm;
+	unsigned const writes = empties || stores ? 0 : byNumber || op == 0x7f ? rm : reg;
+	if (p->mate & 1 && (empties || touches || i->prefixes ? false : p->mate == 1 || (!(p->writes & (reads | writes)) && !(unit && unit == p->stack)))) {
+		unsigned const clocks = x86tWait_(p, reads | writes, 0);
+		x86tPass_(p, clocks);
+		*p = (struct X86tPipe) { .fresh = p->mate == 1 ? p->writes : 0, .recent = (p->mate == 3 ? p->writes : 0) | writes, .results = p->results, .compared = p->compared, .busy = p->busy };
+		if (unit == 2) {
+			p->results = (p->results & 0xff) | (uint64_t) (8 | (i->byte >> 3 & 7)) << 8;
+		}
+		return clocks;
+	}
+	unsigned const recent = p->mate == 3 ? p->writes : p->recent, fresh = p->mate == 1 ? p->writes : p->mate == 3 ? 0 : p->fresh;
+	bool const stall = !i->prefixes && x86tUses_(i) & fresh;
+	unsigned wait = x86tWait_(p, reads | writes, stores);
+	wait = !wait && stores & recent ? 1 : wait;
+	unsigned const clocks = 1 + i->prefixes + (wait > stall ? wait : stall);
+	x86tPass_(p, clocks);
+	*p = (struct X86tPipe) { .mate = empties ? 0 : 3, .changes = touches && !empties, .stack = empties ? 0 : unit, .writes = empties ? 0 : writes, .earlier = 0,
+		.fresh = op == 0x7e && i->byte >= 0xc0 ? 1u << (i->byte & 7) : 0, .results = p->results, .compared = p->compared, .busy = p->busy };
+	if (unit == 2) {
+		p->results = (p->results & 0xff) | (uint64_t) (8 | (i->byte >> 3 & 7)) << 8;
+	}
+	return clocks;
+}
+
 // After a jump: the clocks a division still takes. One to an address that isn't in the instruction leaves nothing else either
 static unsigned x86tJump_(struct X86tPipe* p, bool near) {
 	unsigned const rest = p->busy;
@@ -315,6 +364,9 @@ static bool x86tMultiplies_(const struct X86tInst* i) {
 static unsigned x86tTake_(struct X86tPipe* p, const struct X86tInst* i) {
 	unsigned const op = i->op, before = i->prefixes - i->repeats + (!i->mmx && op >= 0x100 && (op & 0x1f0) != 0x180);
 	bool const floats = op >= 0xd8 && op < 0xe0;
+	if (x86tIsVector_(i)) {
+		return x86tVector_(p, i);
+	}
 	if (floats) {
 		if (op == 0xd9 && (i->byte & 0xf8) == 0xc8) {
 			// FXCH, which goes with one before it
@@ -331,11 +383,11 @@ static unsigned x86tTake_(struct X86tPipe* p, const struct X86tInst* i) {
 			return clocks;
 		}
 		bool first;
-		unsigned const uses = x86tUses_(i), stall = before + ((uses & p->fresh) != 0 && !before);
+		unsigned const fresh = p->mate == 1 ? p->writes : p->fresh, stall = before + ((x86tUses_(i) & fresh) != 0 && !before);
 		x86tPass_(p, stall);
 		unsigned const clocks = stall + x86tFloat_(p, i, &first);
 		p->mate = first ? 2 : 0;
-		p->changes = p->stack = p->waited = p->first = p->writes = p->earlier = 0;
+		p->changes = p->stack = p->waited = p->first = p->writes = p->earlier = p->recent = 0;
 		p->fresh = op == 0xdf && i->byte == 0xe0 ? 1 << X86_AX : 0;
 		return clocks;
 	}
@@ -343,17 +395,18 @@ static unsigned x86tTake_(struct X86tPipe* p, const struct X86tInst* i) {
 	unsigned const own = i->own >= 0 ? (unsigned) i->own : f.clocks;
 	uint8_t const kind = i->own >= 0 ? X86T_ALONE : f.kind;
 	bool const jumps = kind == X86T_SECOND;
-	unsigned const written = p->mate == 1 ? p->earlier : p->fresh;
+	bool const afterVector = p->mate == 3 && !p->changes;
+	unsigned const mates = p->mate == 1 ? p->writes : 0, written = p->mate == 1 ? p->earlier : p->fresh;
 	uint8_t const uses = f.uses | (f.stack ? 1 << X86_SP : 0);
 	unsigned const length = i->length - i->prefixes;
-	if (p->mate == 1 && (jumps || (length < 8 && kind == X86T_EITHER)) && (!before || (i->mmx && !i->others)) && !(p->writes & (f.reads | f.writes | uses)) &&
-			(!(p->stack && f.stack) || (p->stack == X86T_PUSHES && f.stack != X86T_POPS) || (p->stack == X86T_POPS && f.stack == X86T_POPS)) &&
-			!(p->stack && (f.uses | f.reads | f.writes) & 1 << X86_SP)) {
+	if ((p->mate == 1 || afterVector) && (jumps || (length < 8 && kind == X86T_EITHER)) && (!before || (i->mmx && !i->others)) && !(mates & (f.reads | f.writes | uses)) &&
+			(afterVector || ((!(p->stack && f.stack) || (p->stack == X86T_PUSHES && f.stack != X86T_POPS) || (p->stack == X86T_POPS && f.stack == X86T_POPS)) &&
+			!(p->stack && (f.uses | f.reads | f.writes) & 1 << X86_SP)))) {
 		// It goes with the one before
 		unsigned const first = p->first + 1u, stall = !p->waited && uses & written;
 		unsigned const clocks = stall + before + (p->changes ? own - 1 : own > first ? own - first : 0);
 		x86tPass_(p, clocks);
-		*p = (struct X86tPipe) { .fresh = p->writes | f.writes, .results = p->results, .compared = p->compared, .busy = p->busy };
+		*p = (struct X86tPipe) { .fresh = mates | f.writes, .recent = afterVector ? p->writes : 0, .results = p->results, .compared = p->compared, .busy = p->busy };
 		return jumps ? clocks + x86tJump_(p, true) : clocks;
 	}
 	unsigned const fresh = p->mate == 1 ? p->writes : p->fresh;

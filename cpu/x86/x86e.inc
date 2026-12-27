@@ -1469,6 +1469,7 @@ static void x86eBit_(const struct X86eOperand* given, unsigned op, uint32_t bit,
 }
 
 #include "x86f.inc"
+#include "x86m.inc"
 
 // What the processor says of itself: a Pentium at more than 66 MHz or one with MMX, by its stepping, and what it has
 static void x86eIdentify_(void) {
@@ -1811,7 +1812,7 @@ static void x86eTwo_(void) {
 		}
 		break;
 	}
-	default: x86pUndefined_();
+	default: x86mRun_(op); break;
 	}
 }
 

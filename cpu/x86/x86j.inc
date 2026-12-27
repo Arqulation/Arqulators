@@ -47,7 +47,7 @@ enum {
 enum { J_T0 = 8, J_T1, J_T2, J_A, J_B, J_R, J_S };
 enum X86jOp { J_ADD, J_SUB, J_AND, J_OR, J_XOR, J_SHL, J_SHR, J_SAR, J_ROR };
 enum X86jCond { J_EQ, J_NE, J_LO, J_HS, J_LS, J_HI, J_LT, J_GE, J_LE, J_GT };                    // (each pair is one and its opposite)
-enum { J_CALL_READ, J_CALL_WRITE, J_CALL_MODIFY, J_CALL_SETTLE, J_CALL_MAP, J_CALL_PORT, J_CALL_SEGMENT, J_CALL_MATH, J_CALL_FLOAT, J_CALL_FLAGS, J_CALL_INTERRUPT, J_CALL_STRING, J_CALLS };
+enum { J_CALL_READ, J_CALL_WRITE, J_CALL_MODIFY, J_CALL_SETTLE, J_CALL_MAP, J_CALL_PORT, J_CALL_SEGMENT, J_CALL_MATH, J_CALL_FLOAT, J_CALL_FLAGS, J_CALL_INTERRUPT, J_CALL_STRING, J_CALL_VECTOR, J_CALLS };
 enum X86jReason { J_LINK = 1, J_LINK_AWAY, J_LOOK, J_BAIL, J_SHORT };
 // Where flags come from: HELD ones are in Frame.flags
 enum X86jKind { J_HELD, J_ADDED, J_CARRIED, J_SUBBED, J_BORROWED, J_LOGIC, J_SHLED, J_SHRED, J_SARED, J_TIMES, J_MULTIPLIED, J_SHLDED, J_SHRDED, J_DYNAMIC = 15 };
@@ -617,6 +617,50 @@ static unsigned x86jFloatMost_(unsigned op, unsigned byte) {
 		return x86fUse_(all) == X86F_GIVES ? 33 : 73 + 14;
 	}
 	return op == 1 && byte >= 0xf0 ? 313 : (op == 0 || op == 4 || op == 6) && (reg & 6) != 2 ? 73 : 8;
+}
+
+// MMX, by the interpreter's: its opcode, ModRM and segment are in `how`, a shift's number in `to`
+enum { J_ALSO_NARROW = 1 << 19 };
+static bool x86jVector_(void) {
+	struct X86jFrame* const f = x86jFrame_;
+	uint32_t const how = f->how;
+	unsigned const op = how & 0xff, byte = how >> 8 & 0xff, segment = how >> 16 & 7, reg = byte >> 3 & 7, rm = byte & 7;
+	bool const isMemory = byte < 0xc0 && op != 0x77, writes = op == 0x7e || op == 0x7f;
+	if (x86.fpu.status & X87_ES || x86.cr0 & (X86_EM | X86_TS)) {
+		return true;
+	}
+	uint64_t data = 0;
+	if (isMemory) {
+		unsigned const bytes = op == 0x6e || op == 0x7e || op < 0x63 ? 4 : 8;
+		uint32_t const offset = f->at - f->base[segment], end = offset + bytes - 1;
+		uint32_t place;
+		if (end < offset || end > f->last[segment][0] || (how & J_ALSO_NARROW && end > 0xffff) || !x86jReach_(f->at, bytes, writes, &place)) {
+			return true;
+		}
+		if (writes) {
+			memcpy(X86J_RAM + place, &x86.fpu.m[reg], bytes);
+			x86mFill_();
+			return false;
+		}
+		memcpy(&data, X86J_RAM + place, bytes);
+	} else if (op == 0x6e) {
+		data = f->data;
+	} else {
+		data = x86.fpu.m[rm];
+	}
+	x86mFill_();
+	if (op == 0x77) {
+		x86.fpu.used = 0;
+	} else if (op == 0x7e) {
+		f->data = (uint32_t) x86.fpu.m[reg];
+	} else if (op == 0x7f) {
+		x86mSet_(rm, x86.fpu.m[reg]);
+	} else if (x86mIsShift_(op)) {
+		x86mSet_(rm, x86mOperate_(x86mShift_(op, reg), data, f->to));
+	} else {
+		x86mSet_(reg, op == 0x6e || op == 0x6f ? data : x86mOperate_(op, x86.fpu.m[reg], data));
+	}
+	return false;
 }
 
 // Flags from the stack
@@ -1236,7 +1280,21 @@ static enum X86jShape x86jRead1_(struct X86jInst* i, uint32_t ip, uint32_t at) {
 			}
 			x86jClocks_(i, 1, 1);
 			break;
-		default: return J_ENDS;
+		default:
+			if ((j_.cpu & 3) != X86_PENTIUM_MMX || !x86mIs_(op & 0xff)) {
+				return J_ENDS;
+			}
+			if (op != 0x177) {
+				x86jReadModRm_(i, &r);
+				need = op == 0x17e || op == 0x17f ? X86_WRITABLE : X86_READABLE;
+			}
+			if (x86mIsShift_(op & 0xff)) {
+				i->imm = x86jNext_(&r, 1);
+				if (i->memory || !x86mShifts_(op & 0xff, i->reg)) {
+					return J_ENDS;
+				}
+			}
+			break;
 		}
 	} else if (op < 0x40 && (op & 7) < 6) {
 		if ((op & 7) > 3) {
@@ -2471,6 +2529,26 @@ static void x86jEmit1_(const struct X86jInst* i) {
 		x86jSet_(i->reg, size, J_T2);
 		break;
 	}
+	case 0x160 ... 0x17f: case 0x1d0 ... 0x1ff: {
+		unsigned const byte = op == 0x177 ? 0xc0 : (unsigned) i->mode << 6 | (unsigned) i->reg << 3 | i->rm;
+		if (i->memory) {
+			jStoreFrame(offsetof(struct X86jFrame, at), x86jAddress_(i, 1));
+			jStoreI(offsetof(struct X86jFrame, ip), 4, j_.page);
+		} else if (op == 0x16e) {
+			jStoreFrame(offsetof(struct X86jFrame, data), i->rm);
+		}
+		jStoreI(offsetof(struct X86jFrame, how), 4, (op & 0xff) | byte << 8 | (i->memory ? (uint32_t) i->segment << 16 : 0) | (i->narrow ? J_ALSO_NARROW : 0));
+		if (x86mIsShift_(op & 0xff)) {
+			jStoreI(offsetof(struct X86jFrame, to), 4, i->imm);
+		}
+		jCall(J_CALL_VECTOR);
+		x86jBailIf_(jRefused());
+		if (op == 0x17e && !i->memory) {
+			jLoadFrame(J_T2, offsetof(struct X86jFrame, data));
+			x86jSet_(i->rm, 4, J_T2);
+		}
+		break;
+	}
 	default:                                  // BSWAP
 		x86jLosing_((int) op & 7);
 		jSwap((int) op & 7);
@@ -2886,7 +2964,7 @@ static bool x86jStart_(void) {
 	x86jFrame_->readable[1 << 20] = x86jFrame_->writable[1 << 20] = 1;
 	x86j_.lines = 0;
 	j_.e = (struct Emitter) { x86j_.code, x86j_.code + frame, x86j_.end };
-	static bool (*const helpers[])(void) = { x86jRead_, x86jWrite_, x86jModify_, x86jSettle_, x86jMap_, x86jPort_, x86jSegment_, x86jMath_, x86jFloat_, x86jFlags_, x86jInterrupt_, x86jString_ };
+	static bool (*const helpers[])(void) = { x86jRead_, x86jWrite_, x86jModify_, x86jSettle_, x86jMap_, x86jPort_, x86jSegment_, x86jMath_, x86jFloat_, x86jFlags_, x86jInterrupt_, x86jString_, x86jVector_ };
 	void* at[J_CALLS];
 	memcpy(at, helpers, sizeof(at));
 	jStubs(at);
