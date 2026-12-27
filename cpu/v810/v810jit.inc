@@ -745,7 +745,6 @@ static uint64_t jitHelpAgain(V810JIT_BUS* f, uint32_t from) {
 		j->notIdle[n] = from;
 #ifdef V810_OWN_BUS
 		compileLoopAgain(j, from, false);
-		j->killed = true;
 #endif
 	}
 	settle(j);
@@ -896,7 +895,8 @@ bool V810JIT_NAME(Run)(V810JIT_BUS* f) {
 				break; // (and if all the code was thrown away, the link was too)
 			}
 		}
-		if (!way->to) {
+		// (the block it left by may just have been removed, and is freed without another look)
+		if (!way->to && way->from->valid) {
 			way->to = to;
 			way->next = to->incoming;
 			to->incoming = way;
