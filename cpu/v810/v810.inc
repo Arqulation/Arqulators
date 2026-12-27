@@ -513,12 +513,15 @@ static inline void V810_NAME(Step)(V810_BUS* m, struct V810* c) {
 #define V810_LOAD_CLOCKS ((void) loaded, 0)
 #define V810_IN_CLOCKS 0
 #define V810_STORE_CLOCKS 0
+#define V810_LOADED ((void) 0) // (its bus knows what went before)
+#define V810_STORED ((void) stored)
 #else
 #define V810_LOAD_CLOCKS (loaded ? 2 : 3)
 #define V810_IN_CLOCKS 3
 #define V810_STORE_CLOCKS (stored >= 2 ? 2 : 1)
-#endif
+#define V810_LOADED (c->loaded = true)
 #define V810_STORED (c->stored = stored < 2 ? stored + 1 : 2)
+#endif
 	switch (op >> 10) {
 	case 0x00: r[r2] = r[r1]; goto one;
 	case 0x01: r[r2] = V810_NAME(Add)(c, r[r2], r[r1]); goto one;
@@ -611,9 +614,9 @@ static inline void V810_NAME(Step)(V810_BUS* m, struct V810* c) {
 		case 0x2D: r[r2] = V810_NAME(Logic)(c, r[r1] & low); c->clock++; break;
 		case 0x2E: r[r2] = V810_NAME(Logic)(c, r[r1] ^ low); c->clock++; break;
 		case 0x2F: r[r2] = r[r1] + (low << 16); c->clock++; break; // MOVHI
-		case 0x30: c->clock += V810_LOAD_CLOCKS; r[r2] = (uint32_t) (int32_t) (int8_t) V810_LD8(m, c, a); c->loaded = true; break;
-		case 0x31: c->clock += V810_LOAD_CLOCKS; r[r2] = (uint32_t) (int32_t) (int16_t) V810_LD16(m, c, a & ~1u); c->loaded = true; break;
-		case 0x33: c->clock += V810_LOAD_CLOCKS; r[r2] = V810_LD32(m, c, a & ~3u); c->loaded = true; break;
+		case 0x30: c->clock += V810_LOAD_CLOCKS; r[r2] = (uint32_t) (int32_t) (int8_t) V810_LD8(m, c, a); V810_LOADED; break;
+		case 0x31: c->clock += V810_LOAD_CLOCKS; r[r2] = (uint32_t) (int32_t) (int16_t) V810_LD16(m, c, a & ~1u); V810_LOADED; break;
+		case 0x33: c->clock += V810_LOAD_CLOCKS; r[r2] = V810_LD32(m, c, a & ~3u); V810_LOADED; break;
 		case 0x34: c->clock += V810_STORE_CLOCKS; V810_STORED; V810_ST8(m, c, a, (uint8_t) r[r2]); break;
 		case 0x35: c->clock += V810_STORE_CLOCKS; V810_STORED; V810_ST16(m, c, a & ~1u, (uint16_t) r[r2]); break;
 		case 0x37: c->clock += V810_STORE_CLOCKS; V810_STORED; V810_ST32(m, c, a & ~3u, r[r2]); break;

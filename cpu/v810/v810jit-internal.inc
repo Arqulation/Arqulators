@@ -34,6 +34,10 @@ struct Inst {
 	uint8_t cost;     // what it takes at least on going on
 	uint8_t loaded, stored; // as it leaves them
 	uint16_t rest;    // the most clocks from its end to the last instruction's start
+#ifdef V810_OWN_BUS
+	uint32_t after;   // what it leaves for the next (V810JIT_AFTER)
+	uint8_t wait, variant; // V810JIT_WAITS and V810JIT_VARIANT, after the one before it
+#endif
 };
 
 struct Block;
@@ -145,7 +149,9 @@ static inline uint32_t pcOf(uint32_t key) {
 	return V810JIT_PC_OF(key);
 }
 
+#ifndef V810_OWN_BUS
 static uint32_t jitKey(const V810JIT_BUS* f, uint32_t pc, bool loaded, unsigned stored);
+#endif
 
 static inline uint32_t lookupAt(uint32_t pc) {
 	return (pc >> 1 ^ pc >> 17) & ((1u << LOOKUP_BITS) - 1);
@@ -159,6 +165,9 @@ static uint64_t jitHelpStore(V810JIT_BUS* f, uint32_t a, uint64_t kindAndValue);
 static uint64_t jitHelpWritten(V810JIT_BUS* f, uint32_t a, uint32_t size);
 static uint64_t jitHelpStep(V810JIT_BUS* f, uint32_t pc, uint32_t next);
 static uint64_t jitHelpAgain(V810JIT_BUS* f, uint32_t from);
+#ifdef V810_OWN_BUS
+static uint64_t jitHelpMiss(V810JIT_BUS* f, uint32_t a, uint32_t ahead);
+#endif
 
 // Backend
 static bool backendInit(struct Jit* j);

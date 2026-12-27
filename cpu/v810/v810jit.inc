@@ -32,16 +32,31 @@
 //   V810JIT_AGAIN(m, from)  as V810_AGAIN: may take the clock on past rounds that only wait
 //   V810JIT_WROTE(m, w)     compiled code wrote to the RAM if w isn't 0: for telling whether a loop only waits
 //
+// With V810_OWN_BUS every access goes to V810JIT_LOAD and _STORE, the RAM's too, and they add all its clocks. The clocks
+// that V810_BEGIN adds have to follow from the instruction and from what the one before left, which the machine puts in
+// up to 32 bits, 0 if it's nothing. A branch, taken or not, and a jump leave nothing that makes a difference. Then
+// there are also:
+//
+//   V810JIT_BEFORE(m), V810JIT_SET_BEFORE(m, b)
+//                           what the last instruction left, from the machine and to it
+//   V810JIT_AFTER(op)       what an instruction leaves, from its first halfword
+//   V810JIT_WAITS(b, op)    the clocks V810_BEGIN adds to one after that
+//   V810JIT_VARIANT(b, op)  1 to 7 by the difference that makes to it, in clocks or to its access, or 0 for none
+//   V810JIT_LIKE(v, op)     something left that makes that difference
+//   V810JIT_ACCESS(m, kind, v)
+//                           told before each V810JIT_LOAD of the instruction's variant
+//   V810JIT_MISSED(m, a, most)
+//                           the clocks from now to have a word of program at a, or -1 with nothing done if they're over most
+//   V810JIT_JUMP_CLOCKS     V810_JUMP_CLOCKS with the cache on: a constant
+//
+// and V810JIT_MISS, V810JIT_WROTE and V810JIT_RAM_WAITS aren't asked for. Programs with the cache off run exactly.
+//
 // It may define V810JIT_RAM_WAITS(kind), clocks that the RAM adds to an access, V810JIT_MISS_MOST, and V810_MORE if
 // v810.inc has it too.
 //
 // The clock must not be past a due event by more than one instruction, so whatever makes one due sooner lowers the limit.
 
 #include "v810jit.h"
-
-#ifdef V810_OWN_BUS
-#error "the recompiler counts a 32-bit bus's clocks: it needs V810_OWN_BUS's (v810.inc) first"
-#endif
 
 #if V810JIT_HERE
 
@@ -53,6 +68,15 @@
 
 #ifndef V810JIT_RAM_WAITS
 #define V810JIT_RAM_WAITS(kind) 0
+#endif
+#ifndef V810JIT_JUMP_CLOCKS
+#define V810JIT_JUMP_CLOCKS 3
+#endif
+#ifdef V810_OWN_BUS
+#undef V810JIT_MISS
+#undef V810JIT_WROTE
+#define V810JIT_MISS(m, a) 0
+#define V810JIT_WROTE(m, w) ((void) 0)
 #endif
 #ifndef V810JIT_MISS_MOST
 #define V810JIT_MISS_MOST 8
@@ -94,7 +118,12 @@ static void decode(const V810JIT_BUS* f, uint32_t pc, struct Inst* in) {
 		};
 		in->kind = code < 0x20 ? kinds[code] : K_BCOND;
 		in->imm = code >= 0x14 ? in->r1 : small;
-		in->cost = in->kind == K_JMP ? 3 : in->kind == K_MUL || in->kind == K_MULU ? 13 : 1;
+		in->cost = in->kind == K_JMP ? V810JIT_JUMP_CLOCKS : in->kind == K_MUL || in->kind == K_MULU ? 13 : 1;
+#ifdef V810_OWN_BUS
+		if (code == 0x1C && in->r1 != 24 && in->r1 != 25) {
+			in->kind = K_STEP; // LDSR, but for the cache's and the trap's registers, which blocks depend on
+		}
+#endif
 		if (in->kind == K_BCOND) {
 			in->cond = op >> 9 & 15;
 			in->imm = pc + (uint32_t) ((int32_t) (op << 23) >> 23 & ~1);
@@ -112,7 +141,7 @@ static void decode(const V810JIT_BUS* f, uint32_t pc, struct Inst* in) {
 	case 0x2B:
 		in->kind = code == 0x2A ? K_JR : K_JAL;
 		in->imm = pc + ((uint32_t) ((int32_t) (op << 22) >> 6) | (low & 0xFFFE));
-		in->cost = 3;
+		in->cost = V810JIT_JUMP_CLOCKS;
 		break;
 	case 0x2C: in->kind = K_ORI; in->imm = low; break;
 	case 0x2D: in->kind = K_ANDI; in->imm = low; break;
@@ -136,6 +165,7 @@ static void decode(const V810JIT_BUS* f, uint32_t pc, struct Inst* in) {
 	}
 }
 
+#ifndef V810_OWN_BUS
 static uint32_t jitKey(const V810JIT_BUS* f, uint32_t pc, bool loaded, unsigned stored) {
 	unsigned const off = V810JIT_CPU(f)->chcw & 2 ? 0 : VARIANT_UNCACHED;
 	uint8_t const* const p = loaded || stored ? programAt(f, pc) : NULL;
@@ -147,6 +177,20 @@ static uint32_t jitKey(const V810JIT_BUS* f, uint32_t pc, bool loaded, unsigned 
 	bool const store = code == 0x34 || code == 0x35 || code == 0x37 || code == 0x3C || code == 0x3D || code == 0x3F;
 	return keyOf(pc, off | (load && loaded ? 1 : store && stored ? stored + 1 : 0));
 }
+
+#else
+static uint32_t keyAfter(const V810JIT_BUS* f, uint32_t pc, uint32_t before) {
+	uint8_t const* const p = before ? programAt(f, pc) : NULL;
+	return keyOf(pc, p ? V810JIT_VARIANT(before, half(p)) : 0);
+}
+#endif
+
+// The key of where the processor is
+#ifdef V810_OWN_BUS
+#define KEY_NOW(f, c, pc) keyAfter(f, pc, V810JIT_BEFORE(f))
+#else
+#define KEY_NOW(f, c, pc) jitKey(f, pc, (c)->loaded, (c)->stored)
+#endif
 
 // --- Blocks ---
 
@@ -399,6 +443,10 @@ static struct Block* compile(struct Jit* j, uint32_t key, bool careful) {
 	uint32_t at = pc, words = ~0u;
 	bool loaded = variant == 1, ended = false;
 	uint16_t before[MAX_INSTS]; // the most clocks before each
+#ifdef V810_OWN_BUS
+	uint32_t const like = variant ? V810JIT_LIKE(variant, half(programAt(f, pc))) : 0;
+	uint32_t prior = like;
+#endif
 	while (count < MAX_INSTS) {
 		uint32_t const space = V810JIT_SPACE(f, at);
 		if (space < 4 || at == j->trap) {
@@ -409,16 +457,30 @@ static struct Block* compile(struct Jit* j, uint32_t key, bool careful) {
 		if (i->kind == K_END || worst > MAX_WORST) {
 			break;
 		}
+#ifdef V810_OWN_BUS
+		uint32_t const op = half(programAt(f, at));
+		i->cost = i->kind == K_LOAD || i->kind == K_STORE ? 0 : i->cost;
+		i->wait = i->kind == K_STEP ? 0 : (uint8_t) V810JIT_WAITS(prior, op); // (a step counts its own)
+		i->variant = (uint8_t) V810JIT_VARIANT(prior, op);
+		i->after = prior = V810JIT_AFTER(op);
+		worst += i->wait;
+		(void) loaded;
+#else
 		if (i->kind == K_LOAD) {
 			i->cost = i->access >= V810JIT_IN8 ? 3 : loaded ? 2 : 3;
 		} else if (i->kind == K_STORE) {
 			i->cost = stored >= 2 ? 2 : 1;
 		}
+#endif
 		loaded = i->kind == K_LOAD && i->access < V810JIT_IN8;
 		stored = i->kind == K_STORE ? stored < 2 ? stored + 1 : 2 : 0;
 		i->loaded = loaded;
 		i->stored = (uint8_t) stored;
+#ifdef V810_OWN_BUS
+		before[count++] = (uint16_t) (worst - i->wait);
+#else
 		before[count++] = (uint16_t) worst;
+#endif
 		for (uint32_t w = at >> 2; w <= (at + i->len - 1) >> 2; w++) {
 			worst += w != words && !uncached ? perWord : 0;
 			words = w;
@@ -443,7 +505,11 @@ static struct Block* compile(struct Jit* j, uint32_t key, bool careful) {
 	}
 	b->key = key;
 	b->pc = pc;
+#ifdef V810_OWN_BUS
+	b->before = like;
+#else
 	b->before = (variant == 1) | (variant > 1 ? variant - 1 : 0) << 8;
+#endif
 	b->end = at;
 	b->careful = careful;
 	b->uncached = uncached;
@@ -557,6 +623,11 @@ static uint64_t settle(struct Jit* j) {
 
 static uint64_t jitHelpLoad(V810JIT_BUS* f, uint32_t a, uint32_t kind) {
 	struct Jit* const j = V810JIT_SLOT(f);
+#ifdef V810_OWN_BUS
+	unsigned const variant = kind >> 4;
+	kind &= 15;
+	V810JIT_ACCESS(f, kind, variant);
+#endif
 	j->helped[kind]++;
 	V810JIT_CPU(f)->clock += j->h.info & 0xFFFF;
 	uint32_t const v = V810JIT_LOAD(f, kind, a);
@@ -579,6 +650,32 @@ static uint64_t jitHelpWritten(V810JIT_BUS* f, uint32_t a, uint32_t size) {
 	return settle(j);
 }
 
+#ifdef V810_OWN_BUS
+// A word of program that the cache hasn't. ahead: the clocks from where compiled code would leave, which is before the
+// instruction, to when the word is asked for. If something would be due before the block can go on, it's left to the
+// exact processor with nothing done.
+static uint64_t jitHelpMiss(V810JIT_BUS* f, uint32_t a, uint32_t ahead) {
+	struct Jit* const j = V810JIT_SLOT(f);
+	struct V810* const c = V810JIT_CPU(f);
+	int32_t const pending = j->h.info & 0xFFFF, need = (int32_t) (j->h.info >> 16);
+	c->clock += pending;
+	int32_t const most = V810JIT_LIMIT(f) - c->clock - (int32_t) ahead - need - 1;
+	c->clock += (int32_t) ahead;
+	int32_t const clocks = most < 0 ? -1 : V810JIT_MISSED(f, a, most);
+	c->clock -= (int32_t) ahead;
+	j->h.limit = V810JIT_LIMIT(f);
+	if (clocks < 0) {
+		j->h.room = V810JIT_LIMIT(f) - c->clock;
+		return UINT64_C(1) << 32;
+	}
+	uint32_t* const tag = &c->tag[a >> 3 & 127];
+	*tag = ((*tag ^ a) & ~UINT32_C(1023) ? 0 : *tag & 3) | 1u << (a >> 2 & 1) | (a & ~UINT32_C(1023));
+	c->clock += clocks;
+	j->h.room = V810JIT_LIMIT(f) - c->clock + pending;
+	return 0;
+}
+#endif
+
 // One instruction that isn't compiled
 static uint64_t jitHelpStep(V810JIT_BUS* f, uint32_t pc, uint32_t next) {
 	struct Jit* const j = V810JIT_SLOT(f);
@@ -588,6 +685,9 @@ static uint64_t jitHelpStep(V810JIT_BUS* f, uint32_t pc, uint32_t next) {
 	c->psw = (c->psw & ~15u) | backendPsw(j->h.flags);
 	c->loaded = false;
 	c->stored = 0;
+#ifdef V810_OWN_BUS
+	V810JIT_SET_BEFORE(f, j->h.after);
+#endif
 	V810JIT_STEP(f);
 	j->h.flags = backendFlags(c->psw);
 	uint64_t const leave = settle(j);
@@ -603,6 +703,9 @@ static uint64_t jitHelpAgain(V810JIT_BUS* f, uint32_t from) {
 	c->psw = (c->psw & ~15u) | backendPsw(j->h.flags);
 	c->loaded = false;
 	c->stored = 0;
+#ifdef V810_OWN_BUS
+	V810JIT_SET_BEFORE(f, j->h.after);
+#endif
 	V810JIT_WROTE(f, j->h.wrote);
 	j->h.wrote = 0;
 	int32_t const before = c->clock;
@@ -624,6 +727,20 @@ static uint64_t jitHelpAgain(V810JIT_BUS* f, uint32_t from) {
 
 // An event came while the program was at pc: if that's in a loop time after time, it may only be waiting
 static void nominate(struct Jit* j, uint32_t pc) {
+#ifdef V810_OWN_BUS
+	// A program that never leaves its ROM waits there, and no page leads to its blocks
+	for (unsigned h = 0; h < sizeof j->hash / sizeof *j->hash && !inRam(pc); h++) {
+		for (struct Block* b = j->hash[h]; b; b = b->hashNext) {
+			if (b->valid && !(b->backTo & 1) && pc >= b->backTo && pc <= b->backAt && b->backAt - b->backTo <= 1024 && !b->idle &&
+				!among(j->notIdle, b->backAt) && ++b->hits >= IDLE_NOMINATE) {
+				j->idle[b->backAt >> 1 & 63] = b->backAt;
+				j->idleRounds[b->backAt >> 1 & 63] = 0;
+				removeBlock(j, b);
+				return;
+			}
+		}
+	}
+#endif
 	for (struct PageNode* n = inRam(pc) ? j->pages[(pc - V810JIT_RAM_AT) >> 10] : NULL; n; n = n->next) {
 		struct Block* const b = n->block;
 		if (b->backTo & 1 || pc < b->backTo || pc > b->backAt || b->backAt - b->backTo > 1024 || b->idle || among(j->notIdle, b->backAt)) {
@@ -647,6 +764,12 @@ void V810JIT_NAME(Stepped)(V810JIT_BUS* f, uint32_t from) {
 	uint32_t const pc = V810JIT_CPU(f)->pc;
 	// Where a branch or an interrupt goes, a block may start
 	j->next = pc == from + 2 || pc == from + 4 ? pc : 1;
+#ifdef V810_OWN_BUS
+	// And after what no block can have in it
+	const uint8_t* const p = programAt(f, from);
+	unsigned const code = p ? p[1] >> 2 : 0;
+	j->next = (code >= 0x18 && code <= 0x1C) || code == 0x1F ? 1 : j->next;
+#endif
 	j->stepped++;
 }
 
@@ -677,7 +800,13 @@ bool V810JIT_NAME(Run)(V810JIT_BUS* f) {
 		j->refused[c->halted ? 0 : c->psw & V810_AE ? 6 : !V810JIT_SOURCE(f, pc) ? 7 : 2]++;
 		return false;
 	}
-	uint32_t const key = jitKey(f, pc, c->loaded, c->stored);
+#ifdef V810_OWN_BUS
+	if (!(c->chcw & 2)) {
+		j->refused[1]++;
+		return false;
+	}
+#endif
+	uint32_t const key = KEY_NOW(f, c, pc);
 	struct Lookup const* const l = &j->lookup[lookupAt(key)];
 	void* code = l->pc == key ? l->code : NULL;
 	if (!code) {
@@ -712,8 +841,12 @@ bool V810JIT_NAME(Run)(V810JIT_BUS* f) {
 		if (!j->h.raw) {
 			c->pc = j->h.pc;
 			c->psw = (c->psw & ~15u) | backendPsw(j->h.flags);
+#ifdef V810_OWN_BUS
+			V810JIT_SET_BEFORE(f, j->h.after);
+#else
 			c->loaded = j->h.after & 1;
 			c->stored = (uint8_t) (j->h.after >> 8);
+#endif
 		}
 		V810JIT_WROTE(f, j->h.wrote);
 		j->h.wrote = 0;
@@ -757,7 +890,7 @@ bool V810JIT_NAME(Run)(V810JIT_BUS* f) {
 		return c->clock != clock || now != pc;
 	}
 	// Something is due inside the block here, which has no careful copy yet
-	struct Block* const b = find(j, jitKey(f, now, c->loaded, c->stored));
+	struct Block* const b = find(j, KEY_NOW(f, c, now));
 	if (b && !b->twin && V810JIT_LIMIT(f) - c->clock <= MAX_WORST * 2 && !V810JIT_WANTED(f) && ++b->fires >= CAREFUL_AFTER) {
 		j->exits[2]++;
 		j->pinned = b;
