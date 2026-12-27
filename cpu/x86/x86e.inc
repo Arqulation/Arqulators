@@ -17,6 +17,14 @@
 // not being there. Where it isn't said to differ from the 80386 it is as that one, its undefined flags too. Whole-number instructions
 // don't go on while the floating-point unit works, as they do in the chip.
 
+//
+// The Pentium follows Intel's Pentium Processor Family Developer's Manual, volume 3 (241430-004), and for the virtual interrupts and the 4 MB
+// pages it leaves out, the IA-32 Intel Architecture Software Developer's Manual, volume 3 (245472). It needs X86P_TIME(), the clocks since
+// some moment, for its counter of them. The other events it can count aren't counted, and there is no system management mode.
+
+#ifndef X86P_TIME
+#define X86P_TIME() 0
+#endif
 #include "x87.inc"
 
 enum { X86E_LENGTH = 15 };           // the longest instruction
@@ -27,9 +35,10 @@ static struct { unsigned size; uint32_t reach; int over; bool resumed; } x86eNow
 
 // Protected mode with its segments; virtual-8086 mode has real mode's
 static inline bool x86eProtected_(void) { return (x86.cr0 & X86_PE) && !(x86.flags & X86_VM); }
-static inline bool x86eLater_(void) { return x86.model == X86_486; }
+static inline bool x86eLater_(void) { return x86.model >= X86_486; }
+static inline bool x86ePentium_(void) { return x86.model >= X86_PENTIUM; }
 // The flags there are
-static inline uint32_t x86eFlags_(void) { return x86eLater_() ? 0x77fd5 : 0x37fd5; }
+static inline uint32_t x86eFlags_(void) { return x86ePentium_() ? 0x3f7fd5 : x86eLater_() ? 0x77fd5 : 0x37fd5; }
 // The 80386's clocks, and the 80486's
 static inline void x86eClocks_(unsigned first, unsigned later) { x86pSpend_(x86eLater_() ? later : first); }
 
@@ -57,6 +66,20 @@ static uint32_t x86eMap_(uint32_t at, bool write, bool user) {
 		return (known[1] & 0xfffff000) | (at & 0xfff);
 	}
 	uint32_t const above = (x86.cr3 & 0xfffff000) | (at >> 22) << 2, table = X86P_READ32(above);
+	if (__builtin_expect(x86.cr4 & X86_PSE && (table & 0x81) == 0x81, 0)) {
+		// (One of 4 MB, kept as the 4 KB asked for)
+		if (table & 0x3ff000 || (table & want & (USER | WRITABLE)) != (want & (USER | WRITABLE))) {
+			x86.cr2 = at;
+			x86pRaise_(X86E_PF, true, PRESENT | write << 1 | user << 2 | (table & 0x3ff000 ? 8 : 0));
+		}
+		uint32_t const now = table | ACCESSED | (write ? DIRTY : 0);
+		if (now != table) {
+			X86P_WRITE32(above, now);
+		}
+		known[0] = page | 1;
+		known[1] = (now & 0xffc00000) | (at & 0x3ff000) | (now & (USER | WRITABLE | DIRTY)) | PRESENT;
+		return (known[1] & 0xfffff000) | (at & 0xfff);
+	}
 	uint32_t const place = (table & 0xfffff000) | (at >> 12 & 0x3ff) << 2, entry = table & PRESENT ? X86P_READ32(place) : 0;
 	uint32_t const rights = table & entry & (USER | WRITABLE);
 	bool const there = entry & PRESENT;
@@ -414,8 +437,8 @@ static uint32_t x86eShiftDouble_(bool right, uint32_t a, uint32_t b, unsigned co
 static void x86ePopFlags_(uint32_t value, unsigned n) {
 	uint32_t mask = X86_ARITHMETIC | X86_TF | X86_DF | X86_NT;
 	bool const guarded = x86.cr0 & X86_PE;
-	mask |= (!guarded || x86.cpl <= x86pIopl_() ? X86_IF : 0) | (!guarded || !x86.cpl ? X86_IOPL : 0) | (n == 4 ? X86_RF | (x86eLater_() ? X86_AC : 0) : 0);
-	x86.flags = (x86.flags & ~mask & 0x7ffff) | (value & mask) | 2;
+	mask |= (!guarded || x86.cpl <= x86pIopl_() ? X86_IF : 0) | (!guarded || !x86.cpl ? X86_IOPL : 0) | (n == 4 ? X86_RF | (x86eLater_() ? X86_AC : 0) | (x86ePentium_() ? X86_ID : 0) : 0);
+	x86.flags = (x86.flags & ~mask & 0x3fffff) | (value & mask) | 2;
 }
 
 // --- Privilege
@@ -424,6 +447,35 @@ static void x86ePopFlags_(uint32_t value, unsigned n) {
 static inline void x86eVirtualTrust_(void) {
 	if (x86.flags & X86_VM && x86pIopl_() < 3) {
 		x86pRaise_(X86P_GP, true, 0);
+	}
+}
+// But with the Pentium's extensions its interrupt flag is another one, and it goes on; so it may be at level 3 in protected mode
+static inline bool x86eOwnFlag_(void) {
+	return x86.cr4 & (X86_VME | X86_PVI) && x86.cr0 & X86_PE && x86.cpl == 3 && x86pIopl_() < 3 && x86.cr4 & (x86.flags & X86_VM ? X86_VME : X86_PVI);
+}
+static void x86eSetOwnFlag_(bool on) {
+	if (on && x86.flags & X86_VIP) {
+		x86pRaise_(X86P_GP, true, 0);    // (an interrupt was kept for when it is)
+	}
+	x86.flags = (x86.flags & ~(uint32_t) X86_VIF) | (on ? X86_VIF : 0);
+}
+// For what has flags on the stack, in virtual-8086 mode
+static inline bool x86eOwnStack_(void) {
+	if (x86.flags & X86_VM && x86eNow_.size == 2 && x86eOwnFlag_()) {
+		return true;
+	}
+	x86eVirtualTrust_();
+	return false;
+}
+static void x86eMayTake_(uint32_t flags) {
+	if (flags & X86_TF || (flags & X86_IF && x86.flags & X86_VIP)) {
+		x86pRaise_(X86P_GP, true, 0);
+	}
+}
+// Flags from the most privileged level, for a program that then has an interrupt kept for it and wants it: that stops it at once
+static inline void x86eBothFlags_(void) {
+	if ((x86.flags & (X86_VIF | X86_VIP)) == (X86_VIF | X86_VIP) && x86eOwnFlag_()) {
+		x86.trapped |= 4;
 	}
 }
 // Whether ports may be used: by the I/O privilege level, or by the map in the task's state segment
@@ -684,6 +736,26 @@ static void x86eInterrupt_(unsigned vector, uint32_t ip, enum X86pCause cause) {
 	x86pFlags_(X86_IF | X86_TF | X86_RF, 0);
 	x86.ip = to & 0xffff;
 	x86eRealSegment_(X86_CS, to >> 16);
+}
+
+// INT in virtual-8086 mode, which the map before the ports' in the task's state segment can leave to the program itself
+static bool x86eOwnInterrupt_(uint32_t vector) {
+	uint32_t const at = x86.tssLimit >= 103 ? x86eOwnLoad_(x86.tss + 102, 2) - 32 + vector / 8 : 0xffffffff;
+	if (at > x86.tssLimit || x86eOwnLoad_(x86.tss + at, 1) >> (vector & 7) & 1) {
+		return false;
+	}
+	bool const own = x86pIopl_() < 3;
+	uint32_t const to = x86eOwnLoad_(vector * 4, 4);
+	uint32_t const flags = own ? (x86.flags & ~(uint32_t) X86_IF) | X86_IOPL | (x86.flags & X86_VIF ? X86_IF : 0) : x86.flags & ~(uint32_t) (X86_IOPL | X86_NT);
+	x86eRoom_(3, 2);
+	x86ePush_(flags, 2);
+	x86ePush_(x86.s[X86_CS], 2);
+	x86ePush_(x86.ip, 2);
+	x86.flags &= ~(uint32_t) (X86_TF | (own ? X86_VIF : X86_IF));
+	x86.trapped &= 2;
+	x86.ip = to & 0xffff;
+	x86eVirtualSegment_(X86_CS, to >> 16);
+	return true;
 }
 
 // After a longjmp: the fault, or the double fault that two make, or a stop
@@ -1087,6 +1159,7 @@ static void x86eReturnFar_(uint32_t more, bool interrupt) {
 			x86eVirtualSegment_(order[i], given[1 + i]);
 		}
 		x86.r[X86_SP] = given[0];
+		x86eBothFlags_();
 		x86eClocks_(38, 0);
 		return;
 	}
@@ -1113,10 +1186,16 @@ static void x86eReturnFar_(uint32_t more, bool interrupt) {
 	}
 	if (interrupt) {
 		x86ePopFlags_(flags, n);
+		if (n == 4 && !x86.cpl && x86ePentium_()) {
+			x86.flags = (x86.flags & ~(uint32_t) (X86_VIF | X86_VIP)) | (flags & (X86_VIF | X86_VIP));
+		}
 	}
 	x86eCache_(X86_CS, selector, &d);
 	x86.ip = ip;
 	x86.cpl = (uint8_t) level;
+	if (interrupt) {
+		x86eBothFlags_();
+	}
 	if (!outer) {
 		x86eDrop_(words * n + more);
 		x86eClocks_(16, interrupt ? 5 : 4);
@@ -1139,7 +1218,13 @@ static void x86eReturnFar_(uint32_t more, bool interrupt) {
 	x86eClocks_(interrupt ? 60 : 50, interrupt ? 21 : 22);
 }
 static void x86eReturnInterrupt_(void) {
-	x86eVirtualTrust_();
+	if (x86eOwnStack_()) {
+		uint32_t const flags = x86eTop_(4, 2);
+		x86eMayTake_(flags);
+		x86eReturnFar_(0, true);
+		x86eSetOwnFlag_(flags & X86_IF);
+		return;
+	}
 	if (!x86eProtected_() || !(x86.flags & X86_NT)) {
 		x86eReturnFar_(0, true);
 		return;
@@ -1345,6 +1430,61 @@ static void x86eBit_(const struct X86eOperand* given, unsigned op, uint32_t bit,
 
 #include "x86f.inc"
 
+// What the processor says of itself: a Pentium at more than 66 MHz or one with MMX, by its stepping, and what it has
+static void x86eIdentify_(void) {
+	bool const mmx = x86.model == X86_PENTIUM_MMX;
+	uint32_t all[4] = { 0 };         // AX BX CX DX
+	if (!x86.r[X86_AX]) {
+		all[0] = 1;
+		all[1] = 0x756e6547;         // GenuineIntel
+		all[2] = 0x6c65746e;
+		all[3] = 0x49656e69;
+	} else if (x86.r[X86_AX] == 1) {
+		all[0] = mmx ? 0x543 : 0x52c;
+		all[3] = 0x1bf | (mmx ? 0x800000u : 0);
+	}
+	x86.r[X86_AX] = all[0];
+	x86.r[X86_BX] = all[1];
+	x86.r[X86_CX] = all[2];
+	x86.r[X86_DX] = all[3];
+}
+// The time stamp counter, and the registers of this model: that, and the two counters with what they count
+static inline bool x86eCountsClocks_(unsigned n) { return (x86.events >> 16 * n >> 6 & 7) > 4; }
+static uint64_t x86eCounter_(unsigned n) { return (x86eCountsClocks_(n) ? X86P_TIME() - x86.counters[n] : x86.counters[n]) & 0xffffffffff; }
+static void x86eCounters_(uint32_t op) {
+	if (op == 0x31) {
+		if (x86.cr4 & X86_TSD && x86.cr0 & X86_PE && x86.cpl) {
+			x86pRaise_(X86P_GP, true, 0);
+		}
+	} else {
+		x86pPrivileged_();
+	}
+	uint32_t const which = op == 0x31 ? 0x10 : x86.r[X86_CX];
+	uint64_t data = x86.r[X86_AX] | (uint64_t) x86.r[X86_DX] << 32;
+	if (which == 3 || which == 15 || which > 0x13) {
+		x86pRaise_(X86P_GP, true, 0);
+	}
+	if (op == 0x30) {
+		if (which == 0x10) {
+			x86.began = X86P_TIME() - data;
+		} else if (which == 0x11) {
+			uint64_t const now[2] = { x86eCounter_(0), x86eCounter_(1) };
+			x86.events = (uint32_t) data & 0x03ff03ff;
+			for (unsigned n = 0; n < 2; n++) {
+				x86.counters[n] = x86eCountsClocks_(n) ? X86P_TIME() - now[n] : now[n];
+			}
+		} else if (which > 0x11) {
+			x86.counters[which & 1] = x86eCountsClocks_(which & 1) ? X86P_TIME() - data : data & 0xffffffffff;
+		}
+		x86eClocks_(0, 30);
+		return;
+	}
+	data = which == 0x10 ? X86P_TIME() - x86.began : which == 0x11 ? x86.events : which > 0x11 ? x86eCounter_(which & 1) : 0;
+	x86.r[X86_AX] = (uint32_t) data;
+	x86.r[X86_DX] = (uint32_t) (data >> 32);
+	x86eClocks_(0, op == 0x31 ? (x86.cr0 & X86_PE && x86.cpl ? 11 : 6) : 20);
+}
+
 // The two-byte ones
 static void x86eTwo_(void) {
 	uint32_t const op = x86eFetch_(1);
@@ -1434,6 +1574,36 @@ static void x86eTwo_(void) {
 		x86pSpend_(o.memory ? 4 : 3);
 		break;
 	}
+	case 0xc7: {                     // CMPXCHG8B
+		struct X86eOperand const o = x86eModRm_();
+		if (!x86ePentium_() || !o.memory || o.reg != 1) {
+			x86pUndefined_();
+		}
+		x86eReady_(o.segment, o.offset, 8, X86_READABLE | X86_WRITABLE);
+		uint64_t const a = x86fRead64_(&o);
+		bool const same = a == (x86.r[X86_AX] | (uint64_t) x86.r[X86_DX] << 32);
+		x86fWrite64_(&o, same ? x86.r[X86_BX] | (uint64_t) x86.r[X86_CX] << 32 : a);
+		if (!same) {
+			x86.r[X86_AX] = (uint32_t) a;
+			x86.r[X86_DX] = (uint32_t) (a >> 32);
+		}
+		x86pFlags_(X86_ZF, same ? X86_ZF : 0);
+		x86eClocks_(0, 10);
+		break;
+	}
+	case 0xa2:                       // CPUID
+		if (!x86ePentium_()) {
+			x86pUndefined_();
+		}
+		x86eIdentify_();
+		x86eClocks_(0, 14);
+		break;
+	case 0x30: case 0x31: case 0x32: // WRMSR RDTSC RDMSR
+		if (!x86ePentium_()) {
+			x86pUndefined_();
+		}
+		x86eCounters_(op);
+		break;
 	case 0xc8 ... 0xcf:              // BSWAP; of 16 bits it isn't defined
 		if (!x86eLater_()) {
 			x86pUndefined_();
@@ -1446,6 +1616,9 @@ static void x86eTwo_(void) {
 		x86pPrivileged_();
 		unsigned const which = byte >> 3 & 7, reg = byte & 7;
 		if (op & 4) {
+			if (x86ePentium_()) {
+				x86pUndefined_();
+			}
 			// (The test registers, for the memory of pages: there's nothing in them)
 			if (which < (x86eLater_() ? 3 : 6)) {
 				x86pUndefined_();
@@ -1456,6 +1629,9 @@ static void x86eTwo_(void) {
 		}
 		if (op & 1) {
 			unsigned const at = (which & 6) == 4 ? which + 2 : which;
+			if (at != which && x86.cr4 & X86_DE) {
+				x86pUndefined_();
+			}
 			if (op & 2) {
 				x86.dr[at] = x86.r[reg];
 				x86eCare_();
@@ -1463,6 +1639,19 @@ static void x86eTwo_(void) {
 				x86.r[reg] = x86.dr[at];
 			}
 			x86eClocks_(op & 2 ? (which < 4 ? 22 : 16) : which < 4 ? 22 : 14, op & 2 ? 10 : 9);
+			break;
+		}
+		if (which == 4 && x86ePentium_()) {
+			if (op & 2) {
+				if (x86.r[reg] & ~(uint32_t) (X86_VME | X86_PVI | X86_TSD | X86_DE | X86_PSE | X86_MCE)) {
+					x86pRaise_(X86P_GP, true, 0);
+				}
+				x86.cr4 = x86.r[reg];
+				x86eForgetPages_();
+			} else {
+				x86.r[reg] = x86.cr4;
+			}
+			x86eClocks_(0, 4);
 			break;
 		}
 		if (which == 1 || which > 3) {
@@ -1587,7 +1776,7 @@ static bool x86eLockable_(uint32_t op) {
 	if (op == 0x0f) {
 		op = byte;
 		byte = x86eLoad_(x86.base[X86_CS] + x86.ip + 1, 1);
-		yes = op == 0xab || op == 0xb3 || op == 0xbb || (x86eLater_() && ((op & 0xfe) == 0xb0 || (op & 0xfe) == 0xc0)) || (op == 0xba && (byte >> 3 & 7) > 4);
+		yes = op == 0xab || op == 0xb3 || op == 0xbb || (x86eLater_() && ((op & 0xfe) == 0xb0 || (op & 0xfe) == 0xc0)) || (op == 0xba && (byte >> 3 & 7) > 4) || (op == 0xc7 && x86ePentium_());
 	} else if (op < 0x38) {
 		yes = (op & 7) < 2;
 	} else {
@@ -1842,12 +2031,26 @@ static void x86eInstruction_(void) {
 		}
 		x86eClocks_(6, 1);
 		break;
-	case 0x9c: x86eVirtualTrust_(); x86ePush_(x86.flags & ~(uint32_t) (X86_RF | X86_VM), size); x86eClocks_(4, x86eProtected_() ? 3 : 4); break;
+	case 0x9c:
+		if (x86eOwnStack_()) {
+			x86ePush_((x86.flags & ~(uint32_t) X86_IF) | X86_IOPL | (x86.flags & X86_VIF ? X86_IF : 0), 2);
+		} else {
+			x86ePush_(x86.flags & ~(uint32_t) (X86_RF | X86_VM), size);
+		}
+		x86eClocks_(4, x86eProtected_() ? 3 : 4);
+		break;
 	case 0x9d: {
-		x86eVirtualTrust_();
+		bool const own = x86eOwnStack_();
 		uint32_t const flags = x86eTop_(0, size);
+		if (own) {
+			x86eMayTake_(flags);
+			x86eSetOwnFlag_(flags & X86_IF);
+		}
 		x86eDrop_(size);
 		x86ePopFlags_(flags & ~(uint32_t) X86_RF, size);
+		if (size == 4 && x86.cr0 & X86_PE && !x86.cpl) {
+			x86.flags &= ~(uint32_t) (X86_VIF | X86_VIP);
+		}
 		x86eClocks_(5, x86eProtected_() ? 6 : 9);
 		break;
 	}
@@ -1915,6 +2118,10 @@ static void x86eInstruction_(void) {
 	case 0xcc: x86eInterrupt_(3, x86.ip, X86P_SOFTWARE); x86eClocks_(33, 26); break;
 	case 0xcd: {
 		uint32_t const vector = x86eFetch_(1);
+		if (x86.cr4 & X86_VME && x86.flags & X86_VM && x86eOwnInterrupt_(vector)) {
+			x86eClocks_(0, 30);
+			break;
+		}
 		x86eVirtualTrust_();
 		x86eInterrupt_(vector, x86.ip, X86P_SOFTWARE);
 		x86eClocks_(37, 30);
@@ -2018,8 +2225,21 @@ static void x86eInstruction_(void) {
 	case 0xf5: x86.flags ^= X86_CF; x86eClocks_(2, 2); break;
 	case 0xf6: case 0xf7: x86eGroup3_(n); break;
 	case 0xf8: case 0xf9: x86pFlags_(X86_CF, op & 1); x86eClocks_(2, 2); break;
-	case 0xfa: x86pTrusted_(); x86pFlags_(X86_IF, 0); x86eClocks_(3, 5); break;
+	case 0xfa:
+		if (__builtin_expect(x86eOwnFlag_(), 0)) {
+			x86eSetOwnFlag_(false);
+		} else {
+			x86pTrusted_();
+			x86pFlags_(X86_IF, 0);
+		}
+		x86eClocks_(3, 5);
+		break;
 	case 0xfb:
+		if (__builtin_expect(x86eOwnFlag_(), 0)) {
+			x86eSetOwnFlag_(true);
+			x86eClocks_(3, 5);
+			break;
+		}
 		x86pTrusted_();
 		x86.inhibit = x86.flags & X86_IF ? 0 : 2;
 		x86pFlags_(0, X86_IF);
@@ -2062,6 +2282,10 @@ static inline __attribute__((always_inline)) void x86eStep_(void) {
 	}
 	if (__builtin_expect((x86.trapped || x86.nmi || x86.irq) && inhibit != 1, 0)) {
 		x86pFirst_ = x86.ip;
+		if (__builtin_expect(x86.trapped & 4, 0)) {
+			x86.trapped &= 3;
+			x86pRaise_(X86P_GP, true, 0);
+		}
 		if (x86.trapped) {
 			x86.dr[6] |= x86.trapped & 1 ? 0x4000 : 0;
 			x86.trapped = 0;
@@ -2104,9 +2328,10 @@ static __attribute__((unused)) void x86eRun(void) {
 }
 
 static __attribute__((unused)) void x86ePower(enum X86Model model) {
-	bool const later = model == X86_486;
+	bool const later = model >= X86_486;
 	x86 = (struct X86) { .flags = 2, .ip = 0xfff0, .cr0 = X86_ET | (later ? X86_CD | X86_NW : 0), .idtLimit = 0x3ff, .model = (uint8_t) model };
-	x86.r[X86_DX] = later ? 0x0432 : 0x0308;   // a 386 DX or a 486 DX2, and its stepping
+	x86.r[X86_DX] = model == X86_PENTIUM_MMX ? 0x543 : model == X86_PENTIUM ? 0x52c : later ? 0x0432 : 0x0308;   // a 386 DX, a 486 DX2 or a Pentium, and its stepping
+	x86.began = X86P_TIME();
 	x87Initialize_();
 	for (unsigned n = 0; n < 6; n++) {
 		x86.limit[n] = 0xffff;
@@ -2118,12 +2343,14 @@ static __attribute__((unused)) void x86ePower(enum X86Model model) {
 }
 
 static __attribute__((cold, unused)) void x86eLoaded(void) {
-	x86.model = x86.model == X86_486;
+	x86.model = x86.model > X86_PENTIUM_MMX ? X86_PENTIUM_MMX : x86.model;
+	x86.cr4 = x86ePentium_() ? x86.cr4 & 0x5f : 0;
+	x86.events &= 0x03ff03ff;
 	x86.flags = (x86.flags & x86eFlags_()) | 2;
 	x86.cpl &= 3;
 	x86.halted = x86.halted != 0;
 	x86.shut = x86.shut != 0;
-	x86.trapped &= 3;
+	x86.trapped &= 7;
 	for (unsigned n = 0; n < 64; n++) {
 		x86.tlb[n][1] = x86.tlb[n][0] ? x86.tlb[n][1] | 1 : 0;
 	}

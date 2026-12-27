@@ -36,7 +36,9 @@ enum X86Rights { X86_READABLE = 1, X86_WRITABLE = 2, X86_DOWN = 4, X86_CODE = 8,
 enum { X86_PE = 1, X86_MP = 2, X86_EM = 4, X86_TS = 8, X86_ET = 16, X86_NE = 32, X86_WP = 0x10000, X86_AM = 0x40000, X86_NW = 0x20000000, X86_CD = 0x40000000 };
 static uint32_t const X86_PG = 0x80000000;   // the machine status word, and what became of it
 
-enum X86Model { X86_386, X86_486 };
+enum X86Model { X86_386, X86_486, X86_PENTIUM, X86_PENTIUM_MMX };
+enum { X86_VIF = 0x80000, X86_VIP = 0x100000, X86_ID = 0x200000 };           // the Pentium's flags
+enum { X86_VME = 1, X86_PVI = 2, X86_TSD = 4, X86_DE = 8, X86_PSE = 16, X86_MCE = 64 };   // and its fourth control register
 
 // The floating-point unit's registers
 struct X87 {
@@ -105,7 +107,12 @@ struct X86 {
 	uint32_t dr[8];       // (4 and 5 are 6 and 7)
 	uint32_t tlb[64][2];  // pages lately used: the linear one, with 1 when there is one, and its entry in the tables
 	struct X87 fpu;       // the 80486's
+	// From the Pentium on
+	uint32_t cr4;
+	uint32_t events;      // what its two counters are asked to count
+	uint64_t counters[2]; // (those of clocks: from when they began)
+	uint64_t began;       // when the time stamp counter was 0
 };
-_Static_assert(sizeof(struct X86) == 116 + 24 + 8 + 4 + 8 + 8 + 16 + 40 + 512 + sizeof(struct X87), "struct X86 has no padding");
+_Static_assert(sizeof(struct X86) == 116 + 24 + 8 + 4 + 8 + 8 + 16 + 40 + 512 + sizeof(struct X87) + 32, "struct X86 has no padding");
 
 #endif
