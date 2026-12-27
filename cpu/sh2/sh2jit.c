@@ -24,11 +24,11 @@ bool sh2JitOn;
 
 // ---- Code written over (sh2.h)
 
-uint8_t sh2CodeMap[(SH2_JIT_RAM_MASK + 1) >> 1];
+uint8_t sh2CodeMap[SH2_CODE_SPAN >> 1];
 uint8_t sh2CodeMapAll[((SH2_JIT_RAM_MASK + 1) >> 1) + 1];
-uint8_t sh2CodeSmc[(SH2_JIT_RAM_MASK + 1) >> 8];
+uint8_t sh2CodeSmc[SH2_CODE_SPAN >> 8];
 void (*sh2CodeDrop)(void);
-void (*sh2CodeKill)(uint32_t A, unsigned size, bool cpu);
+void (*sh2CodeKill)(uint32_t off, unsigned size, bool cpu);
 
 // No compiled code in the RAM. (Turbo: but for the page each CPU reads through its own cache, whose words
 // stay marked, so compiled writes there go the long way without looking for it.)
@@ -53,21 +53,36 @@ void sh2CodeChanged(void)
 // A state loaded: compiled code over RAM words it changed goes, as for a write; the rest stays.
 void sh2CodeLoaded(const uint16_t* before, const uint16_t* now)
 {
+	sh2CodeLoadedAt(0x06000000, before, now);
+}
+
+void sh2CodeLoadedAt(uint32_t A, const uint16_t* before, const uint16_t* now)
+{
 	if (!sh2CodeKill) {
 		sh2CodeChanged();
 		return;
 	}
-	for (uint32_t i = 0; i < sizeof(sh2CodeMap); i++) {
-		if (sh2CodeMap[i] && before[i] != now[i]) {
-			sh2CodeKill(0x06000000 | i << 1, 2, false);
+	const uint8_t* const map = &sh2CodeMap[sh2CodeOff(A) >> 1];
+	for (uint32_t i = 0; i < (SH2_JIT_RAM_MASK + 1) >> 1; i++) {
+		if (map[i] && before[i] != now[i]) {
+			sh2CodeKill(sh2CodeOff(A) | i << 1, 2, false);
 		}
+	}
+}
+
+void sh2CodeWrittenAt(uint32_t off, unsigned size, bool cpu)
+{
+	if (sh2CodeKill) {
+		sh2CodeKill(off, size, cpu);
+	} else {
+		sh2CodeChanged();
 	}
 }
 
 void sh2CodeWritten(uint32_t A, unsigned size)
 {
 	if (sh2CodeKill) {
-		sh2CodeKill(A, size, false);
+		sh2CodeKill(A & SH2_JIT_RAM_MASK, size, false);
 	} else {
 		sh2CodeChanged();
 	}
@@ -87,7 +102,7 @@ void sh2CacheCodeWritten(unsigned which, unsigned line, unsigned words)
 void sh2CodeHit(uint32_t A, unsigned size)
 {
 	if (sh2CodeKill) {
-		sh2CodeKill(A, size, true);
+		sh2CodeKill(A & SH2_JIT_RAM_MASK, size, true);
 	} else {
 		sh2CodeChanged();
 	}
@@ -310,7 +325,7 @@ struct Blk {
 	int32_t next;     // the next block in its key's list
 	const jitins* cold;  // its code out of line: a block's follows those of the blocks before
 };
-enum { BLKS = 1 << 17, BLK_HEADS = 1 << 14, SRC_POOL = 1 << 21, MEMBERS = 1 << 19, REGION_BITS = 6, REGIONS = (SH2_JIT_RAM_MASK + 1) >> REGION_BITS };
+enum { BLKS = 1 << 17, BLK_HEADS = 1 << 14, SRC_POOL = 1 << 21, MEMBERS = 1 << 19, REGION_BITS = 6, REGIONS = SH2_CODE_SPAN >> REGION_BITS };
 static struct Blk Blks[BLKS];
 static int32_t BlkCount, BlkHeads[BLK_HEADS];
 static uint32_t SrcPool[SRC_POOL], SrcUsed;
@@ -349,7 +364,7 @@ bool codeFixed(uint32_t A)
 // or there's none.
 bool codeKnown(uint32_t A, uint32_t n)
 {
-	return (SH2_JIT_IN_RAM(A) && SH2_JIT_IN_RAM(A + n) && !smcNear(A, n)) || (codeFixed(A) && codeFixed(A + n));
+	return (codeKept(A) && codeKept(A + n) && !smcNear(A, n)) || (codeFixed(A) && codeFixed(A + n));
 }
 
 // The same of a literal, read in no more time than the ROM's in the cache.
@@ -406,7 +421,7 @@ static uint32_t blkMark(const struct Blk* b, unsigned i)
 // The code map counts the live blocks that use a word (from 255 on, for good).
 static void blkCountWord(uint32_t a, int d)
 {
-	uint8_t* const n = &sh2CodeMap[(a & SH2_JIT_RAM_MASK) >> 1];
+	uint8_t* const n = &sh2CodeMap[sh2CodeOff(a) >> 1];
 	if (*n != 255 && (d > 0 || *n)) {
 		*n += d;
 	}
@@ -438,11 +453,11 @@ static bool blkUses(const struct Blk* b, uint32_t off)
 	if (off < b->slo || off > b->shi) {
 		return false;
 	}
-	if (!codeFixed(b->lo) && ((off - b->lo) & SH2_JIT_RAM_MASK) <= ((b->hi - b->lo) & SH2_JIT_RAM_MASK)) {
+	if (!codeFixed(b->lo) && !((off ^ sh2CodeOff(b->lo)) >> SH2_JIT_RAM_BITS) && ((off - b->lo) & SH2_JIT_RAM_MASK) <= ((b->hi - b->lo) & SH2_JIT_RAM_MASK)) {
 		return true;
 	}
 	for (unsigned i = 0; i < b->nmarks; i++) {
-		if (((blkMark(b, i) ^ off) & SH2_JIT_RAM_MASK & ~1u) == 0) {
+		if (((sh2CodeOff(blkMark(b, i)) ^ off) & ~1u) == 0) {
 			return true;
 		}
 	}
@@ -451,7 +466,7 @@ static bool blkUses(const struct Blk* b, uint32_t off)
 
 static void blkJoin(int32_t id, uint32_t a)
 {
-	int32_t* const head = blkInCache(&Blks[id]) ? &CacheHeads[Blks[id].which][cacheLine(a)] : &RegionHeads[(a & SH2_JIT_RAM_MASK) >> REGION_BITS];
+	int32_t* const head = blkInCache(&Blks[id]) ? &CacheHeads[Blks[id].which][cacheLine(a)] : &RegionHeads[sh2CodeOff(a) >> REGION_BITS];
 	if (*head < 0 || Members[*head].blk != id) {
 		Members[MemberCount].blk = id;
 		Members[MemberCount].next = *head;
@@ -483,18 +498,18 @@ void blockKeep(unsigned which, const struct Sh2* c, uint32_t lo, uint32_t hi, co
 	b->lo = lo;
 	b->hi = hi;
 	b->src = SrcUsed;
-	b->slo = lo & 0xFFFFE;
-	b->shi = hi & 0xFFFFE;
+	b->slo = sh2CodeOff(lo) & ~1u;
+	b->shi = sh2CodeOff(hi) & ~1u;
 	if (fixed) {
-		b->slo = 0xFFFFE;
+		b->slo = SH2_CODE_SPAN - 2;
 		b->shi = 0;
 	} else if (b->shi < b->slo) {
 		b->slo = 0;
-		b->shi = 0xFFFFE;
+		b->shi = SH2_CODE_SPAN - 2;
 	}
 	for (unsigned i = 0; i < nmarks; i++) {
-		b->slo = MIN(b->slo, marks[i] & 0xFFFFE);
-		b->shi = MAX(b->shi, marks[i] & 0xFFFFE);
+		b->slo = MIN(b->slo, sh2CodeOff(marks[i]) & ~1u);
+		b->shi = MAX(b->shi, sh2CodeOff(marks[i]) & ~1u);
 	}
 	b->nmarks = nmarks;
 	b->which = which;
@@ -547,9 +562,9 @@ static void blkKill(struct Blk* b, bool cpu)
 }
 
 // The code map's: a write over words blocks were compiled from (before it's made).
-static void codeKill(uint32_t A, unsigned size, bool cpu)
+static void codeKill(uint32_t off, unsigned size, bool cpu)
 {
-	const uint32_t w0 = A & SH2_JIT_RAM_MASK & ~1u, w1 = (A + size - 1) & SH2_JIT_RAM_MASK & ~1u;
+	const uint32_t w0 = off & ~1u, w1 = ((off & ~SH2_JIT_RAM_MASK) | ((off + size - 1) & SH2_JIT_RAM_MASK)) & ~1u;
 	bool any = false;
 	for (uint32_t r = w0 >> REGION_BITS; r <= w1 >> REGION_BITS; r++) {
 		for (int32_t m = RegionHeads[r]; m >= 0; m = Members[m].next) {
@@ -577,16 +592,22 @@ void jumpSeen(struct Sh2* c, uint32_t target)
 	c->Pipe_ID = w | (uint32_t) Decode[w] << 24;
 	c->Pipe_IF = sh2JitFetchWord(c, target + 2);
 	const struct Entry* en = &Table[c->which][TABLE_INDEX(c->PC)];
-	if (en->fast && en->pc == c->PC && en->pipe_id == c->Pipe_ID && en->pipe_if == c->Pipe_IF && (SH2_JIT_IN_RAM(target) || codeFixed(target)) && noFetchAt(target)) {
+	if (en->fast && en->pc == c->PC && en->pipe_id == c->Pipe_ID && en->pipe_if == c->Pipe_IF && (codeKept(target) || codeFixed(target)) && noFetchAt(target)) {
 		Jumps[c->which][JUMP_INDEX(target)] = (struct Sh2Jump) { target, en->fast };
 	}
+}
+
+// Whether the code map keeps count of the code at A: the RAM's, and Turbo's from sh2config.h's other places.
+bool codeKept(uint32_t A)
+{
+	return SH2_JIT_IN_RAM(A) || (Lean && (A >> 29) <= 1 && SH2_CODE_PLACE(A & 0x07FFFFFF));
 }
 
 // Whether a block from A0 is compiled without comparing its instructions with memory as it runs.
 bool noFetchAt(uint32_t A0)
 {
 	// (Code an SH-2 keeps writing over gets the compare back; a cache's array has no compare.)
-	return (SH2_JIT_IN_RAM(A0) && !smcNear(A0, BLOCK_MAX * 2 + 8)) || (codeFixed(A0) && codeFixed(A0 + BLOCK_MAX * 2 + 8)) || (A0 >> 29) == 6;
+	return (codeKept(A0) && !smcNear(A0, BLOCK_MAX * 2 + 8)) || (codeFixed(A0) && codeFixed(A0 + BLOCK_MAX * 2 + 8)) || (A0 >> 29) == 6;
 }
 
 // The words of a line of a cache's data array (as sh2.h sh2CacheCode) that a block taken from it uses.
@@ -657,7 +678,7 @@ void sh2CodeReplay(void)
 	memset(sh2CodeSmc, 0, sizeof(sh2CodeSmc));
 	for (int32_t i = 0; i < BlkCount; i++) {
 		struct Blk* const b = &Blks[i];
-		if (b->live && !b->noFetch && SH2_JIT_IN_RAM(b->lo)) {
+		if (b->live && !b->noFetch && codeKept(b->lo)) {
 			blkKill(b, false);
 		}
 		b->byCpu = false;
@@ -687,7 +708,7 @@ static void* blockAgain(const struct Sh2* c, unsigned which, void** fast)
 			// 256 bytes as sh2CodeSmc counts it.)
 			if (b->byCpu) {
 				b->byCpu = false;
-				uint8_t* const n = &sh2CodeSmc[(at & SH2_JIT_RAM_MASK) >> 8];
+				uint8_t* const n = &sh2CodeSmc[sh2CodeOff(at) >> 8];
 				*n += *n < 255;
 			}
 			continue;
@@ -814,7 +835,7 @@ void sh2JitStats(uint64_t* blocks, uint64_t* runs, uint64_t* instrs)
 
 bool smcNear(uint32_t A, uint32_t n)
 {
-	for (uint32_t r = (A & SH2_JIT_RAM_MASK) >> 8; r <= ((A + n) & SH2_JIT_RAM_MASK) >> 8; r++) {
+	for (uint32_t r = sh2CodeOff(A) >> 8; r <= sh2CodeOff(A + n) >> 8; r++) {
 		if (sh2CodeSmc[r] >= SH2_CODE_SMC) {
 			return true;
 		}

@@ -415,6 +415,12 @@ int32_t tms57002Out(const struct Tms57002* t, unsigned n) {
 bool tms57002Empty(const struct Tms57002* t) {
 	return t->updateHead == t->updateTail;
 }
+bool tms57002Ready(const struct Tms57002* t) {
+	return !(t->status & HOST);
+}
+bool tms57002Runs(const struct Tms57002* t) {
+	return t->pc != 0;
+}
 
 void tms57002Reset(struct Tms57002* t) {
 	t->status = (t->status & (LOADS_PROGRAM | LOADS_C | HAS_PLACE)) | IDLE;
