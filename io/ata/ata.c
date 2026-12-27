@@ -527,3 +527,9 @@ uint32_t ataPlace(const struct Ata* a) {
 bool ataSector(struct AtaDisk* d, const struct AtaKept* k, uint32_t number, uint8_t* data) {
 	return sectorRead(d, k, number, data);
 }
+bool ataSectorPut(const struct AtaDisk* d, struct AtaKept* k, uint32_t number, const uint8_t* data) {
+	return sectorWrite(d, k, number, data);
+}
+uint32_t ataSectors(const struct AtaDisk* d) {
+	return d->sectorsAll;
+}

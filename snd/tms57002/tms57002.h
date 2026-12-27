@@ -38,6 +38,8 @@ void tms57002LoadC(struct Tms57002* t, bool on);
 void tms57002Write(struct Tms57002* t, uint8_t data);
 uint8_t tms57002Read(struct Tms57002* t);
 bool tms57002Empty(const struct Tms57002* t);    // no update waits
+bool tms57002Ready(const struct Tms57002* t);    // its DREADY pin: it has nothing for the host to read
+bool tms57002Runs(const struct Tms57002* t);     // its PC0 pin: it is past its first instruction
 void tms57002In(struct Tms57002* t, unsigned n, int32_t v);  // an input's next sample, of 16 bits
 int32_t tms57002Out(const struct Tms57002* t, unsigned n);   // and what an output has, the same
 // Starts the program again, for at most that many instructions

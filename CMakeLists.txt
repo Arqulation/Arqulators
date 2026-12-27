@@ -141,8 +141,8 @@ target_include_directories(arqulators-zoom PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/sn
 set_target_properties(arqulators-zoom PROPERTIES C_STANDARD 11 POSITION_INDEPENDENT_CODE ON)
 target_compile_options(arqulators-zoom PRIVATE -Wall -Wextra)
 
-# Yamaha's YMF271 (snd/ymf271) and YMZ280B (snd/ymz280b), the same way.
-foreach(chip ymf271 ymz280b)
+# Yamaha's YMF271 (snd/ymf271) and YMZ280B (snd/ymz280b) and Konami's 054539 (snd/k054539), the same way.
+foreach(chip ymf271 ymz280b k054539)
 	add_library(arqulators-${chip} STATIC snd/${chip}/${chip}.c)
 	target_include_directories(arqulators-${chip} PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/snd/${chip})
 	set_target_properties(arqulators-${chip} PROPERTIES C_STANDARD 11 POSITION_INDEPENDENT_CODE ON)
