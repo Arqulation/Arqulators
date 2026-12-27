@@ -1373,7 +1373,7 @@ static void nibAllSync(void) {
 static void nibLongSync(void) {
 	enum { TRACK = 8192, AT = 3000 };
 	static const struct { uint8_t speed; uint32_t ones, wanted; } cases[] = {
-		{ 2, 121, 117 }, { 2, 132, 127 }, { 2, 133, 128 }, { 2, 40, 40 }, { 1, 132, 132 }, { 3, 132, 132 },
+		{ 2, 121, 117 }, { 2, 132, 127 }, { 2, 133, 128 }, { 2, 40, 40 }, { 2, 62, 62 }, { 2, 600, 600 }, { 1, 132, 132 }, { 3, 132, 132 },
 	};
 	for (unsigned c = 0; c < sizeof(cases) / sizeof(*cases); c++) {
 		static uint8_t nib[256 + TRACK];
@@ -1496,7 +1496,7 @@ static void nibUnwritten(void) {
 
 // Tracks that each have one very long sync begin after it, wherever in the file it is. Where no sync is so long they begin as they did.
 static void nibAligned(void) {
-	enum { TURN = 7142, TRACK = 8192, LONG = 50, SYNC = 5, BLOCK = 649 };
+	enum { TURN = 7142, TRACK = 8192, LONG = 60, SYNC = 5, BLOCK = 649 };
 	static const uint8_t bytes[8] = { 0x49, 0x65, 0xA9, 0xD6, 0x5A, 0xB5, 0x96, 0xAD };
 	static const uint32_t places[3] = { 1300, 4000, 6400 };
 	static uint8_t nib[256 + 3 * TRACK], line[TURN];

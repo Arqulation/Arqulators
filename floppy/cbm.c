@@ -763,16 +763,17 @@ static uint32_t nibTurnCells(const uint8_t* b, unsigned speed) {
 
 // A drive hands over no bytes within a sync, so what wrote the file put an FF there every 27 cycles or so for as long as it lasted. At speed
 // 2 a byte takes 28, and long syncs came out too long: 132 or 133 bytes where a protection takes 1004 to 1039 cells, which 128 are in the
-// middle of, and 121 where another takes 114 to 117.
+// middle of, and 121 where another takes 114 to 117. (Only syncs about as long as those: what is known of shorter ones and of tracks that are
+// nearly all sync is that they work as they are.)
 static void nibLongSyncs(const uint8_t* b, uint8_t* out) {
-	enum { LONG = 60, TAKEN = 27, REAL = 28 };
+	enum { LONG = 100, LONGEST = 200, TAKEN = 27, REAL = 28 };
 	uint32_t to = 0;
 	for (uint32_t n = 0; n < NIB_TRACK;) {
 		uint32_t end = n;
 		while (end < NIB_TRACK && b[end] == 0xFF) {
 			end++;
 		}
-		uint32_t const ones = end - n, real = ones < LONG ? ones : (ones * TAKEN + REAL / 2) / REAL;
+		uint32_t const ones = end - n, real = ones < LONG || ones > LONGEST ? ones : (ones * TAKEN + REAL / 2) / REAL;
 		memset(out + to, 0xFF, real);
 		to += real, n = end;
 		if (n < NIB_TRACK) {
