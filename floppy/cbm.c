@@ -175,6 +175,22 @@ static bool g64Track(const uint8_t* file, size_t size, unsigned half, struct Arq
 	return length && length <= CBM_CELLS_MOST / 8 && length <= size - 2 - at && finish(out, file + at + 2, (uint32_t) length);
 }
 
+// Where the first sync of a track ends that has none before a place, 0 without one
+static uint32_t nibOnlySync(const uint8_t* b, uint32_t after) {
+	enum { SYNC = 2 };
+	for (uint32_t n = 0, ones = 0; n < NIB_TRACK; n++) {
+		if (b[n] == 0xFF) {
+			ones++;
+			continue;
+		}
+		if (ones >= SYNC) {
+			return n > after ? n : 0;
+		}
+		ones = 0;
+	}
+	return 0;
+}
+
 // A .nib has 8 KB of each track, which is more than a turn: how long the turn is shows where its start comes again. The drive took the bytes
 // in from the last sync, so they are the same until the next, and that can be a byte longer the second time. Sectors are often alike but for
 // their headers: a length that has those wrong is wrong, however much else is the same, and filler (GCR's comes again every five bytes) tells
@@ -233,7 +249,13 @@ static uint32_t nibTurn(const uint8_t* b, unsigned speed, uint32_t* start, uint3
 		// (A long turn from there isn't all in the file, or the file ends within its last sync. From the file's own start it is.)
 		*start = from = 0, bestEnd = best;
 	} else if (!known || bestEnd > NIB_TRACK) {
-		best = usual < NIB_TRACK - from ? usual : NIB_TRACK - from, bestEnd = from + best;
+		best = usual < NIB_TRACK - from ? usual : NIB_TRACK - from;
+		// (Filler all round with a single sync: where the first turn hasn't got it, it's the turn that ends with it. A loader waits for that)
+		uint32_t const sync = from ? 0 : nibOnlySync(b, best);
+		if (sync) {
+			*start = from = sync - best;
+		}
+		bestEnd = from + best;
 	}
 	*again = best;
 	return bestEnd - from;

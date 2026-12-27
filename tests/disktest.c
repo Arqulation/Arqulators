@@ -1345,6 +1345,32 @@ static void nibTurnPastFiller(void) {
 	arqDiskClose(disk);
 }
 
+// Filler all round with a single sync that comes later than a usual turn is long: the turn has it all the same
+static void nibLateSync(void) {
+	enum { TRACK = 8192, USUAL = 6250, SYNC = 7 };
+	static const uint32_t places[] = { 3000, USUAL - 3, USUAL + 42, 7000, 0 };
+	for (unsigned c = 0; c < sizeof(places) / sizeof(*places); c++) {
+		static uint8_t nib[256 + TRACK];
+		memset(nib, 0xAA, sizeof(nib));
+		memset(nib + 16, 0, 240);
+		memcpy(nib, "MNIB-1541-RAW\1\0\0", 16);
+		nib[16] = 2, nib[17] = 0;
+		for (uint32_t k = 0; places[c] && k < SYNC; k++) {
+			nib[256 + places[c] + k] = 0xFF;
+		}
+		struct ArqDisk* const disk = arqDiskOpenCommodore(nib, sizeof(nib));
+		const struct ArqDiskTrack* const t = disk ? arqDiskTrack(disk, 0, 0) : NULL;
+		unsigned syncs = 0;
+		for (uint32_t i = 0, run = 0; t && i < t->count; i++) {
+			run = t->cells[i >> 3] >> (7 - (i & 7)) & 1 ? run + 1 : 0;
+			syncs += run == SYNC * 8;
+		}
+		check("the only sync of a track is in its turn", syncs, places[c] != 0);
+		check("which is about as long as any", t && t->count > (USUAL - 2) * 8 && t->count < (USUAL + 2) * 8, 1);
+		arqDiskClose(disk);
+	}
+}
+
 // A 1 every fourth cell is what a drive makes of disk that nothing was written to: there's nothing there. Where data follows with no sync
 // between, or it's only for a few bytes, it stays. The
 // 1s go on a cell off where the drive heard something, here every few bytes the second time.
@@ -1545,6 +1571,7 @@ int main(void) {
 	nibHeaderSync();
 	nibTurnInCells();
 	nibTurnPastFiller();
+	nibLateSync();
 	nibBlanks();
 	nibUnwritten();
 	nibAligned();
