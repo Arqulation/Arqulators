@@ -526,7 +526,7 @@ static struct Block* compile(struct Jit* j, uint32_t key, bool careful) {
 				struct Loop* const l = &j->loops[p & 1023];
 				// (Of loops in loops the innermost)
 				if (l->at < p << 4 || l->to >= (p + 1) << 4 || l->at - l->to >= b->backAt - b->backTo) {
-					*l = (struct Loop) { b->backTo, b->backAt, key };
+					*l = (struct Loop) { b->backTo, b->backAt, 0 };
 				}
 			}
 		}
@@ -740,13 +740,20 @@ static uint64_t jitHelpAgain(V810JIT_BUS* f, uint32_t from) {
 static void nominate(struct Jit* j, uint32_t pc) {
 #ifdef V810_OWN_BUS
 	// A program that never leaves its ROM waits there, and no page leads to its blocks
-	const struct Loop* const l = &j->loops[pc >> 4 & 1023];
+	struct Loop* const l = &j->loops[pc >> 4 & 1023];
 	if (!inRam(pc)) {
-		struct Block* const b = pc >= l->to && pc <= l->at ? find(j, l->key) : NULL;
-		if (b && b->backAt == l->at && !b->idle && !among(j->notIdle, b->backAt) && ++b->hits >= IDLE_NOMINATE) {
-			j->idle[b->backAt >> 1 & 63] = b->backAt;
-			j->idleRounds[b->backAt >> 1 & 63] = 0;
-			removeBlock(j, b);
+		if (pc >= l->to && pc <= l->at && !among(j->idle, l->at) && !among(j->notIdle, l->at) && ++l->hits >= IDLE_NOMINATE) {
+			j->idle[l->at >> 1 & 63] = l->at;
+			j->idleRounds[l->at >> 1 & 63] = 0;
+			// Every block that ends in the loop's branch: one may lead into the loop, and others start inside it, where an
+			// interrupt came back
+			for (unsigned n = 0; n < j->used; n++) {
+				for (struct Block* b = j->in[n]; b; b = b->stretchNext) {
+					if (b->valid && !b->idle && !(b->backTo & 1) && b->backAt == l->at) {
+						removeBlock(j, b);
+					}
+				}
+			}
 		}
 		return;
 	}

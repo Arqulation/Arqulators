@@ -130,8 +130,8 @@ struct Jit {
 	uint16_t idleRounds[64];
 #ifdef V810_OWN_BUS
 	struct Loop {
-		uint32_t to, at, key; // where it goes back to, the branch that does, and its block
-	} loops[1024];           // outside the RAM, by every 16 bytes of them
+		uint32_t to, at, hits; // where it goes back to, the branch that does, and how often an event found it there
+	} loops[1024];             // outside the RAM, by every 16 bytes of them
 #endif
 	bool killed;
 	void (*enter)(void* map, void* code);
