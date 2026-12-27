@@ -173,16 +173,17 @@ static bool g64Track(const uint8_t* file, size_t size, unsigned half, struct Arq
 	return length && length <= CBM_CELLS_MOST / 8 && length <= size - 2 - at && finish(out, file + at + 2, (uint32_t) length);
 }
 
-// Where the first sync of a track ends that has none before a place, 0 without one
+// Where the first sync of a track ends that has none before a place, 0 without one. (A short one: some have a sync nearly all the way round,
+// and any turn has that)
 static uint32_t nibOnlySync(const uint8_t* b, uint32_t after) {
-	enum { SYNC = 2 };
+	enum { SYNC = 2, MOST = 64 };
 	for (uint32_t n = 0, ones = 0; n < NIB_TRACK; n++) {
 		if (b[n] == 0xFF) {
 			ones++;
 			continue;
 		}
 		if (ones >= SYNC) {
-			return n > after ? n : 0;
+			return n > after && ones <= MOST ? n : 0;
 		}
 		ones = 0;
 	}

@@ -1349,6 +1349,26 @@ static void nibTurnPastFiller(void) {
 	arqDiskClose(disk);
 }
 
+// A sync nearly all the way round, with a little data between its end and its beginning: the turn begins where the file does
+static void nibAllSync(void) {
+	enum { TRACK = 8192, DATA = 254, SYNC = 7195 };
+	static uint8_t nib[256 + TRACK];
+	memset(nib, 0xFF, sizeof(nib));
+	memset(nib + 16, 0, 240);
+	memcpy(nib, "MNIB-1541-RAW\1\0\0", 16);
+	nib[16] = 2, nib[17] = 0;
+	uint32_t seed = 3;
+	for (uint32_t k = 0; k < DATA; k++) {
+		static const uint8_t bytes[8] = { 0x49, 0x65, 0xA9, 0xD6, 0x5A, 0xB4, 0x96, 0xAC };
+		seed = seed * 1103515245 + 12345;
+		nib[256 + k] = nib[256 + DATA + SYNC + k] = k ? bytes[seed >> 16 & 7] : 0x52;
+	}
+	struct ArqDisk* const disk = arqDiskOpenCommodore(nib, sizeof(nib));
+	const struct ArqDiskTrack* const t = disk ? arqDiskTrack(disk, 0, 0) : NULL;
+	check("a track with a sync nearly all round begins with its data", t && !memcmp(t->cells, nib + 256, DATA), 1);
+	arqDiskClose(disk);
+}
+
 // A long sync was counted in FFs a little shorter than a byte is at speed 2
 static void nibLongSync(void) {
 	enum { TRACK = 8192, AT = 3000 };
@@ -1607,6 +1627,7 @@ int main(void) {
 	nibTurnPastFiller();
 	nibLateSync();
 	nibLongSync();
+	nibAllSync();
 	nibBlanks();
 	nibUnwritten();
 	nibAligned();
