@@ -1162,6 +1162,150 @@ static bool x87Undefined_(unsigned op, unsigned byte) {
 	}
 }
 
+// --- The shortest way for ordinary numbers
+
+// For the recompiler, and the same to the bit as what is above: numbers that are neither denormal nor more than finite, rounded to the nearest
+// or chopped, and P's exception masked. Each is the status word's C1 and P, or X87_LONG for what has to be done the long way
+#define X87_LONG 0xffffffffu
+static inline bool x87QuickMode_(void) {
+	unsigned const way = x86.fpu.control >> 10 & 3;
+	return x86.fpu.control & X87_P && (way == X87_NEAREST || way == X87_CHOP);
+}
+static inline bool x87Ordinary_(struct X87Real a) { return (a.se & 0x7fffu) - 1 < 0x7ffe && a.m >> 63; }
+static inline void x87QuickEnd_(uint32_t seen) { x86.fpu.status = (uint16_t) ((x86.fpu.status & ~X87_C1) | seen); }
+// high and low, whose first bit is there, to so many bits; e goes up when they were all ones
+static inline uint64_t x87QuickRound_(uint64_t high, uint64_t low, unsigned bits, int32_t* e, uint32_t* seen) {
+	unsigned const spare = 64 - bits;
+	uint64_t const half = spare ? high >> (spare - 1) & 1 : low >> 63, rest = spare ? high << (65 - spare) | low : low << 1;
+	bool const up = !(x86.fpu.control >> 10 & 3) && half && (rest || high >> spare & 1);
+	uint64_t m = (high >> spare << spare) + ((uint64_t) up << spare);
+	if (__builtin_expect(!m, 0)) {
+		m = (uint64_t) 1 << 63;
+		++*e;
+	}
+	*seen = (half || rest ? X87_P : 0) | (up ? X87_C1 : 0);
+	return m;
+}
+// ADD, MUL, SUB and SUBR, by their numbers
+static inline uint32_t x87QuickOperate_(unsigned op, struct X87Real a, struct X87Real b, struct X87Real* to) {
+	if (!x87Ordinary_(a) || !x87Ordinary_(b)) {
+		return X87_LONG;
+	}
+	int32_t e;
+	unsigned sign;
+	X87Wide_ all;
+	if (op == 1) {
+		all = x87Product_(a.m, b.m);
+		unsigned const lost = !(all.high >> 63);
+		all = x87Left_(all, lost);
+		sign = (a.se ^ b.se) & 0x8000;
+		e = (a.se & 0x7fff) + (b.se & 0x7fff) - X87_MOST + 1 - (int32_t) lost;
+	} else {
+		b.se ^= op == 4 ? 0x8000 : 0;
+		a.se ^= op == 5 ? 0x8000 : 0;
+		if ((a.se & 0x7fff) < (b.se & 0x7fff) || ((a.se & 0x7fff) == (b.se & 0x7fff) && a.m < b.m)) {
+			struct X87Real const other = a;
+			a = b;
+			b = other;
+		}
+		unsigned const apart = (a.se & 0x7fffu) - (b.se & 0x7fffu);
+		if (apart > 126) {
+			return X87_LONG;
+		}
+		X87Wide_ const large = { a.m >> 1, a.m << 63 }, whole = { b.m >> 1, b.m << 63 };
+		X87Wide_ little = x87Right_(whole, apart);
+		little.low |= apart && x87Any_(x87Left_(whole, 128 - apart));
+		all = (a.se ^ b.se) & 0x8000 ? x87Minus_(large, little) : x87Plus_(large, little);
+		if (!x87Any_(all)) {
+			return X87_LONG;
+		}
+		int const lost = all.high ? __builtin_clzll(all.high) : 64 + __builtin_clzll(all.low);
+		all = x87Left_(all, (unsigned) lost);
+		sign = a.se & 0x8000;
+		e = (a.se & 0x7fff) + 1 - lost;
+	}
+	uint32_t seen;
+	uint64_t const m = x87QuickRound_(all.high, all.low, x87Bits_(), &e, &seen);
+	if (e < 1 || e > 0x7ffe) {
+		return X87_LONG;
+	}
+	*to = (struct X87Real) { m, (uint16_t) (sign | (unsigned) e) };
+	return seen;
+}
+// From memory's 32 or 64 bits: false when it has to be the long way
+static inline bool x87QuickOpen_(uint64_t data, bool twice, struct X87Real* to) {
+	unsigned const field = twice ? data >> 52 & 0x7ff : (uint32_t) data >> 23 & 0xff, sign = twice ? data >> 48 & 0x8000 : (uint32_t) data >> 16 & 0x8000;
+	uint64_t const fraction = twice ? data << 12 : data << 41;
+	if (field - 1 >= (twice ? 0x7feu : 0xfeu)) {
+		*to = (struct X87Real) { 0, (uint16_t) sign };
+		return !field && !fraction;
+	}
+	*to = (struct X87Real) { fraction >> 1 | (uint64_t) 1 << 63, (uint16_t) (sign | (field + (twice ? X87_MOST - 1023 : X87_MOST - 127))) };
+	return true;
+}
+// To memory's
+static inline uint32_t x87QuickShort_(struct X87Real a, bool twice, uint64_t* data) {
+	uint64_t const sign = a.se >> 15;
+	int32_t e = (a.se & 0x7fff) - (twice ? X87_MOST - 1023 : X87_MOST - 127);
+	uint32_t seen = 0;
+	uint64_t m = a.m;
+	if (!m && !(a.se & 0x7fff)) {
+		e = 0;
+	} else if (!x87Ordinary_(a)) {
+		return X87_LONG;
+	} else {
+		m = x87QuickRound_(m, 0, twice ? 53 : 24, &e, &seen);
+		if (e < 1 || e > (twice ? 0x7fe : 0xfe)) {
+			return X87_LONG;
+		}
+	}
+	*data = twice ? sign << 63 | (uint64_t) (uint32_t) e << 52 | m << 1 >> 12 : sign << 31 | (uint64_t) (uint32_t) e << 23 | m << 1 >> 41;
+	return seen;
+}
+// An instruction with registers, or X87_LONG with nothing done
+static inline uint32_t x87QuickRegisters_(unsigned op, unsigned byte) {
+	unsigned const n = byte & 7, middle = byte >> 3 & 7;
+	if (!x87Has_(0) || !x87Has_(n)) {
+		return X87_LONG;
+	}
+	struct X87Real const top = x87Get_(0), other = x87Get_(n);
+	if ((op == 0 || op == 4 || op == 6) && middle < 6 && (middle & 6) != 2) {
+		struct X87Real r;
+		uint32_t const seen = x87QuickOperate_(middle, top, other, &r);
+		if (seen != X87_LONG) {
+			x87Set_(op ? n : 0, r);
+			if (op == 6) {
+				x87Pop_();
+			}
+		}
+		return seen;
+	}
+	switch (op << 3 | middle) {
+	case 010:
+		if (x87Has_(7)) {
+			return X87_LONG;
+		}
+		x87Turn_(7);
+		x87Set_(0, other);
+		return 0;
+	case 011:
+		x87Set_(n, top);
+		x87Set_(0, other);
+		return 0;
+	case 052: case 053:
+		x87Set_(n, top);
+		if (middle & 1) {
+			x87Pop_();
+		}
+		return 0;
+	default: return X87_LONG;
+	}
+}
+static inline unsigned x87QuickTime_(unsigned op, unsigned byte) {
+	unsigned const middle = byte >> 3 & 7;
+	return op == 1 ? 4 : op == 5 ? 3 : x87OperateTime_(middle);
+}
+
 static __attribute__((cold, unused)) void x87Loaded_(void) {
 	x86.fpu.control = (x86.fpu.control & 0x1f3f) | 0x40;
 	x86.fpu.opcode &= 0x7ff;

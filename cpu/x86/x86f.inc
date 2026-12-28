@@ -160,6 +160,42 @@ static inline void x86fGiven_(unsigned all) {
 		x87Pop_();
 	}
 }
+// The shortest way, for the recompiler: of 32 bits or 64, ST with it or to ST; and from ST, which is popped then
+static inline uint32_t x86fQuickTake_(unsigned all, uint64_t low, unsigned* clocks) {
+	unsigned const reg = all & 7;
+	bool const twice = all & 040;
+	struct X87Real number;
+	if (!x87QuickOpen_(low, twice, &number)) {
+		return X87_LONG;
+	}
+	if (all & 010) {
+		if (x87Has_(7)) {
+			return X87_LONG;
+		}
+		x87Turn_(7);
+		x87Set_(0, number);
+		*clocks = 3;
+		return 0;
+	}
+	if (reg > 5 || (reg & 6) == 2 || !x87Has_(0)) {
+		return X87_LONG;
+	}
+	uint32_t const seen = x87QuickOperate_(reg, x87Get_(0), number, &number);
+	if (seen != X87_LONG) {
+		x87Set_(0, number);
+		*clocks = reg == 1 ? (twice ? 14 : 11) : x87OperateTime_(reg);
+	}
+	return seen;
+}
+static inline uint32_t x86fQuickGive_(unsigned all, uint64_t* low, unsigned* clocks) {
+	bool const twice = all & 040;
+	uint32_t const seen = x87Has_(0) ? x87QuickShort_(x87Get_(0), twice, low) : X87_LONG;
+	if (seen != X87_LONG) {
+		x86fGiven_(all);
+		*clocks = twice ? 8 : 7;
+	}
+	return seen;
+}
 
 // Those with an operand in memory; what it takes in clocks, 0 if there is none such
 static unsigned x86fMemory_(const struct X86eOperand* o, unsigned op) {

@@ -548,7 +548,7 @@ enum { J_MEMORY = 1 << 11, J_NARROW = 1 << 15 };
 static bool x86jFloat_(void) {
 	struct X86jFrame* const f = x86jFrame_;
 	uint32_t const how = f->how, at = f->at, ip = f->to;
-	unsigned const op = how >> 8 & 7, byte = how & 0xff, all = op << 3 | (byte >> 3 & 7), segment = how >> 12 & 7;
+	unsigned const op = how >> 8 & 7, byte = how & 0xff, reg = byte >> 3 & 7, all = op << 3 | reg, segment = how >> 12 & 7;
 	if (x86.fpu.status & X87_ES) {
 		return true;
 	}
@@ -558,7 +558,9 @@ static bool x86jFloat_(void) {
 	if (x86.cr0 & (X86_EM | X86_TS)) {
 		return true;
 	}
-	unsigned clocks;
+	unsigned clocks = 0;
+	uint32_t seen = X87_LONG;
+	bool const quick = x87QuickMode_();
 	if (how & J_MEMORY) {
 		enum X86fUse const use = x86fUse_(all);
 		unsigned const bytes = use ? x86fBytes_(all) : 2;
@@ -584,6 +586,23 @@ static bool x86jFloat_(void) {
 		}
 		uint64_t low = 0;
 		uint32_t high = 0;
+		if (quick && !(op & 2)) {
+			if (use == X86F_TAKES) {
+				memcpy(&low, data, bytes);
+				seen = x86fQuickTake_(all, low, &clocks);
+			} else {
+				seen = x86fQuickGive_(all, &low, &clocks);
+				if (seen != X87_LONG) {
+					memcpy(data, &low, bytes);
+				}
+			}
+			if (seen != X87_LONG) {
+				x86.fpu.data = offset;
+				x86.fpu.ds = (uint16_t) f->selector[segment];
+				goto done;
+			}
+			low = 0;
+		}
 		x87Begin_();
 		if (use == X86F_TAKES) {
 			memcpy(&low, data, bytes < 8 ? bytes : 8);
@@ -608,10 +627,20 @@ static bool x86jFloat_(void) {
 			f->data = x86.fpu.status;
 			return false;
 		}
+		seen = quick ? x87QuickRegisters_(op, byte) : X87_LONG;
+		if (seen != X87_LONG) {
+			clocks = x87QuickTime_(op, byte);
+			goto done;
+		}
 		x87Begin_();
 		clocks = x87Registers_(op, byte);
 	}
-	x87End_();
+done:
+	if (seen != X87_LONG) {
+		x87QuickEnd_(seen);
+	} else {
+		x87End_();
+	}
 	x86.fpu.ip = ip;
 	x86.fpu.cs = (uint16_t) f->selector[X86_CS];
 	x86.fpu.opcode = (uint16_t) (op << 8 | byte);
