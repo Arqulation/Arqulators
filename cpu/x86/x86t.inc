@@ -332,7 +332,7 @@ static unsigned x86tVector_(struct X86tPipe* p, const struct X86tInst* i) {
 		return clocks;
 	}
 	unsigned const recent = p->mate == 3 ? p->writes : p->recent, fresh = p->mate == 1 ? p->writes : p->mate == 3 ? 0 : p->fresh;
-	bool const stall = !i->prefixes && x86tUses_(i) & fresh;
+	bool const stall = !empties && !i->prefixes && x86tUses_(i) & fresh;   // (EMMS has no operand to be addressed)
 	unsigned wait = x86tWait_(p, reads | writes, stores);
 	wait = !wait && stores & recent ? 1 : wait;
 	unsigned const clocks = 1 + i->prefixes + (wait > stall ? wait : stall);
