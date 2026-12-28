@@ -77,10 +77,25 @@ static bool timerShift(const struct H8Timer* t, unsigned* shift, unsigned* phase
 	}
 	return true;
 }
+static unsigned timerMode(const struct H8Timer* t, unsigned k) {  // what match k does: 0 nothing to its pin, 1 a 0, 2 a 1, 3 the other; 4 and up, it takes the count at the pin's edges instead
+	return t->io >> 4 * k & 7;
+}
+static void timerMatched(struct H8* c, unsigned n, unsigned k) {
+	struct H8Timer* const t = &c->timer[n];
+	unsigned const mode = timerMode(t, k);
+	if (!mode || mode >= 4) {
+		return;
+	}
+	uint8_t const bit = (uint8_t) (1U << k), was = t->level;
+	t->level = (uint8_t) (mode == 1 ? t->level & ~bit : mode == 2 ? t->level | bit : t->level ^ bit);
+	if (t->level != was && bus && bus->timerOut) {
+		bus->timerOut(n, k, t->level & bit);
+	}
+}
 static void timerTo(struct H8* c, unsigned n, int64_t now) {
 	struct H8Timer* const t = &c->timer[n];
 	unsigned shift, phase;
-	if (!timerShift(t, &shift, &phase)) {
+	if (!timerShift(t, &shift, &phase) || now <= t->counted) {  // (a pin from outside may have brought it further already)
 		return;
 	}
 	int64_t const before = (t->counted + phase) >> shift, after = (now + phase) >> shift;
@@ -96,6 +111,9 @@ static void timerTo(struct H8* c, unsigned n, int64_t now) {
 		t->count = (uint16_t) ((from >= t->circle ? far - 0x10000 : far) % t->circle);
 	}
 	for (unsigned k = 0; k < 2; k++) {
+		if (timerMode(t, k) >= 4) {
+			continue;
+		}
 		uint16_t const at = (uint16_t) (t->match[k] + 1);
 		bool is = t->count == at || (far == at && far == t->circle);
 		if (!is) {
@@ -110,6 +128,7 @@ static void timerTo(struct H8* c, unsigned n, int64_t now) {
 			if (t->asks >> k & 1) {
 				ask(c, 24 + 4 * n + k);
 			}
+			timerMatched(c, n, k);
 		}
 	}
 	if (far >= 0x10000 && (t->circle == 0x10000 || from >= t->circle)) {
@@ -121,6 +140,9 @@ static void timerTo(struct H8* c, unsigned n, int64_t now) {
 }
 static void timerPlan(struct H8* c, unsigned n, int64_t now) {
 	struct H8Timer* const t = &c->timer[n];
+	if (now < t->counted) {  // (its count is as of then)
+		now = t->counted;
+	}
 	unsigned shift, phase;
 	t->due = 0;
 	if (!t->on || !timerShift(t, &shift, &phase)) {
@@ -134,7 +156,8 @@ static void timerPlan(struct H8* c, unsigned n, int64_t now) {
 		wait = 0x10000 - count;
 	}
 	for (unsigned k = 0; k < 2; k++) {
-		if (t->asks >> k & 1) {
+		unsigned const mode = timerMode(t, k);
+		if (mode < 4 && ((t->asks >> k & 1) || mode)) {  // (a pin that a match changes is followed match by match)
 			uint32_t const at = (uint16_t) (t->match[k] + 1);
 			uint32_t to = UINT32_MAX;
 			if (at > count) {
@@ -672,6 +695,9 @@ static void timerSet(struct H8* c, unsigned n, unsigned word, uint16_t data, uin
 		if (mask & 0xFF00) {
 			t->control = (uint8_t) (data >> 8);
 		}
+		if (mask & 0x00FF) {
+			t->io = (uint8_t) data;
+		}
 		break;
 	case 2: t->count = (uint16_t) ((t->count & ~mask) | (data & mask)); break;
 	default: t->match[word >> 1 & 1] = (uint16_t) ((t->match[word >> 1 & 1] & ~mask) | (data & mask));
@@ -797,7 +823,7 @@ static uint8_t smallRead(struct H8* c, uint32_t at) {
 		struct H8Timer* const t = &c->timer[n];
 		switch (reg) {
 		case 0: return t->control;
-		case 1: return *kept(c, at);
+		case 1: return t->io | 0x88;
 		case 2: return t->asks | 0xF8;
 		case 3:
 			timerTo(c, (unsigned) n, c->clock);
@@ -853,7 +879,9 @@ static void smallWrite(struct H8* c, uint32_t at, uint8_t data) {
 		struct H8Timer* const t = &c->timer[n];
 		if (reg == 0 || reg >= 4) {
 			timerSet(c, (unsigned) n, reg ? (reg & ~1U) - 2 : 0, (uint16_t) (data << 8 | data), reg & 1 ? 0x00FF : 0xFF00);
-		} else if (reg > 1) {
+		} else if (reg == 1) {
+			timerSet(c, (unsigned) n, 0, data, 0x00FF);
+		} else {
 			timerTo(c, (unsigned) n, c->clock);
 			if (reg == 2) {
 				t->asks = data & 7;
@@ -1138,13 +1166,38 @@ static void restart(struct H8* c) {
 	c->asleep = false;
 	c->next = NEXT_RESET;
 	for (unsigned n = 0; n < c->timers; n++) {
-		c->timer[n] = (struct H8Timer) { .circle = 0x10000, .match = { 0xFFFF, 0xFFFF } };
+		c->timer[n] = (struct H8Timer) { .circle = 0x10000, .match = { 0xFFFF, 0xFFFF }, .pin = c->timer[n].pin };
 	}
 	for (unsigned n = 0; n < H8_SERIALS; n++) {
 		c->serial[n] = (struct H8Serial) { .rate = 0xFF, .status = 0x84, .out = 0xFF, .shiftOut = 0xFF, .line = c->serial[n].line };
 	}
 	c->dog = c->dogCount = 0, c->dogCounted = c->clock;
 	c->due = 0;
+}
+void h8TimerPin(struct H8* c, const struct H8Bus* with, unsigned timer, unsigned which, bool level) {
+	bus = with;
+	if (timer >= c->timers || which > 1) {
+		return;
+	}
+	struct H8Timer* const t = &c->timer[timer];
+	uint8_t const bit = (uint8_t) (1U << which);
+	bool const was = t->pin & bit;
+	t->pin = (uint8_t) (level ? t->pin | bit : t->pin & ~bit);
+	unsigned const mode = timerMode(t, which);
+	if (mode < 4 || was == level || (mode == 4 && !level) || (mode == 5 && level)) {
+		return;
+	}
+	timerTo(c, timer, c->clock);
+	t->match[which] = t->count;
+	t->flags |= bit;
+	if (t->asks & bit) {
+		ask(c, 24 + 4 * timer + which);
+	}
+	if ((t->control >> 5 & 3) == which + 1) {  // (and it clears the count, if this register is the one that does)
+		t->count = 0;
+	}
+	timerPlan(c, timer, c->clock);
+	plan(c);
 }
 void h8Power(struct H8* c, enum H8Kind kind) {
 	if (!firstOf[0xFFFF]) {

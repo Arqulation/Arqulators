@@ -7,7 +7,7 @@
 
 // Hitachi's H8/300H in two of its chips, each with its memory, interrupt controller, ports, 16-bit timers, two serial lines and watchdog:
 //   H8/3007  4 KB, three timers. Its third serial line, other timers, converter, interrupt pins and DMA aren't here.
-//   H8/3002  512 bytes, five timers, the converter and the interrupt pins. Its DMA, and its timers' buffers and outputs, aren't here.
+//   H8/3002  512 bytes, five timers, the converter and the interrupt pins. Its DMA, and its timers' buffers, aren't here.
 // The board gives it its bus, and owns its state: h8Power says which of the two it is.
 
 #ifndef ARQULATORS_H8300H_H
@@ -26,7 +26,10 @@ struct H8Timer {
 	uint16_t count, match[2];
 	uint8_t control, asks, flags;       // bits: match A, match B, end
 	bool on;
-	uint8_t spare[4];
+	uint8_t io;                         // TIOR: what each match does to its pin, or which of the pin's edges it takes the count at
+	uint8_t level;                      // what its matches have put on their pins, a bit each
+	uint8_t pin;                        // what comes in on those pins, a bit each
+	uint8_t spare;
 };
 struct H8Serial {
 	int64_t due;                        // its next clock, 16 of which are a bit; 0: it rests
@@ -79,6 +82,7 @@ struct H8Bus {
 	uint16_t (*analog)(unsigned channel);          // the converter's inputs, 10 bits
 	void (*sent)(unsigned serial, bool level);     // a serial line's output, and the clock beside it
 	void (*clocked)(unsigned serial, bool level);
+	void (*timerOut)(unsigned timer, unsigned which, bool level);  // a timer's pin, A or B, as a match changes it
 	uint32_t clockUp[H8_SERIALS], clockDown[H8_SERIALS];  // a clock from outside: this many of the chip's cycles for that many of its own
 };
 
@@ -88,5 +92,6 @@ void h8Run(struct H8* c, const struct H8Bus* bus, int64_t until);  // `until` as
 void h8Line(struct H8* c, unsigned serial, bool level);                 // a serial line's input, at `clock`
 void h8Interrupt(struct H8* c, unsigned pin, bool on);                      // an interrupt pin, 0 to 7
 void h8Trigger(struct H8* c, bool level);                                   // the pin that starts the converter as it falls
+void h8TimerPin(struct H8* c, const struct H8Bus* bus, unsigned timer, unsigned which, bool level);  // a timer's pin, A or B, from outside, at `clock`
 
 #endif
