@@ -6,6 +6,8 @@
 // Besides what x86e.inc asks for, the machine defines
 //   X86J_RAM, X86J_RAM_SIZE          the host's address of the memory, and its size; X86J_IS_RAM(at): there is some at this address
 //   X86J_LINES                       the address lines let through, as a mask
+//   X86J_STORE(at, n, data, left, rest)   if it's there: a write to a device with so many clocks left before it, of which more than `rest` have to be
+//                                   left after it. The clocks it took, which are spent later with the block's; 0 when it isn't done and has to be as others
 //   X86J_LEFT()                      the clocks that can pass with nothing happening that the CPU could see, less than 1 << 30
 //   X86J_SLACK                       more clocks than any access of four bytes takes besides the instruction's own
 //   X86J_PORT(port, write)           whether a port does nothing to the processor but its interrupt line
@@ -327,6 +329,13 @@ static bool x86jWrite_(void) {
 	struct X86jFrame* const f = x86jFrame_;
 	uint32_t const at = f->at, rest = f->how >> 4;
 	unsigned const n = f->how & 7;
+#ifdef X86J_STORE
+	unsigned const took = X86J_STORE(at, n, f->data, f->left + (int32_t) rest, (int32_t) rest);
+	if (took) {
+		f->left -= (int32_t) took;
+		return false;
+	}
+#endif
 	if (x86jPlain_(at, n)) {
 		if (x86jModify_()) {
 			return true;
