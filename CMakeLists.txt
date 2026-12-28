@@ -95,6 +95,11 @@ target_include_directories(arqulators-opl INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/
 add_library(arqulators-opm INTERFACE)
 target_include_directories(arqulators-opm INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/snd/opm)
 
+# Philips' SAA1099 (snd/saa1099), as in the SAM Coupé.
+add_library(arqulators-saa1099 STATIC EXCLUDE_FROM_ALL snd/saa1099/saa1099.c)
+target_include_directories(arqulators-saa1099 PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/snd/saa1099)
+set_target_properties(arqulators-saa1099 PROPERTIES C_STANDARD 11 POSITION_INDEPENDENT_CODE ON)
+
 # The AY-3-8910 family of PSGs (snd/ay8910), the same way: ay8910.h has its state, ay8910.inc its steps.
 add_library(arqulators-ay8910 INTERFACE)
 target_include_directories(arqulators-ay8910 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/snd/ay8910)
