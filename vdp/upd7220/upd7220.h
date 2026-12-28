@@ -40,6 +40,7 @@ struct Upd7220 {
 	uint8_t zoom;
 	uint8_t cursor[3];               // CCHAR's
 	uint8_t wide, repeated;          // a word written as it is; WDAT's DC is of the first one only
+	uint8_t twice;                   // the machine's: 1 when a word has two of the display's cycles, which the pitch counts
 	uint16_t across, front, sync, back;      // a line's words: displayed, and after them
 	uint16_t down, below, syncLines, above;  // a frame's lines, the same way
 	uint16_t pitch;
@@ -50,6 +51,7 @@ struct Upd7220 {
 	uint8_t pixels;                  // GD: in mixed mode the figure is of dots
 	uint16_t dc, d, d2, d1, dm;
 	uint16_t mask, pattern;
+	uint16_t reserved;
 	uint32_t place;                  // EAD
 	uint32_t step, side, row;        // how far it has got
 	// The beam's

@@ -242,9 +242,9 @@ void upd7220Write(struct Upd7220* g, bool isCommand, uint8_t data) {
 static void move(struct Upd7220* g, unsigned way) {
 	way &= 7;
 	if (way == 0 || way == 1 || way == 7) {
-		g->place += g->pitch;
+		g->place += g->pitch >> g->twice;
 	} else if (way >= 3 && way <= 5) {
-		g->place -= g->pitch;
+		g->place -= g->pitch >> g->twice;
 	}
 	if (way >= 1 && way <= 3) {
 		g->place += g->mask >> 15;
@@ -450,7 +450,7 @@ struct Upd7220Line upd7220Line(const struct Upd7220* g, unsigned line) {
 		// (In mixed mode a partition of dots has a line to a row)
 		unsigned const image = m[3] >> 6 & 1, rows = !(g->mode & 0x22) && image ? 1 : (g->cursor[0] & 31) + 1u;
 		unsigned const y = (line - from) / times;
-		is.place = ((start & (characters ? 0x1fff : PLACES)) + y / rows * g->pitch) & PLACES;
+		is.place = ((start & (characters ? 0x1fff : PLACES)) + y / rows * (g->pitch >> g->twice)) & PLACES;
 		is.scan = (uint8_t) (y % rows);
 		is.image = (uint8_t) image;
 		is.wide = m[3] >> 7;
@@ -467,6 +467,7 @@ void upd7220Loaded(struct Upd7220* g) {
 	g->direction &= 7;
 	g->place &= PLACES;
 	g->pitch &= 0x1ff;
+	g->twice &= 1;
 	g->dc &= NUMBER;
 	g->d &= NUMBER;
 	g->d2 &= NUMBER;
