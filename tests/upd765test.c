@@ -386,6 +386,18 @@ int main(void) {
 	check("reading from it", result[0], 0x4A);
 	COMMAND(0x04, 0);
 	check("drive 0 is as it was", result[0], 0x30);
+	// All four at once: each has its own answer
+	COMMAND(0x07, 0);
+	COMMAND(0x07, 1);
+	COMMAND(0x07, 2);
+	COMMAND(0x07, 3);
+	check("four seek", upd765Status(&f) & 15, 15);
+	for (unsigned n = 0; n < 4; n++) {
+		static uint8_t const answers[4] = { 0x20, 0x69, 0x6A, 0x6B };
+		COMMAND(0x08);
+		check("one of four", result[0], answers[n]);
+	}
+	check("none seeks", upd765Status(&f) & 15, 0);
 	d.four = false;
 	COMMAND(0x07, 0);
 	COMMAND(0x08);

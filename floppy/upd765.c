@@ -22,6 +22,9 @@ enum { ST1_END = 0x80, ST1_DATA_ERROR = 0x20, ST1_OVERRUN = 0x10, ST1_NO_DATA = 
 enum { ST2_DELETED = 0x40, ST2_DATA_ERROR = 0x20, ST2_WRONG_CYLINDER = 0x10, ST2_SCAN_EQUAL = 0x08, ST2_SCAN_FAILED = 0x04,
 	ST2_BAD_CYLINDER = 0x02, ST2_NO_DATA_MARK = 0x01 };
 
+// In a drive's ended and seeking, bit 0 is its own, and this is that of the drive two on, which isn't there (struct Upd765Drives' four)
+enum { ABSENT = 2 };
+
 // What each command has after its first byte
 static const uint8_t lengths[32] = {
 	[0x02] = 8, [0x03] = 2, [0x04] = 1, [0x05] = 8, [0x06] = 8, [0x07] = 1, [0x08] = 0, [0x09] = 8, [0x0A] = 1, [0x0C] = 8,
@@ -626,12 +629,17 @@ static void seek(struct Upd765* f, const struct Upd765Drives* d, bool recalibrat
 	unsigned const n = unit(f);
 	struct Upd765Drive* const drive = &f->drives[n];
 	f->phase = PHASE_COMMAND;
-	drive->seeking = 1;
+	if (absent(f, d)) {
+		drive->seeking |= ABSENT;
+		drive->ended |= ABSENT;
+		return;
+	}
+	drive->seeking |= 1;
 	drive->recalibrating = recalibrate;
-	drive->ended = 0;
-	if (absent(f, d) || !ready(f, d, n)) {
+	drive->ended &= ABSENT;
+	if (!ready(f, d, n)) {
 		drive->steps = 0;
-		drive->ended = 1;
+		drive->ended |= 1;
 		drive->st0 = (uint8_t) (ST0_ABNORMAL | ST0_SEEK_END | ST0_NOT_READY | (f->command[1] & 3));   // (the head's bit is always 0 after a seek)
 		return;
 	}
@@ -645,18 +653,29 @@ static void seek(struct Upd765* f, const struct Upd765Drives* d, bool recalibrat
 	if (!drive->steps || (recalibrate && !drive->cylinder)) {
 		drive->steps = 0;
 		drive->present = drive->target;
-		drive->ended = 1;
+		drive->ended |= 1;
 	}
 }
 
 static void senseInterrupt(struct Upd765* f) {
 	for (unsigned i = 0; i < 2; i++) {
 		struct Upd765Drive* const drive = &f->drives[i];
-		if (drive->ended) {
+		if (drive->ended & 1) {
 			f->result[0] = drive->st0;
 			f->result[1] = drive->present;
-			drive->ended = 0;
-			drive->seeking = 0;
+			drive->ended &= ABSENT;
+			drive->seeking &= ABSENT;
+			tell(f, 2);
+			return;
+		}
+	}
+	for (unsigned i = 0; i < 2; i++) {
+		struct Upd765Drive* const drive = &f->drives[i];
+		if (drive->ended & ABSENT) {
+			f->result[0] = (uint8_t) (ST0_ABNORMAL | ST0_SEEK_END | ST0_NOT_READY | 2 | i);
+			f->result[1] = 0;
+			drive->ended &= 1;
+			drive->seeking &= 1;
 			tell(f, 2);
 			return;
 		}
@@ -738,7 +757,8 @@ uint8_t upd765Read(struct Upd765* f) {
 }
 
 uint8_t upd765Status(const struct Upd765* f) {
-	uint8_t const seeking = (uint8_t) (f->drives[0].seeking | f->drives[1].seeking << 1);
+	uint8_t const a = f->drives[0].seeking, b = f->drives[1].seeking;
+	uint8_t const seeking = (uint8_t) ((a & 1) | (b & 1) << 1 | (a & ABSENT) << 1 | (b & ABSENT) << 2);
 	switch (f->phase) {
 	case PHASE_COMMAND: return (uint8_t) (0x80 | (f->given ? 0x10 : 0) | seeking);
 	case PHASE_RESULT: return (uint8_t) (0xD0 | seeking);
@@ -784,7 +804,7 @@ static void runSeek(struct Upd765* f, const struct Upd765Drives* d, struct Upd76
 			drive->st0 |= ST0_ABNORMAL | ST0_CHECK;
 			drive->present = 0;
 		}
-		drive->ended = !drive->steps;
+		drive->ended = (uint8_t) ((drive->ended & ABSENT) | !drive->steps);
 	}
 }
 
@@ -903,9 +923,9 @@ void upd765Run(struct Upd765* f, const struct Upd765Drives* d, uint32_t time) {
 			// Between commands the chip polls the drives, and tells of one that became ready or stopped being
 			struct Upd765Drive* const drive = &f->drives[i];
 			uint8_t const now = ready(f, d, i);
-			if (!d->unpolled && f->phase == PHASE_COMMAND && !f->given && now != drive->ready && !drive->seeking) {
+			if (!d->unpolled && f->phase == PHASE_COMMAND && !f->given && now != drive->ready && !(drive->seeking & 1)) {
 				drive->ready = now;
-				drive->ended = 1;
+				drive->ended |= 1;
 				drive->st0 = (uint8_t) (ST0_READY_CHANGED | (now ? 0 : ST0_NOT_READY) | i);
 			}
 		}
