@@ -35,6 +35,10 @@
 #if defined(SH2_POLL_PORTS) || defined(SH2_SPIN_LOOPS)
 #define SH2_SPINS
 #endif
+// With ports, the slave stays in one from turn to turn, not entered, while what it reads stays the same.
+#if defined(SH2_POLL_PORTS) && defined(SH2_POLL_TIMED_WORD)
+#define SH2_PARKS
+#endif
 
 // A machine may have 16 bytes of ports that only a write changes, at SH2_POLL_PORTS (cache-through):
 // in Fast, a wait loop on one goes round only as often as it must (sh2JitPoll). So may a work RAM that
@@ -237,6 +241,7 @@ struct Sh2 {
 	const uint8_t* ic_ptr[64];
 	// By set and way, the line held there when it holds what memory does (1: none known).
 	uint32_t ic_way[64][4];
+	uint64_t cache_used;  // the cache's sets written since its last purge, a bit each
 	uint32_t jit_ictmp;  // the recompiler's: a register kept over a fetch's lookup
 	uint32_t jit_ts0, jit_snap0;  // and the timestamp and snapshot where a branch's step began
 	uint32_t jit_icstep;  // nonzero: the code left a step for the interpreter to do

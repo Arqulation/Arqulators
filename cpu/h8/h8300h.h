@@ -17,7 +17,7 @@
 #include <stdint.h>
 
 enum { H8_RAM = 0x1000, H8_TIMERS = 5, H8_SERIALS = 2 };
-enum H8Kind { H8_3007, H8_3002 };
+enum H8Kind { H8_3007, H8_3002, H8_3007_SMALL };  // (small: the H8/3007 in its modes with 20 address lines, its RAM and registers at the top of 1 MB)
 enum H8Port { H8_P4, H8_P6, H8_P7, H8_P8, H8_P9, H8_PA, H8_PB, H8_PORTS };
 
 struct H8Timer {
@@ -74,6 +74,7 @@ struct H8Bus {
 	uint8_t (*in)(enum H8Port port);
 	void (*out)(enum H8Port port, uint8_t data);
 	// The rest may be left out:
+	bool written;                       // `rom` is RAM: what is written there goes to write() too
 	void (*writeWord)(uint32_t at, uint16_t data);  // (left out, a word goes as two bytes, the upper one first)
 	uint16_t (*analog)(unsigned channel);          // the converter's inputs, 10 bits
 	void (*sent)(unsigned serial, bool level);     // a serial line's output, and the clock beside it
