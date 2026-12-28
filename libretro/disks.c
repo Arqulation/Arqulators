@@ -742,10 +742,12 @@ bool disksOpen(retro_environment_t environment, retro_log_printf_t log, const st
 			const char* const inner = strchr(images[i].path, '#');
 			inserted = inner && !strcmp(inner, hash) ? i : inserted;
 		}
+		unsigned most = 0;
 		for (unsigned i = 0; !hash && how.starts && i < count; i++) {
-			if (owns(i) && how.starts(images[i].disk)) {
+			unsigned const good = owns(i) ? how.starts(images[i].disk, images[i].label) : 0;
+			if (good > most) {
+				most = good;
 				inserted = starter = i;
-				break;
 			}
 		}
 		if (count == 1 || (count == 2 && !owns(1))) {
