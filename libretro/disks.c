@@ -31,6 +31,7 @@ static retro_log_printf_t log_cb;
 static struct DisksGame how;
 static struct Image images[DISKS_MOST];
 static unsigned count, ofGame, inserted;
+static unsigned starter;   // the one of the game's that starts it
 static bool out, turned;
 static struct ArqDisk* beside[DISKS_MORE_MOST];   // what's in the drives after the first
 static unsigned chosen[DISKS_MORE_MOST];         // and what disksBeside asked for
@@ -440,7 +441,8 @@ static void insertNow(void) {
 	how.insert(first, in ? images[inserted].side : 0);
 	unsigned disks = 0;
 	struct ArqDisk* now[DISKS_MORE_MOST] = { NULL };
-	for (unsigned i = 0; i < count; i++) {
+	for (unsigned n = 0; n < count; n++) {
+		unsigned const i = n < ofGame ? (n + starter) % ofGame : n;
 		if (owns(i) && disks++ && disks <= how.more + 1 && !chosen[disks - 2]) {
 			now[disks - 2] = images[i].disk;
 		}
@@ -640,6 +642,7 @@ static bool replace(unsigned index, const struct retro_game_info* info) {
 		memmove(&images[index], &images[index + 1], (count - index - 1) * sizeof(*images));
 		memset(&images[--count], 0, sizeof(*images));
 		inserted -= inserted > index;
+		starter -= starter > index;
 		insertNow();
 		return true;
 	}
@@ -732,6 +735,12 @@ bool disksOpen(retro_environment_t environment, retro_log_printf_t log, const st
 			const char* const inner = strchr(images[i].path, '#');
 			inserted = inner && !strcmp(inner, hash) ? i : inserted;
 		}
+		for (unsigned i = 0; !hash && how.starts && i < count; i++) {
+			if (owns(i) && how.starts(images[i].disk)) {
+				inserted = starter = i;
+				break;
+			}
+		}
 		if (count == 1 || (count == 2 && !owns(1))) {
 			snprintf(first, sizeof(first), "%.*s", hash ? (int) (hash - path) : (int) strlen(path), path);
 			addOthers(first);
@@ -795,7 +804,7 @@ void disksForget(void) {
 		}
 	}
 	memset(images, 0, sizeof(images));
-	count = ofGame = inserted = 0;
+	count = ofGame = inserted = starter = 0;
 	out = turned = false;
 	room = 0;
 	keptCrc = 0;
