@@ -1534,6 +1534,52 @@ static void nibUnwritten(void) {
 	arqDiskClose(disk);
 }
 
+// Tracks of ordinary sectors begin with the sync before their sector 0's header, wherever in the file it is: also across the turn's end.
+// Without a sector 0 (or with another track's) they begin as they did.
+static void nibFromFirst(void) {
+	enum { TURN = 7692, TRACK = 8192, SECTORS = 21, BLOCK = 366, SYNC = 5, HEADER = 10, TRACKS = 4 };
+	static const uint8_t codes[16] = { 0x0A, 0x0B, 0x12, 0x13, 0x0E, 0x0F, 0x16, 0x17, 0x09, 0x19, 0x1A, 0x1B, 0x0D, 0x1D, 0x1E, 0x15 };
+	static const uint8_t bytes[8] = { 0x49, 0x65, 0xA9, 0xD6, 0x5A, 0xB5, 0x96, 0xAD };
+	static const uint32_t places[TRACKS] = { 1300, 4000, 2, 7000 };
+	static uint8_t nib[256 + TRACKS * TRACK], line[TURN];
+	for (unsigned wrong = 0; wrong < 2; wrong++) {
+		memset(nib, 0, sizeof(nib));
+		memcpy(nib, "MNIB-1541-RAW\1\0\0", 16);
+		uint32_t seed = 43;
+		for (unsigned i = 0; i < TRACKS; i++) {
+			for (uint32_t k = 0; k < TURN; k++) {
+				seed = seed * 1103515245 + 12345;
+				line[k] = k == TURN - 1 || k % BLOCK == BLOCK - 1 ? 0x96 : bytes[seed >> 16 & 7];  // (a 0 last, so the sync begins with a byte)
+			}
+			for (unsigned n = 0; n < SECTORS; n++) {
+				uint8_t* const at = line + n * BLOCK;
+				uint8_t const track = (uint8_t) (i + 1 + wrong), sum = (uint8_t) (n ^ track);
+				uint8_t const plain[8] = { 8, sum, (uint8_t) n, track, 0, 0, 15, 15 };
+				memset(at, 0xFF, SYNC);
+				memset(at + SYNC, 0, HEADER);
+				for (unsigned b = 0; b < 80; b++) {
+					unsigned const half = plain[b / 10] >> (b % 10 < 5 ? 4 : 0) & 15;
+					at[SYNC + b / 8] |= (uint8_t) ((codes[half] >> (4 - b % 5) & 1) << (~b & 7));
+				}
+			}
+			nib[16 + 2 * i] = (uint8_t) (2 + 2 * i), nib[17 + 2 * i] = 3;
+			for (uint32_t k = 0; k < TRACK; k++) {
+				nib[256 + i * TRACK + k] = line[(k + places[i]) % TURN];
+			}
+		}
+		struct ArqDisk* const disk = arqDiskOpenCommodore(nib, sizeof(nib));
+		unsigned aligned = 0;
+		for (unsigned i = 0; disk && i < TRACKS; i++) {
+			const struct ArqDiskTrack* const t = arqDiskTrack(disk, 2 * i, 0);
+			// (08 begins 52, and the third byte's last cells with the next's say sector 0)
+			aligned += t && t->count == TURN * 8 && t->cells[0] == 0xFF && t->cells[SYNC - 1] == 0xFF && t->cells[SYNC] == 0x52 &&
+				(t->cells[SYNC + 2] & 15) == 5 && t->cells[SYNC + 3] >> 2 == 0x0A;
+		}
+		check("tracks of sectors begin with their first", aligned, wrong ? 0 : TRACKS);
+		arqDiskClose(disk);
+	}
+}
+
 // Tracks that each have one very long sync begin after it, wherever in the file it is. Where no sync is so long they begin as they did.
 static void nibAligned(void) {
 	enum { TURN = 7142, TRACK = 8192, LONG = 60, SYNC = 5, BLOCK = 649 };
@@ -1672,6 +1718,7 @@ int main(void) {
 	nibBlanks();
 	nibUnwritten();
 	nibAligned();
+	nibFromFirst();
 	nibFillerSync();
 	nibSectorEnd();
 	dmkDisk();

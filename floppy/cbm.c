@@ -666,9 +666,53 @@ static void nibNoise(struct ArqDiskTrack* t) {
 	}
 }
 
+// Makes the track begin at this cell of it
+static void begin(struct ArqDiskTrack* t, uint32_t at) {
+	uint8_t* const old[2] = { t->cells, t->weak };
+	uint8_t* now[2] = { NULL, NULL };
+	for (unsigned i = 0; i < 2 && old[i]; i++) {
+		now[i] = calloc((t->count + 7) / 8, 1);
+		if (!now[i]) {
+			free(now[0]);
+			return;
+		}
+		for (uint32_t n = 0, from = at; n < t->count; n++, from = from + 1 < t->count ? from + 1 : 0) {
+			now[i][n >> 3] |= (uint8_t) (bitOf(old[i], from) << (~n & 7));
+		}
+	}
+	free(old[0]);
+	free(old[1]);
+	t->cells = now[0], t->weak = now[1];
+}
+
+// Where the sync before the header of sector 0 begins, or the track's count without one
+static uint32_t nibSector0(const struct ArqDiskTrack* t, unsigned track) {
+	enum { SYNC = 10, HEADER = 40 };
+	uint8_t const plain[4] = { 0x08, 0, 0, (uint8_t) track };  // (its second is a sum, that could be any)
+	uint8_t code[5];
+	gcr(code, plain);
+	// (Twice around, for one that goes on over the end)
+	for (uint32_t n = 0, ones = 0; n < 2 * t->count; n++) {
+		if (bitOf(t->cells, n % t->count)) {
+			ones++;
+			continue;
+		}
+		unsigned same = 0;
+		while (ones >= SYNC && ones < t->count && same < HEADER && ((same >= 10 && same < 20) || bitOf(t->cells, (n + same) % t->count) == bitOf(code, same))) {
+			same++;
+		}
+		if (same == HEADER) {
+			return (n + t->count - ones) % t->count;
+		}
+		ones = 0;
+	}
+	return t->count;
+}
+
 // A file doesn't tell where on the disk a track of it began. A disk that was made with all of them side by side can have a sync much longer
 // than its others at the beginning of each, and a protection that steps across them finds whether they still are: so that's where they begin.
-static void nibAlign(struct ArqDiskTrack* t) {
+// Others count which sector is the first to come by after a step: without such a sync, a track of ordinary sectors begins with the first.
+static void nibAlign(struct ArqDiskTrack* t, unsigned track) {
 	enum { LONG = 200, MOST = 2 };
 	uint32_t longest = 0, at = 0;
 	unsigned others = 0;
@@ -687,24 +731,12 @@ static void nibAlign(struct ArqDiskTrack* t) {
 			ones = 0;
 		}
 	}
-	if (longest < LONG || others > MOST || !at) {
-		return;
+	if (longest < LONG || others > MOST) {
+		at = nibSector0(t, track);
 	}
-	uint8_t* const old[2] = { t->cells, t->weak };
-	uint8_t* now[2] = { NULL, NULL };
-	for (unsigned i = 0; i < 2 && old[i]; i++) {
-		now[i] = calloc((t->count + 7) / 8, 1);
-		if (!now[i]) {
-			free(now[0]);
-			return;
-		}
-		for (uint32_t n = 0, from = at; n < t->count; n++, from = from + 1 < t->count ? from + 1 : 0) {
-			now[i][n >> 3] |= (uint8_t) (bitOf(old[i], from) << (~n & 7));
-		}
+	if (at && at < t->count) {
+		begin(t, at);
 	}
-	free(old[0]);
-	free(old[1]);
-	t->cells = now[0], t->weak = now[1];
 }
 
 static const uint8_t* nibFind(const uint8_t* file, size_t size, unsigned half, unsigned* speed) {
@@ -892,7 +924,7 @@ static bool nibTrack(const uint8_t* file, size_t size, unsigned half, struct Arq
 	nibSyncs(out);
 	nibBlank(out);
 	nibNoise(out);
-	nibAlign(out);
+	nibAlign(out, half / 2 + 1);
 	return true;
 }
 
