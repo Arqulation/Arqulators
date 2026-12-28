@@ -391,7 +391,8 @@ add_test(NAME cpu-states COMMAND cpustatefuzz 1 300)
 
 # Disc images made to break disc/'s readers (tests/discfuzz.c): too many files in a cue sheet, a track
 # with no file, a .ccd that names its track again and again, lists that name themselves, a CHD whose hunks
-# aren't whole frames, a zip whose Zip64 size is past what an int64_t holds; and a good image of each kind.
+# aren't whole frames, a zip whose Zip64 size is past what an int64_t holds, .pbp tables that place their
+# audio tracks past the image or all at one start; and a good image of each kind.
 add_executable(discfuzz discfuzz.c)
 set_target_properties(discfuzz PROPERTIES C_STANDARD 11)
 target_compile_options(discfuzz PRIVATE -Wall -Wextra -O1)
