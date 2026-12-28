@@ -2973,11 +2973,6 @@ static void x86jForget(void) {
 	memset(x86j_.about, 0xff, sizeof(x86j_.about));
 	x86jForgetWrites();
 }
-// The machine has put other memory in a place: where X86J_IS_RAM is so is another
-static __attribute__((unused)) void x86jRemap(void) {
-	x86jForget();
-	x86j_.lines = 0;
-}
 // Those it says it of, a byte for each: they stay where they are until x86jEnd
 static inline uint8_t* x86jPages(void) { return x86j_.ready ? x86j_.hasCode : NULL; }
 static inline bool x86jHasCode(uint32_t page) { return x86j_.ready && page < x86j_.pages && x86j_.hasCode[page]; }
@@ -3036,6 +3031,27 @@ static __attribute__((noinline)) void x86jWritten(uint32_t at, uint32_t n) {
 			}
 		}
 		x86j_.hasCode[page] = x86j_.pageBlocks[page] >= 0;
+	}
+}
+
+static void x86jReadable_(uint32_t page) {
+	uint32_t const at = page << 12;
+	x86jFrame_->readable[page] = !(page != 0x100 && page < x86j_.pages && X86J_IS_RAM(at) && X86J_IS_RAM(at + 4092) && at + 4095 < X86J_RAM_SIZE && !(at & ~x86j_.lines));
+}
+// The machine has put other memory in these n bytes: where X86J_IS_RAM is so there is another. Nothing compiled from them is run again
+static __attribute__((unused)) void x86jRemap(uint32_t at, uint32_t n) {
+	for (uint32_t page = at >> 12; x86j_.ready && page <= (at + n - 1) >> 12 && page < x86j_.pages; page++) {
+		for (int32_t* const first = &x86j_.pageBlocks[page]; *first >= 0; *first = *x86jListed_(&x86j_.blocks[*first], page)) {
+			if (!x86j_.blocks[*first].dead) {
+				x86jKill_(*first);
+			}
+		}
+		if (x86j_.baked[page]) {
+			memset(x86j_.baked[page], 0, 512);
+		}
+		x86j_.hasCode[page] = 0;
+		x86jReadable_(page);
+		x86jFrame_->writable[page] = x86jFrame_->writable[page + 1] = 1;
 	}
 }
 
@@ -3232,7 +3248,8 @@ static bool x86jStart_(void) {
 	}
 	x86jFrame_->ram = X86J_RAM;
 	x86jFrame_->tlb = x86.tlb;
-	x86jFrame_->readable[1 << 20] = x86jFrame_->writable[1 << 20] = 1;
+	memset(x86jFrame_->readable, 1, (1 << 20) + 1);
+	x86jFrame_->writable[1 << 20] = 1;
 	x86j_.lines = 0;
 	j_.e = (struct Emitter) { x86j_.code, x86j_.code + frame, x86j_.end };
 	static bool (*const helpers[])(void) = { x86jRead_, x86jWrite_, x86jModify_, x86jSettle_, x86jMap_, x86jPort_, x86jSegment_, x86jMath_, x86jFloat_, x86jFlags_, x86jInterrupt_, x86jString_, x86jVector_, x86jMany_ };
@@ -3289,9 +3306,8 @@ static bool x86jView_(void) {
 	uint32_t const x86jLines = X86J_LINES;
 	if (x86jLines != x86j_.lines) {
 		x86j_.lines = x86jLines;
-		for (uint32_t page = 0; page < 1 << 20; page++) {
-			uint32_t const at = page << 12;
-			f->readable[page] = !(page != 0x100 && page < x86j_.pages && X86J_IS_RAM(at) && X86J_IS_RAM(at + 4092) && at + 4095 < X86J_RAM_SIZE && !(at & ~x86jLines));
+		for (uint32_t page = 0; page < x86j_.pages; page++) {
+			x86jReadable_(page);
 		}
 		x86jForgetWrites();
 	}
@@ -3487,7 +3503,7 @@ static inline void x86jWritten(uint32_t at, uint32_t n) { (void) at; (void) n; }
 static inline void x86jForget(void) { }
 static inline void x86jForgetWrites(void) { }
 static inline void x86jEnd(void) { }
-static inline void x86jRemap(void) { }
+static inline void x86jRemap(uint32_t at, uint32_t n) { (void) at; (void) n; }
 static inline bool x86jReady(void) { return false; }
 static inline uint8_t* x86jPages(void) { return NULL; }
 static __attribute__((unused)) void x86jRun(void) { x86eRun(); }
