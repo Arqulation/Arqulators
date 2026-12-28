@@ -230,10 +230,63 @@ static uint32_t nibTurnBlock(const uint8_t* b, uint32_t least, uint32_t most, ui
 	return bestSame >= ENOUGH ? best : 0;
 }
 
+// What five cells of GCR stand for: 16 is none of its codes
+static const uint8_t NIBBLES[32] = { 16, 16, 16, 16, 16, 16, 16, 16, 16, 8, 0, 1, 16, 12, 4, 5, 16, 16, 2, 3, 16, 15, 6, 7, 16, 9, 10, 11, 16, 13, 14, 16 };
+
+// A sector's header from its first five bytes: 8, a sum, its number and track. 0 where it isn't one
+static uint32_t nibHeader(const uint8_t* b) {
+	uint64_t cells = 0;
+	uint32_t header = 0;
+	for (unsigned i = 0; i < 5; i++) {
+		cells = cells << 8 | b[i];
+	}
+	for (unsigned i = 0; i < 8; i++) {
+		uint8_t const nibble = NIBBLES[cells >> (35 - i * 5) & 31];
+		if (nibble > 15) {
+			return 0;
+		}
+		header = header << 4 | nibble;
+	}
+	return header >> 24 == 8 ? header : 0;
+}
+
+// Whether two places have the headers of two sectors (their sums differ from what they're of by the disk's name, the same all over it)
+static bool nibOthers(const uint8_t* one, const uint8_t* two) {
+	uint32_t const a = nibHeader(one), b = nibHeader(two), both = a ^ b;
+	return a && b && both && !((both >> 16 ^ both >> 8 ^ both) & 0xFF);
+}
+
+// The length of a turn by its sectors' headers: how far it is from the first to where it comes again, with only others of its track between
+// them. 0 where it doesn't, or that's no length a turn has at any speed (a file can have a track's speed wrong). at gets where the first is
+static uint32_t nibTurnHeaders(const uint8_t* b, uint32_t* at) {
+	enum { FEWEST = 10, SECTORS = 32 };
+	uint32_t const least = cbmTurn(0) - cbmTurn(0) / 20, most = cbmTurn(3) + cbmTurn(3) / 20;
+	uint32_t first = 0, seen = 0;
+	unsigned count = 0;
+	for (uint32_t n = 1; n + 5 <= NIB_TRACK; n++) {
+		uint32_t const header = b[n - 1] == 0xFF && b[n] != 0xFF ? nibHeader(b + n) : 0;
+		if (!header) {
+			continue;
+		}
+		uint32_t const sector = header >> 8 & 0xFF;
+		if (count && header == first) {
+			return count >= FEWEST && n - *at >= least && n - *at <= most ? n - *at : 0;
+		}
+		if (sector >= SECTORS || seen >> sector & 1 || (count && (header ^ first) & 0xFF)) {
+			return 0;
+		}
+		if (!count) {
+			first = header, *at = n;
+		}
+		seen |= 1u << sector, count++;
+	}
+	return 0;
+}
+
 // A .nib has 8 KB of each track, which is more than a turn: how long the turn is shows where its start comes again. The drive took the bytes
 // in from the last sync, so they are the same until the next, and that can be a byte longer the second time. Sectors are often alike but for
 // their headers: a length that has those wrong is wrong, however much else is the same, and filler (GCR's comes again every five bytes) tells
-// nothing. The gaps can be heard otherwise the second time, so the length that is clearly the best will do. start is after the first
+// nothing. Two headers of different sectors are never the same place. The gaps can be heard otherwise the second time, so the length that is clearly the best will do. start is after the first
 // sync and the turn goes on to the end of that sync the second time; again is where the file's first byte comes again.
 static uint32_t nibTurn(const uint8_t* b, unsigned speed, uint32_t* start, uint32_t* again) {
 	enum { COMPARED = 800, WRONG = 8, TOGETHER = 5, HOPELESS = -400, ENOUGH = 8, CLEAR = 24 };
@@ -255,6 +308,10 @@ static uint32_t nibTurn(const uint8_t* b, unsigned speed, uint32_t* start, uint3
 			int32_t score = 0;
 			uint32_t end = from + length, wrong = 0;
 			for (uint32_t one = 0, two = length; one < COMPARED && two < NIB_TRACK; one++, two++) {
+				if ((!one || (b[one - 1] == 0xFF && b[two - 1] == 0xFF)) && two + 5 <= NIB_TRACK && nibOthers(b + one, b + two)) {
+					score = HOPELESS;
+					break;
+				}
 				if (b[one] == 0xFF && b[two] == 0xFF) {
 					while (one + 1 < COMPARED && b[one + 1] == 0xFF) {
 						one++;
@@ -284,7 +341,8 @@ static uint32_t nibTurn(const uint8_t* b, unsigned speed, uint32_t* start, uint3
 		known = bestScore >= ENOUGH || (!lenient && bestScore - nextScore >= CLEAR);
 	}
 	uint32_t at = 0;
-	uint32_t const block = known ? 0 : nibTurnBlock(b, least, most, &at);
+	uint32_t const headers = known ? 0 : nibTurnHeaders(b, &at);
+	uint32_t const block = known ? 0 : headers ? headers : nibTurnBlock(b, least, most, &at);
 	if (block) {
 		known = true, from = at, best = block, bestEnd = from + block;
 	}
@@ -293,6 +351,11 @@ static uint32_t nibTurn(const uint8_t* b, unsigned speed, uint32_t* start, uint3
 		// (A long turn from there isn't all in the file, or the file ends within its last sync. From the file's own start it is.)
 		*start = from = 0, bestEnd = best;
 	} else if (!known || bestEnd > NIB_TRACK) {
+		// (Nothing says the turn ends with the sync that's before its start. A sector is lost without, so then it starts with that)
+		for (bool const sector = from && nibHeader(b + from); sector && from && b[from - 1] == 0xFF;) {
+			from--;
+		}
+		*start = from;
 		best = usual < NIB_TRACK - from ? usual : NIB_TRACK - from;
 		// (Filler all round with a single sync: where the first turn hasn't got it, it's the turn that ends with it. A loader waits for that)
 		uint32_t const sync = from ? 0 : nibOnlySync(b, best);
@@ -330,11 +393,10 @@ static uint32_t nibBlock(const uint8_t* b, uint32_t* at, uint32_t end) {
 
 // Whether a block is one of DOS's sectors, and its sum is right
 static bool nibGood(const uint8_t* b, uint32_t size) {
-	static const uint8_t values[32] = { 16, 16, 16, 16, 16, 16, 16, 16, 16, 8, 0, 1, 16, 12, 4, 5, 16, 16, 2, 3, 16, 15, 6, 7, 16, 9, 10, 11, 16, 13, 14, 16 };
 	uint8_t sum = 0;
 	for (unsigned n = 0; size >= 325 && n < 258; n++) {
 		unsigned const at = n * 10, pair = (unsigned) (b[at >> 3] << 8 | b[(at >> 3) + 1]) >> (6 - (at & 7)) & 0x3FF;
-		unsigned const high = values[pair >> 5], low = values[pair & 31];
+		unsigned const high = NIBBLES[pair >> 5], low = NIBBLES[pair & 31];
 		if (high > 15 || low > 15 || (!n && (high << 4 | low) != 7)) {
 			return false;
 		}
@@ -411,6 +473,30 @@ static bool nibFiller(const uint8_t* cells, uint32_t from, uint32_t to) {
 		same = bitOf(cells, n) == bitOf(cells, n - 8) ? same + 1 : 0;
 	}
 	return same >= AGAIN;
+}
+
+// A loader's own sector has three bytes with nothing in them between 55 D5 AA and AA D4: it wants them to be others each time it looks. A dump
+// has what the drive heard once
+static void nibHole(struct ArqDiskTrack* t) {
+	enum { SYNC = 10, BEFORE = 24, HOLE = 24, AFTER = 16 };
+	uint32_t ones = 0;
+	for (uint32_t n = 0; n + BEFORE + HOLE + AFTER <= t->count; n++) {
+		if (bitOf(t->cells, n)) {
+			ones++;
+			continue;
+		}
+		uint32_t before = 0, after = 0;
+		for (uint32_t i = 0; ones >= SYNC && i < BEFORE; i++) {
+			before = before << 1 | bitOf(t->cells, n + i);
+		}
+		for (uint32_t i = 0; before == 0x55D5AA && i < AFTER; i++) {
+			after = after << 1 | bitOf(t->cells, n + BEFORE + HOLE + i);
+		}
+		if (after == 0xAAD4) {
+			setWeak(t, n + BEFORE, n + BEFORE + HOLE);
+		}
+		ones = 0;
+	}
 }
 
 // Where writing stopped, once or twice on a track, there may be a few bytes that hold nothing anyone wrote, and a drive hears them another way
@@ -663,6 +749,32 @@ static void nibSyncs(struct ArqDiskTrack* t) {
 	free(t->cells);
 	free(t->weak);
 	t->cells = cells, t->weak = weak, t->count = count;
+}
+
+// Some dumps have syncs of hardly more than ten 1s, which are over before a loader that looks every 13 cycles sees them. In front of the DOS's
+// blocks they get longer, over the gap before them: that's at its place after a header or a sector, and nobody reads it
+static void nibShortSyncs(struct ArqDiskTrack* t) {
+	enum { SYNC = 10, SHORT = 18, LONGER = 24, HEADER = 0x52, DATA = 0x55, HEADER_CELLS = 80, DATA_CELLS = 325 * 8 };
+	uint32_t ones = 0, last = 0, taken = 0;
+	for (uint32_t n = 0; n < t->count * 2; n++) {  // (twice, for the first one)
+		if (bitOf(t->cells, n % t->count)) {
+			ones++;
+			continue;
+		}
+		if (ones >= SYNC) {
+			uint32_t first = 0;
+			for (uint32_t i = 0; i < 8; i++) {
+				first = first << 1 | bitOf(t->cells, (n + i) % t->count);
+			}
+			if (ones < SHORT && taken && n - last >= taken + LONGER) {
+				for (uint32_t i = n - LONGER; i < n; i++) {
+					t->cells[i % t->count >> 3] |= (uint8_t) (0x80 >> (i % t->count & 7));
+				}
+			}
+			last = n, taken = first == HEADER ? HEADER_CELLS : first == DATA ? DATA_CELLS : 0;
+		}
+		ones = 0;
+	}
 }
 
 // Where nothing was ever written, a 1541 reads a 1 every fourth cell, of its own making. A file has them as if they were on the disk, but how many
@@ -984,9 +1096,11 @@ static bool nibTrack(const uint8_t* file, size_t size, unsigned half, struct Arq
 	}
 	nibWeak(out, b, start, again, lost, cut);
 	nibPatches(out);
+	nibHole(out);
 	nibEnds(out);
 	nibJoins(out);
 	nibSyncs(out);
+	nibShortSyncs(out);
 	nibBlank(out);
 	nibNoise(out);
 	nibAlign(out, half / 2 + 1);

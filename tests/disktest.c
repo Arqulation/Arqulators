@@ -1728,6 +1728,90 @@ static void nibGoodFillers(void) {
 	}
 }
 
+// Puts one of the DOS's sectors at a place: a sync, its header, a gap, a sync and its data, all alike
+static void dosSector(uint8_t* at, unsigned track, unsigned number, unsigned sync) {
+	static const uint8_t codes[16] = { 10, 11, 18, 19, 14, 15, 22, 23, 9, 25, 26, 27, 13, 29, 30, 21 };
+	uint8_t const header[8] = { 8, (uint8_t) (number ^ track ^ 0x41 ^ 0x42), (uint8_t) number, (uint8_t) track, 0x42, 0x41, 0x0F, 0x0F };
+	uint8_t data[260] = { 7 };
+	memset(at, 0x55, 5 + 10 + 9 + 5 + 325);
+	memset(at + 5 - sync, 0xFF, sync);
+	memset(at + 29 - sync, 0xFF, sync);
+	for (unsigned part = 0; part < 2; part++) {
+		uint8_t* const to = at + (part ? 29 : 5);
+		unsigned const size = part ? 325 : 10;
+		memset(to, 0, size);
+		for (unsigned k = 0; k < size * 8; k++) {
+			unsigned const nibble = k / 5, byte = part ? data[nibble / 2] : header[nibble / 2];
+			to[k / 8] |= (uint8_t) ((codes[nibble & 1 ? byte & 15 : byte >> 4] >> (4 - k % 5) & 1) << (7 - k % 8));
+		}
+	}
+}
+
+// Tracks of the DOS's sectors that are alike but for their headers
+static void nibHeaders(void) {
+	enum { TRACK = 8192, SECTORS = 19, SECTOR = 5 + 10 + 9 + 5 + 325 + 8 };
+	enum { ALIKE, WRONG_SPEED, OTHER_AFTER, HOLE, SHORT_SYNCS, TESTS };
+	for (unsigned test = 0; test < TESTS; test++) {
+		static uint8_t turn[TRACK], nib[256 + TRACK];
+		uint32_t const length = SECTORS * SECTOR + (test == ALIKE ? 60 : test == OTHER_AFTER ? 264 : 200);
+		uint32_t const first = test == OTHER_AFTER ? 2 : 5;  // (the file starts within a sync, or after it)
+		memset(turn, 0x55, sizeof(turn));
+		for (unsigned k = 0; k < SECTORS; k++) {
+			dosSector(turn + k * SECTOR, 18, k, test == SHORT_SYNCS ? 1 : 5);
+		}
+		for (unsigned k = 0; test == SHORT_SYNCS && k < SECTORS * 2; k++) {
+			turn[k / 2 * SECTOR + (k & 1 ? 27 : 3)] = 0x7F;
+		}
+		if (test == HOLE) {
+			static const uint8_t hole[] = { 0x55, 0xD5, 0xAA, 0x22, 0x3D, 0x12, 0xAA, 0xD4 };
+			memcpy(turn + 3 * SECTOR + 29, hole, sizeof(hole));
+		}
+		memset(nib, 0, sizeof(nib));
+		memcpy(nib, "MNIB-1541-RAW\1\0\0", 16);
+		nib[16] = 36, nib[17] = test == WRONG_SPEED ? 1 : 2;
+		for (uint32_t k = 0; k < TRACK; k++) {
+			nib[256 + k] = turn[(k + first) % length];
+		}
+		if (test == OTHER_AFTER) {
+			// (the file has just a turn, and then what was left of another track)
+			for (unsigned k = 0; k * SECTOR + length + 60 < TRACK; k++) {
+				static uint8_t other[SECTOR];
+				memset(other, 0x55, sizeof(other));
+				dosSector(other, 17, k + 7, 5);
+				uint32_t const at = length - first + 60 + k * SECTOR, room = TRACK - at;
+				memcpy(nib + 256 + at, other, room < SECTOR ? room : SECTOR);
+			}
+		}
+		struct ArqDisk* const disk = arqDiskOpenCommodore(nib, sizeof(nib));
+		const struct ArqDiskTrack* const t = disk ? arqDiskTrack(disk, 34, 0) : NULL;
+		check("alike sectors have a track", t != NULL, 1);
+		uint32_t found = 0, ones = 0, shortest = 1000, weak = 0;
+		for (uint32_t k = 0; t && k < t->count + 200; k++) {
+			uint32_t const at = k % t->count;
+			weak += k < t->count && t->weak && t->weak[at >> 3] >> (~at & 7) & 1;
+			if (t->cells[at >> 3] >> (~at & 7) & 1) {
+				ones++;
+				continue;
+			}
+			if (ones >= 10 && k - ones < t->count) {
+				shortest = ones < shortest ? ones : shortest;
+				uint32_t mark = 0;
+				for (uint32_t i = 0; i < 10; i++) {
+					uint32_t const next = (at + i) % t->count;
+					mark = mark << 1 | (t->cells[next >> 3] >> (~next & 7) & 1);
+				}
+				found += mark == 0x149;
+			}
+			ones = 0;
+		}
+		check("with every sector", found, SECTORS);
+		check("as long as it is", t && test != OTHER_AFTER && test != SHORT_SYNCS ? t->count / 8 : length, length);
+		check("weak only where nothing is written", weak, test == HOLE ? 24 : 0);
+		check("and no sync too short to see", shortest >= 18, 1);
+		arqDiskClose(disk);
+	}
+}
+
 int main(void) {
 	sectorImage(80, 2, 9);
 	sectorImage(80, 1, 9);
@@ -1750,6 +1834,7 @@ int main(void) {
 	nibPatch();
 	nibJoin();
 	nibGoodFillers();
+	nibHeaders();
 	nibNoisyGap();
 	nibMidSector();
 	nibAlike();
