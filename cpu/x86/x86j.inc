@@ -104,6 +104,7 @@ static struct {
 	uint8_t** rewritten;                      // and how often it has been written since
 	struct X86jView views[X86J_VIEWS];
 	uint32_t viewCount, view, lines, viewHash[256];
+	uint32_t part;                            // a string has stopped part of the way: one more than what the pipes do after it
 	uint64_t pipes[X86J_PIPES];               // what the Pentium's pipes have been found to do: the first is nothing
 	uint32_t pipeCount;
 	uint16_t pipeNext[X86J_PIPES], pipeHash[1 << 10];
@@ -340,7 +341,7 @@ static bool x86jWrite_(void) {
 	return false;
 }
 
-// IN and OUT, which are always a block's last: what comes due may be another time, and an interrupt may want to be let after it
+// IN and OUT, which with repeated strings are always a block's last: what comes due may be another time, and an interrupt may want to be let after it
 // Virtual-8086 mode's ports, by the map in the task's state segment
 static bool x86jAllowed_(uint32_t port, unsigned n) {
 	uint32_t at = 102, data = 0;
@@ -460,7 +461,7 @@ static bool x86jMap_(void) {
 }
 
 // Where an operand is in plain memory, all of it in one page if there are pages
-static bool x86jReach_(uint32_t at, unsigned n, bool write, uint32_t* place) {
+static bool x86jPlace_(uint32_t at, unsigned n, bool write, uint32_t* place) {
 	*place = at;
 	if (x86.care & X86_PAGED) {
 		struct X86jFrame* const f = x86jFrame_;
@@ -480,6 +481,12 @@ static bool x86jReach_(uint32_t at, unsigned n, bool write, uint32_t* place) {
 		} else {
 			*place = (known[1] & 0xfffff000) | (at & 0xfff);
 		}
+	}
+	return true;
+}
+static bool x86jReach_(uint32_t at, unsigned n, bool write, uint32_t* place) {
+	if (!x86jPlace_(at, n, write, place)) {
+		return false;
 	}
 	if (!x86jPlain_(*place, n) || (write && x86jBaked_(*place, n))) {
 		return false;
@@ -691,6 +698,43 @@ static bool x86jInterrupt_(void) {
 }
 
 // REP MOVS and REP STOS, when there is time for all of it and it's plain memory that no code is in
+// From a device or to one, each in its turn and with its clocks, as the interpreter does: something can come due, or an interrupt, after any of them
+static bool x86jStringAway_(uint32_t from, uint32_t to, uint32_t count, uint32_t by, int32_t each) {
+	struct X86jFrame* const f = x86jFrame_;
+	unsigned const n = f->how & 7;
+	bool const moves = f->how & 8;
+	uint32_t const reach = f->how & 16 ? 0xffff : 0xffffffff, cost = f->how >> 8, size = count * n, low = by == n ? to : to - (size - n);
+	bool const plain = x86jPlain_(low, 1);
+	if (plain != x86jPlain_(low + size - 1, 1) || low + size < low || (plain && x86jBaked_(low, size)) || !x86jSync_(0)) {
+		return true;
+	}
+	uint32_t const data = f->r[X86_AX] & x86pMask_(n);
+	uint32_t done = 0;
+	bool stopped = false;
+	while (done < count && !stopped) {
+		x86ePhysicalStore_(to + done * by, n, moves ? x86ePhysicalLoad_(from + done * by, n) : data);
+		x86pSpend_((unsigned) each);
+		done++;
+		stopped = x86.nmi || (x86.irq && f->flags & X86_IF) || !(X86P_MORE);
+	}
+	if (moves) {
+		f->r[X86_SI] = (f->r[X86_SI] & ~reach) | ((f->r[X86_SI] + done * by) & reach);
+	}
+	f->r[X86_DI] = (f->r[X86_DI] & ~reach) | ((f->r[X86_DI] + done * by) & reach);
+	f->r[X86_CX] = (f->r[X86_CX] & ~reach) | (count - done);
+	x86jSynced_(0);
+	f->irq = x86.irq;
+	if (done < count) {
+		// (It starts again, and takes its first clocks again: those the block gives back here are spent)
+		f->left -= (int32_t) cost;
+		x86j_.part = f->to + 1;
+		return true;
+	}
+	if (stopped) {
+		x86j_.from = f->left = 0;        // (after it)
+	}
+	return false;
+}
 static bool x86jString_(void) {
 	struct X86jFrame* const f = x86jFrame_;
 	unsigned const n = f->how & 7, segment = f->how >> 5 & 7;
@@ -701,7 +745,7 @@ static bool x86jString_(void) {
 		return false;
 	}
 	int32_t const clocks = (int32_t) (count < 0x10000 ? count : 0x10000) * (x86ePentium_() ? 1 : moves ? (x86eLater_() ? 3 : 4) : (x86eLater_() ? 4 : 5));
-	if (count > 0x8000 || clocks > f->left) {
+	if (count > 0x8000) {
 		return true;
 	}
 	uint32_t const back = down ? size - n : 0, si = (f->r[X86_SI] & reach) - back, di = (f->r[X86_DI] & reach) - back, most = size - 1;
@@ -709,8 +753,16 @@ static bool x86jString_(void) {
 		return true;
 	}
 	uint32_t from = 0, to;
+	uint32_t const how = f->how;
 	f->ip = code;
-	if ((moves && !x86jReach_(f->base[segment] + si, size, false, &from)) || !x86jReach_(f->base[X86_ES] + di, size, true, &to)) {
+	if ((moves && !x86jPlace_(f->base[segment] + si, size, false, &from)) || !x86jPlace_(f->base[X86_ES] + di, size, true, &to)) {
+		return true;
+	}
+	if ((moves && !x86jPlain_(from, size)) || !x86jPlain_(to, size)) {
+		f->how = how;
+		return x86jStringAway_(from + back, to + back, count, down ? -n : n, clocks / (int32_t) count);
+	}
+	if (clocks > f->left || !x86jReach_(f->base[X86_ES] + di, size, true, &to)) {
 		return true;
 	}
 	uint8_t *const d = X86J_RAM + to, *const s = X86J_RAM + from;
@@ -1521,6 +1573,7 @@ static enum X86jShape x86jRead1_(struct X86jInst* i, uint32_t ip, uint32_t at) {
 				return J_ENDS;
 			}
 			if (i->repeats) {
+				shape = J_STOPS;             // (as a port: a device can be what it is from or to)
 				x86jClocks_(i, 5, moves ? 12 : 7);
 			} else {
 				x86jClocks_(i, moves ? 8 : 5, moves ? 7 : 5);
@@ -2271,17 +2324,21 @@ static void x86jEmit1_(const struct X86jInst* i) {
 		if (i->repeats) {
 			static uint8_t const used[] = { X86_CX, X86_DI, X86_SI, X86_AX };
 			bool const moves = op < 0xaa;
+			for (unsigned k = 0; k < (moves ? 3 : 2); k++) {
+				x86jLosing_(used[k]);
+			}
 			for (unsigned k = 0; k < 4; k++) {
 				jStoreFrame(offsetof(struct X86jFrame, r) + 4 * used[k], used[k]);
 			}
-			jStoreI(offsetof(struct X86jFrame, how), 4, n | (moves ? 8 : 0) | (i->narrow ? 16 : 0) | (uint32_t) i->segment << 5);
+			jStoreI(offsetof(struct X86jFrame, how), 4, n | (moves ? 8 : 0) | (i->narrow ? 16 : 0) | (uint32_t) i->segment << 5 | (uint32_t) i->cost << 8);
 			jStoreI(offsetof(struct X86jFrame, data), 4, j_.page);
+			jStoreI(offsetof(struct X86jFrame, to), 4, x86jPentium_() ? j_.pipes[j_.now + 1] : 0);
 			jCall(J_CALL_STRING);
-			x86jBailIf_(jRefused());
+			// (Refused it can be part of the way. To load them leaves what says so as it is)
 			for (unsigned k = 0; k < (moves ? 3 : 2); k++) {
-				x86jLosing_(used[k]);
 				jLoadFrame(used[k], offsetof(struct X86jFrame, r) + 4 * used[k]);
 			}
+			x86jBailIf_(jRefused());
 			break;
 		}
 		if ((op & 0xfe) != 0xaa) {
@@ -3128,7 +3185,8 @@ static int x86jBlocks_(void) {
 		enum X86jReason (*enter)(void*);
 		memcpy(&enter, &x86j_.enter, sizeof(enter));
 		why = enter(b->entry);
-		x86.pipe = x86j_.pipes[f->pipe];
+		x86.pipe = x86j_.pipes[x86j_.part ? x86j_.part - 1 : f->pipe];
+		x86j_.part = 0;
 		if (x86j_.views[x86j_.view].mode & J_IN_REAL) {
 			for (unsigned n = 0; n < 6; n++) {
 				x86.s[n] = (uint16_t) f->selector[n];
@@ -3188,7 +3246,7 @@ static __attribute__((unused)) void x86jRun(void) {
 		if (x86j_.fresh && !(x86.inhibit | x86.shut | x86.halted | x86.trapped | x86.nmi | (x86.care & ~X86_PAGED)) &&
 				!(x86.irq && x86.flags & X86_IF) && !(x86.flags & (X86_TF | X86_RF)) && (!(x86.flags & X86_VM) || x86.care & X86_PAGED)) {
 			int const why = x86jBlocks_();
-			if (why && why <= J_LOOK) {
+			if (why && (why <= J_LOOK || !(X86P_MORE))) {
 				continue;
 			}
 			x86j_.fresh = why;
