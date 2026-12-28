@@ -783,7 +783,7 @@ void atapiControl(struct AtapiDrive* d, struct Atapi* a, uint8_t data, int64_t n
 		idle(a);
 		signature(a);
 		a->drive = 0;
-		a->status = DONE;
+		a->status = 0;               // (or 10h, by the specification; NEC's BIOS wants this)
 	}
 }
 
