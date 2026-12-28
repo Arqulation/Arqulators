@@ -289,6 +289,14 @@ static void highDensity(void) {
 	check("a sector written", count, 256);
 	COMMAND(0x46, 4, 1, 1, 4, 1, 6, 14, 0xFF);
 	check("read back", !memcmp(got + 256, mine, 256) && got[0] == file[FIRST + (3 * SECTORS + 3) * 272 + 16] && got[512] == file[FIRST + (3 * SECTORS + 5) * 272 + 16], 1);
+	// Both sides asked for, and stopped at the second's last sector: the next is on the next cylinder's first side. One side: on the same
+	stop = 256;
+	COMMAND(0xC5, 4, 1, 1, 5, 1, 5, 14, 0xFF);
+	check("both sides, stopped at the second: ST0", result[0], 4);
+	check("both sides, stopped at the second: C, H and R", result[3] << 16 | result[4] << 8 | result[5], 0x20001);
+	COMMAND(0x45, 4, 1, 1, 5, 1, 5, 14, 0xFF);
+	check("one side, stopped at its last: C, H and R", result[3] << 16 | result[4] << 8 | result[5], 0x20101);
+	stop = 0;
 	for (unsigned n = 0; n < SECTORS; n++) {
 		mine[n * 4] = 1, mine[n * 4 + 1] = 0, mine[n * 4 + 2] = (uint8_t) (n + 1), mine[n * 4 + 3] = 1;
 	}
