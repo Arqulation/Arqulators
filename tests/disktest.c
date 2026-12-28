@@ -1854,11 +1854,12 @@ static void nibOwnHeader(void) {
 // goes on reading finds the byte in the end. And one with a single long sync, whose turn ends there though it's longer than most.
 static void nibFillers(void) {
 	enum { TRACK = 8192, TURN = 6942, SYNC = 124 };
-	for (unsigned sync = 0; sync < 2; sync++) {
+	for (unsigned test = 0; test < 3; test++) {
+		bool const sync = test, usual = test == 2;  // (at speed 2 the turn is the usual one, as the sync is made right for that)
 		static uint8_t nib[256 + TRACK];
 		memset(nib, 0, sizeof(nib));
 		memcpy(nib, "MNIB-1541-RAW\1\0\0", 16);
-		nib[16] = 72, nib[17] = 1;
+		nib[16] = 72, nib[17] = usual ? 2 : 1;
 		for (uint32_t k = 0; k < TRACK; k++) {
 			uint32_t const at = k % TURN;
 			nib[256 + k] = sync ? (at >= TURN - SYNC ? 0xFF : at ? 0x55 : 0x52) : k == 3305 ? 0xAD : k == 3306 ? 0x94 : k ? 0xAC : 0;
@@ -1872,8 +1873,8 @@ static void nibFillers(void) {
 			ones = t->cells[at >> 3] >> (~at & 7) & 1 ? ones + 1 : 0;
 			longest = ones > longest ? ones : longest;
 		}
-		check("its sync is as long as it was, or there's none", sync ? longest == SYNC * 8 + 1 : longest < 10, 1);
-		check("its turn is as long as it was, or no whole bytes", t ? sync ? t->count == TURN * 8 : t->count % 8 != 0 : 0, 1);
+		check("its sync is as long as it was, or there's none", usual ? longest > SYNC * 7 && longest <= SYNC * 8 + 1 : sync ? longest == SYNC * 8 + 1 : longest < 10, 1);
+		check("its turn is as long as it was, or no whole bytes", t ? usual ? t->count > 57000 && t->count < 57200 : sync ? t->count == TURN * 8 : t->count % 8 != 0 : 0, 1);
 		arqDiskClose(disk);
 	}
 }

@@ -273,9 +273,10 @@ static uint32_t nibHeader(const uint8_t* b) {
 
 // Whether that's the header of a sector there can be: other formats have some with numbers of their own
 static bool nibSector(const uint8_t* b) {
-	enum { SECTORS = 24 };
-	uint32_t const header = nibHeader(b);
-	return header && (header >> 8 & 0xFF) < SECTORS;
+	enum { SECTORS = 24, TRACKS = 42 };
+	uint32_t const header = nibHeader(b), track = header & 0xFF;
+	bool const filler = b[1] == 0x55 && b[2] == 0x55 && b[3] == 0x55;  // (it reads as sector 15 of track 15)
+	return !filler && header && (header >> 8 & 0xFF) < SECTORS && track && track <= TRACKS;
 }
 
 // Whether two places have the headers of two sectors (their sums differ from what they're of by the disk's name, the same all over it)
@@ -369,7 +370,8 @@ static uint32_t nibTurn(const uint8_t* b, unsigned speed, uint32_t* start, uint3
 		known = bestScore >= ENOUGH || (!lenient && bestScore - nextScore >= CLEAR);
 	}
 	uint32_t at = 0;
-	uint32_t const only = known ? 0 : nibTurnOneSync(b, least, most);
+	// (At speed 2 the sync has been made as long as it is on a usual turn already)
+	uint32_t const only = known || speed == 2 ? 0 : nibTurnOneSync(b, least, most);
 	uint32_t const headers = known || only ? 0 : nibTurnHeaders(b, &at);
 	uint32_t const block = known ? 0 : only ? only : headers ? headers : nibTurnBlock(b, least, most, &at);
 	if (block) {
