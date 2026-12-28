@@ -305,6 +305,18 @@ static void highDensity(void) {
 	COMMAND(0x46, 0, 1, 0, 1, 1, SECTORS, 14, 0xFF);
 	check("and read", count == SECTORS * 256 && got[0] == 0x40 && got[SECTORS * 256 - 1] == 0x40, 1);
 	upd765Density(&f, false);
+	arqDiskClose(d.disk[0]);
+	// A new one, with places for its tracks and nothing there: nothing's found until it's formatted
+	file[0x1B] = 0;
+	memset(file + FIRST, 0, SIZE - FIRST);
+	d.disk[0] = arqDiskOpen(file, SIZE);
+	check("a new disk", d.disk[0] != NULL && arqDiskCylinders(d.disk[0]) == 2, 1);
+	upd765Changed(&f, &d);
+	COMMAND(0x4A, 0);
+	check("nothing on it", result[0] & 0xC0, 0x40);
+	COMMAND(0x4D, 0, 1, 16, 54, 0x40);
+	COMMAND(0x46, 0, 1, 0, 1, 1, 16, 14, 0xFF);
+	check("formatted, and read", count == 16 * 256 && got[0] == 0x40 && got[16 * 256 - 1] == 0x40, 1);
 	d.heads[0] = 1;
 	arqDiskClose(d.disk[0]);
 	d.disk[0] = NULL;
