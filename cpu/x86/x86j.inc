@@ -1878,8 +1878,68 @@ static void x86jFlagsOf_(int from, unsigned n) {
 	x86jBailIf_(jRefused());
 	x86jHeld_();
 }
+// Whether the next one makes all the flags anew, and can't be left before it has: nobody sees them until then
+static bool x86jUnseen_(void) {
+	if (j_.now + 1 >= j_.count) {
+		return false;
+	}
+	struct X86jInst const* const i = &j_.insts[j_.now + 1];
+	unsigned const op = i->op;
+	if (i->memory) {
+		return false;
+	}
+	if (op < 0x40) {
+		return (op & 7) < 6 && (op >> 3 & 6) != 2;
+	}
+	return ((op == 0x80 || op == 0x81 || op == 0x83) && (i->reg & 6) != 2) || op == 0x84 || op == 0x85 || op == 0xa8 || op == 0xa9;
+}
 static void x86jTurn_(const struct X86jInst* i) {
-	unsigned const n = i->n;
+	unsigned const n = i->n, bits = 8 * n, by = i->imm & (bits - 1);
+	if ((i->op & 0xfe) != 0xd2 && !i->looseImm && i->reg < 2 && by) {
+		// (To the right by `right`. Its carry is the bit that came round, at the bottom or the top)
+		unsigned const right = i->reg ? by : bits - by;
+		bool const unseen = x86jUnseen_();
+		if (!unseen) {
+			x86jSettleNow_();
+		}
+		int const address = i->memory ? x86jBoth_(x86jAddress_(i, n), n) : 0;
+		if (i->memory) {
+			jRawLoad(J_T2, address, n);
+		} else {
+			jMov(J_T2, x86jGet_(J_T2, i->rm, n));
+		}
+		if (n == 4) {
+			jExtract(J_T2, J_T2, J_T2, right);
+		} else {
+			jShiftI(J_SHL, J_T1, J_T2, bits - right);
+			jShiftI(J_SHR, J_T2, J_T2, right);
+			jOp(J_OR, J_T2, J_T2, J_T1);
+			jExtend(J_T2, J_T2, n, false);
+		}
+		if (i->memory) {
+			jRawStore(address, J_T2, n);
+		} else {
+			x86jSet_(i->rm, n, J_T2);
+		}
+		if (!unseen) {
+			// (OF is the top bit and the carry's difference to the left, the two top bits' to the right)
+			jChangeFrame(J_AND, offsetof(struct X86jFrame, flags), ~(uint32_t) (X86_CF | X86_OF));
+			jShiftI(J_SHR, J_T1, J_T2, bits - (i->reg ? 2 : 1));
+			if (i->reg) {
+				jShiftI(J_SHR, J_T0, J_T1, 1);
+			} else {
+				jAndI(J_T0, J_T2, 1);
+			}
+			jOp(J_XOR, J_T1, J_T1, J_T0);
+			jAndI(J_T1, J_T1, 1);
+			jShiftI(J_SHL, J_T1, J_T1, 11);
+			jOp(J_OR, J_T1, J_T1, J_T0);
+			jLoadFrame(J_T0, offsetof(struct X86jFrame, flags));
+			jOp(J_OR, J_T0, J_T0, J_T1);
+			jStoreFrame(offsetof(struct X86jFrame, flags), J_T0);
+		}
+		return;
+	}
 	x86jSettleNow_();
 	int const address = i->memory ? x86jBoth_(x86jAddress_(i, n), n) : 0;
 	if ((i->op & 0xfe) == 0xd2) {
