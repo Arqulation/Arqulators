@@ -271,6 +271,13 @@ static uint32_t nibHeader(const uint8_t* b) {
 	return header >> 24 == 8 ? header : 0;
 }
 
+// Whether that's the header of a sector there can be: other formats have some with numbers of their own
+static bool nibSector(const uint8_t* b) {
+	enum { SECTORS = 24 };
+	uint32_t const header = nibHeader(b);
+	return header && (header >> 8 & 0xFF) < SECTORS;
+}
+
 // Whether two places have the headers of two sectors (their sums differ from what they're of by the disk's name, the same all over it)
 static bool nibOthers(const uint8_t* one, const uint8_t* two) {
 	uint32_t const a = nibHeader(one), b = nibHeader(two), both = a ^ b;
@@ -374,6 +381,8 @@ static uint32_t nibTurn(const uint8_t* b, unsigned speed, uint32_t* start, uint3
 		*start = from = 0, bestEnd = best;
 	} else if (!known || bestEnd > NIB_TRACK) {
 		// (Nothing says the turn ends with the sync that's before its start. A sector is lost without, so then it starts with that)
+		// (Or the file starts with a sector's header: then its sync was just before)
+		from = nibSector(b) ? 0 : from;
 		for (bool const sector = from && nibHeader(b + from); sector && from && b[from - 1] == 0xFF;) {
 			from--;
 		}
@@ -776,7 +785,7 @@ static void nibSyncs(struct ArqDiskTrack* t) {
 // Some dumps have syncs of hardly more than ten 1s, which are over before a loader that looks every 13 cycles sees them. In front of the DOS's
 // blocks they get longer, over the gap before them: that's at its place after a header or a sector, and nobody reads it
 static void nibShortSyncs(struct ArqDiskTrack* t) {
-	enum { SYNC = 10, SHORT = 18, LONGER = 24, MARK = 10, HEADER = 0x149, DATA = 0x157, HEADER_CELLS = 80, DATA_CELLS = 325 * 8 };
+	enum { SYNC = 10, SHORT = 18, LONGER = 24, HEAD = 5, HEADER = 0x149, DATA = 0x157, HEADER_CELLS = 80, DATA_CELLS = 325 * 8 };
 	uint32_t ones = 0, last = 0, taken = 0;
 	for (uint32_t n = 0; n < t->count * 2; n++) {  // (twice, for the first one)
 		if (bitOf(t->cells, n % t->count)) {
@@ -784,10 +793,12 @@ static void nibShortSyncs(struct ArqDiskTrack* t) {
 			continue;
 		}
 		if (ones >= SYNC) {
-			uint32_t first = 0;
-			for (uint32_t i = 0; i < MARK; i++) {
-				first = first << 1 | bitOf(t->cells, (n + i) % t->count);
+			uint8_t head[HEAD] = { 0 };
+			for (uint32_t i = 0; i < HEAD * 8; i++) {
+				head[i >> 3] |= (uint8_t) (bitOf(t->cells, (n + i) % t->count) << (~i & 7));
 			}
+			// (Other formats have a header of no real sector, and time what's around it)
+			uint32_t const mark = (uint32_t) (head[0] << 2 | head[1] >> 6), first = mark != HEADER || nibSector(head) ? mark : 0;
 			if (ones < SHORT && (first == HEADER || first == DATA) && taken && n - last >= taken + LONGER) {
 				for (uint32_t i = n - LONGER; i < n; i++) {
 					t->cells[i % t->count >> 3] |= (uint8_t) (0x80 >> (i % t->count & 7));
@@ -974,7 +985,15 @@ static bool nibWide(const uint8_t* one, const uint8_t* two) {
 // little more than its ten cells isn't in the file where the start comes again: how many bytes of it to put back there. Some protections have
 // a single one like that on a track, and a loader that never finds its place without.
 static uint32_t nibLostSync(const uint8_t* b, uint32_t again) {
+	enum { WHOLE = 5 };
 	unsigned ones = 0;
+	while (ones < 10 && again * 8 > ones && bitOf(b, again * 8 - 1 - ones)) {
+		ones++;
+	}
+	if (ones < 10 && nibSector(b)) {
+		return WHOLE;  // (a sector's header is sure to have had one)
+	}
+	ones = 0;
 	// (Where the file has syncs of its own, a start that isn't after one is just where the program happened to begin: inside a sector, even)
 	for (uint32_t n = 0; n < NIB_TRACK * 8; n++) {
 		ones = bitOf(b, n) ? ones + 1 : 0;

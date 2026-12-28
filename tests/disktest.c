@@ -1750,7 +1750,7 @@ static void dosSector(uint8_t* at, unsigned track, unsigned number, unsigned syn
 // Tracks of the DOS's sectors that are alike but for their headers
 static void nibHeaders(void) {
 	enum { TRACK = 8192, SECTORS = 19, SECTOR = 5 + 10 + 9 + 5 + 325 + 8 };
-	enum { ALIKE, WRONG_SPEED, OTHER_AFTER, HOLE, SHORT_SYNCS, TESTS };
+	enum { ALIKE, WRONG_SPEED, OTHER_AFTER, HOLE, SHORT_SYNCS, AFTER_SYNC, TESTS };
 	for (unsigned test = 0; test < TESTS; test++) {
 		static uint8_t turn[TRACK], nib[256 + TRACK];
 		uint32_t const length = SECTORS * SECTOR + (test == ALIKE ? 60 : test == OTHER_AFTER ? 264 : 200);
@@ -1771,6 +1771,9 @@ static void nibHeaders(void) {
 		nib[16] = 36, nib[17] = test == WRONG_SPEED ? 1 : 2;
 		for (uint32_t k = 0; k < TRACK; k++) {
 			nib[256 + k] = turn[(k + first) % length];
+		}
+		if (test == AFTER_SYNC) {
+			memset(nib + 256 + length - first - 40, 0, TRACK - (length - first - 40));  // (nothing of the second turn, nor of the sync at its start)
 		}
 		if (test == OTHER_AFTER) {
 			// (the file has just a turn, and then what was left of another track)
@@ -1805,9 +1808,44 @@ static void nibHeaders(void) {
 			ones = 0;
 		}
 		check("with every sector", found, SECTORS);
-		check("as long as it is", t && test != OTHER_AFTER && test != SHORT_SYNCS ? t->count / 8 : length, length);
-		check("weak only where nothing is written", weak, test == HOLE ? 24 : 0);
+		check("as long as it is", t && test != OTHER_AFTER && test != SHORT_SYNCS && test != AFTER_SYNC ? t->count / 8 : length, length);
+		check("weak only where nothing is written", test == AFTER_SYNC || weak == (test == HOLE ? 24 : 0), 1);
 		check("and no sync too short to see", shortest >= 18, 1);
+		arqDiskClose(disk);
+	}
+}
+
+// A header with a number no sector has is another format's, which times the sync before it: that stays as short as it is
+static void nibOwnHeader(void) {
+	enum { TRACK = 8192, TURN = 7142, AT = 3000 };
+	for (unsigned own = 0; own < 2; own++) {
+		static uint8_t turn[TRACK], nib[256 + TRACK];
+		for (uint32_t k = 0, seed = 5; k < TURN; k++) {
+			static const uint8_t bytes[8] = { 0x49, 0x65, 0xA9, 0xD6, 0x5A, 0xB4, 0x96, 0xAC };
+			seed = seed * 1103515245 + 12345;
+			turn[k] = bytes[seed >> 16 & 7];
+		}
+		dosSector(turn + AT - 400, 18, 3, 5);
+		dosSector(turn + AT, 18, own ? 255 : 4, 1);
+		turn[AT + 3] = 0x7F;
+		memset(nib, 0, sizeof(nib));
+		memcpy(nib, "MNIB-1541-RAW\1\0\0", 16);
+		nib[16] = 36, nib[17] = 2;
+		for (uint32_t k = 0; k < TRACK; k++) {
+			nib[256 + k] = turn[k % TURN];
+		}
+		struct ArqDisk* const disk = arqDiskOpenCommodore(nib, sizeof(nib));
+		const struct ArqDiskTrack* const t = disk ? arqDiskTrack(disk, 34, 0) : NULL;
+		uint32_t ones = 0, shortest = 1000;
+		for (uint32_t k = 0; t && k < t->count; k++) {
+			if (t->cells[k >> 3] >> (~k & 7) & 1) {
+				ones++;
+				continue;
+			}
+			shortest = ones >= 10 && ones < shortest ? ones : shortest;
+			ones = 0;
+		}
+		check("only a real sector's short sync gets longer", t ? shortest < 18 : 2, own);
 		arqDiskClose(disk);
 	}
 }
@@ -1863,6 +1901,7 @@ int main(void) {
 	nibJoin();
 	nibGoodFillers();
 	nibHeaders();
+	nibOwnHeader();
 	nibFillers();
 	nibNoisyGap();
 	nibMidSector();
