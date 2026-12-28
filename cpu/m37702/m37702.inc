@@ -20,6 +20,7 @@ enum { VECTOR_ASKS = 0xFFD6, VECTOR_BREAK = 0xFFFA, VECTOR_DIVISION = 0xFFFC, VE
 #endif
 
 static bool stopped;
+static bool touched;                      // it has written, or read what isn't memory, since its round of a loop began (roundEnds)
 
 // --- What is inside ---
 
@@ -171,6 +172,7 @@ static void registerWrite(struct M37702* p, const struct M37702Bus* b, unsigned 
 // --- Its memory ---
 
 static uint16_t readSlowly(const struct M37702* p, const struct M37702Bus* b, uint32_t at, uint16_t mask) {
+	touched = true;
 	if (at < RAM) {
 		unsigned const low = mask & 0xFF ? registerRead(p, b, at) : 0, high = mask & 0xFF00 ? registerRead(p, b, at + 1) : 0;
 		return (uint16_t) (high << 8 | low);
@@ -178,6 +180,7 @@ static uint16_t readSlowly(const struct M37702* p, const struct M37702Bus* b, ui
 	return b->readOther ? b->readOther(at, mask) : 0;
 }
 static void writeSlowly(struct M37702* p, const struct M37702Bus* b, uint32_t at, uint16_t data, uint16_t mask) {
+	touched = true;
 	if (at >= RAM) {
 		if (b->writeOther) {
 			b->writeOther(at, data, mask);
@@ -219,6 +222,7 @@ static uint32_t read24(const struct M37702* p, const struct M37702Bus* b, uint32
 }
 static void write8(struct M37702* p, const struct M37702Bus* b, uint32_t at, unsigned data) {
 	at &= SPACE;
+	touched = true;
 	if (at - RAM < RAM_SIZE) {
 		p->ram[at - RAM] = (uint8_t) data;
 	} else if (at < 0x10000 && b->write[at >> 8]) {
@@ -820,17 +824,49 @@ void M37702_NAME(Reset)(struct M37702* p, const struct M37702Bus* b) {
 void M37702_NAME(Stop)(void) {
 	stopped = true;
 }
+
+// Its programs wait for their interrupts in a loop that looks at a byte of memory. A round that has left every register as it was, has written nothing and
+// has read nothing but memory is followed by others like it, until something is due or somebody else has had a turn: they are done at once.
+enum { ROUND = 64 };                                              // the most bytes that such a loop goes back
+struct Round {
+	int64_t clock;                                                // when it began; -1: none has
+	uint8_t was[offsetof(struct M37702, latch) - offsetof(struct M37702, a)];  // the registers then, and what asks
+};
+static void roundEnds(struct M37702* p, struct Round* round, int64_t until) {
+	const uint8_t* const is = (const uint8_t*) p + offsetof(struct M37702, a);
+	if (round->clock < 0 || touched || memcmp(round->was, is, sizeof(round->was))) {
+		round->clock = p->clock, touched = false;
+		memcpy(round->was, is, sizeof(round->was));
+		return;
+	}
+	int64_t const due = p->next == INT64_MAX ? until : p->next - p->likeMame, to = due < until ? due : until, length = p->clock - round->clock;
+	if (to > p->clock) {
+		p->clock += (to - 1 - p->clock) / length * length;        // (each of its instructions still begins before that)
+	}
+	round->clock = p->clock;
+}
+
 void M37702_NAME(Run)(struct M37702* p, const struct M37702Bus* b, int64_t until) {
+	struct Round round;
+	round.clock = -1;
 	stopped = false;
 	while (p->clock < until && !stopped) {
 		if (p->next != INT64_MAX && p->clock + p->likeMame >= p->next) {
 			timersEnd(p, b);
+			round.clock = -1;
 		}
 		if (p->looks && !p->held) {
 			look(p, b);
+			round.clock = -1;
 		}
 		if (!p->waits && !p->held) {
+			uint16_t const from = p->pc;
 			step(p, b);
+#ifndef M37702_EVERY_ROUND
+			if ((uint16_t) (from - p->pc) < ROUND && !p->waits && !p->looks && !stopped) {
+				roundEnds(p, &round, until);
+			}
+#endif
 			continue;
 		}
 		int64_t const due = p->next == INT64_MAX ? until : p->next - p->likeMame, to = due < until ? due : until;
