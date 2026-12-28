@@ -397,6 +397,13 @@ target_link_libraries(arqulators-disc PUBLIC arqulators-zip arqulators-discaudio
 target_compile_options(arqulators-disc PRIVATE -O2)
 set_target_properties(arqulators-disc PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
+# A CD-ROM drive on an ATA bus (io/atapi), over a disc of disc/: a library, whose state is the machine's.
+add_library(arqulators-atapi STATIC EXCLUDE_FROM_ALL io/atapi/atapi.c)
+target_include_directories(arqulators-atapi PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/io/atapi)
+target_link_libraries(arqulators-atapi PUBLIC arqulators-disc)
+set_target_properties(arqulators-atapi PROPERTIES C_STANDARD 11 POSITION_INDEPENDENT_CODE ON)
+target_compile_options(arqulators-atapi PRIVATE -O2 -Wall -Wextra)
+
 # arqGB, the Game Boy and Game Boy Color: arqGBA's, and the Super Game Boy's in arqSNES.
 file(GLOB ARQULATORS_GB_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/gb/*.c ${CMAKE_CURRENT_SOURCE_DIR}/gb/x64/*.c ${CMAKE_CURRENT_SOURCE_DIR}/gb/a64/*.c ${CMAKE_CURRENT_SOURCE_DIR}/gb/a32/*.c)
 add_library(arqulators-gb STATIC EXCLUDE_FROM_ALL ${ARQULATORS_GB_SOURCES})
