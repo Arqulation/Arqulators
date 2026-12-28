@@ -1974,6 +1974,45 @@ static void nibHugeSync(void) {
 	}
 }
 
+// A track without syncs is as long as it was where that's a whole number of bytes too; and where D6 all along meets 55, nothing is weak
+static void nibOwnMarks(void) {
+	enum { TRACK = 8192, TURN = 7817, AT = 3000 };
+	for (unsigned test = 0; test < 2; test++) {
+		static uint8_t nib[256 + TRACK];
+		memset(nib, 0, sizeof(nib));
+		memcpy(nib, "MNIB-1541-RAW\1\0\0", 16);
+		nib[16] = 8, nib[17] = 3;
+		for (uint32_t k = 0, seed = 7; k < TRACK; k++) {
+			static const uint8_t bytes[8] = { 0x55, 0x65, 0xA9, 0xD6, 0x5A, 0xB5, 0x96, 0xAD };
+			seed = (k == TURN ? 7 : seed) * 1103515245 + 12345;
+			uint32_t const at = k % TURN;
+			nib[256 + k] = at >= AT && at < AT + 120 ? 0xD6 : at == AT + 120 ? 0xD5 : at > AT + 120 && at < AT + 185 ? 0x55 : at == AT + 185 ? 0x54 : at == AT + 186 ? 0xCC : at == AT + 187 ? 0xFF : at == AT + 188 ? 0x54 : bytes[seed >> 16 & 7];
+			if (test && at >= TURN - 5) {
+				nib[256 + k] = 0xFF;
+			} else if (test && !at) {
+				nib[256 + k] = 0x55;
+			} else if (!k) {
+				nib[256] = 0x6A;  // (half of another)
+			}
+		}
+		struct ArqDisk* const disk = arqDiskOpenCommodore(nib, sizeof(nib));
+		const struct ArqDiskTrack* const t = disk ? arqDiskTrack(disk, 6, 0) : NULL;
+		uint32_t weak = 0;
+		for (uint32_t k = 0; t && t->weak && k < t->count; k++) {
+			weak += t->weak[k >> 3] >> (~k & 7) & 1;
+		}
+		check("a loader's own marks: the turn", t ? test ? t->count / 16 : t->count : 0, test ? TURN / 2 : TURN * 8);
+		check("a loader's own marks: nothing is weak", weak, 0);
+		uint32_t longest = 0;
+		for (uint32_t k = 0, ones = 0; t && k < t->count; k++) {
+			ones = t->cells[k >> 3] >> (~k & 7) & 1 ? ones + 1 : 0;
+			longest = ones > longest && k > AT * 8 && k < (AT + 250) * 8 ? ones : longest;
+		}
+		check("a loader's own marks: they're no syncs", longest < 10, 1);
+		arqDiskClose(disk);
+	}
+}
+
 int main(void) {
 	sectorImage(80, 2, 9);
 	sectorImage(80, 1, 9);
@@ -2001,6 +2040,7 @@ int main(void) {
 	nibFillers();
 	nibLostTrack();
 	nibHugeSync();
+	nibOwnMarks();
 	nibNoisyGap();
 	nibMidSector();
 	nibAlike();

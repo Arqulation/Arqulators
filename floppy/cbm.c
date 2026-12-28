@@ -680,12 +680,22 @@ static bool inGood(const struct ArqDiskTrack* t, uint32_t cell) {
 	return false;
 }
 
+// Whether a byte over and over is another over and over, from another cell on
+static bool sameTurned(uint8_t one, uint8_t two) {
+	bool same = false;
+	for (unsigned n = 0; n < 8; n++) {
+		same |= one == (uint8_t) (two << n | two >> (8 - n));
+	}
+	return same;
+}
+
 // Filler of one byte for long, a few odd ones, then filler of another: writing stopped there and began again. A drive comes out of such a
 // place some cells early or late, not the same each time, and what follows, up to a sync, is in step with its bytes only now and then. A
 // protection without syncs waits for the turn when it is. (Where the odd ones have a sync themselves, what follows is in step again at once. The DOS
 // needs that one where the way to the next is longer than it waits. And 55 and AA are the same cells one apart:
 // on a track without any sync nothing is out of step after them, and a protection may count the odd bytes. Nor is it a join
-// where it's all the data of a sector with the right sum.)
+// where it's all the data of a sector with the right sum. One maker's format has a gap of D6, then 55 up to a run of eight 1s that its loader
+// takes its step from: noise between them would look like more of those.)
 static void nibJoins(struct ArqDiskTrack* t) {
 	enum { FILLER = 64, ODD = 8, AROUND = 8 };
 	const uint8_t* const b = t->cells;
@@ -701,7 +711,8 @@ static void nibJoins(struct ArqDiskTrack* t) {
 		bool const alike = b[n] + was == 0xFF && (was == 0x55 || was == 0xAA);
 		// (A sync is no filler: where one begins is where it was written)
 		if (end - n >= FILLER && b[n] != 0xFF) {
-			if (ended && n - ended <= ODD && b[n] != was && !(alike && plain) && !hasSync(b, ended * 8, n * 8) && !inGood(t, ended * 8)) {
+			if (ended && n - ended <= ODD && b[n] != was && !(alike && plain) &&
+				!(sameTurned(was, 0xD6) && sameTurned(b[n], 0x55)) && !hasSync(b, ended * 8, n * 8) && !inGood(t, ended * 8)) {
 				setWeak(t, (ended - AROUND) * 8, (n + AROUND) * 8);
 			}
 			ended = end, was = b[n];
@@ -720,7 +731,8 @@ static uint32_t nibCutSync(const uint8_t* b, uint32_t size) {
 	for (uint32_t n = 0, end; n < size; n = end) {
 		for (end = n + 1; end < size && b[end] == b[n]; end++) {}
 		if (end - n >= FILLER) {
-			joined = joined || (ended && n - ended <= ODD && b[n] != was) ? end : 0;
+			// (Not the format whose marks are eight 1s: see nibJoins)
+			joined = joined || (ended && n - ended <= ODD && b[n] != was && !(sameTurned(was, 0xD6) && sameTurned(b[n], 0x55))) ? end : 0;
 			ended = end, was = b[n];
 		}
 	}
@@ -1019,8 +1031,8 @@ static uint32_t nibLostSync(const uint8_t* b, uint32_t again) {
 	while (ones < 10 && again * 8 > ones && bitOf(b, again * 8 - 1 - ones)) {
 		ones++;
 	}
-	// (A byte after a sync starts with a 0. On a track with none at all, the program started anywhere.)
-	return b[0] & 0x80 || ones >= 10 ? 0 : ones >= 2 ? 1 : 2;
+	// (A byte after a sync starts with a 0, and is the same the second time. On a track with none at all, the program started anywhere.)
+	return b[0] & 0x80 || (again < NIB_TRACK && b[0] != b[again]) || ones >= 10 ? 0 : ones >= 2 ? 1 : 2;
 }
 
 // A track of one byte all round has no sync, so nothing says where that begins. A protection looks at it turn after turn until a drive's bytes
@@ -1030,12 +1042,9 @@ static uint32_t nibOneByte(const uint8_t* b, unsigned speed) {
 	enum { OTHERS = 8 };
 	uint8_t const byte = b[NIB_TRACK / 2];
 	uint32_t others = 0;
-	bool same[256] = { false };
-	for (unsigned n = 0; n < (byte >> 4 == (byte & 15) ? 1 : 8); n++) {  // (11, 22, 44 and 88 are what a drive hears where nothing was written)
-		same[(uint8_t) (byte << n | byte >> (8 - n))] = true;
-	}
+	bool const turned = byte >> 4 != (byte & 15);  // (11, 22, 44 and 88 are what a drive hears where nothing was written)
 	for (uint32_t n = 0; n < NIB_TRACK; n++) {
-		others += !same[b[n]];
+		others += b[n] != byte && !(turned && sameTurned(b[n], byte));
 	}
 	return others <= OTHERS && byte != 0xFF && byte != 0x55 && byte != 0xAA ? cbmTurn(speed) * 8 + 1 : 0;
 }
