@@ -1167,6 +1167,40 @@ static bool nibMissedSyncs(const uint8_t* b, uint8_t* out) {
 	return true;
 }
 
+// An older version of it has 49 seven times and EE, and a sync only where each track begins, after the same few cells everywhere. That has 13
+// cells, and what wrote the file dropped as many as it had of the byte that the sync cut off: with fewer than ten left it's no sync, and the
+// loader waits for one for good. Then it gets a byte more, on both turns.
+static bool nibCutStart(const uint8_t* b, uint8_t* out) {
+	enum { SYNC = 10, FEWEST = 6, BEFORE = 0x34A, BEFORE_CELLS = 10 };
+	static const uint8_t head[] = { 0x49, 0x49, 0x49, 0x49, 0x49, 0x49, 0x49, 0xEE };
+	uint32_t at[4], found = 0;
+	bool cut = false;
+	for (uint32_t n = 4; n + sizeof(head) <= NIB_TRACK && found < 4; n++) {
+		if (memcmp(b + n, head, sizeof(head))) {
+			continue;
+		}
+		uint32_t cells = (uint32_t) b[n - 4] << 24 | (uint32_t) b[n - 3] << 16 | (uint32_t) b[n - 2] << 8 | b[n - 1], ones = 0;
+		for (; cells & 1; cells >>= 1) {
+			ones++;
+		}
+		if (ones >= FEWEST && (cells & ((1u << BEFORE_CELLS) - 1)) == BEFORE) {
+			at[found++] = n, cut = cut || ones < SYNC;
+		}
+	}
+	if (!cut) {
+		return false;
+	}
+	for (uint32_t n = 0, to = 0, k = 0; to < NIB_TRACK; n++) {
+		if (k < found && n == at[k]) {
+			out[to++] = 0xFF, k++;
+		}
+		if (to < NIB_TRACK) {
+			out[to++] = b[n];
+		}
+	}
+	return true;
+}
+
 // Dumps known to have lost most of track 32 by the CRC of what the file has there: it goes on with track 31 after some sectors, or with
 // nothing. One maker's loader reads sector 1 twice and wants what's behind it to differ, as there's a patch that nobody wrote
 static const uint32_t nibLost[] = { 0xC02D5D60, 0x390133E7, 0x6883FBA4, 0xEDDB82C8, 0x7B92D1AD, 0xF448354E };
@@ -1260,7 +1294,7 @@ static bool nibTrack(const uint8_t* file, size_t size, unsigned half, struct Arq
 	}
 	uint8_t real[NIB_TRACK], mended[NIB_TRACK], synced[NIB_TRACK];
 	b = nibMend(b, mended) ? mended : b;
-	b = nibMissedSyncs(b, synced) ? synced : b;
+	b = nibMissedSyncs(b, synced) || nibCutStart(b, synced) ? synced : b;
 	if (speed == 2) {
 		nibLongSyncs(b, real);
 		b = real;
