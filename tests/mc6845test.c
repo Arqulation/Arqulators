@@ -123,6 +123,35 @@ int main(void) {
 		check("first address", n.first, 0x3000);
 		check("last address", n.last, 0x3000 + 999);
 		check("cursor's lines", n.cursor, 8);
+		to(&c, 3, 2, 46);
+		check("a horizontal sync at R2", c.hsync, type < 3);
+		check("counted from there", mc6845InSync(&c), 1);
+		mc6845Step(&c);
+		check("and a character on", c.hsync, 1);
+		to(&c, 3, 2, 60);
+		check("its end", c.hsync, type >= 3);
+		check("and the count's", mc6845InSync(&c), 0);
+		mc6845Step(&c);
+		check("and a character on from that", c.hsync, 0);
+		// At the line's last character, and as long as the line
+		set(&c, 2, 63);
+		to(&c, 5, 0, 63);
+		check("one at the line's end", c.hsync, type < 3);
+		mc6845Step(&c);
+		check("goes on in the next", c.hsync, 1);
+		set(&c, 2, 46);
+		to(&c, 6, 0, 40);
+		set(&c, 0, 13);
+		set(&c, 2, 5);
+		to(&c, 9, 0, 0);
+		unsigned most = 0;
+		for (int i = 0; i < 28; i++) {
+			most += c.hsync;
+			mc6845Step(&c);
+		}
+		check("one as long as the line", most, 28);
+		set(&c, 0, 63);
+		set(&c, 2, 46);
 		set(&c, 5, 6);
 		toVsync(&c);
 		check("with six lines more", frame(&c).length, 64 * 318);
