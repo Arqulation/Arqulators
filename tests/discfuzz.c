@@ -89,6 +89,56 @@ static void put32le(uint8_t* p, uint32_t v) {
 	put16le(p + 2, v >> 16);
 }
 
+// A .pbp whose sectors name some other place, as a ripped image's may: each is read naming its own, so
+// that a seek to it ends, and one with no sync pattern is read as it is
+static void tryPbpMoved(void) {
+	static uint8_t pbp[0x28 + 0x100000 + 16 * 2352];
+	memcpy(pbp, "\0PBP", 4);
+	put32le(pbp + 0x24, 0x28);
+	uint8_t* psar = pbp + 0x28;
+	memcpy(psar, "PSISOIMG0000", 12);
+	uint8_t* toc = psar + 0x800;
+	toc[17] = 0x01;  // one track,
+	toc[29] = 0x16;  // of 16 sectors,
+	toc[30] = 0x41;
+	toc[32] = 0x01;
+	toc[38] = 0x02;  // from 00:02:00
+	put16le(psar + 0x4004, 16 * 2352);
+	// (all but the last have a header, and it says 00:30:00)
+	for (int i = 0; i < 16; i++) {
+		uint8_t* s = psar + 0x100000 + i * 2352;
+		if (i < 15) {
+			memset(s + 1, 0xFF, 10);
+			s[13] = 0x30;
+			s[15] = 2;
+		}
+		s[0x10] = 0x5A;
+		s[2351] = 0xA5;
+	}
+	writeFile("moved.pbp", pbp, sizeof pbp);
+	tryOpen("moved.pbp", true, true);
+	char p[1024];
+	path(p, sizeof p, "moved.pbp");
+	struct Disc* d = discOpen(p);
+	if (!d) {
+		return;
+	}
+	bool good = true;
+	for (int lba = 0; lba < 16; lba++) {
+		uint8_t buf[2352 + 96], want[2352];
+		memcpy(want, psar + 0x100000 + lba * 2352, 2352);
+		if (lba < 15) {
+			want[13] = 0x02;
+			want[14] = (uint8_t) (lba / 10 << 4 | lba % 10);
+		}
+		discReadRaw(d, lba, buf);
+		good = good && !memcmp(buf, want, 2352);
+	}
+	printf("%-12s headers %s\n", "moved.pbp", good ? "good" : "WRONG");
+	failures += !good;
+	discClose(d);
+}
+
 // A version 5 CHD with no compression: hunks of hunkBytes, all of them 0x5A..0xA5 sectors (or zeros if
 // they aren't whole frames), and one data track's metadata.
 static void writeChd(const char* name, uint32_t hunkBytes, uint32_t hunks) {
@@ -177,6 +227,7 @@ int main(int argc, char** argv) {
 	}
 	writeFile("a.bin", bin, sizeof bin);
 	writeFile("b.img", bin, sizeof bin);
+	tryPbpMoved();
 
 	// Cue sheets: a good one; more FILE lines than a disc has tracks; a track before any file
 	writeText("good.cue", "FILE \"a.bin\" BINARY\n  TRACK 01 MODE1/2352\n    INDEX 01 00:00:00\n");

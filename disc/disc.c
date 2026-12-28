@@ -1273,6 +1273,14 @@ static bool pbpSector(struct Disc* d, int32_t lba, uint8_t* buf) {
 		d->pbpBlock = block;
 	}
 	memcpy(buf, d->pbpRaw + (lba & 15) * 2352, 2352);
+	// A ripped image may move sectors without renaming them in their headers, and a drive that seeks to one
+	// by its header would wait for ever: each is given its own place (EDC and ECC don't cover it in Mode 2)
+	if (!memcmp(buf, "\0\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF", 12)) {
+		int32_t const a = lba + 150;
+		buf[12] = (uint8_t) (a / 4500 / 10 << 4 | a / 4500 % 10);
+		buf[13] = (uint8_t) (a / 75 % 60 / 10 << 4 | a / 75 % 60 % 10);
+		buf[14] = (uint8_t) (a % 75 / 10 << 4 | a % 75 % 10);
+	}
 	return true;
 }
 
