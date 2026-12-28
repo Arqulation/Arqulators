@@ -1404,14 +1404,14 @@ static bool spinRead(unsigned which, uint32_t A, unsigned size, uint32_t* v)
 			word[i] = SH2_POLL_PORT(which, at);
 #endif
 #ifdef SH2_POLL_TIMED_WORD
-		} else if ((A >> 4) == (SH2_POLL_TIMED >> 4)) {
+		} else if (SH2_SPIN_TIMED(A)) {
 			int32_t until;
 			if (!SH2_POLL_TIMED_WORD(which, at, MAX(SH7095_mem_timestamp, CPU[which].timestamp), &word[i], &until)) {
 				return false;
 			}
 			SpinTimed = true;
 			SpinUntil = MIN(SpinUntil, until);
-			word[i] ^= SpinFlip ? SH2_POLL_TIMED_BITS : 0;
+			word[i] ^= SpinFlip ? SH2_SPIN_TIMED_BITS(A) : 0;
 #endif
 		} else if ((A >> 6) == (0xFFFFFF40u >> 6) && size > 1) {
 			word[i] = 0;  // (the user break controller's, which sh2.c doesn't have: OnChipRegRead)
