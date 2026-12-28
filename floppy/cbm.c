@@ -191,23 +191,43 @@ static uint32_t nibOnlySync(const uint8_t* b, uint32_t after) {
 }
 
 // Where blocks have no syncs between them, the drive can gain or lose a byte from one to the next, another time the second time around. So a
-// block tells how long the turn is only as far as it goes. This is the one length whose bytes stay the same for long from a place on, 0 where
-// there is none, or another that does for half as long as is enough: blocks can be alike. (Filler tells nothing here either.)
-static uint32_t nibTurnBlock(const uint8_t* b, uint32_t from, uint32_t least, uint32_t most) {
-	enum { ENOUGH = 100 };
-	uint32_t best = 0, bestSame = 0, nextSame = 0;
-	for (uint32_t length = least; length <= most; length++) {
-		uint32_t same = 0;
-		for (uint32_t one = from; one + length < NIB_TRACK && b[one] == b[one + length]; one++) {
-			same += one > from + 4 && b[one] != b[one - 5] && b[one] != b[one - 1];
-		}
-		if (same > bestSame) {
-			nextSame = bestSame, bestSame = same, best = length;
-		} else if (same > nextSame) {
-			nextSame = same;
+// block tells how long the turn is only as far as it goes. This is the length at which the longest stretch comes again, whose start at gets,
+// 0 where none is long, or where one that isn't just a few bytes longer or shorter has one half as long as is enough: blocks can be alike.
+// (Filler tells nothing here either.) Only for a track that has hardly any syncs, and short ones.
+static uint32_t nibTurnBlock(const uint8_t* b, uint32_t least, uint32_t most, uint32_t* at) {
+	enum { ENOUGH = 80, SLIPS = 8, SYNC = 2, LONGEST = 4, MOST = 4 };
+	for (uint32_t n = 0, ones = 0, syncs = 0; n < NIB_TRACK; n++) {
+		ones = b[n] == 0xFF ? ones + 1 : 0;
+		syncs += ones == SYNC;
+		if (ones > LONGEST || syncs > MOST) {
+			return 0;
 		}
 	}
-	return bestSame >= ENOUGH && nextSame < ENOUGH / 2 ? best : 0;
+	uint16_t all[NIB_TRACK];
+	uint32_t best = 0, bestSame = 0;
+	for (uint32_t length = least; length <= most; length++) {
+		uint32_t longest = 0, same = 0, from = 0, start = 0;
+		for (uint32_t one = 0; one + length < NIB_TRACK; one++) {
+			if (b[one] != b[one + length]) {
+				same = 0, from = one + 1;
+				continue;
+			}
+			same += one > from + 4 && b[one] != b[one - 5] && b[one] != b[one - 1];
+			if (same > longest) {
+				longest = same, start = from;
+			}
+		}
+		all[length] = (uint16_t) longest;
+		if (longest > bestSame) {
+			bestSame = longest, best = length, *at = start;
+		}
+	}
+	for (uint32_t length = least; length <= most; length++) {
+		if ((length + SLIPS < best || length > best + SLIPS) && all[length] >= ENOUGH / 2) {
+			return 0;
+		}
+	}
+	return bestSame >= ENOUGH ? best : 0;
 }
 
 // A .nib has 8 KB of each track, which is more than a turn: how long the turn is shows where its start comes again. The drive took the bytes
@@ -263,9 +283,10 @@ static uint32_t nibTurn(const uint8_t* b, unsigned speed, uint32_t* start, uint3
 		}
 		known = bestScore >= ENOUGH || (!lenient && bestScore - nextScore >= CLEAR);
 	}
-	uint32_t const block = known ? 0 : nibTurnBlock(b, from, least, most);
+	uint32_t at = 0;
+	uint32_t const block = known ? 0 : nibTurnBlock(b, least, most, &at);
 	if (block) {
-		known = true, best = block, bestEnd = from + block;
+		known = true, from = at, best = block, bestEnd = from + block;
 	}
 	*start = from;
 	if (known && bestEnd >= NIB_TRACK) {

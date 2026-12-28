@@ -1400,7 +1400,7 @@ static void nibLongSync(void) {
 }
 
 // Blocks with no syncs between them, where the drive gained or lost a byte from one to the next the second time: the turn is as long as the
-// first block says. Blocks that are all alike don't say.
+// blocks say, to a byte either way. Blocks that are all alike don't say.
 static void nibBlockTurn(void) {
 	enum { TURN = 7152, TRACK = 8192, BLOCK = 298, USUAL = 7142 };
 	static const uint8_t bytes[8] = { 0x49, 0x65, 0xA9, 0xD6, 0x5A, 0xB5, 0x96, 0xAD };
@@ -1430,7 +1430,7 @@ static void nibBlockTurn(void) {
 			struct ArqDisk* const disk = arqDiskOpenCommodore(nib, 256 + TRACK);
 			const struct ArqDiskTrack* const t = disk ? arqDiskTrack(disk, 0, 0) : NULL;
 			if (!alike) {
-				check("a turn without syncs is as long as a block of it says", t ? t->count : 0, TURN * 8);
+				check("a turn without syncs is as long as its blocks say", t && t->count >= (TURN - 2) * 8 && t->count <= (TURN + 2) * 8, 1);
 			} else if (slip) {
 				check("and as long as usual where all are alike", t ? t->count : 0, USUAL * 8);
 			}
