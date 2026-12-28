@@ -12,7 +12,7 @@
 //   X86J_SLACK                       more clocks than any access of four bytes takes besides the instruction's own
 //   X86J_PORT(port, write)           whether a port does nothing to the processor but its interrupt line
 //   X86J_TOUCHED(page)               a page of 4 KB is about to be written, for as long as x86jForgetWrites isn't called
-// and calls x86jWritten when anything but compiled code writes to a page x86jHasCode says has some.
+// and calls x86jRemap when X86J_IS_RAM changes but for the lines, and x86jWritten when anything but compiled code writes to a page x86jHasCode says has some.
 //
 // How it stays exact: a block of compiled code runs only when nothing can happen before it ends, and anything out of the ordinary (a fault, an
 // instruction it doesn't know, a device that could need more time than there is) leaves it before the instruction, which x86e.inc then
@@ -2973,6 +2973,11 @@ static void x86jForget(void) {
 	memset(x86j_.about, 0xff, sizeof(x86j_.about));
 	x86jForgetWrites();
 }
+// The machine has put other memory in a place: where X86J_IS_RAM is so is another
+static __attribute__((unused)) void x86jRemap(void) {
+	x86jForget();
+	x86j_.lines = 0;
+}
 // Those it says it of, a byte for each: they stay where they are until x86jEnd
 static inline uint8_t* x86jPages(void) { return x86j_.ready ? x86j_.hasCode : NULL; }
 static inline bool x86jHasCode(uint32_t page) { return x86j_.ready && page < x86j_.pages && x86j_.hasCode[page]; }
@@ -3478,6 +3483,7 @@ static inline void x86jWritten(uint32_t at, uint32_t n) { (void) at; (void) n; }
 static inline void x86jForget(void) { }
 static inline void x86jForgetWrites(void) { }
 static inline void x86jEnd(void) { }
+static inline void x86jRemap(void) { }
 static inline bool x86jReady(void) { return false; }
 static inline uint8_t* x86jPages(void) { return NULL; }
 static __attribute__((unused)) void x86jRun(void) { x86eRun(); }
