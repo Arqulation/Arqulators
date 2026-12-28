@@ -211,6 +211,26 @@ int main(int argc, char** argv) {
 	writeText("y.m3u", "x.m3u\n");
 	tryOpen("x.m3u", false, true);
 
+	// A list that names a .bin: by its sheet when it has one beside it, else as one data track of whole
+	// sectors, which start with their sync pattern. A .bin by itself stays refused.
+	static uint8_t raw[10 * 2352];
+	for (int s = 0; s < 10; s++) {
+		memset(raw + s * 2352 + 1, 0xFF, 10);
+		raw[s * 2352 + 15] = 2;
+		raw[s * 2352 + 0x10] = 0x5A;
+		raw[s * 2352 + 2351] = 0xA5;
+	}
+	writeFile("alone.bin", raw, sizeof raw);
+	writeText("alone.m3u", "alone.bin\n");
+	tryOpen("alone.m3u", true, true);
+	tryOpen("alone.bin", false, true);
+	writeFile("sheet.bin", bin, sizeof bin);
+	writeText("sheet.cue", "FILE \"sheet.bin\" BINARY\n  TRACK 01 MODE1/2352\n    INDEX 01 00:00:00\n");
+	writeText("sheet.m3u", "sheet.bin\n");
+	tryOpen("sheet.m3u", true, true);
+	writeText("notdisc.m3u", "a.bin\n");
+	tryOpen("notdisc.m3u", false, true);
+
 	// CHDs: a good one; one whose hunks don't hold whole frames
 	writeChd("good.chd", 8 * 2448, 4);
 	tryOpen("good.chd", true, true);
