@@ -1854,19 +1854,24 @@ static void nibOwnHeader(void) {
 // goes on reading finds the byte in the end. And one with a single long sync, whose turn ends there though it's longer than most.
 static void nibFillers(void) {
 	enum { TRACK = 8192, TURN = 6942, SYNC = 124 };
-	for (unsigned test = 0; test < 3; test++) {
-		bool const sync = test, usual = test == 2;  // (at speed 2 the turn is the usual one, as the sync is made right for that)
+	for (unsigned test = 0; test < 4; test++) {
+		bool const sync = test == 1 || test == 2, usual = test == 2, slip = test == 3;  // (at speed 2 the turn is the usual one, as the sync is made right for that)
 		static uint8_t nib[256 + TRACK];
 		memset(nib, 0, sizeof(nib));
 		memcpy(nib, "MNIB-1541-RAW\1\0\0", 16);
 		nib[16] = 72, nib[17] = usual ? 2 : 1;
 		for (uint32_t k = 0; k < TRACK; k++) {
 			uint32_t const at = k % TURN;
-			nib[256 + k] = sync ? (at >= TURN - SYNC ? 0xFF : at ? 0x55 : 0x52) : k == 3305 ? 0xAD : k == 3306 ? 0x94 : k ? 0xAC : 0;
+			nib[256 + k] = sync ? (at >= TURN - SYNC ? 0xFF : at ? 0x55 : 0x52) : k == 3305 ? 0xAD : k == 3306 ? 0x94 : k ? slip && k > 1211 ? 0xB2 : 0xAC : 0;
 		}
 		struct ArqDisk* const disk = arqDiskOpenCommodore(nib, sizeof(nib));
 		const struct ArqDiskTrack* const t = disk ? arqDiskTrack(disk, 70, 0) : NULL;
 		check("a filler track is there", t != NULL, 1);
+		uint32_t weak = 0;
+		for (uint32_t k = 0; t && t->weak && k < t->count; k++) {
+			weak += t->weak[k >> 3] >> (~k & 7) & 1;
+		}
+		check("and none of it is weak", sync ? 0 : weak, 0);
 		uint32_t ones = 0, longest = 0;
 		for (uint32_t k = 0; t && k < t->count * 2; k++) {
 			uint32_t const at = k % t->count;
@@ -1947,6 +1952,28 @@ static void nibLostTrack(void) {
 	}
 }
 
+// At speed 2 a track that's nearly all sync has some 27 bytes in the file for 28 cycles each: its turn is that much shorter than where its start
+// comes again, but never shorter than a usual one
+static void nibHugeSync(void) {
+	enum { TRACK = 8192 };
+	for (unsigned test = 0; test < 2; test++) {
+		uint32_t const data = test ? 252 : 813, turn = test ? 7300 : 7425, wanted = test ? 7142 : 7189;
+		static uint8_t nib[256 + TRACK];
+		memset(nib, 0, sizeof(nib));
+		memcpy(nib, "MNIB-1541-RAW\1\0\0", 16);
+		nib[16] = 72, nib[17] = 2;
+		for (uint32_t k = 0; k < TRACK; k++) {
+			static const uint8_t bytes[8] = { 0x55, 0x65, 0xA9, 0xD6, 0x5A, 0xB5, 0x96, 0xAD };
+			uint32_t const at = k % turn, seed = (at + 1) * 1103515245 + 12345;
+			nib[256 + k] = at >= data ? 0xFF : at ? bytes[(seed >> 16 ^ at) & 7] : 0x52;
+		}
+		struct ArqDisk* const disk = arqDiskOpenCommodore(nib, sizeof(nib));
+		const struct ArqDiskTrack* const t = disk ? arqDiskTrack(disk, 70, 0) : NULL;
+		check("a turn that's nearly all sync is as long as it was", t && t->count > wanted * 8 - 24 && t->count < wanted * 8 + 24, 1);
+		arqDiskClose(disk);
+	}
+}
+
 int main(void) {
 	sectorImage(80, 2, 9);
 	sectorImage(80, 1, 9);
@@ -1973,6 +2000,7 @@ int main(void) {
 	nibOwnHeader();
 	nibFillers();
 	nibLostTrack();
+	nibHugeSync();
 	nibNoisyGap();
 	nibMidSector();
 	nibAlike();

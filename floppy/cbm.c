@@ -193,10 +193,11 @@ static uint32_t nibOnlySync(const uint8_t* b, uint32_t after) {
 }
 
 // The length of a turn that has one sync only, with little but filler after it: the file starts after that, and what comes after it in the
-// file is that start again. 0 for any other. (A protection times how long the sync is, so the length has to be right)
-static uint32_t nibTurnOneSync(const uint8_t* b, uint32_t least, uint32_t most) {
-	enum { SYNC = 2, ALIKE = 32 };  // (not all of them the same byte: that's found anywhere in filler)
-	uint32_t end = 0;
+// file is that start again. 0 for any other. (A protection times how long the sync is, so the length has to be right. At speed 2 what wrote the
+// file put too many bytes in it, as nibLongSyncs has it: there only for a track that is nearly all sync)
+static uint32_t nibTurnOneSync(const uint8_t* b, unsigned speed, uint32_t least, uint32_t most) {
+	enum { SYNC = 2, ALIKE = 32, HUGE_SYNC = 2048, TAKEN = 27, REAL = 28 };  // (not all of them the same byte: that's found anywhere in filler)
+	uint32_t end = 0, sync = 0;
 	for (uint32_t n = 0, ones = 0; n < NIB_TRACK; n++) {
 		if (b[n] == 0xFF) {
 			ones++;
@@ -206,11 +207,20 @@ static uint32_t nibTurnOneSync(const uint8_t* b, uint32_t least, uint32_t most) 
 			if (end) {
 				return 0;
 			}
-			end = n;
+			end = n, sync = ones;
 		}
 		ones = 0;
 	}
-	return end >= least && end <= most && end + ALIKE <= NIB_TRACK && !memcmp(b, b + end, ALIKE) && memcmp(b, b + 1, ALIKE) ? end : 0;
+	if (!end || end + ALIKE > NIB_TRACK || memcmp(b, b + end, ALIKE) || !memcmp(b, b + 1, ALIKE) || (speed == 2 && sync < HUGE_SYNC)) {
+		return 0;
+	}
+	uint32_t turn = end;
+	if (speed == 2) {
+		// (That's a byte or two too short for some, which take a usual turn or a longer one)
+		turn -= sync - (sync * TAKEN + REAL / 2) / REAL;
+		turn = turn < cbmTurn(speed) ? cbmTurn(speed) : turn;
+	}
+	return turn >= least && turn <= most ? turn : 0;
 }
 
 // Where blocks have no syncs between them, the drive can gain or lose a byte from one to the next, another time the second time around. So a
@@ -372,10 +382,10 @@ static uint32_t nibTurn(const uint8_t* b, unsigned speed, uint32_t* start, uint3
 		known = bestScore >= ENOUGH || (!lenient && bestScore - nextScore >= CLEAR);
 	}
 	uint32_t at = 0;
-	// (At speed 2 the sync has been made as long as it is on a usual turn already)
-	uint32_t const only = known || speed == 2 ? 0 : nibTurnOneSync(b, least, most);
+	// (At speed 2 where the start comes again isn't how long the turn is, however well it fits)
+	uint32_t const only = known && speed != 2 ? 0 : nibTurnOneSync(b, speed, least, most);
 	uint32_t const headers = known || only ? 0 : nibTurnHeaders(b, &at);
-	uint32_t const block = known ? 0 : only ? only : headers ? headers : nibTurnBlock(b, least, most, &at);
+	uint32_t const block = only ? only : known ? 0 : headers ? headers : nibTurnBlock(b, least, most, &at);
 	if (block) {
 		known = true, from = at, best = block, bestEnd = from + block;
 	}
@@ -1014,14 +1024,18 @@ static uint32_t nibLostSync(const uint8_t* b, uint32_t again) {
 }
 
 // A track of one byte all round has no sync, so nothing says where that begins. A protection looks at it turn after turn until a drive's bytes
-// happen to begin there too, which they do in the end: a turn is no whole number of bytes. So this one's a cell longer than one. (0 for other
-// tracks, and for 55 and AA, which are each other a cell further on)
+// happen to begin there too, which they do in the end: a turn is no whole number of bytes. So this one's a cell longer than one. (Where the
+// drive lost or gained a cell on the way, it's the same byte from another cell on.) (0 for other tracks, and for 55 and AA, which are each other a cell further on)
 static uint32_t nibOneByte(const uint8_t* b, unsigned speed) {
 	enum { OTHERS = 8 };
 	uint8_t const byte = b[NIB_TRACK / 2];
 	uint32_t others = 0;
+	bool same[256] = { false };
+	for (unsigned n = 0; n < (byte >> 4 == (byte & 15) ? 1 : 8); n++) {  // (11, 22, 44 and 88 are what a drive hears where nothing was written)
+		same[(uint8_t) (byte << n | byte >> (8 - n))] = true;
+	}
 	for (uint32_t n = 0; n < NIB_TRACK; n++) {
-		others += b[n] != byte;
+		others += !same[b[n]];
 	}
 	return others <= OTHERS && byte != 0xFF && byte != 0x55 && byte != 0xAA ? cbmTurn(speed) * 8 + 1 : 0;
 }
@@ -1209,8 +1223,10 @@ static bool nibTrack(const uint8_t* file, size_t size, unsigned half, struct Arq
 			return false;
 		}
 		out->count = cells;
-		nibPatches(out);
-		nibJoins(out);
+		if (!filler) {  // (each time around such a track has to be a cell further on, and weak cells would make that any number)
+			nibPatches(out);
+			nibJoins(out);
+		}
 		nibBlank(out);
 		nibNoise(out);
 		return true;
