@@ -108,11 +108,12 @@ static void putArchive(const char* file, const char* const names[3]) {
 	put(file, zip, at + end + sizeof(tail));
 }
 
-static int asked, startsAt;
+static int asked, startsAt, startsToo = 9;
 
-static bool starts(struct ArqDisk* disk) {
-	CHECK(disk);
-	return asked++ == startsAt;
+static unsigned starts(struct ArqDisk* disk, const char* name) {
+	CHECK(disk && strlen(name) == 1);
+	int const at = asked++;
+	return at == startsAt ? 2 : at == startsToo;
 }
 
 static uint8_t firstCell(void) {
@@ -318,8 +319,19 @@ int main(int argc, char** argv) {
 		CHECK(disksOpen(environment, NULL, &other, &able) && disksCount() == 3 && control.get_num_images() == 4);
 		CHECK(in && in == disksGet(puts[i][1]) && more[1] == disksGet(puts[i][2]) && control.get_image_index() == puts[i][1]);
 		CHECK(control.get_image_label(0, label, sizeof(label)) && !strcmp(label, "a"));
+		// Its second goes in the first drive: its third goes where that was, and all's as before when the first is back
+		CHECK(control.set_eject_state(true) && control.set_image_index(puts[i][2]) && control.set_eject_state(false));
+		CHECK(in == disksGet(puts[i][2]) && more[1] == disksGet(3 - puts[i][1] - puts[i][2]));
+		CHECK(control.set_eject_state(true) && control.set_image_index(puts[i][1]) && control.set_eject_state(false));
+		CHECK(in == disksGet(puts[i][1]) && more[1] == disksGet(puts[i][2]));
 		disksClose();
 	}
+	// Of two, the one that's more likely
+	name(path, "z.zip");
+	asked = 0, startsAt = 2, startsToo = 0;
+	CHECK(disksOpen(environment, NULL, &other, &able) && in == disksGet(2) && more[1] == disksGet(0));
+	disksClose();
+	startsToo = 9;
 	// One the frontend picked goes before that, and a machine that doesn't say starts with the first
 	asked = 0, startsAt = 1;
 	name(path, "z.zip#c.dsk");
