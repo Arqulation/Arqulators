@@ -441,11 +441,18 @@ static void insertNow(void) {
 	how.insert(first, in ? images[inserted].side : 0);
 	unsigned disks = 0;
 	struct ArqDisk* now[DISKS_MORE_MOST] = { NULL };
+	struct ArqDisk* after = NULL;   // the game's disk after those
 	for (unsigned n = 0; n < count; n++) {
 		unsigned const i = n < ofGame ? (n + starter) % ofGame : n;
 		if (owns(i) && disks++ && disks <= how.more + 1 && !chosen[disks - 2]) {
 			now[disks - 2] = images[i].disk;
+		} else if (n < ofGame && owns(i) && disks == how.more + 2) {
+			after = images[i].disk;
 		}
+	}
+	// (Where the disk that starts gives way to the one that was beside it, the one after that goes there)
+	for (unsigned d = 0; d < how.more && how.starts && first; d++) {
+		now[d] = now[d] == first ? after : now[d];
 	}
 	for (unsigned d = 0; d < how.more; d++) {
 		now[d] = !chosen[d] ? now[d] : chosen[d] <= count ? images[chosen[d] - 1].disk : NULL;
