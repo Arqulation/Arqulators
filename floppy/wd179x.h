@@ -6,7 +6,7 @@
 
 // Western Digital's floppy disk controllers: the FD1793 and WD2793, and their small relations the WD1770,
 // WD1772 and WD1773. After the WD279X-02 and WD177X-00 data sheets (Storage Management Products Handbook,
-// 1986). Double density alone. They read and write the cells of disk.h's tracks, so a sector is where the disk
+// 1986). They read and write the cells of disk.h's tracks, so a sector is where the disk
 // turns it to and a damaged one fails as it does on the chip.
 //
 // The machine runs it to the present before each access (wd179xRun), chooses the drive and side, and turns
@@ -31,9 +31,13 @@ struct Wd179xDrives {
 
 struct Wd179x {
 	// The board's
-	uint8_t drive, side, motor, high;   // high: wd179xDensity
+	uint8_t drive, side, motor;
 	// The drives'
 	uint8_t cylinder[2];
+	// (These three are in what was a gap, so states from before them still load)
+	uint8_t high;               // wd179xDensity
+	uint8_t single;             // wd179xSingle
+	uint8_t half;               // of a cell in single density, which is two of the disk's: the first
 	uint32_t angle;             // how far the disks have turned from the index hole, in nanoseconds
 	uint32_t spinning;          // their speed, as how long the motor takes to bring them to it
 	struct ArqDiskAt at;
@@ -60,6 +64,8 @@ void wd179xSelect(struct Wd179x* f, unsigned drive, unsigned side);
 void wd179xMotor(struct Wd179x* f, bool on);
 // High density: disks of 1-microsecond cells at 360 turns a minute, and the chip's clock twice as fast.
 void wd179xDensity(struct Wd179x* f, bool high);
+// Single density, as its DDEN pin has it.
+void wd179xSingle(struct Wd179x* f, bool single);
 // Its registers: 0 status and command, 1 track, 2 sector, 3 data.
 uint8_t wd179xRead(struct Wd179x* f, const struct Wd179xDrives* d, unsigned r);
 void wd179xWrite(struct Wd179x* f, const struct Wd179xDrives* d, unsigned r, uint8_t value);

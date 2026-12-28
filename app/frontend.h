@@ -11,6 +11,7 @@
 
 #include "app-info.h"
 #include "libretro.h"
+#include "midi.h"
 
 #include <SDL.h>
 #include <stdbool.h>
@@ -114,6 +115,8 @@ struct Settings {
 	int mainDpi, secondDpi;
 	int volume;
 	int latency;
+	// What plays a core's MIDI, by its name (midi.h), "" for nothing.
+	char midiOutput[MIDI_NAME];
 	int runahead;
 	bool rewind;
 	int rewindMegabytes;
@@ -271,6 +274,9 @@ struct App {
 	// The game ran a session this device joined in Off or Together, the host's game, so no state of it
 	// is kept on exit.
 	bool hostsGame;
+	// The console holds the host's save, from a session this device joined, until the game closes: it's
+	// written to the Remote folder, not over this device's own.
+	bool hostsSave;
 	// The game is closing, so a session ending doesn't play it on.
 	bool closing;
 	char gamePath[PATH_SIZE];
@@ -587,6 +593,10 @@ int netPlayers(void);
 bool netRunning(void);
 // Whether this device joined a session in Off or Together, running the host's game.
 bool netInHostsGame(void);
+// Before the host's save or state goes in the console: this device's own save is written. After: what's
+// written goes to Remote
+void keepOwnSave(void);
+void takeHostsSave(void);
 // This device's address on the local network, as another device joins it, with the port.
 bool netOwnAddress(char out[64]);
 // A player's name in the session, and whether they play on this device.

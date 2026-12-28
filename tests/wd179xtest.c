@@ -172,6 +172,101 @@ static void seeks(void) {
 	CHECK((get(0) & 0x90) == 0x90);
 }
 
+// Acorn's disks: DFS's in single density, 80 cylinders of 10 sectors a side, and ADFS's in double, of 16: read, written and
+// formatted, and neither at the other density
+static void acorns(void) {
+	enum { DFS = 2 * 80 * 10 * 256, ADFS = 80 * 16 * 256 };
+	static uint8_t file[DFS], mine[256], track[4000];
+	start(WD179X_1770);
+	for (int b = 0; b < DFS; b++) {
+		file[b] = (uint8_t) rnd();
+	}
+	for (int side = 0; side < 2; side++) {
+		uint8_t* const catalogue = file + side * 2560;
+		memset(catalogue, 0, 512);
+		catalogue[0x105] = 8, catalogue[0x106] = 3, catalogue[0x107] = 0x20;   // a file, and 800 sectors
+		catalogue[0x10C] = 1, catalogue[0x10F] = 2;
+		memset(catalogue + 0x18, ' ', 7);       // (a name, and no .d88's kind and size)
+	}
+	arqDiskClose(d.disk[0]);
+	d.disk[0] = arqDiskOpenAcorn(file, DFS);
+	CHECK(d.disk[0] && arqDiskKind(d.disk[0]) == ARQ_DISK_DFS && arqDiskHeads(d.disk[0]) == 2 && !arqDiskHigh(d.disk[0]));
+	wd179xChanged(&f);
+	put(2, 1);
+	serve(0x00, NULL, 0);
+	CHECK(serve(0x80, NULL, 256) == 0 && get(0) & 0x10);
+	wd179xSingle(&f, true);
+	for (int n = 0; n < 1600; n++) {
+		if (!(n % 20)) {
+			put(3, n / 20);
+			serve(0x14, NULL, 0);
+			CHECK(!(get(0) & 0x18));   // the track's IDs are right
+		}
+		wd179xSelect(&f, 0, n / 10 & 1);
+		put(2, n % 10);
+		CHECK(serve(0x80, NULL, 256) == 256 && !(get(0) & 0x3C) && !memcmp(sector, file + n * 256, 256));
+	}
+	put(2, 0);
+	CHECK(serve(0x90, NULL, 8192) == 2560 && get(0) & 0x10 && !memcmp(sector, file + DFS - 2560, 2560));
+	CHECK(serve(0xC0, NULL, 99) == 6 && !(get(0) & 0x3C) && sector[0] == 79 && sector[2] < 10 && sector[3] == 1);
+	for (int b = 0; b < 256; b++) {
+		mine[b] = (uint8_t) rnd();
+	}
+	for (int round = 0; round < 6; round++) {
+		put(2, 4);
+		CHECK(serve(0xA0 | (round & 1), mine, 256) == 256 && !(get(0) & 0x7C));
+		for (int n = 0; n < 10; n++) {
+			put(2, n);
+			CHECK(serve(0x80, NULL, 256) == 256 && (get(0) & 0x3C) == (n == 4 && round & 1 ? 0x20 : 0) && !memcmp(sector, n == 4 ? mine : file + DFS - 2560 + n * 256, 256));
+		}
+	}
+	int n = 0;
+	#define FILL(count, v) do { memset(track + n, v, count); n += (count); } while (0)
+	FILL(16, 0xFF);
+	for (int s = 0; s < 10; s++) {
+		FILL(6, 0); FILL(1, 0xFE); FILL(1, 79); FILL(1, 0); FILL(1, s); FILL(1, 1); FILL(1, 0xF7); FILL(11, 0xFF);
+		FILL(6, 0); FILL(1, 0xFB); FILL(256, 0x20 + s); FILL(1, 0xF7); FILL(16, 0xFF);
+	}
+	FILL(4000 - n, 0xFF);
+	#undef FILL
+	int const written = serve(0xF0, track, 4000);
+	CHECK(written > 3000 && written < 3200 && !(get(0) & 0x7C));
+	for (int s = 9; s >= 0; s--) {
+		put(2, s);
+		CHECK(serve(0x80, NULL, 256) == 256 && !(get(0) & 0x3C) && sector[0] == 0x20 + s && sector[255] == 0x20 + s);
+	}
+	CHECK(serve(0xE0, NULL, 8192) > 3000);
+	int marks = 0;
+	for (int i = 0; i < 3100; i++) {
+		marks += sector[i] == 0xFE && sector[i + 1] == 79 && sector[i + 4] == 1;
+	}
+	CHECK(marks == 10);
+	// ADFS's
+	memset(file, 0, 0x700);
+	memcpy(file + 0x201, "Hugo", 4);
+	memcpy(file + 0x6FB, "Hugo", 4);
+	file[0xFD] = 5;
+	arqDiskClose(d.disk[0]);
+	d.disk[0] = arqDiskOpenAcorn(file, ADFS);
+	CHECK(d.disk[0] && arqDiskKind(d.disk[0]) == ARQ_DISK_ADFS && arqDiskHeads(d.disk[0]) == 1 && arqDiskCylinders(d.disk[0]) == 80);
+	wd179xChanged(&f);
+	wd179xSelect(&f, 0, 0);
+	serve(0x00, NULL, 0);
+	put(2, 0);
+	CHECK(serve(0x80, NULL, 256) == 0 && get(0) & 0x10);
+	wd179xSingle(&f, false);
+	for (n = 0; n < ADFS / 256; n++) {
+		if (!(n % 16)) {
+			put(3, n / 16);
+			serve(0x10, NULL, 0);
+		}
+		put(2, n % 16);
+		CHECK(serve(0x80, NULL, 256) == 256 && !(get(0) & 0x3C) && !memcmp(sector, file + n * 256, 256));
+	}
+	arqDiskClose(d.disk[0]);
+	d.disk[0] = NULL;
+}
+
 static void reads(void) {
 	start(WD179X_2793);
 	for (int c = 0; c < 80; c++) {
@@ -357,7 +452,8 @@ static void states(void) {
 		if (i & 1) {
 			// A read under way, with its head somewhere else on the track
 			start(WD179X_2793);
-			put(0, 0xE0);
+			wd179xSingle(&f, i & 2);
+			put(0, i & 4 ? 0xE0 : 0x80);
 			run(rnd() % 400000000);
 			f.at.cell = rnd() % 100000;
 			f.at.zone = 0;
@@ -374,6 +470,7 @@ static void states(void) {
 int main(int argc, char** argv) {
 	seed = argc > 1 ? (uint32_t) strtoul(argv[1], NULL, 0) | 1 : 1;
 	highDensity();
+	acorns();
 	seeks();
 	reads();
 	quick();

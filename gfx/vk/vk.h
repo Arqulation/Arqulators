@@ -470,15 +470,18 @@ struct VkDev {
 	double cacheSavedTime, cacheChangedTime;
 
 	// Pipelines, looked up by key. They're kept as pointers so a pending one doesn't move. jobs has the
-	// ones gfxPrepare asked for, which the worker thread makes.
+	// ones gfxPrepare asked for, which the worker threads make.
 	pthread_mutex_t lock;
 	pthread_cond_t changed;
 	struct Pipe** pipes;
 	int pipeCapacity, pipeCount;
 	struct Pipe** jobs;
-	int jobCount, jobCapacity, jobsRunning;
-	pthread_t worker;
-	bool workerStarted, stopping;
+	int jobCount, jobCapacity;
+	// The worker threads, started as jobs come in, and what each is making (NULL for nothing).
+	pthread_t workers[2];
+	struct Pipe* running[2];
+	int workerCount, workersBegun;
+	bool stopping;
 	uint32_t programs;
 
 	struct PassEntry* passes;

@@ -12,7 +12,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum { PATH = 4096 };
+enum { PATH = 4096, RECORD_ROOM = 128 << 10, SAMPLES_ROOM = 1 << 20 };
 
 static struct {
 	struct ArqTape* tape;
@@ -21,6 +21,13 @@ static struct {
 static unsigned count, current;
 static bool out;
 static struct TapesGame how;
+
+// The blank tape: which it is of all (0 for none), its file, and the changes that its tape and its file have
+static struct ArqTapeRecord record;
+static struct ArqTape* recorded;
+static unsigned blank;
+static uint32_t openedAt, keptAt;
+static char keptPath[PATH];
 
 static bool hasOne(const char* path, const char* extensions) {
 	while (extensions && *extensions) {
@@ -141,8 +148,101 @@ static void addOthers(const char* path) {
 
 // --- Disk control
 
+static bool blankIn(void) {
+	return blank && !out && current == blank;
+}
+
+static void reopen(void) {
+	struct ArqTape* const before = recorded;
+	recorded = arqTapeOpen(record.image, record.size);
+	openedAt = record.changes;
+	if (blankIn()) {
+		how.insertBlank(&record, recorded, true);
+	}
+	arqTapeClose(before);
+}
+
 static void insertNow(void) {
+	if (blank && record.changes != openedAt) {
+		reopen();
+	}
+	if (blankIn()) {
+		how.insertBlank(&record, recorded, false);
+		return;
+	}
+	if (blank) {
+		how.insertBlank(NULL, NULL, false);
+	}
 	how.insert(tapesIn());
+}
+
+static void keep(void) {
+	if (!blank || !keptPath[0] || record.changes == keptAt) {
+		return;
+	}
+	size_t size = 0;
+	uint8_t* const file = arqRecordFile(&record, &size);
+	char part[PATH + 8];
+	snprintf(part, sizeof(part), "%s.part", keptPath);
+	FILE* const f = file ? fopen(part, "wb") : NULL;
+	if (f) {
+		bool good = fwrite(file, 1, size, f) == size;
+		good = !fclose(f) && good;
+#ifdef _WIN32
+		if (good) {
+			remove(keptPath);
+		}
+#endif
+		if (!good || rename(part, keptPath)) {
+			remove(part);
+		}
+	}
+	free(file);
+	keptAt = record.changes;   // (a folder that can't be written isn't tried every frame)
+}
+
+// After the game's tapes, with what was recorded before
+static void addBlank(retro_environment_t environment, const char* path) {
+	const char* folder = NULL;
+	keptPath[0] = 0;
+	bool const samples = tapes[0].tape->samples;
+	record = (struct ArqTapeRecord) { .image = malloc(samples ? SAMPLES_ROOM : RECORD_ROOM), .room = samples ? SAMPLES_ROOM : RECORD_ROOM };
+	if (!record.image) {
+		return;
+	}
+	if (samples) {
+		arqRecordClearSamples(&record, how.sampleHz);
+	} else {
+		arqRecordClear(&record);
+	}
+	if (path[0] && environment(RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY, &folder) && folder && *folder) {
+		const char* const hash = strrchr(path, '#');
+		char name[PATH];
+		snprintf(name, sizeof(name), "%.*s", hash ? (int) (hash - path) : (int) strlen(path), path);
+		char* const base = (char*) path_basename(name);
+		char* const dot = strrchr(base, '.');
+		if (dot) {
+			*dot = 0;
+		}
+		int const length = snprintf(keptPath, sizeof(keptPath), "%s/%s.saved.%s", folder, base, samples ? "tap" : "t88");
+		keptPath[0] = length > 0 && length < PATH ? keptPath[0] : 0;
+	}
+	size_t size = 0;
+	uint8_t* const file = keptPath[0] ? arqReadFile(keptPath, &size) : NULL;
+	if (file && !arqRecordOpen(&record, file, size)) {
+		keptPath[0] = 0;   // (something else, which isn't to be written over)
+	}
+	free(file);
+	recorded = arqTapeOpen(record.image, record.size);
+	openedAt = keptAt = record.changes;
+	blank = count;
+}
+
+void tapesFrame(bool turning) {
+	if (blank && !turning && record.changes != openedAt) {
+		reopen();
+		keep();
+	}
 }
 
 static bool setEject(bool ejected) {
@@ -162,7 +262,7 @@ static unsigned getIndex(void) {
 }
 
 static bool setIndex(unsigned index) {
-	if (!out || index > count) {
+	if (!out || index > count + (blank != 0)) {
 		return false;
 	}
 	current = index;  // (one past the last is none)
@@ -170,7 +270,7 @@ static bool setIndex(unsigned index) {
 }
 
 static unsigned getCount(void) {
-	return count;
+	return count + (blank != 0);
 }
 
 static bool replace(unsigned index, const struct retro_game_info* info) {
@@ -183,6 +283,10 @@ static bool append(void) {
 }
 
 static bool getName(unsigned index, char* to, size_t size) {
+	if (blank && index == blank && size) {
+		snprintf(to, size, "Blank tape to save on");
+		return true;
+	}
 	if (index >= count || !size) {
 		return false;
 	}
@@ -238,8 +342,11 @@ bool tapesOpen(retro_environment_t environment, const struct retro_game_info* ga
 	if (!count) {
 		return false;
 	}
+	if (how.insertBlank && (tapes[0].tape->serial || (tapes[0].tape->samples && how.sampleHz)) && count < TAPES_MOST) {
+		addBlank(environment, path);
+	}
 	insertNow();
-	if (count > 1) {
+	if (count > 1 || blank) {
 		offer(environment);
 	}
 	return true;
@@ -247,8 +354,17 @@ bool tapesOpen(retro_environment_t environment, const struct retro_game_info* ga
 
 void tapesClose(void) {
 	if (count) {
+		keep();
+		if (blank) {
+			how.insertBlank(NULL, NULL, false);
+		}
 		how.insert(NULL);
 	}
+	arqTapeClose(recorded);
+	free(record.image);
+	recorded = NULL;
+	record.image = NULL;
+	blank = 0;
 	for (unsigned i = 0; i < count; i++) {
 		arqTapeClose(tapes[i].tape);
 		tapes[i].tape = NULL;
@@ -266,7 +382,7 @@ const char* tapesName(unsigned index) {
 }
 
 struct ArqTape* tapesIn(void) {
-	return !out && current < count ? tapes[current].tape : NULL;
+	return blankIn() ? recorded : !out && current < count ? tapes[current].tape : NULL;
 }
 
 uint8_t tapesSave(void) {
@@ -274,13 +390,43 @@ uint8_t tapesSave(void) {
 }
 
 bool tapesLoad(uint8_t in) {
-	if ((in & 0x7F) > count) {
+	if ((in & 0x7F) > count + (blank != 0)) {
 		return false;
 	}
 	if (in != tapesSave()) {
 		current = in & 0x7F;
 		out = in >> 7;
 		insertNow();
+	}
+	return true;
+}
+
+size_t tapesRecordSize(void) {
+	return blank ? sizeof(record.size) + record.room : 0;
+}
+
+void tapesRecordSave(void* to) {
+	if (blank) {
+		memcpy(to, &record.size, sizeof(record.size));
+		memcpy((uint8_t*) to + sizeof(record.size), record.image, record.size);
+		memset((uint8_t*) to + sizeof(record.size) + record.size, 0, record.room - record.size);
+	}
+}
+
+bool tapesRecordLoad(const void* from) {
+	if (!blank) {
+		return true;
+	}
+	struct ArqTapeRecord in = { .image = (uint8_t*) from + sizeof(in.size), .room = record.room };
+	memcpy(&in.size, from, sizeof(in.size));
+	if (!arqRecordGood(&in) || !arqRecordHz(&in) != !arqRecordHz(&record)) {
+		return false;
+	}
+	if (in.size != record.size || memcmp(in.image, record.image, in.size)) {
+		memcpy(record.image, in.image, in.size);
+		record.size = in.size;
+		record.changes++;
+		reopen();
 	}
 	return true;
 }

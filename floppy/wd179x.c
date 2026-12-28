@@ -18,9 +18,17 @@ enum { NOWHERE = UINT32_MAX };
 // RESTORE or a SEEK takes this long before its first step, or its end.)
 enum { SEEK_BEGINS = 32000 };
 
+// Single density's marks: a byte's cells, a clock and a bit by turns, without some of the clocks
+enum { FM_CLOCKS = 0xAAAA, FM_MARK = 0xA02A, FM_INDEX = 0xA22A };
+
 // At high density its clock is twice as fast, and the disk turns 6 times where it did 5: by the disk's time, all takes 3/5 as long
 static inline uint32_t chipTime(const struct Wd179x* f, uint32_t time) {
 	return f->high ? time / 5 * 3 : time;
+}
+
+// (Single density's bytes take twice as long)
+static inline uint32_t byteTime(const struct Wd179x* f) {
+	return chipTime(f, f->single ? 2 * BYTE_TIME : BYTE_TIME);
 }
 
 static bool ownMotor(const struct Wd179xDrives* d) {
@@ -90,7 +98,7 @@ static void beginWriting(struct Wd179x* f, unsigned segment) {
 	f->segment = (uint8_t) segment;
 	f->segmentLeft = 0;
 	f->chunkBytes = 0;
-	f->wait = chipTime(f, BYTE_TIME);
+	f->wait = byteTime(f);
 	f->last = 0;
 }
 
@@ -170,9 +178,48 @@ static unsigned idFields(const struct Wd179x* f) {
 	return f->command >> 4 == 0xC ? 7 : 6;
 }
 
-static void readCell(struct Wd179x* f, const struct Wd179xDrives* d, unsigned bit) {
-	f->shift = (uint16_t) (f->shift << 1 | bit);
+// The byte of an address mark, its CRC begun
+static void addressMark(struct Wd179x* f, uint8_t byte) {
+	if (f->step == STEP_ID && byte == 0xFE) {
+		f->fields = (uint8_t) idFields(f);
+	} else if (f->step == STEP_MARK && (byte & 0xFC) == 0xF8) {
+		f->errors = (uint8_t) ((f->errors & ~ERROR_TYPE) | (byte & 2 ? 0 : ERROR_TYPE));
+		f->left += 2;
+		f->step = STEP_DATA;
+	}
+}
+
+// Single density's marks: a byte with clocks missing, after a 0
+static void singleMark(struct Wd179x* f) {
+	unsigned const clocks = f->shift & FM_CLOCKS;
+	bool const mark = f->crc == FM_CLOCKS && (clocks == FM_MARK || clocks == FM_INDEX);
 	if (f->step == STEP_TRACK) {
+		if (mark || ++f->bits >= 16) {
+			f->bits = 0;
+			give(f, shifted(f));
+		}
+	} else if (mark && clocks == FM_MARK) {
+		f->bits = 0;
+		f->crc = crcOf(0xFFFF, shifted(f));
+		addressMark(f, shifted(f));
+	}
+}
+
+static void readCell(struct Wd179x* f, const struct Wd179xDrives* d, unsigned bit) {
+	bool const inField = f->step == STEP_DATA || f->fields;
+	if (f->single) {
+		// A pulse is as long as two of the disk's cells, so it takes them in pairs, wherever in a pair one is
+		if (!(f->at.cell & 1)) {
+			f->half = (uint8_t) bit;
+			return;
+		}
+		bit |= f->half;
+		if (!inField) {
+			f->crc = (uint16_t) (f->crc << 1 | f->shift >> 15);   // (the byte before, until a mark is found)
+		}
+	}
+	f->shift = (uint16_t) (f->shift << 1 | bit);
+	if (f->step == STEP_TRACK && !f->single) {
 		// Everything that passes, the bytes counted afresh from each mark
 		bool const mark = f->shift == 0x4489 || f->shift == 0x5224;
 		if (mark || ++f->bits >= 16) {
@@ -181,10 +228,13 @@ static void readCell(struct Wd179x* f, const struct Wd179xDrives* d, unsigned bi
 		}
 		return;
 	}
-	bool const inField = f->step == STEP_DATA || f->fields;
-	if (f->step == STEP_MARK && !f->synced && ++f->cells > 43 * 16) {
+	if (f->step == STEP_MARK && !f->synced && ++f->cells > (f->single ? 30 * 16 : 43 * 16)) {
 		f->step = STEP_ID;  // no data mark: on to another ID
 		f->bits = 0;
+	}
+	if (f->single && !inField) {
+		singleMark(f);
+		return;
 	}
 	if (!inField && f->shift == 0x4489) {
 		f->synced = 1;
@@ -214,13 +264,7 @@ static void readCell(struct Wd179x* f, const struct Wd179xDrives* d, unsigned bi
 		// The byte after the sync marks; the CRC takes in the three before it
 		f->synced = 0;
 		f->crc = crcOf(0xCDB4, byte);
-		if (f->step == STEP_ID && byte == 0xFE) {
-			f->fields = (uint8_t) idFields(f);
-		} else if (f->step == STEP_MARK && (byte & 0xFC) == 0xF8) {
-			f->errors = (uint8_t) ((f->errors & ~ERROR_TYPE) | (byte & 2 ? 0 : ERROR_TYPE));
-			f->left += 2;
-			f->step = STEP_DATA;
-		}
+		addressMark(f, byte);
 	}
 }
 
@@ -239,7 +283,24 @@ static void flush(struct Wd179x* f, const struct Wd179xDrives* d) {
 	f->at.cell = NOWHERE;
 }
 
+// A byte in single density, with these of its clocks. Each of its cells is two of the disk's
+static void putSingle(struct Wd179x* f, const struct Wd179xDrives* d, uint8_t byte, unsigned clocks) {
+	if (f->chunkBytes + 4u > sizeof(f->chunk)) {
+		flush(f, d);
+	}
+	f->crc = crcOf(f->crc, byte);
+	for (int n = 6; n >= 0; n -= 2) {
+		unsigned const two = byte >> n;
+		unsigned const clock = clocks >> 2 * n;
+		f->chunk[f->chunkBytes++] = (uint8_t) ((clock >> 3 & 1) << 7 | (two >> 1 & 1) << 5 | (clock >> 1 & 1) << 3 | (two & 1) << 1);
+	}
+}
+
 static void putByte(struct Wd179x* f, const struct Wd179xDrives* d, uint8_t byte, uint16_t mark) {
+	if (f->single) {
+		putSingle(f, d, byte, FM_CLOCKS);
+		return;
+	}
 	unsigned cells = mark;
 	if (!mark) {
 		unsigned last = f->last;
@@ -270,9 +331,10 @@ static uint8_t take(struct Wd179x* f) {
 enum { PART_GAP, PART_ZEROS, PART_SYNC, PART_MARK, PART_DATA, PART_CRC, PART_AFTER, PART_FORMAT };
 
 static void sectorByte(struct Wd179x* f, const struct Wd179xDrives* d, uint32_t now) {
-	static const uint8_t lengths[] = { 22, 12, 3, 1, 0, 2, 1 };
+	static const uint8_t lengths[2][7] = { { 22, 12, 3, 1, 0, 2, 1 }, { 11, 6, 1, 1, 0, 2, 1 } };
 	if (!f->segmentLeft) {
-		f->segmentLeft = f->segment == PART_DATA ? f->left : lengths[f->segment];
+		f->segment += f->single && f->segment == PART_SYNC;   // (its marks have none before them)
+		f->segmentLeft = f->segment == PART_DATA ? f->left : lengths[f->single][f->segment];
 	}
 	switch (f->segment) {
 	case PART_GAP:
@@ -294,7 +356,12 @@ static void sectorByte(struct Wd179x* f, const struct Wd179xDrives* d, uint32_t 
 		putByte(f, d, 0xA1, 0x4489);
 		break;
 	case PART_MARK:
-		putByte(f, d, f->command & 1 ? 0xF8 : 0xFB, 0);
+		if (f->single) {
+			f->crc = 0xFFFF;
+			putSingle(f, d, f->command & 1 ? 0xF8 : 0xFB, FM_MARK);
+		} else {
+			putByte(f, d, f->command & 1 ? 0xF8 : 0xFB, 0);
+		}
 		break;
 	case PART_DATA:
 		putByte(f, d, take(f), 0);
@@ -323,7 +390,7 @@ static void sectorByte(struct Wd179x* f, const struct Wd179xDrives* d, uint32_t 
 	}
 }
 
-// WRITE TRACK's: most bytes as they are, and F5 to F7 the marks and the CRC
+// WRITE TRACK's: most bytes as they are, and F5 to F7 the marks and the CRC. In single density F8 to FC and FE are marks
 static void trackByte(struct Wd179x* f, const struct Wd179xDrives* d) {
 	if (f->segmentLeft) {
 		f->segmentLeft = 0;
@@ -331,7 +398,10 @@ static void trackByte(struct Wd179x* f, const struct Wd179xDrives* d) {
 		return;
 	}
 	uint8_t const byte = take(f);
-	if (byte == 0xF5) {
+	if (f->single && byte >= 0xF8 && byte != 0xFD && byte != 0xFF) {
+		f->crc = 0xFFFF;
+		putSingle(f, d, byte, byte == 0xFC ? FM_INDEX : FM_MARK);
+	} else if (byte == 0xF5) {
 		// (Set at the first of the three; the CRC of A1 A1 A1 is what it has after them)
 		putByte(f, d, 0xA1, 0x4489);
 		f->crc = 0xCDB4;
@@ -558,6 +628,10 @@ void wd179xDensity(struct Wd179x* f, bool high) {
 	f->high = high;
 }
 
+void wd179xSingle(struct Wd179x* f, bool single) {
+	f->single = single;
+}
+
 void wd179xChanged(struct Wd179x* f) {
 	f->at.cell = NOWHERE;
 }
@@ -569,6 +643,7 @@ void wd179xReset(struct Wd179x* f, const struct Wd179xDrives* d) {
 	f->side = was.side & 1;
 	f->motor = ownMotor(d) ? 0 : was.motor;
 	f->high = was.high;
+	f->single = was.single;
 	memcpy(f->cylinder, was.cylinder, sizeof(f->cylinder));
 	f->angle = was.angle % ARQ_DISK_TURN;
 	f->spinning = was.spinning;
@@ -620,7 +695,7 @@ static uint32_t runCommand(struct Wd179x* f, const struct Wd179xDrives* d, uint3
 		if (f->step == STEP_SETTLE) {
 			settled(f);
 		} else if (f->step == STEP_WRITE) {
-			f->wait = chipTime(f, BYTE_TIME);
+			f->wait = byteTime(f);
 			if (f->segment == PART_FORMAT) {
 				trackByte(f, d);
 			} else {
@@ -735,7 +810,7 @@ void wd179xRun(struct Wd179x* f, const struct Wd179xDrives* d, uint32_t time) {
 void wd179xLoaded(struct Wd179x* f, const struct Wd179xDrives* d) {
 	#define WD_BOOL(x) ((x) = (x) ? 1 : 0)
 	WD_BOOL(f->motor), WD_BOOL(f->busy), WD_BOOL(f->drq), WD_BOOL(f->irq), WD_BOOL(f->held), WD_BOOL(f->typeOne), WD_BOOL(f->onIndex);
-	WD_BOOL(f->inward), WD_BOOL(f->head), WD_BOOL(f->synced), WD_BOOL(f->high);
+	WD_BOOL(f->inward), WD_BOOL(f->head), WD_BOOL(f->synced), WD_BOOL(f->high), WD_BOOL(f->single), WD_BOOL(f->half);
 	#undef WD_BOOL
 	f->side &= 1;
 	f->drive = f->drive < 2 ? f->drive : WD179X_NO_DRIVE;

@@ -78,6 +78,21 @@ target_compile_options(mcs48test PRIVATE -Wall -Wextra -Wno-unused-function -O1)
 target_link_libraries(mcs48test arqulators-mcs48)
 add_test(NAME mcs48-manual COMMAND mcs48test)
 
+# The V810 against NEC's manual, its bit strings against a plain way and its floating point against wider arithmetic
+# (tests/v810test.c).
+add_executable(v810test v810test.c)
+set_target_properties(v810test PROPERTIES C_STANDARD 11)
+target_compile_options(v810test PRIVATE -Wall -Wextra -Wno-unused-function -O2)
+target_link_libraries(v810test arqulators-v810 m)
+add_test(NAME v810-manual COMMAND v810test)
+
+# The V810's recompiler against its instructions, by random programs in a small machine (tests/v810jittest.c).
+add_executable(v810jittest v810jittest.c)
+set_target_properties(v810jittest PROPERTIES C_STANDARD 11)
+target_compile_options(v810jittest PRIVATE -Wall -Wextra -Wno-unused-function -O2)
+target_link_libraries(v810jittest arqulators-v810)
+add_test(NAME v810-recompiler COMMAND v810jittest)
+
 # The R800 against a turbo R's own times (tests/r800test.c).
 add_executable(r800test r800test.c)
 set_target_properties(r800test PROPERTIES C_STANDARD 11)
@@ -197,6 +212,11 @@ target_compile_options(opltest PRIVATE -Wall -Wextra -Wno-unused-function -O1)
 target_link_libraries(opltest arqulators-opl m)
 add_test(NAME opl-manual COMMAND opltest)
 
+# The YM2608 (snd/opna) as a program uses it (tests/opnatest.c)
+add_executable(opnatest opnatest.c)
+target_link_libraries(opnatest arqulators-opna)
+add_test(NAME opna COMMAND opnatest)
+
 # The OPL4 (snd/opl4) against its Application Manual (tests/opl4test.c).
 add_executable(opl4test opl4test.c)
 target_link_libraries(opl4test arqulators-opl4)
@@ -242,6 +262,14 @@ if(ARQULATORS_YMFM)
 	target_include_directories(opmlockstep PRIVATE ${ARQULATORS_YMFM}/src)
 	target_link_libraries(opmlockstep arqulators-opm)
 	add_test(NAME opm-ymfm COMMAND opmlockstep 1 8000000)
+
+	# And the YM2608's drums and samples, in the same way
+	add_executable(opnalockstep opnalockstep.cpp ${ARQULATORS_YMFM}/src/ymfm_opn.cpp ${ARQULATORS_YMFM}/src/ymfm_adpcm.cpp ${ARQULATORS_YMFM}/src/ymfm_ssg.cpp)
+	set_target_properties(opnalockstep PROPERTIES CXX_STANDARD 14)
+	target_compile_options(opnalockstep PRIVATE -Wall -Wno-unused-parameter -O2)
+	target_include_directories(opnalockstep PRIVATE ${ARQULATORS_YMFM}/src)
+	target_link_libraries(opnalockstep arqulators-opna)
+	add_test(NAME opna-ymfm COMMAND opnalockstep 1 3000000)
 endif()
 
 # Konami's SCC (snd/scc): run in stretches against a clock at a time
@@ -294,6 +322,13 @@ target_compile_definitions(sp0256test-wide PRIVATE SP0256_SPB640=0 SP0256_WIDE=1
 set(ARQULATORS_SP0256_012 "" CACHE FILEPATH "The SP0256-012's 2 KiB ROM, for the sp0256 tests")
 add_test(NAME sp0256 COMMAND sp0256test ${ARQULATORS_SP0256_012})
 add_test(NAME sp0256-wide COMMAND sp0256test-wide ${ARQULATORS_SP0256_012})
+
+# The ADSP-2105 and 2181 (cpu/adsp21xx): by hand, and random programs with their waits skipped and run (tests/adsp21test.c).
+add_executable(adsp21test adsp21test.c)
+set_target_properties(adsp21test PROPERTIES C_STANDARD 11)
+target_compile_options(adsp21test PRIVATE -Wall -Wextra -O2)
+target_link_libraries(adsp21test arqulators-adsp21xx)
+add_test(NAME adsp21 COMMAND adsp21test)
 
 # The MSM6295 (snd/msm6295) on a made-up sample ROM (tests/msm6295play.h): by hand, then given random
 # commands for a million samples, in runs and one at a time, what it gave when it was made, which was the
@@ -366,7 +401,8 @@ add_test(NAME cpu-states COMMAND cpustatefuzz 1 300)
 
 # Disc images made to break disc/'s readers (tests/discfuzz.c): too many files in a cue sheet, a track
 # with no file, a .ccd that names its track again and again, lists that name themselves, a CHD whose hunks
-# aren't whole frames, a zip whose Zip64 size is past what an int64_t holds; and a good image of each kind.
+# aren't whole frames, a zip whose Zip64 size is past what an int64_t holds, .pbp tables that place their
+# audio tracks past the image or all at one start; and a good image of each kind.
 add_executable(discfuzz discfuzz.c)
 set_target_properties(discfuzz PROPERTIES C_STANDARD 11)
 target_compile_options(discfuzz PRIVATE -Wall -Wextra -O1)
@@ -417,6 +453,9 @@ add_test(NAME tapes COMMAND tapestest ${CMAKE_CURRENT_BINARY_DIR})
 add_executable(upd765test upd765test.c)
 target_link_libraries(upd765test arqulators-floppy)
 add_test(NAME upd765 COMMAND upd765test)
+add_executable(i8271test i8271test.c)
+target_link_libraries(i8271test arqulators-floppy)
+add_test(NAME i8271 COMMAND i8271test)
 
 # Tape images and the pulses they play, and spoilt ones (tests/tapetest.c).
 add_executable(tapetest tapetest.c)

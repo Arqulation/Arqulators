@@ -55,6 +55,8 @@ const char* const consoleKeys[CONSOLES] = { APP_SYSTEM_KEYS };
 char ownSystemDirectory[PATH_SIZE];
 char cacheDirectory[PATH_SIZE];
 char saveDirectory[PATH_SIZE];
+// The saves of hosts' games, from sessions this device joined
+static char remoteDirectory[PATH_SIZE];
 char ownSaveDirectory[PATH_SIZE];
 char stateDirectory[PATH_SIZE];
 char ownStateDirectory[PATH_SIZE];
@@ -542,7 +544,7 @@ static bool environment(unsigned command, void* data) {
 		*(const char**) data = systemDirectory;
 		return true;
 	case RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY:
-		*(const char**) data = saveDirectory;
+		*(const char**) data = app.hostsSave ? remoteDirectory : saveDirectory;
 		return true;
 	case ARQ_ENVIRONMENT_GET_CACHE_DIRECTORY:
 		*(const char**) data = cacheDirectory;
@@ -615,6 +617,10 @@ static bool environment(unsigned command, void* data) {
 		return true;
 	case RETRO_ENVIRONMENT_GET_RUMBLE_INTERFACE:
 		((struct retro_rumble_interface*) data)->set_rumble_state = setRumble;
+		return true;
+	case RETRO_ENVIRONMENT_GET_MIDI_INTERFACE:
+		midiInterface(data);
+		midiUse(settings.midiOutput);
 		return true;
 	case RETRO_ENVIRONMENT_GET_SENSOR_INTERFACE:
 		((struct retro_sensor_interface*) data)->set_sensor_state = setSensorState;
@@ -1431,7 +1437,7 @@ static void writeSave(unsigned id, int slot, const char* name, const char* exten
 		return;
 	}
 	char path[FILE_SIZE];
-	snprintf(path, sizeof(path), "%s/%s.%s", saveDirectory, name, extension);
+	snprintf(path, sizeof(path), "%s/%s.%s", app.hostsSave ? remoteDirectory : saveDirectory, name, extension);
 	if (writeFile(path, memory, size)) {
 		rememberSave(slot, memory, size);
 	}
@@ -1457,6 +1463,23 @@ static void eachSave(void (*each)(unsigned id, int slot, const char* name, const
 void writeSaves(void) {
 	if (app.loaded && !app.noCartridge) {
 		eachSave(writeSave);
+	}
+}
+
+void keepOwnSave(void) {
+	if (!app.hostsSave) {
+		writeSaves();
+	}
+}
+
+void takeHostsSave(void) {
+	if (app.hostsSave) {
+		return;
+	}
+	app.hostsSave = true;
+	makeDirectories(remoteDirectory);
+	for (int i = 0; i < SAVES; ++i) {
+		writtenSize[i] = 0;
 	}
 }
 
@@ -1486,6 +1509,8 @@ void unloadGame(void) {
 	retro_unload_game();
 	hwStop();
 	retro_deinit();
+	app.hostsSave = false;
+	midiForget();
 	gameSettingsEnd();
 	app.keyboard = NULL;
 	app.typing = false;
@@ -2529,6 +2554,7 @@ int main(int argc, char** argv) {
 	dataDirectory(cacheDirectory, "XDG_CACHE_HOME", ".cache", "");
 #endif
 	dataDirectory(ownSaveDirectory, "XDG_DATA_HOME", ".local/share", "/saves");
+	dataDirectory(remoteDirectory, "XDG_DATA_HOME", ".local/share", "/Remote");
 	dataDirectory(ownStateDirectory, "XDG_DATA_HOME", ".local/share", "/states");
 	dataDirectory(ownShotDirectory, "XDG_DATA_HOME", ".local/share", "/screenshots");
 	snprintf(saveDirectory, PATH_SIZE, "%s", ownSaveDirectory);
@@ -2703,6 +2729,7 @@ int main(int argc, char** argv) {
 		netScanIdle();
 		// Paused, in the menus or without a game: only the picture. Netplay runs on behind the menus.
 		bool const idle = !app.loaded || ((app.paused || app.menuOpen) && !netRunning());
+		midiHold(idle || app.rewinding);
 		if (idle) {
 			if (!app.loaded && netRunning()) {
 				netIdle();
@@ -2829,6 +2856,7 @@ int main(int argc, char** argv) {
 	if (audio) {
 		SDL_CloseAudioDevice(audio);
 	}
+	midiClose();
 	drawStop();
 	SDL_Quit();
 	return 0;

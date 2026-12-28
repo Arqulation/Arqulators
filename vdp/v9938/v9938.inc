@@ -611,7 +611,7 @@ static void V9938_NAME(CommandNext)(struct V9938* v, int mode, int32_t now) {
 static inline bool V9938_NAME(CommandWants)(const struct V9938* v) {
 	const struct V9938Command* const c = &v->command;
 	int const kind = c->code >> 4;
-	return c->running && ((kind != 11 && kind != 15) || c->data) && (kind != 10 || !c->transfer);
+	return c->running && ((kind != 11 && kind != 15) || c->data || c->phase) && (kind != 10 || !c->transfer);
 }
 
 // Its next access, in the slot at a clock
@@ -696,11 +696,19 @@ static void V9938_NAME(CommandAccess)(V9938_BUS* m, int32_t now) {
 	default:  // PSET, LINE, LMMV and LMMC
 		if (!c->phase) {
 			c->target = V9938_READ(noTarget, c->bx, c->dy);
+			c->source = c->color & mask;
 			c->phase = 1;
 			c->at = now + times[1];
+			if (kind == 11) {
+				// (LMMC has its byte now: the CPU's next one can come before this dot is written)
+				c->data = 0;
+				c->transfer = 1;
+			}
 			return;
 		}
-		c->source = c->color & mask;
+		if (kind != 11) {
+			c->source = c->color & mask;
+		}
 		break;
 	}
 	uint8_t const dot = V9938_NAME(Logic)(c->code & 15, c->source, c->target >> shift & mask) & mask;
@@ -736,10 +744,6 @@ static void V9938_NAME(CommandAccess)(V9938_BUS* m, int32_t now) {
 		c->dy = (uint16_t) nextY & 0x3FF;
 		c->running = !done;
 		return;
-	}
-	if (kind == 11) {
-		c->data = 0;
-		c->transfer = 1;
 	}
 	V9938_NAME(CommandNext)(v, mode, now);
 }
