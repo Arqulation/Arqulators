@@ -740,7 +740,18 @@ static bool x86jStringAway_(uint32_t from, uint32_t to, uint32_t count, uint32_t
 	uint32_t const data = f->r[X86_AX] & x86pMask_(n);
 	uint32_t done = 0;
 	bool stopped = false;
+#ifdef X86J_STORES
+	bool const many = by == n && !plain && (!moves || (x86jPlain_(from, 1) && x86jPlain_(from + size - 1, 1))) && !(x86.nmi || (x86.irq && f->flags & X86_IF));
+#endif
 	while (done < count && !stopped) {
+#ifdef X86J_STORES
+		if (many) {
+			done += X86J_STORES(to + done * n, moves ? X86J_RAM + from + done * n : NULL, data, n, count - done, (unsigned) each);
+			if (done == count) {
+				break;
+			}
+		}
+#endif
 		x86ePhysicalStore_(to + done * by, n, moves ? x86ePhysicalLoad_(from + done * by, n) : data);
 		x86pSpend_((unsigned) each);
 		done++;
