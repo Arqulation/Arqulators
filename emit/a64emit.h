@@ -215,6 +215,7 @@ static inline void a64_ldr_x_reg_lsl3(struct A64* e, int rt, int rn, int rm) { a
 static inline void a64_stp_x_pre(struct A64* e, int rt, int rt2, int rn, int off) { a64(e, 0xA9800000 | (((off / 8) & 0x7F) << 15) | (rt2 << 10) | (rn << 5) | rt); }
 static inline void a64_ldp_x_post(struct A64* e, int rt, int rt2, int rn, int off) { a64(e, 0xA8C00000 | (((off / 8) & 0x7F) << 15) | (rt2 << 10) | (rn << 5) | rt); }
 static inline void a64_ldp_w(struct A64* e, int rt, int rt2, int rn, int off) { a64(e, 0x29400000 | (((off / 4) & 0x7F) << 15) | (rt2 << 10) | (rn << 5) | rt); }
+static inline void a64_stp_w(struct A64* e, int rt, int rt2, int rn, int off) { a64(e, 0x29000000 | (((off / 4) & 0x7F) << 15) | (rt2 << 10) | (rn << 5) | rt); }
 static inline void a64_stp_x(struct A64* e, int rt, int rt2, int rn, int off) { a64(e, 0xA9000000 | (((off / 8) & 0x7F) << 15) | (rt2 << 10) | (rn << 5) | rt); }
 static inline void a64_ldp_x(struct A64* e, int rt, int rt2, int rn, int off) { a64(e, 0xA9400000 | (((off / 8) & 0x7F) << 15) | (rt2 << 10) | (rn << 5) | rt); }
 
