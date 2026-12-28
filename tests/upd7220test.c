@@ -215,13 +215,15 @@ int main(void) {
 	ORDER(0x0f, 0x12, 38, 3 | 0 << 5, 5 << 2 | 1, 5, 7, 400 & 255, 25 << 2 | 1);
 	ORDER(0x70, 0, 0, 0, 0x19);
 	uint32_t const frame = 56 * 2 * (400 + 7 + 8 + 25);
-	uint32_t clocks = 0, syncs = 0, blank = 0, shown = 0;
+	uint32_t clocks = 0, syncs = 0, blank = 0, shown = 0, expected = 0;
 	bool was = false;
 	for (; clocks < 3 * frame; clocks += 2) {
 		upd7220Run(&g, 2, access, NULL);
 		uint8_t const status = upd7220Status(&g);
 		syncs += status & UPD7220_VSYNC && !was;
+		check(!(status & UPD7220_VSYNC && !was && expected) || clocks + 2 == expected, "when the sync comes", (int) clocks + 2, (int) expected);
 		was = status & UPD7220_VSYNC;
+		expected = clocks + 2 + upd7220NextSync(&g);
 		blank += status & UPD7220_BLANK ? 2 : 0;
 		check(upd7220Next(&g) <= 112, "when next", (int) upd7220Next(&g), 0);
 	}

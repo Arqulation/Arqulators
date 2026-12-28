@@ -5,6 +5,8 @@
 // A recompiler for x86e.inc's 80386, 80486 and Pentium, for the machine that includes this after it: x86jRun does what x86eRun does, to the clock.
 // Besides what x86e.inc asks for, the machine defines
 //   X86J_RAM, X86J_RAM_SIZE          the host's address of the memory, and its size; X86J_IS_RAM(at): there is some at this address
+//   X86J_CODE(at)                    if it's there: the host's address of what is read here where X86J_IS_RAM isn't so, when code in it can be compiled
+//                                   (a ROM, or RAM over one), or NULL. Fetching from it takes no time, or x86e.inc has X86P_FETCH for that
 //   X86J_LINES                       the address lines let through, as a mask
 //   X86J_STORE(at, n, data, left, rest)   if it's there: a write to a device with so many clocks left before it, of which more than `rest` have to be
 //                                   left after it. The clocks it took, which are spent later with the block's; 0 when it isn't done and has to be as others
@@ -12,7 +14,7 @@
 //   X86J_SLACK                       more clocks than any access of four bytes takes besides the instruction's own
 //   X86J_PORT(port, write)           whether a port does nothing to the processor but its interrupt line
 //   X86J_TOUCHED(page)               a page of 4 KB is about to be written, for as long as x86jForgetWrites isn't called
-// and calls x86jRemap when X86J_IS_RAM changes but for the lines, and x86jWritten when anything but compiled code writes to a page x86jHasCode says has some.
+// and calls x86jRemap when X86J_IS_RAM or X86J_CODE changes but for the lines, and x86jWritten when anything but compiled code writes to a page x86jHasCode says has some.
 //
 // How it stays exact: a block of compiled code runs only when nothing can happen before it ends, and anything out of the ordinary (a fault, an
 // instruction it doesn't know, a device that could need more time than there is) leaves it before the instruction, which x86e.inc then
@@ -113,6 +115,7 @@ static struct {
 	uint16_t pipeNext[X86J_PIPES], pipeHash[1 << 10];
 	uint8_t about[6 * 4 * 2 + 6 + 2];         // the segments the view and the frame are for
 	uint32_t kinds[6];                        // and what each is in a view's mode
+	bool real;                                // which was real mode's, or like it
 	uint64_t done;                            // the clocks spent in compiled code so far
 	int32_t from;                             // the clocks there were when `left` was last set
 	bool failed, ready, fresh;                // (fresh: a jump has just been made, or a block left)
@@ -272,6 +275,18 @@ static bool x86jBaked_(uint32_t at, unsigned n) {
 	return false;
 }
 static inline bool x86jPlain_(uint32_t at, unsigned n) { return X86J_IS_RAM(at) && X86J_IS_RAM(at + n - 1) && at + n - 1 >= at && !((at | (at + n - 1)) & ~X86J_LINES) && !((at ^ (at + n - 1)) & 0xfff00000); }
+#ifndef X86J_CODE
+#define X86J_CODE(at) ((uint8_t const*) NULL)
+#endif
+static inline uint8_t const* x86jCode_(uint32_t at) { return X86J_IS_RAM(at) ? X86J_RAM + at : X86J_CODE(at); }
+// Whether there are n bytes in one piece that can be compiled
+static inline bool x86jHasBytes_(uint32_t at, unsigned n) {
+	if (x86jPlain_(at, n)) {
+		return true;
+	}
+	uint8_t const *const first = X86J_IS_RAM(at) ? NULL : X86J_CODE(at), *const last = X86J_IS_RAM(at + n - 1) ? NULL : X86J_CODE(at + n - 1);
+	return first && last == first + n - 1 && !((at | (at + n - 1)) & ~X86J_LINES);
+}
 
 // Writes to a page can go ahead from now on: nothing has to know of them. (Its number is of an operand's last byte; the first may be in the one before)
 static void x86jOpen_(uint32_t page) {
@@ -343,7 +358,7 @@ static bool x86jWrite_(void) {
 		memcpy(X86J_RAM + at, &f->data, n);
 		return false;
 	}
-	if (at + n - 1 < at || !x86jSync_(rest)) {
+	if (at + n - 1 < at || x86jBaked_(at, n) || !x86jSync_(rest)) {
 		return true;
 	}
 	x86ePhysicalStore_(at, n, f->data & x86pMask_(n));
@@ -395,8 +410,10 @@ static bool x86jPort_(void) {
 }
 
 // What a segment is in a view's mode
-static uint32_t x86jSegmentKind_(uint32_t base, uint32_t limit, uint8_t rights) {
-	unsigned const kind = rights & X86_DOWN || limit < 3 ? J_NOWHERE : limit == 0xffffffff && !base ? J_FLAT : limit == 0xffff ? J_REAL : J_LIMITED;
+// (In real mode a segment moves without its limit changing, so there none is flat just for being at nothing now: a program that has been in protected
+// mode for longer ones goes on loading them)
+static uint32_t x86jSegmentKind_(uint32_t base, uint32_t limit, uint8_t rights, bool real) {
+	unsigned const kind = rights & X86_DOWN || limit < 3 ? J_NOWHERE : limit == 0xffffffff && !base && !real ? J_FLAT : limit == 0xffff ? J_REAL : J_LIMITED;
 	return kind | (rights & 3u) << 2;
 }
 // Protected mode's DS, ES, FS or GS is loaded, if nothing is in the way. The code may not be right for the new one: `moved` then
@@ -433,7 +450,7 @@ static bool x86jSegment_(void) {
 	}
 	x86eCache_(s, selector, &d);
 	f->selector[s] = selector;
-	f->moved = x86jSegmentKind_(d.base, d.limit, x86eRights_(&d)) << (J_SEGMENTS + 4 * s) != x86j_.kinds[s];
+	f->moved = x86jSegmentKind_(d.base, d.limit, x86eRights_(&d), false) << (J_SEGMENTS + 4 * s) != x86j_.kinds[s];
 	if (f->moved) {
 		return false;
 	}
@@ -945,6 +962,8 @@ static int x86jBoth_(int address, unsigned n) {
 }
 
 static inline unsigned x86jClass_(uint32_t mode, unsigned segment) { return mode >> (J_SEGMENTS + 4 * segment) & 15; }
+// Two operands next to each other are done as one, unless the second is at the start of the 64 KB again: a segment's end says so, but for a longer one's
+static bool x86jJoined_;
 // From a segment and an offset to an address, with the segment's checks
 static int x86jLinear_(unsigned segment, int offset, unsigned n) {
 	unsigned const kind = x86jClass_(j_.mode, segment) & 3;
@@ -957,11 +976,28 @@ static int x86jLinear_(unsigned segment, int offset, unsigned n) {
 			x86jBailIf_(jBranchI(J_HI, offset, 0x10000 - n));
 		}
 	} else {
+		if (x86jJoined_) {
+			x86jBailIf_(jBranchI(J_HI, offset, 0x10000 - n));
+		}
 		jLoadFrame(J_T1, offsetof(struct X86jFrame, last) + 4 * (3 * segment + x86jLog_(n)));
 		x86jBailIf_(jBranch(J_HI, offset, J_T1));
 	}
 	jAddFrame(J_T0, offset, offsetof(struct X86jFrame, base) + 4 * segment);
 	return J_T0;
+}
+static int x86jStack_(uint32_t more, unsigned n);
+static int x86jAddress_(const struct X86jInst* i, unsigned n);
+static int x86jStackPair_(uint32_t more, unsigned n) {
+	x86jJoined_ = !(j_.mode & J_BIG_STACK);
+	int const at = x86jStack_(more, n);
+	x86jJoined_ = false;
+	return at;
+}
+static int x86jAddressPair_(const struct X86jInst* i, unsigned n) {
+	x86jJoined_ = i->narrow;
+	int const at = x86jAddress_(i, n);
+	x86jJoined_ = false;
+	return at;
 }
 // The bytes of an instruction that the program keeps rewriting, as they are when it runs
 static void x86jField_(int d, const struct X86jInst* i, unsigned at, unsigned size, bool isSigned) {
@@ -1257,7 +1293,6 @@ static inline bool x86jCan_(unsigned segment, unsigned rights) {
 	unsigned const c = x86jClass_(j_.mode, segment);
 	return (c & 3) != J_NOWHERE && (c >> 2 & rights) == rights;
 }
-static inline uint8_t const* x86jCode_(uint32_t at) { return X86J_RAM + at; }
 // How often the bytes of a field have been rewritten
 static unsigned x86jRewrites_(uint32_t at, unsigned n) {
 	unsigned most = 0;
@@ -1327,11 +1362,10 @@ static void x86jReadModRm_(struct X86jInst* i, struct X86jReader* r) {
 	}
 }
 
-// Whether a segment register can be loaded: in real mode, where only its start changes with it
-// Whether a segment can be loaded: in real mode as any other, else with the helper, that lets one of the same kind
+// Whether a segment can be loaded: in real mode, where only its start changes with it, or else with the helper, that lets one of the same kind
 static bool x86jLoads_(unsigned segment) {
 	unsigned const kind = x86jClass_(j_.mode, segment) & 3;
-	return segment != X86_SS && segment != X86_CS && (!(j_.mode & J_IN_REAL) || kind == J_REAL);
+	return segment != X86_SS && segment != X86_CS && (!(j_.mode & J_IN_REAL) || kind != J_NOWHERE);
 }
 
 enum X86jShape { J_ENDS, J_GOES, J_JUMPS, J_STOPS };      // the block ends before it, goes on after it, or ends with it: by a jump, or going on to the next
@@ -1355,7 +1389,7 @@ static enum X86jShape x86jRead1_(struct X86jInst* i, uint32_t ip, uint32_t at) {
 	if (j_.mode & J_PAGED && r.most > 0x1000 - (at & 0xfff)) {
 		r.most = 0x1000 - (at & 0xfff);
 	}
-	while (r.most && !x86jPlain_(at, r.most)) {
+	while (r.most && !x86jHasBytes_(at, r.most)) {
 		r.most--;
 	}
 	*i = (struct X86jInst) { .ip = ip, .at = at, .over = -1, .base = -1, .index = -1, .size = wide ? 4 : 2, .narrow = !wide };
@@ -1943,7 +1977,7 @@ static void x86jSelect_(unsigned segment, int from) {
 }
 // Real mode's calls and jumps between segments. The two words are one operand, unless it goes over the segment's end
 static void x86jPushFar_(void) {
-	int const address = x86jBoth_(x86jStack_(-4u, 4), 4);
+	int const address = x86jBoth_(x86jStackPair_(-4u, 4), 4);
 	jLoadFrame(J_T2, offsetof(struct X86jFrame, selector) + 4 * X86_CS);
 	jShiftI(J_SHL, J_T2, J_T2, 16);
 	jOpI(J_OR, J_T2, J_T2, j_.next & 0xffff);
@@ -2250,7 +2284,7 @@ static void x86jEmit1_(const struct X86jInst* i) {
 		x86jMoveStack_(size);
 		break;
 	case 0xc4: case 0xc5:
-		x86jLoad_(J_T0, x86jAddress_(i, 4), 4, true);
+		x86jLoad_(J_T0, x86jAddressPair_(i, 4), 4, true);
 		jShiftI(J_SHR, J_T2, J_T0, 16);
 		x86jSelect_(op & 1 ? X86_DS : X86_ES, J_T2);
 		x86jSet_(i->reg, 2, jWorking(J_T2, J_T0, 2));
@@ -2266,7 +2300,7 @@ static void x86jEmit1_(const struct X86jInst* i) {
 		x86jLink_(i->imm & 0xffff);
 		break;
 	case 0xca: case 0xcb:
-		x86jLoad_(J_T0, x86jStack_(0, 4), 4, true);
+		x86jLoad_(J_T0, x86jStackPair_(0, 4), 4, true);
 		x86jMoveStack_(4 + i->imm);
 		x86jFindFar_();
 		break;
@@ -2540,7 +2574,7 @@ static void x86jEmit1_(const struct X86jInst* i) {
 		x86jFindFar_();
 		break;
 	case 0xcf:
-		x86jLoad_(J_T2, x86jStack_(0, 4), 4, true);
+		x86jLoad_(J_T2, x86jStackPair_(0, 4), 4, true);
 		jStoreFrame(offsetof(struct X86jFrame, to), J_T2);
 		x86jLoad_(J_T2, x86jStack_(4, 2), 2, true);
 		x86jFlagsOf_(J_T2, 2);
@@ -2698,7 +2732,7 @@ static void x86jEmit1_(const struct X86jInst* i) {
 			break;
 		}
 		if (i->reg & 1) {
-			x86jLoad_(J_T0, x86jAddress_(i, 4), 4, true);
+			x86jLoad_(J_T0, x86jAddressPair_(i, 4), 4, true);
 			if (i->reg == 3) {
 				jStoreFrame(offsetof(struct X86jFrame, to), J_T0);
 				x86jPushFar_();
@@ -3149,7 +3183,7 @@ static int32_t x86jCompile_(uint32_t ip, uint32_t start) {
 		j_.next += i->length;
 	}
 	b.none = !j_.count;
-	if (b.none && !x86jPlain_(start, 1)) {
+	if (b.none && !x86jHasBytes_(start, 1)) {
 		return -1;
 	}
 	b.size = b.none ? 1 : j_.next - ip;
@@ -3321,14 +3355,16 @@ static bool x86jView_(void) {
 	} else {
 		v.mode |= x86.cpl <= x86pIopl_() ? J_TRUSTED : 0;
 	}
+	bool const real = v.mode & J_IN_REAL, before = x86j_.real;
+	x86j_.real = real;
 	for (unsigned s = 0; s < 6; s++) {
 		// (Most often one has changed)
-		if (!memcmp(about + 4 * s, x86j_.about + 4 * s, 4) && !memcmp(about + 24 + 4 * s, x86j_.about + 24 + 4 * s, 4) && about[48 + s] == x86j_.about[48 + s]) {
+		if (real == before && !memcmp(about + 4 * s, x86j_.about + 4 * s, 4) && !memcmp(about + 24 + 4 * s, x86j_.about + 24 + 4 * s, 4) && about[48 + s] == x86j_.about[48 + s]) {
 			v.mode |= x86j_.kinds[s];
 			continue;
 		}
 		uint32_t const limit = x86.limit[s];
-		x86j_.kinds[s] = x86jSegmentKind_(x86.base[s], limit, x86.rights[s]) << (J_SEGMENTS + 4 * s);
+		x86j_.kinds[s] = x86jSegmentKind_(x86.base[s], limit, x86.rights[s], real) << (J_SEGMENTS + 4 * s);
 		v.mode |= x86j_.kinds[s];
 		f->base[s] = x86.base[s];
 		for (unsigned n = 0; n < 3; n++) {
@@ -3366,8 +3402,8 @@ static bool x86jView_(void) {
 // From a block to the next for as long as there is one, and why it ended; 0 when nothing was done
 static int x86jBlocks_(void) {
 	struct X86jFrame* const f = x86jFrame_;
-	// (Code in a ROM isn't compiled: that is known before anything else is looked at)
-	if (!(x86.cr0 & X86_PG) && !X86J_IS_RAM((x86.base[X86_CS] + x86.ip) & X86J_LINES)) {
+	// (Code that can't be compiled for where it is: that is known before anything else is looked at)
+	if (!(x86.cr0 & X86_PG) && !x86jHasBytes_((x86.base[X86_CS] + x86.ip) & X86J_LINES, 1)) {
 		return 0;
 	}
 	x86jView_();

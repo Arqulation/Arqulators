@@ -241,11 +241,29 @@ static inline void x86eWrite_(unsigned segment, uint32_t offset, unsigned n, uin
 	x86eStore_(x86.base[segment] + offset, n, data);
 }
 
+// The instructions' own bytes, which a machine may tell from the data: X86P_FETCH(address, n)
+#ifdef X86P_FETCH
+static __attribute__((noinline)) uint32_t x86eCarefulFetch_(uint32_t at, unsigned n) {
+	uint32_t const from = x86eMap_(at, false, x86.cpl == 3), left = 0x1000 - (at & 0xfff);
+	if (__builtin_expect(left >= n, 1)) {
+		return X86P_FETCH(from, n);
+	}
+	uint32_t const then = x86eMap_(at + left, false, x86.cpl == 3);
+	uint32_t data = 0;
+	for (unsigned i = 0; i < n; i++) {
+		data |= (uint32_t) X86P_FETCH(i < left ? from + i : then + i - left, 1) << 8 * i;
+	}
+	return data;
+}
+#else
+#define X86P_FETCH(at, n) x86ePhysicalLoad_(at, n)
+static inline uint32_t x86eCarefulFetch_(uint32_t at, unsigned n) { return x86eCarefulLoad_(at, n, x86.cpl == 3, false); }
+#endif
 static inline __attribute__((always_inline)) uint32_t x86eFetch_(unsigned n) {
 	if (__builtin_expect(!x86eInside_(x86.limit[X86_CS], 0, x86.ip, n) || x86.ip - x86pFirst_ + n > X86E_LENGTH, 0)) {
 		x86pRaise_(X86P_GP, true, 0);
 	}
-	uint32_t const at = x86.base[X86_CS] + x86.ip, data = __builtin_expect(x86.care, 0) ? x86eCarefulLoad_(at, n, x86.cpl == 3, false) : x86ePhysicalLoad_(at, n);
+	uint32_t const at = x86.base[X86_CS] + x86.ip, data = __builtin_expect(x86.care, 0) ? x86eCarefulFetch_(at, n) : X86P_FETCH(at, n);
 	x86.ip += n;
 	return data;
 }

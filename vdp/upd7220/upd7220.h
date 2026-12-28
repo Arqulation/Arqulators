@@ -78,6 +78,7 @@ void upd7220Write(struct Upd7220* g, bool command, uint8_t data);
 void upd7220Run(struct Upd7220* g, uint32_t clocks, Upd7220Access* access, void* on);
 // The clocks until its vertical sync begins or ends or a line does, whichever is first; UINT32_MAX when it has no syncs
 uint32_t upd7220Next(const struct Upd7220* g);
+uint32_t upd7220NextSync(const struct Upd7220* g);   // the same to the end of the line that the picture's sync comes after
 bool upd7220InSync(const struct Upd7220* g);
 // The other chip's vertical sync begins, which one that isn't the master follows
 void upd7220Follow(struct Upd7220* g);

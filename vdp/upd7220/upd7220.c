@@ -374,6 +374,13 @@ static uint32_t downTo(const struct Upd7220* g, unsigned part) {
 bool upd7220InSync(const struct Upd7220* g) { return g->across && g->line >= downTo(g, 1) && g->line < downTo(g, 2); }
 
 uint32_t upd7220Next(const struct Upd7220* g) { return g->across ? (words(g) - g->column) * 2 - g->part : UINT32_MAX; }
+uint32_t upd7220NextSync(const struct Upd7220* g) {
+	if (!g->across) {
+		return UINT32_MAX;
+	}
+	uint32_t const sync = downTo(g, 1), all = downTo(g, 3), lines = g->line < sync ? sync - g->line : g->line < all ? all - g->line + sync : 1;
+	return upd7220Next(g) + (lines ? lines - 1 : 0) * words(g) * 2;
+}
 
 void upd7220Follow(struct Upd7220* g) {
 	if (!g->master && g->across) {
