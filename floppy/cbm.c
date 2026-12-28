@@ -969,6 +969,23 @@ static uint32_t nibSector0(const struct ArqDiskTrack* t, unsigned track) {
 	return t->count;
 }
 
+// One protection's tracks each have a sync that stands out, and it's always the same sector that follows: the first. Its loader passes over the
+// next file's sectors while it's still busy with one, so it depends on where a track begins beside the one before. Gives where that sector's
+// mark is (49 four times and EE, then a byte that says whether the track is odd, then F3), or the track's length where there's none.
+static uint32_t nibFirst(const struct ArqDiskTrack* t) {
+	enum { CELLS = 56, AFTER = 8 };
+	uint64_t const mark = 0x49494949EE, odd = 0xBC, even = 0xF6, first = 0xF3, all = (1ull << CELLS) - 1;
+	uint64_t cells = 0;
+	for (uint32_t n = 0; n < t->count + CELLS; n++) {
+		cells = (cells << 1 | bitOf(t->cells, n % t->count)) & all;
+		uint64_t const side = cells >> AFTER & 0xFF;
+		if (n >= CELLS && cells >> 2 * AFTER == mark && (side == odd || side == even) && (cells & 0xFF) == first) {
+			return (n + 1 - CELLS) % t->count;
+		}
+	}
+	return t->count;
+}
+
 // A file doesn't tell where on the disk a track of it began. A disk that was made with all of them side by side can have a sync much longer
 // than its others at the beginning of each, and a protection that steps across them finds whether they still are: so that's where they begin.
 // Others count which sector is the first to come by after a step: without such a sync, a track of ordinary sectors begins with the first.
@@ -993,6 +1010,7 @@ static void nibAlign(struct ArqDiskTrack* t, unsigned track) {
 	}
 	if (longest < LONG || others > MOST) {
 		at = nibSector0(t, track);
+		at = at < t->count ? at : nibFirst(t);
 	}
 	if (at && at < t->count) {
 		begin(t, at);

@@ -2103,6 +2103,38 @@ static void nibStart(void) {
 	arqDiskClose(opened);
 }
 
+// Two tracks whose first sector is known by its mark: wherever the file happens to begin, they start side by side
+static void nibFirstSector(void) {
+	enum { TRACK = 8192, SECTORS = 22, SIZE = 325, TURN = SECTORS * SIZE };
+	static uint8_t disk[TURN], nib[256 + 2 * TRACK];
+	static const uint8_t bytes[8] = { 0xD7, 0x65, 0xA9, 0xD6, 0x5A, 0xB5, 0x96, 0xAD };
+	static const uint8_t names[SECTORS] = { 0xF3, 0xF2, 0xEF, 0xEE, 0xED, 0xEC, 0xEB, 0xEA, 0xE9, 0xE7, 0xE6,
+		0xE5, 0xE4, 0xDF, 0xDE, 0xDD, 0xDC, 0xDB, 0xDA, 0xD9, 0xD7, 0xD6 };
+	memset(nib, 0, sizeof(nib));
+	memcpy(nib, "MNIB-1541-RAW\1\0\0", 16);
+	uint32_t seed = 3;
+	for (unsigned track = 0; track < 2; track++) {
+		uint8_t const head[7] = { 0x7F, 0xFF, 0x49, 0x49, 0x49, 0x49, 0xEE };
+		for (uint32_t k = 0; k < TURN; k++) {
+			seed = seed * 1103515245 + 12345;
+			uint32_t const at = k % SIZE;
+			disk[k] = at < 7 ? head[at] : at == 7 ? track ? 0xF6 : 0xBC : at == 8 ? names[k / SIZE] : bytes[seed >> 16 & 7];
+		}
+		nib[16 + 2 * track] = (uint8_t) (42 + 2 * track), nib[17 + 2 * track] = 2;
+		for (uint32_t k = 0; k < TRACK; k++) {
+			nib[256 + track * TRACK + k] = disk[(k + (track ? 5 : 13) * SIZE + 2) % TURN];
+		}
+	}
+	struct ArqDisk* const opened = arqDiskOpenCommodore(nib, sizeof(nib));
+	for (unsigned track = 0; track < 2; track++) {
+		const struct ArqDiskTrack* const t = opened ? arqDiskTrack(opened, 40 + 2 * track, 0) : NULL;
+		static const uint8_t mark[4] = { 0x49, 0x49, 0x49, 0x49 };
+		check("tracks side by side: starts at a mark", t && !memcmp(t->cells, mark, sizeof(mark)), 1);
+		check("tracks side by side: the first sector's", t ? t->cells[6] : 0, 0xF3);
+	}
+	arqDiskClose(opened);
+}
+
 int main(void) {
 	sectorImage(80, 2, 9);
 	sectorImage(80, 1, 9);
@@ -2134,6 +2166,7 @@ int main(void) {
 	nibBlankInside();
 	nibMissed();
 	nibStart();
+	nibFirstSector();
 	nibNoisyGap();
 	nibMidSector();
 	nibAlike();
