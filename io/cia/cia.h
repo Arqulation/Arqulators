@@ -14,7 +14,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-enum CiaKind { CIA_6526, CIA_8520 };
+enum CiaKind { CIA_6526, CIA_8520, CIA_6526A };  // (the 6526A is the later one, whose pin follows its flags at once, and which loses none)
 enum { CIA_PRA, CIA_PRB, CIA_DDRA, CIA_DDRB, CIA_TALO, CIA_TAHI, CIA_TBLO, CIA_TBHI, CIA_TOD0, CIA_TOD1, CIA_TOD2, CIA_TOD3, CIA_SDR, CIA_ICR,
 	CIA_CRA, CIA_CRB };
 enum { CIA_INT_TA = 1, CIA_INT_TB = 2, CIA_INT_ALARM = 4, CIA_INT_SERIAL = 8, CIA_INT_FLAG = 16 };

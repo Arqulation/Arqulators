@@ -30,7 +30,7 @@ void ciaReset(struct Cia* c) {
 	c->a.latch = c->b.latch = c->a.counter = c->b.counter = 0xFFFF;
 	c->cntOut = 1;
 	c->cntPast = 0xFF;
-	if (kind == CIA_6526) {
+	if (kind != CIA_8520) {
 		c->tod = 0x01000000;
 		c->todStopped = 1;
 	}
@@ -44,7 +44,7 @@ void ciaPower(struct Cia* c, enum CiaKind kind) {
 static void interrupt(struct Cia* c, uint8_t which) {
 	c->flags |= which;
 	if (c->flags & c->mask && !c->irq) {
-		// The 6526's pin follows a cycle later
+		// The older 6526's pin follows a cycle later
 		if (c->kind == CIA_6526) {
 			c->irqSoon = 1;
 		} else {
@@ -77,12 +77,12 @@ static void serialClock(struct Cia* c) {
 		c->cntOut = 0;
 		c->spOut = c->shift >> 7;
 		c->shift = (uint8_t) (c->shift << 1);
-		if (c->shifts == 1 && c->kind == CIA_6526) {
+		if (c->shifts == 1 && c->kind != CIA_8520) {
 			c->sentSoon = SENT_DELAY;  // (told of with its last bit, not after it)
 		}
 	} else {
 		c->cntOut = 1;
-		if (!c->shifts && c->kind != CIA_6526) {
+		if (!c->shifts && c->kind == CIA_8520) {
 			interrupt(c, CIA_INT_SERIAL);
 		}
 	}
@@ -168,7 +168,7 @@ static void step(struct Cia* c) {
 			enter(&c->b, WAY_FAR);
 		}
 		// (Run out in two cycles together, the timer's signal to the 6526's port stays up: that's one)
-		if (c->cra & A_OUTPUT && !(c->ranOut && c->kind == CIA_6526)) {
+		if (c->cra & A_OUTPUT && !(c->ranOut && c->kind != CIA_8520)) {
 			c->ranOut = c->shifts || c->full;
 			serialClock(c);
 		}
@@ -301,7 +301,7 @@ static void todWrite(struct Cia* c, unsigned n, uint8_t data) {
 	}
 	uint32_t* const to = c->crb & B_ALARM ? &c->alarm : &c->tod;
 	// (The 6526 turns AM and PM over when 12 is written to the clock)
-	data ^= c->kind == CIA_6526 && n == 3 && to == &c->tod && (data & 0x1F) == 0x12 ? 0x80 : 0;
+	data ^= c->kind != CIA_8520 && n == 3 && to == &c->tod && (data & 0x1F) == 0x12 ? 0x80 : 0;
 	uint32_t const was = *to;
 	*to = (was & ~(0xFFu << (8 * n))) | (data & mask) << (8 * n);
 	if (to == &c->tod) {
@@ -368,7 +368,7 @@ static void go(struct CiaTimer* t, bool clocked) {
 static void latch(const struct Cia* c, struct CiaTimer* t, unsigned shift, uint8_t data) {
 	unsigned const others = 0xFF00u >> shift;
 	t->latch = (uint16_t) ((t->latch & others) | (unsigned) data << shift);
-	if (t->loaded && c->kind == CIA_6526) {
+	if (t->loaded && c->kind != CIA_8520) {
 		t->counter = (uint16_t) ((t->counter & others) | (unsigned) data << shift);
 	}
 }
@@ -413,7 +413,7 @@ void ciaWrite(struct Cia* c, unsigned reg, uint8_t data) {
 	case CIA_TOD0: case CIA_TOD1: case CIA_TOD2: case CIA_TOD3: todWrite(c, (reg & 15) - CIA_TOD0, data); break;
 	case CIA_SDR:
 		c->sdr = data;
-		if (c->kind == CIA_6526 && c->cra & A_OUTPUT && (!c->shifts || (c->shifts == 1 && !c->sentSoon))) {
+		if (c->kind != CIA_8520 && c->cra & A_OUTPUT && (!c->shifts || (c->shifts == 1 && !c->sentSoon))) {
 			// With nothing on its way out it goes into the shift register at once, and leaves this one free
 			c->shift = data;
 			c->shifts = 16;
@@ -425,7 +425,7 @@ void ciaWrite(struct Cia* c, unsigned reg, uint8_t data) {
 	case CIA_ICR: {
 		uint8_t const was = c->maskSoon ? c->maskNext : c->mask;
 		uint8_t const mask = data & 0x80 ? was | (data & 31) : was & (uint8_t) ~data;
-		if (c->kind == CIA_6526) {
+		if (c->kind != CIA_8520) {
 			c->maskNext = mask;
 			c->maskSoon = 1;
 			c->mask &= mask;  // (a bit cleared counts at once)
@@ -437,7 +437,7 @@ void ciaWrite(struct Cia* c, unsigned reg, uint8_t data) {
 		break;
 	case CIA_CRA: {
 		if ((data ^ c->cra) & A_OUTPUT) {
-			if (c->kind == CIA_6526) {
+			if (c->kind != CIA_8520) {
 				// Turned to an input with its clock low, the port tells of a byte when it's next an output
 				if (!(data & A_OUTPUT)) {
 					c->turned = turnedLow(c);
@@ -451,13 +451,13 @@ void ciaWrite(struct Cia* c, unsigned reg, uint8_t data) {
 		}
 		bool const was = clockedA(c);
 		// (The 8520's top bit does nothing)
-		c->a.shot = c->kind == CIA_6526 ? c->cra & ONE_SHOT : 0;
+		c->a.shot = c->kind != CIA_8520 ? c->cra & ONE_SHOT : 0;
 		control(&c->a, &c->cra, data, was, !(data & A_CNT));
 		break;
 	}
 	default: {
 		bool const was = clockedB(c);
-		c->b.shot = c->kind == CIA_6526 ? c->crb & ONE_SHOT : 0;
+		c->b.shot = c->kind != CIA_8520 ? c->crb & ONE_SHOT : 0;
 		control(&c->b, &c->crb, data, was, !(data & B_INPUT));
 	}
 	}

@@ -57,8 +57,10 @@ static void timers(enum CiaKind kind) {
 		ciaRead(&c, CIA_ICR);
 		check("and again", untilIrq(1000), 101);
 		ciaRead(&c, CIA_ICR);
+		int const past = kind == CIA_6526A;  // (its pin goes at once, and a latch written right then still counts)
+		ciaRun(&c, (uint32_t) past);
 		ciaWrite(&c, lo + 1, 1);
-		check("a new latch waits for the underflow", untilIrq(1000), 101);
+		check("a new latch waits for the underflow", untilIrq(1000), 101 - past);
 		ciaRead(&c, CIA_ICR);
 		check("then counts", untilIrq(1000), 357);
 		ciaRead(&c, CIA_ICR);
@@ -343,7 +345,7 @@ static void event8520(void) {
 
 int main(void) {
 	event8520();
-	for (int kind = CIA_6526; kind <= CIA_8520; kind++) {
+	for (int kind = CIA_6526; kind <= CIA_6526A; kind++) {
 		timers(kind);
 		serial(kind);
 		leaps(kind);
