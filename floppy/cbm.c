@@ -190,6 +190,27 @@ static uint32_t nibOnlySync(const uint8_t* b, uint32_t after) {
 	return 0;
 }
 
+// The length of a turn that has one sync only, with little but filler after it: the file starts after that, and what comes after it in the
+// file is that start again. 0 for any other. (A protection times how long the sync is, so the length has to be right)
+static uint32_t nibTurnOneSync(const uint8_t* b, uint32_t least, uint32_t most) {
+	enum { SYNC = 2, ALIKE = 32 };  // (not all of them the same byte: that's found anywhere in filler)
+	uint32_t end = 0;
+	for (uint32_t n = 0, ones = 0; n < NIB_TRACK; n++) {
+		if (b[n] == 0xFF) {
+			ones++;
+			continue;
+		}
+		if (ones >= SYNC) {
+			if (end) {
+				return 0;
+			}
+			end = n;
+		}
+		ones = 0;
+	}
+	return end >= least && end <= most && end + ALIKE <= NIB_TRACK && !memcmp(b, b + end, ALIKE) && memcmp(b, b + 1, ALIKE) ? end : 0;
+}
+
 // Where blocks have no syncs between them, the drive can gain or lose a byte from one to the next, another time the second time around. So a
 // block tells how long the turn is only as far as it goes. This is the length at which the longest stretch comes again, whose start at gets,
 // 0 where none is long, or where one that isn't just a few bytes longer or shorter has one half as long as is enough: blocks can be alike.
@@ -341,8 +362,9 @@ static uint32_t nibTurn(const uint8_t* b, unsigned speed, uint32_t* start, uint3
 		known = bestScore >= ENOUGH || (!lenient && bestScore - nextScore >= CLEAR);
 	}
 	uint32_t at = 0;
-	uint32_t const headers = known ? 0 : nibTurnHeaders(b, &at);
-	uint32_t const block = known ? 0 : headers ? headers : nibTurnBlock(b, least, most, &at);
+	uint32_t const only = known ? 0 : nibTurnOneSync(b, least, most);
+	uint32_t const headers = known || only ? 0 : nibTurnHeaders(b, &at);
+	uint32_t const block = known ? 0 : only ? only : headers ? headers : nibTurnBlock(b, least, most, &at);
 	if (block) {
 		known = true, from = at, best = block, bestEnd = from + block;
 	}
@@ -754,7 +776,7 @@ static void nibSyncs(struct ArqDiskTrack* t) {
 // Some dumps have syncs of hardly more than ten 1s, which are over before a loader that looks every 13 cycles sees them. In front of the DOS's
 // blocks they get longer, over the gap before them: that's at its place after a header or a sector, and nobody reads it
 static void nibShortSyncs(struct ArqDiskTrack* t) {
-	enum { SYNC = 10, SHORT = 18, LONGER = 24, HEADER = 0x52, DATA = 0x55, HEADER_CELLS = 80, DATA_CELLS = 325 * 8 };
+	enum { SYNC = 10, SHORT = 18, LONGER = 24, MARK = 10, HEADER = 0x149, DATA = 0x157, HEADER_CELLS = 80, DATA_CELLS = 325 * 8 };
 	uint32_t ones = 0, last = 0, taken = 0;
 	for (uint32_t n = 0; n < t->count * 2; n++) {  // (twice, for the first one)
 		if (bitOf(t->cells, n % t->count)) {
@@ -763,14 +785,15 @@ static void nibShortSyncs(struct ArqDiskTrack* t) {
 		}
 		if (ones >= SYNC) {
 			uint32_t first = 0;
-			for (uint32_t i = 0; i < 8; i++) {
+			for (uint32_t i = 0; i < MARK; i++) {
 				first = first << 1 | bitOf(t->cells, (n + i) % t->count);
 			}
-			if (ones < SHORT && taken && n - last >= taken + LONGER) {
+			if (ones < SHORT && (first == HEADER || first == DATA) && taken && n - last >= taken + LONGER) {
 				for (uint32_t i = n - LONGER; i < n; i++) {
 					t->cells[i % t->count >> 3] |= (uint8_t) (0x80 >> (i % t->count & 7));
 				}
 			}
+			// (Filler after a join has as many 1s before it now and then)
 			last = n, taken = first == HEADER ? HEADER_CELLS : first == DATA ? DATA_CELLS : 0;
 		}
 		ones = 0;
@@ -967,6 +990,19 @@ static uint32_t nibLostSync(const uint8_t* b, uint32_t again) {
 	return b[0] & 0x80 || ones >= 10 ? 0 : ones >= 2 ? 1 : 2;
 }
 
+// A track of one byte all round has no sync, so nothing says where that begins. A protection looks at it turn after turn until a drive's bytes
+// happen to begin there too, which they do in the end: a turn is no whole number of bytes. So this one's a cell longer than one. (0 for other
+// tracks, and for 55 and AA, which are each other a cell further on)
+static uint32_t nibOneByte(const uint8_t* b, unsigned speed) {
+	enum { OTHERS = 8 };
+	uint8_t const byte = b[NIB_TRACK / 2];
+	uint32_t others = 0;
+	for (uint32_t n = 0; n < NIB_TRACK; n++) {
+		others += b[n] != byte;
+	}
+	return others <= OTHERS && byte != 0xFF && byte != 0x55 && byte != 0xAA ? cbmTurn(speed) * 8 + 1 : 0;
+}
+
 // Where a track has no syncs, the bytes of the second time around needn't begin where those of the first do: how many cells its turn has, found
 // cell by cell, or 0 where that can't be told (all of it filler, or nothing that comes again). Where the drive lost or gained a cell on the
 // way, what follows never fits. Then it's the turn that fits clearly the longest before: past filler, that is, which fits in many places.
@@ -1058,12 +1094,12 @@ static bool nibTrack(const uint8_t* file, size_t size, unsigned half, struct Arq
 	uint32_t start, again;
 	uint32_t const length = nibTurn(b, speed, &start, &again);
 	uint8_t turn[NIB_TRACK + 3];
-	uint32_t const cells = nibTurnCells(b, speed);
+	uint32_t const filler = nibOneByte(b, speed), cells = filler ? filler : nibTurnCells(b, speed);
 	if (cells && cells != length * 8) {
 		// (Its first byte is often half of another, and the next ones can be a cell off: the second time they're whole)
 		enum { UNSURE = 4 };
 		memcpy(turn, b, (cells + 7) / 8);
-		for (uint32_t n = 0; n < UNSURE * 8; n++) {
+		for (uint32_t n = 0; !filler && n < UNSURE * 8; n++) {
 			turn[n / 8] = (uint8_t) (turn[n / 8] << 1 | bitOf(b, cells + n));
 		}
 		if (!finish(out, turn, (cells + 7) / 8)) {

@@ -1812,6 +1812,34 @@ static void nibHeaders(void) {
 	}
 }
 
+// A track of one byte all round, with a join in it: no sync comes from nowhere, and a turn is no whole number of bytes, so a drive that
+// goes on reading finds the byte in the end. And one with a single long sync, whose turn ends there though it's longer than most.
+static void nibFillers(void) {
+	enum { TRACK = 8192, TURN = 6942, SYNC = 124 };
+	for (unsigned sync = 0; sync < 2; sync++) {
+		static uint8_t nib[256 + TRACK];
+		memset(nib, 0, sizeof(nib));
+		memcpy(nib, "MNIB-1541-RAW\1\0\0", 16);
+		nib[16] = 72, nib[17] = 1;
+		for (uint32_t k = 0; k < TRACK; k++) {
+			uint32_t const at = k % TURN;
+			nib[256 + k] = sync ? (at >= TURN - SYNC ? 0xFF : at ? 0x55 : 0x52) : k == 3305 ? 0xAD : k == 3306 ? 0x94 : k ? 0xAC : 0;
+		}
+		struct ArqDisk* const disk = arqDiskOpenCommodore(nib, sizeof(nib));
+		const struct ArqDiskTrack* const t = disk ? arqDiskTrack(disk, 70, 0) : NULL;
+		check("a filler track is there", t != NULL, 1);
+		uint32_t ones = 0, longest = 0;
+		for (uint32_t k = 0; t && k < t->count * 2; k++) {
+			uint32_t const at = k % t->count;
+			ones = t->cells[at >> 3] >> (~at & 7) & 1 ? ones + 1 : 0;
+			longest = ones > longest ? ones : longest;
+		}
+		check("its sync is as long as it was, or there's none", sync ? longest == SYNC * 8 + 1 : longest < 10, 1);
+		check("its turn is as long as it was, or no whole bytes", t ? sync ? t->count == TURN * 8 : t->count % 8 != 0 : 0, 1);
+		arqDiskClose(disk);
+	}
+}
+
 int main(void) {
 	sectorImage(80, 2, 9);
 	sectorImage(80, 1, 9);
@@ -1835,6 +1863,7 @@ int main(void) {
 	nibJoin();
 	nibGoodFillers();
 	nibHeaders();
+	nibFillers();
 	nibNoisyGap();
 	nibMidSector();
 	nibAlike();
