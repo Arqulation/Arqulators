@@ -487,7 +487,8 @@ void cheevosLoadGame(void) {
 		return;
 	}
 	if (app.gameData) {
-		if (!rc_hash_generate_from_buffer(hash, console, app.gameData, app.gameSize)) {
+		if (!(appHooks.cheevosHash && appHooks.cheevosHash(hash, app.gameData, app.gameSize)) &&
+			!rc_hash_generate_from_buffer(hash, console, app.gameData, app.gameSize)) {
 			return;
 		}
 	} else {

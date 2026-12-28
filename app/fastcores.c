@@ -17,33 +17,41 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+// How fast a core is, by the kernel's own measure (work done, not only clock) or else its highest clock:
+// 0 past the last core.
+static long coreSpeed(const char* from, int core) {
+	char path[96];
+	snprintf(path, sizeof(path), "/sys/devices/system/cpu/cpu%d/%s", core, from);
+	FILE* f = fopen(path, "r");
+	long speed = 0;
+	if (f) {
+		if (fscanf(f, "%ld", &speed) != 1 || speed < 0) {
+			speed = 0;
+		}
+		fclose(f);
+	}
+	return speed;
+}
+
 void fastCoresUse(void) {
 	if (getenv("ARQ_ANY_CORE")) {
 		return;
 	}
 	enum { MOST = 64 };
-	long fastest[MOST];
+	long speed[MOST];
 	long top = 0;
 	int count = 0;
-	for (; count < MOST; ++count) {
-		char path[96];
-		snprintf(path, sizeof(path), "/sys/devices/system/cpu/cpu%d/cpufreq/cpuinfo_max_freq", count);
-		FILE* f = fopen(path, "r");
-		if (!f) {
-			break;
-		}
-		if (fscanf(f, "%ld", &fastest[count]) != 1) {
-			fastest[count] = 0;
-		}
-		fclose(f);
-		top = fastest[count] > top ? fastest[count] : top;
+	const char* const from = coreSpeed("cpu_capacity", 0) ? "cpu_capacity" : "cpufreq/cpuinfo_max_freq";
+	for (; count < MOST && (speed[count] = coreSpeed(from, count)); ++count) {
+		top = speed[count] > top ? speed[count] : top;
 	}
-	// The cores within a tenth of the fastest's clock, if some aren't: all alike, nothing to choose.
+	// The cores with at least half the fastest's speed, if some have less: all alike, nothing to
+	// choose. One core is often a little faster than the other fast ones, and isn't to be left alone.
 	cpu_set_t set;
 	CPU_ZERO(&set);
 	int chosen = 0;
 	for (int i = 0; i < count; ++i) {
-		if (top && fastest[i] * 10 >= top * 9) {
+		if (speed[i] * 2 >= top) {
 			CPU_SET(i, &set);
 			++chosen;
 		}

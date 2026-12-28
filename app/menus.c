@@ -2328,7 +2328,7 @@ static void netplayMenu(void) {
 			helpFor("Puts your save in your console, which restarts.");
 		}
 		addItem("Disconnect", netAction, 4);
-		helpFor(netInHostsGame() ? "Leaves netplay; the host's game carries on, saved only in " APP_NAME "/Remote."
+		helpFor(netInHostsGame() ? "Leaves netplay; the host's game carries on, saved only in " APP_ID "/Remote."
 		                         : "Leaves netplay; the game carries on here.");
 		if (app.noCartridge) {
 			addSaveManager();

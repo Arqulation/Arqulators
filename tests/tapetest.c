@@ -211,6 +211,12 @@ int main(void) {
 		longs += length == 1458, shorts += length == 729;
 		check("no byte from inside one", arqTapeByte(cas, &(struct ArqTapeAt) { .block = place.block, .byte = place.byte, .stage = place.stage, .bit = 5 }, &got), false);
 	}
+	// From a byte's stop bits it's the next one, and there's none after the last
+	struct ArqTapeAt stops = { .block = place.block, .byte = 0, .stage = place.stage, .bit = 9, .half = 1 };
+	check("a byte is there from the last one's stop bits", arqTapeByte(cas, &stops, &got), true);
+	check("the byte after those", got, 2);
+	stops = (struct ArqTapeAt) { .block = place.block, .byte = 2, .stage = place.stage, .bit = 10 };
+	check("none after the last one's", arqTapeByte(cas, &stops, &got), false);
 	check("its 0s", longs, 14);
 	check("its 1s", shorts, 8);
 	while (place.block == 2) {

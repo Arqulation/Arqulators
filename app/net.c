@@ -693,11 +693,13 @@ static void takeState(const uint8_t* p, size_t size) {
 		return;
 	}
 	void* state = roll.states[frame % STATES];
+	keepOwnSave();
 	if (uncompress(state, &length, p + header, size - header) != Z_OK || !coreUnserialize(state, roll.stateSize)) {
 		osd("Netplay: the host's state didn't load; its " APP_NAME " may be another build");
 		netStop();
 		return;
 	}
+	takeHostsSave();
 	for (int i = 0; i < STATES; ++i) {
 		roll.stateFrames[i] = -1;
 	}
@@ -1167,7 +1169,7 @@ void netStop(void) {
 			if (appHooks.playOn) {
 				appHooks.playOn();
 			}
-			osd("Netplay: the session ended; saves now go to " APP_NAME "/Remote");
+			osd("Netplay: the session ended; saves now go to " APP_ID "/Remote");
 		}
 	}
 	for (int i = 0; i < PEERS; ++i) {
@@ -2813,7 +2815,9 @@ static void raJoinSync(const uint8_t* p, size_t size) {
 	}
 	size_t const sram = size - RA_SYNC_SIZE;
 	if (netTogether && sram && retro_get_memory_data(RETRO_MEMORY_SAVE_RAM) && retro_get_memory_size(RETRO_MEMORY_SAVE_RAM) == sram) {
+		keepOwnSave();
 		memcpy(retro_get_memory_data(RETRO_MEMORY_SAVE_RAM), p + RA_SYNC_SIZE, sram);
+		takeHostsSave();
 	}
 	for (int port = 0; port < PEERS && netTogether; ++port) {
 		if (raJoin.deviceClients[port]) {
@@ -2988,11 +2992,13 @@ static void raJoinState(const uint8_t* p, size_t size) {
 		raStop("the RetroArch host's state differs from this game's: check the core's version and options are the host's");
 		return;
 	}
+	keepOwnSave();
 	if (!coreUnserialize(state, roll.stateSize)) {
 		free(data);
 		raStop("the RetroArch host's state didn't load");
 		return;
 	}
+	takeHostsSave();
 	for (int i = 0; i < STATES; ++i) {
 		roll.stateFrames[i] = -1;
 	}

@@ -85,7 +85,9 @@ GfxProgram* gglCreateProgram(GfxDevice* device, const struct GfxProgramInfo* inf
 }
 
 void gglProgramFree(struct GglDev* d, struct GglProg* p) {
-	for (int i = 0; i < p->linkedCount; ++i) {
+	// From the last, because the compile thread goes from the first: the ones it hasn't begun are dropped
+	// before it gets to them, and only the one it's on is waited for.
+	for (int i = p->linkedCount - 1; i >= 0; --i) {
 		if (p->linked[i].job) {
 			p->linked[i].name = jobTake(d, &p->linked[i], false);
 		}

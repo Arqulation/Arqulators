@@ -476,7 +476,9 @@ struct VkDev {
 	struct Pipe** pipes;
 	int pipeCapacity, pipeCount;
 	struct Pipe** jobs;
-	int jobCount, jobCapacity, jobsRunning;
+	int jobCount, jobCapacity;
+	// The one the worker thread is making.
+	struct Pipe* running;
 	pthread_t worker;
 	bool workerStarted, stopping;
 	uint32_t programs;

@@ -832,10 +832,14 @@ bool arqTapeByte(const struct ArqTape* t, struct ArqTapeAt* at, uint8_t* byte) {
 		return false;
 	}
 	const struct ArqTapeBlock* const b = &t->blocks[at->block];
+	// In a byte's stop bits it's the next one that's asked for: what listened to this one had it from the bits before them
+	bool const stops = at->stage == STAGE_BITS && at->bit > b->bits + (b->parity != 0);
+	uint32_t const from = at->byte + stops;
 	// (The start bit's first pulse may have begun)
-	if (at->stage > STAGE_BITS || at->byte >= b->size || (at->stage == STAGE_BITS && (at->bit || at->half > 1))) {
+	if (at->stage > STAGE_BITS || from >= b->size || (at->stage == STAGE_BITS && !stops && (at->bit || at->half > 1))) {
 		return false;
 	}
+	at->byte = from;
 	if (at->stage < STAGE_BITS) {
 		at->byte = 0;
 	}
