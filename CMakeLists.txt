@@ -89,6 +89,11 @@ add_library(arqulators-mc6845 STATIC EXCLUDE_FROM_ALL vdp/mc6845/mc6845.c)
 target_include_directories(arqulators-mc6845 PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/vdp/mc6845)
 set_target_properties(arqulators-mc6845 PROPERTIES C_STANDARD 11 POSITION_INDEPENDENT_CODE ON)
 
+# NEC's uPD7220A graphics display controller (vdp/upd7220): its commands, syncs and drawing; the memory and the picture are the machine's.
+add_library(arqulators-upd7220 STATIC EXCLUDE_FROM_ALL vdp/upd7220/upd7220.c)
+target_include_directories(arqulators-upd7220 PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/vdp/upd7220)
+set_target_properties(arqulators-upd7220 PROPERTIES C_STANDARD 11 POSITION_INDEPENDENT_CODE ON)
+
 # The Z80's own CTC and DMA (io/z80): z80ctc.h and z80dma.h.
 add_library(arqulators-z80io STATIC EXCLUDE_FROM_ALL io/z80/z80ctc.c io/z80/z80dma.c)
 target_include_directories(arqulators-z80io PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/io/z80)

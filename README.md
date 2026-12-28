@@ -174,6 +174,8 @@ layout every core's options follow, in RetroArch and in the app alike.
   block at once for its arcade boards, or a byte at a time, with searches and interrupts, for arqZ80's Sharp X1 turbo.
 - `vdp/mc6845`: the 6845 CRT controller and its makes (`arqulators-mc6845`), for arqZ80's Amstrad CPC: its
   counters a character at a time, inlined. No interlace, skew or light pen yet.
+- `vdp/upd7220`: NEC's uPD7220A graphics display controller (`arqulators-upd7220`), from its manuals, for arqDOS's
+  PC-98: commands, syncs and figure drawing, with the memory and the picture left to the machine. No DMA or light pen.
 - `disc/`: compact discs, for arqGEN, arqPSX and arqSAT (`arqulators-disc`). `disc.h` reads .cue/.bin (with
   WAV, Ogg Vorbis, FLAC or MP3 tracks, and REM LOOP points), .ccd/.img (and .sub), .iso, .mds, .ecm, .chd and
   a PlayStation .pbp, .m3u lists of them, their tables of contents and their subchannel, each track's layout

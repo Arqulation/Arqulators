@@ -436,6 +436,12 @@ target_compile_options(mc6845test PRIVATE -Wall -Wextra)
 target_link_libraries(mc6845test arqulators-mc6845)
 add_test(NAME mc6845 COMMAND mc6845test)
 
+# The uPD7220's drawing and time against NEC's manuals (tests/upd7220test.c)
+add_executable(upd7220test upd7220test.c)
+target_compile_options(upd7220test PRIVATE -Wall -Wextra)
+target_link_libraries(upd7220test arqulators-upd7220 m)
+add_test(NAME upd7220 COMMAND upd7220test)
+
 # The Z80's CTC and DMA (tests/z80iotest.c)
 add_executable(z80iotest z80iotest.c)
 set_target_properties(z80iotest PROPERTIES C_STANDARD 11)
