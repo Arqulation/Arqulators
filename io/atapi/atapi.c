@@ -3,8 +3,6 @@
  * SPDX-License-Identifier: GPL-2.0-or-later */
 #include "atapi.h"
 
-#include <stdio.h>
-
 enum { BUSY = 0x80, READY = 0x40, DONE = 0x10, DRQ = 8, FAILED = 1 };
 enum { IS_COMMAND = 1, IS_IN = 2 };
 enum Doing { NOTHING, ASKS, RUNS, READS, ENDS, RESETS, HELD };
@@ -624,13 +622,15 @@ static void selected(struct Atapi* a) {
 static void identify(struct AtapiDrive* d, struct Atapi* a, int64_t now) {
 	// (The maker, a space and the drive)
 	char const* const name = nameOf(d);
-	char model[41], version[9];
+	char model[40], version[8];
 	int maker = 8;
 	while (maker && name[maker - 1] == ' ') {
 		maker--;
 	}
-	snprintf(model, sizeof(model), "%.*s %-39.16s", maker, name, name + 8);
-	snprintf(version, sizeof(version), "%-8.4s", name + 24);
+	memset(model, ' ', sizeof(model)), memset(version, ' ', sizeof(version));
+	memcpy(model, name, (size_t) maker);
+	memcpy(model + maker + 1, name + 8, 16);
+	memcpy(version, name + 24, 4);
 	uint8_t* const to = a->buffer;
 	memset(to, 0, 512);
 #define WORD(n, data) (to[2 * (n)] = (uint8_t) (data), to[2 * (n) + 1] = (uint8_t) ((data) >> 8))
