@@ -176,6 +176,8 @@ static void nextSector(struct Upd765* f) {
 		c[ID_H] ^= 1;
 		c[ID_R] = 1;
 	} else if (last && stop) {
+		// (Reading both sides, what comes after the second is the next cylinder's first)
+		c[ID_H] ^= c[0] >> 7;
 		c[ID_C]++;
 		c[ID_R] = 1;
 	} else if (!last) {

@@ -54,8 +54,57 @@ static struct Counts frame(struct Mc6845* c) {
 	return n;
 }
 
+static const uint8_t firmware[16] = { 63, 40, 46, 0x8E, 38, 0, 25, 30, 0, 7, 0, 7, 0x30, 0, 0x30, 5 };
+
+// To a place in the frame
+static void to(struct Mc6845* c, unsigned row, unsigned line, unsigned column) {
+	for (int i = 0; i < 200000 && (c->row != row || c->line != line || c->column != column); i++) {
+		mc6845Step(c);
+	}
+}
+
+// What the makes do as registers change under their counts
+static void changes(unsigned type) {
+	struct Mc6845 c;
+	mc6845Power(&c, type);
+	for (unsigned r = 0; r < 16; r++) {
+		set(&c, r, firmware[r]);
+	}
+	toVsync(&c);
+	to(&c, 5, 3, 20);
+	set(&c, 7, 5);
+	mc6845Step(&c);
+	check("a vertical sync asked for inside its row", c.vsync, type < 3);
+	set(&c, 7, 7);
+	to(&c, 6, 0, 0);
+	to(&c, 7, 0, 0);
+	check("and at the row's start", c.vsync, 1);
+	set(&c, 7, 30);
+	to(&c, 10, 2, 50);
+	set(&c, 0, 40);
+	mc6845Step(&c);
+	check("a line past its end", c.column, type < 3 ? 51 : 0);
+	set(&c, 0, 63);
+	// A horizontal sync that goes on into the next line, and so into the vertical one's start
+	set(&c, 2, 55);
+	to(&c, 20, 0, 0);
+	to(&c, 30, 0, 0);
+	check("the horizontal sync goes on", c.hsync, 1);
+	check("a vertical sync begun inside it", c.vsync, type != 2);
+	// It lasts its lines all the same, so there's none for a row inside them
+	to(&c, 30, 4, 20);
+	set(&c, 7, 31);
+	to(&c, 31, 0, 20);
+	if (type == 2) {
+		check("another while it lasts", c.vsync, 0);
+	}
+	set(&c, 2, 46);
+	set(&c, 7, 33);
+	to(&c, 33, 0, 0);
+	check("and one after it", c.vsync, 1);
+}
+
 int main(void) {
-	static const uint8_t firmware[16] = { 63, 40, 46, 0x8E, 38, 0, 25, 30, 0, 7, 0, 7, 0x30, 0, 0x30, 5 };
 	for (unsigned type = 0; type < MC6845_TYPES; type++) {
 		struct Mc6845 c;
 		mc6845Power(&c, type);
@@ -99,6 +148,7 @@ int main(void) {
 		struct Mc6845 const saved = c;
 		mc6845Loaded(&c);
 		check("a state loaded otherwise than saved", memcmp(&saved, &c, sizeof(c)) != 0, 0);
+		changes(type);
 	}
 	printf("%d checks, %d failed\n", checks, failures);
 	return failures != 0;

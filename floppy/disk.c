@@ -991,11 +991,14 @@ static bool d88Is(struct ArqDisk* d) {
 			return false;
 		}
 	}
-	unsigned last = 0;
+	unsigned last = 0, places = 0;
 	for (unsigned i = 0; i < D88_TABLE; i++) {
 		uint32_t const at = d88Track(d, i);
 		last = at && get16(d->file + at + 4) ? i + 1 : last;
+		places = at ? i + 1 : places;
 	}
+	// (A new disk, for the program to format, has its tracks' places and nothing in them)
+	last = last || whole != d->size ? last : places;
 	d->high = high;
 	d->size = whole;
 	d->heads = kind == 0x30 || kind == 0x40 ? 1 : 2;
