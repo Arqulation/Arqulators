@@ -8,7 +8,7 @@
 // The recompiler as the rest of a machine sees it. v810jit.inc is the recompiler.
 
 #if (defined(__aarch64__) || defined(__x86_64__) || (defined(__ARMEL__) && defined(__linux__) && __ARM_ARCH >= 7)) && \
-	!defined(_WIN32) && !defined(__APPLE__)
+	!defined(_WIN32)
 #define V810JIT_HERE 1
 #else
 #define V810JIT_HERE 0

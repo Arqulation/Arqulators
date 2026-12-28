@@ -5,6 +5,8 @@
 #ifndef ARQULATORS_GB_JIT_LAYOUT_H
 #define ARQULATORS_GB_JIT_LAYOUT_H
 
+#include "codemem.h"
+
 // arqGBA's src/cpu/jit-layout.h, for this recompiler.
 // For backends that keep blocks' bodies apart from their cold code: how the code memory is laid out,
 // and the retry of a block that doesn't fit. Included after jit-compile.h; the backend defines
@@ -169,9 +171,12 @@ static bool backendCompileHere(struct Jit*, struct Block*, struct Inst*, int);
 
 // Counts the bytes each part took.
 bool gbBackendCompile(struct Jit* jit, struct Block* block, struct Inst* insts, int count) {
+	codeMemWrite();
 	if (!backendCompileHere(jit, block, insts, count)) {
+		codeMemRun();
 		return false;
 	}
+	codeMemRun();
 	jit->hotBytes += (uint64_t) (jit->codeNext - jit->hotMark);
 	jit->coldBytes += (uint64_t) (jit->coldNext - jit->coldMark);
 	block->codeBytes = (uint32_t) ((jit->codeNext - jit->hotMark) + (jit->coldNext - jit->coldMark));

@@ -33,8 +33,10 @@ void backendLink(jitins* site, const void* to)
 // A link site back to what a64_link_site wrote (on into the chain's lookup).
 void backendUnlink(jitins* site)
 {
+	codeMemWrite();
 	*site = 0xD503201F;
-	__builtin___clear_cache((char*) site, (char*) (site + 1));
+	codeMemRun();
+	codeMemFlush((char*) site, (char*) (site + 1));
 }
 
 // Registers. x19 the CPU running, x20 the other CPU, x21 the host address of the block's first
@@ -286,6 +288,7 @@ void backendStubs(void)
 	a64ins* toDispatch[2];
 	unsigned nDispatch = 0;
 
+	codeMemWrite();
 	// EnterStub(c, code)
 	EnterStub = (void (*)(struct Sh2*, void*)) (void*) e->p;
 	a64_stp_x_pre(e, 29, 30, SP, -96);
@@ -1049,7 +1052,8 @@ void backendStubs(void)
 		a64_patch(toDispatch[i], slaveDispatch);
 	}
 	CodeBlocks = e->p;
-	__builtin___clear_cache((char*) Code, (char*) e->p);
+	codeMemFlush((char*) Code, (char*) e->p);
+	codeMemRun();
 	if (getenv("ARQ_SAT_JITSTATS")) {
 		fprintf(stderr, "stubs: exit +%lx dispatch +%lx resume +%lx +%lx exitlazy +%lx +%lx exitmem +%lx +%lx switch +%lx +%lx end +%lx\n",
 			(long) ((char*) StubExit - (char*) Code), (long) ((char*) StubDispatch - (char*) Code), (long) ((char*) StubResume[0] - (char*) Code), (long) ((char*) StubResume[1] - (char*) Code),
@@ -3803,8 +3807,8 @@ static void* compileBlock(struct Sh2* c, unsigned which, void** fast, const stru
 		linksRollback(link0);
 		return NULL;
 	}
-	__builtin___clear_cache((char*) start, (char*) e->p);
-	__builtin___clear_cache((char*) ColdNext, (char*) x.cold.p);
+	codeMemFlush((char*) start, (char*) e->p);
+	codeMemFlush((char*) ColdNext, (char*) x.cold.p);
 	StatBytes += (uintptr_t) e->p - (uintptr_t) start + (uintptr_t) x.cold.p - (uintptr_t) ColdNext;
 	StatHotBytes += (uintptr_t) x.thunkStart - (uintptr_t) start;
 	// ARQ_SAT_JITDUMP=file: the 200th block compiled, raw, with its SH-2 address in a comment line.

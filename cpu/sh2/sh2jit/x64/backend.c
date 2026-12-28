@@ -7,6 +7,7 @@
  * worked on in memory, and the timing the code keeps up to date between memory accesses is in
  * registers. */
 #include "../../sh2jit-internal.h"
+#include "codemem.h"
 
 #if SH2JIT_X64
 
@@ -78,7 +79,7 @@ static uint8_t* StubRound[2][3];
 
 jitins* backendCodeAlloc(size_t size)
 {
-	void* p = mmap(NULL, size, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	void* p = mmap(NULL, size, PROT_READ | PROT_WRITE | PROT_EXEC, CODEMEM_FLAGS, -1, 0);
 	return p == MAP_FAILED ? NULL : p;
 }
 
