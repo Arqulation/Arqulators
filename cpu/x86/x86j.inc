@@ -329,9 +329,22 @@ static bool x86jRead_(void) {
 	}
 	return false;
 }
+// Whether a write goes to a page that has code, but not to a byte of it: programs that have their data beside it do it all the time
+static inline bool x86jBeside_(uint32_t at, unsigned n) {
+	uint32_t const page = at >> 12, place = at & 0xfff;
+	if (place + n > 0x1000 || !x86jPlain_(at, n) || !x86j_.hasCode[page]) {
+		return false;
+	}
+	uint8_t const* const baked = x86j_.baked[page] + (place >> 3);
+	return !((baked[0] | (place >> 3 < 511 ? baked[1] << 8 : 0)) >> (place & 7) & ((1 << n) - 1));
+}
 static bool x86jModify_(void) {
 	uint32_t const at = x86jFrame_->at;
 	unsigned const n = x86jFrame_->how & 7;
+	if (x86jBeside_(at, n)) {
+		X86J_TOUCHED(at >> 12);
+		return false;
+	}
 	if (!x86jPlain_(at, n) || x86jBaked_(at, n)) {
 		return true;
 	}
@@ -344,6 +357,18 @@ static bool x86jWrite_(void) {
 	struct X86jFrame* const f = x86jFrame_;
 	uint32_t const at = f->at, rest = f->how >> 4;
 	unsigned const n = f->how & 7;
+	if (x86jBeside_(at, n)) {
+		X86J_TOUCHED(at >> 12);
+		uint8_t* const to = X86J_RAM + at;
+		if (n == 1) {
+			*to = (uint8_t) f->data;
+		} else if (n == 2) {
+			memcpy(to, &f->data, 2);
+		} else {
+			memcpy(to, &f->data, n == 4 ? 4 : n);
+		}
+		return false;
+	}
 #ifdef X86J_STORE
 	unsigned const took = X86J_STORE(at, n, f->data, f->left + (int32_t) rest, (int32_t) rest);
 	if (took) {
