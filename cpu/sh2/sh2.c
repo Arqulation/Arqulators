@@ -4000,7 +4000,7 @@ void sh2JitPoll(struct Sh2* c, uint32_t head, uint32_t A)
 {
 #ifdef SH2_POLL_TIMED_WORD
 	if (SH2_MODE == SH2_MODE_TURBO && pollTimed(A)) {
-		sh2JitSpin(c, head);
+		sh2JitSpin(c, head, 0);
 		return;
 	}
 #endif

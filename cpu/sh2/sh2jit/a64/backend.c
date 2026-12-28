@@ -3177,10 +3177,11 @@ static void emitCountRound(struct Ctx* x, uint32_t head, unsigned n)
 }
 
 #ifdef SH2_SPINS
-// Turbo: a wait loop of any shape, at its branch back to head: sh2JitSpin.
-static void emitSpin(struct Ctx* x, uint32_t head)
+// Turbo: a wait loop of any shape, at its branch back to head: sh2JitSpin (slot: the branch's delay slot, or 0).
+static void emitSpin(struct Ctx* x, uint32_t head, uint32_t slot)
 {
 	a64_mov_w_imm(&x->e, 1, head);
+	a64_mov_w_imm(&x->e, 2, slot);
 	roundCall(x, 2);
 }
 #endif
@@ -3432,7 +3433,7 @@ static void* compileBlock(struct Sh2* c, unsigned which, void** fast, const stru
 			}
 #ifdef SH2_SPINS
 			if (Lean && op == OP_BRA && spinLoop(constTarget, A)) {
-				emitSpin(&x, constTarget);
+				emitSpin(&x, constTarget, wordAt(A + 2));
 			}
 #endif
 			// BEGIN_OP_DLYIDIF; UCDelayBranch(target). A target known only at run time that's odd or
@@ -3643,7 +3644,7 @@ static void* compileBlock(struct Sh2* c, unsigned which, void** fast, const stru
 #endif
 #ifdef SH2_SPINS
 				if (Lean && !((op == OP_BF || op == OP_BT) && pollTaken(constTarget, A)) && spinLoop(constTarget, A)) {
-					emitSpin(&x, constTarget);
+					emitSpin(&x, constTarget, op == OP_BF_S || op == OP_BT_S ? wordAt(A + 2) : 0);
 				}
 #endif
 				unsigned countReg;
