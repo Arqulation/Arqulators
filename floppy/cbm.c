@@ -4,6 +4,8 @@
 
 #include "cbm.h"
 
+#include "crc32.h"
+
 #include <stdlib.h>
 #include <string.h>
 
@@ -1095,6 +1097,85 @@ static void nibLongSyncs(const uint8_t* b, uint8_t* out) {
 	memset(out + to, b[NIB_TRACK - 1], NIB_TRACK - to);
 }
 
+// Dumps known to have lost most of track 32 by the CRC of what the file has there: it goes on with track 31 after some sectors, or with
+// nothing. One maker's loader reads sector 1 twice and wants what's behind it to differ, as there's a patch that nobody wrote
+static const uint32_t nibLost[] = { 0xC02D5D60, 0x390133E7, 0x6883FBA4, 0xEDDB82C8, 0x7B92D1AD, 0xF448354E };
+
+// So many bytes, a multiple of four, as GCR
+static void nibWrite(uint8_t* to, const uint8_t* from, uint32_t bytes) {
+	static const uint8_t codes[16] = { 10, 11, 18, 19, 14, 15, 22, 23, 9, 25, 26, 27, 13, 29, 30, 21 };
+	for (; bytes; bytes -= 4) {
+		uint64_t cells = 0;
+		for (unsigned i = 0; i < 4; i++, from++) {
+			cells = cells << 10 | (uint64_t) (codes[*from >> 4] << 5 | codes[*from & 15]);
+		}
+		for (unsigned i = 5; i--;) {
+			*to++ = (uint8_t) (cells >> i * 8);
+		}
+	}
+}
+
+static bool nibIsLost(const uint8_t* b) {
+	uint32_t const crc = arqCrc32(b, NIB_TRACK);
+	bool lost = false;
+	for (unsigned n = 0; n < sizeof(nibLost) / sizeof(*nibLost); n++) {
+		lost |= nibLost[n] == crc;
+	}
+	return lost;
+}
+
+// Such a track with its sectors in place again: those the file still has, sector 1 as formatting leaves it with the patch behind it, and the
+// others the same way if that's what all the rest are. If they aren't, what was in them isn't known: they've a header only
+static bool nibMend(const uint8_t* b, uint8_t* mended) {
+	enum { TRACK = 32, SECTORS = 17, HEADER = 10, DATA = 325, SYNC = 5, GAP = 9, EACH = SYNC + HEADER + GAP + SYNC + DATA + 13, TURN = 6253 };
+	static const uint8_t patch[] = { 0x08, 0x03, 0x60, 0x11, 0x41, 0x81, 0x80, 0x10 };
+	if (!nibIsLost(b)) {
+		return false;
+	}
+	uint8_t plain[260] = { 7, 0x4B }, empty[DATA];
+	memset(plain + 2, 1, 255);
+	plain[257] = 0x4B ^ 1;
+	nibWrite(empty, plain, sizeof(plain));
+	const uint8_t* has[SECTORS] = { NULL };
+	uint8_t name[2] = { 0, 0 };
+	unsigned kept = 0, plains = 0;
+	for (uint32_t n = 0; n + HEADER + GAP + SYNC * 2 + DATA < NIB_TRACK; n++) {
+		uint32_t const header = !n || (b[n - 1] == 0xFF && b[n] != 0xFF) ? nibHeader(b + n) : 0;
+		unsigned const sector = header >> 8 & 0xFF;
+		if (!header || sector >= SECTORS) {
+			continue;
+		}
+		uint32_t at = n + HEADER;
+		for (unsigned i = 0; i < 2; i++) {
+			// (the disk's name, which all of its headers have)
+			uint32_t const pair = (uint32_t) (b[n + 5] << 16 | b[n + 6] << 8 | b[n + 7]) >> (14 - i * 10);
+			name[i] = (uint8_t) (NIBBLES[pair >> 5 & 31] << 4 | NIBBLES[pair & 31]);
+		}
+		if ((header & 0xFF) == TRACK && !has[sector] && nibBlock(b, &at, NIB_TRACK) >= DATA && nibGood(b + at, DATA)) {
+			has[sector] = b + at;
+			kept++, plains += !memcmp(b + at, empty, DATA - 4);
+		}
+	}
+	memset(mended, 0x55, TURN);
+	for (unsigned n = 0; n < SECTORS; n++) {
+		uint8_t* const to = mended + n * EACH;
+		uint8_t const header[8] = { 8, (uint8_t) (n ^ TRACK ^ name[0] ^ name[1]), (uint8_t) n, TRACK, name[0], name[1], 0x0F, 0x0F };
+		nibWrite(to, header, sizeof(header));
+		memset(to + HEADER + GAP, 0xFF, SYNC);
+		const uint8_t* const data = n == 1 || (!has[n] && kept && plains == kept) ? empty : has[n];
+		uint8_t* const block = to + HEADER + GAP + SYNC;
+		if (data) {
+			memcpy(block, data, DATA);
+		}
+		if (n == 1) {
+			memcpy(block + DATA, patch, sizeof(patch));
+		}
+		memset(n + 1 < SECTORS ? to + EACH - SYNC : mended + TURN - SYNC, 0xFF, SYNC);
+	}
+	memcpy(mended + TURN, mended, NIB_TRACK - TURN);
+	return true;
+}
+
 static bool nibTrack(const uint8_t* file, size_t size, unsigned half, struct ArqDiskTrack* out) {
 	unsigned speed, above;
 	const uint8_t* b = nibFind(file, size, half, &speed);
@@ -1102,12 +1183,13 @@ static bool nibTrack(const uint8_t* file, size_t size, unsigned half, struct Arq
 		// (Most have no half tracks. A protection steps over a wide one, and finds the same all the way.)
 		const uint8_t* const next = nibFind(file, size, half + 1, &above);
 		b = nibFind(file, size, half - 1, &speed);
-		b = b && next && speed == above && nibWide(b, next) ? b : NULL;
+		b = b && next && speed == above && !nibIsLost(b) && !nibIsLost(next) && nibWide(b, next) ? b : NULL;
 	}
 	if (!b) {
 		return false;
 	}
-	uint8_t real[NIB_TRACK];
+	uint8_t real[NIB_TRACK], mended[NIB_TRACK];
+	b = nibMend(b, mended) ? mended : b;
 	if (speed == 2) {
 		nibLongSyncs(b, real);
 		b = real;

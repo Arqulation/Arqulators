@@ -1879,6 +1879,74 @@ static void nibFillers(void) {
 	}
 }
 
+// A track known by its CRC to have lost most of its sectors has all of them again, with the ones it still had and a weak patch behind sector 1.
+// One cell more or less in it, or the same on another track, and it stays what the file has. (Its last four bytes are made to fit.)
+static void nibLostTrack(void) {
+	enum { TRACK = 8192, SECTORS = 17 };
+	static uint8_t nib[256 + TRACK];
+	for (unsigned test = 0; test < 2; test++) {
+		memset(nib, 0, sizeof(nib));
+		memcpy(nib, "MNIB-1541-RAW\1\0\0", 16);
+		nib[16] = 64, nib[17] = 0;
+		uint8_t* const b = nib + 256;
+		memset(b, 0x55, TRACK - 4);
+		dosSector(b + 100, 32, 14, 3);
+		dosSector(b + 500, 32, 15, 4);
+		memset(b + 900, 0xFF, 5);
+		uint32_t const was = arqCrc32(b, TRACK);
+		uint32_t changes[32], bits[32], last = 0;
+		for (unsigned i = 0; i < 32; i++) {
+			b[TRACK - 4 + i / 8] = (uint8_t) (1u << i % 8);
+			changes[i] = arqCrc32(b, TRACK) ^ was, bits[i] = 1u << i;
+			b[TRACK - 4 + i / 8] = 0;
+		}
+		for (unsigned c = 0; c < 32; c++) {
+			unsigned p = c;
+			while (!(changes[p] >> c & 1)) {
+				p++;
+			}
+			uint32_t const change = changes[p], bit = bits[p];
+			changes[p] = changes[c], bits[p] = bits[c], changes[c] = change, bits[c] = bit;
+			for (unsigned r = 0; r < 32; r++) {
+				if (r != c && changes[r] >> c & 1) {
+					changes[r] ^= change, bits[r] ^= bit;
+				}
+			}
+		}
+		for (unsigned c = 0; c < 32; c++) {
+			last ^= (was ^ 0x6883FBA4) >> c & 1 ? bits[c] : 0;
+		}
+		for (unsigned i = 0; i < 4; i++) {
+			b[TRACK - 4 + i] = (uint8_t) (last >> i * 8);
+		}
+		check("the track is the one that's known", arqCrc32(b, TRACK), 0x6883FBA4);
+		b[TRACK - 1] ^= (uint8_t) test;
+		struct ArqDisk* const disk = arqDiskOpenCommodore(nib, sizeof(nib));
+		const struct ArqDiskTrack* const t = disk ? arqDiskTrack(disk, 62, 0) : NULL;
+		uint32_t cells = 0, headers = 0, blocks = 0, weak = 0;
+		for (uint32_t k = 0, ones = 0; t && k < t->count + 60; k++) {
+			uint32_t const at = k % t->count, bit = t->cells[at >> 3] >> (~at & 7) & 1;
+			// (a header's or a block's first byte, after a sync)
+			if (!bit && ones >= 10 && k >= 40) {
+				uint32_t first = 0;
+				for (unsigned i = 0; i < 10; i++) {
+					uint32_t const next = (at + i) % t->count;
+					first = first << 1 | (t->cells[next >> 3] >> (~next & 7) & 1);
+				}
+				headers += first == 0x149, blocks += first == 0x157;
+			}
+			ones = bit ? ones + 1 : 0;
+			cells += k < t->count && t->weak && t->weak[at >> 3] >> (~at & 7) & 1;
+		}
+		weak = cells;
+		check("a lost track has all of its sectors again", !test ? headers >= SECTORS && headers <= SECTORS + 1 : headers == 2, 1);
+		// (what was in the others isn't known, as the two that are left aren't as formatting leaves them)
+		check("the ones it had and sector 1 have data", !test ? blocks >= 3 && blocks <= 4 : blocks == 2, 1);
+		check("and there's a patch behind sector 1", weak >= 20 && weak <= 100, !test);
+		arqDiskClose(disk);
+	}
+}
+
 int main(void) {
 	sectorImage(80, 2, 9);
 	sectorImage(80, 1, 9);
@@ -1904,6 +1972,7 @@ int main(void) {
 	nibHeaders();
 	nibOwnHeader();
 	nibFillers();
+	nibLostTrack();
 	nibNoisyGap();
 	nibMidSector();
 	nibAlike();
