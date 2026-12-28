@@ -19,10 +19,15 @@ static void put16(uint8_t* to, unsigned n) { to[0] = (uint8_t) (n >> 8), to[1] =
 static void put32(uint8_t* to, uint32_t n) { put16(to, n >> 16), put16(to + 2, n & 0xffff); }
 static unsigned get16(const uint8_t* from) { return (unsigned) from[0] << 8 | from[1]; }
 static uint32_t get32(const uint8_t* from) { return (uint32_t) get16(from) << 16 | get16(from + 2); }
-static void address(uint8_t* to, int32_t sector, bool red, bool relative) {
+static unsigned number(const struct AtapiDrive* d, uint8_t n) { return d->bcd ? BCD_to_U8(n) : n; }
+static int32_t placeAt(const struct AtapiDrive* d, const uint8_t* from) { return (int32_t) (number(d, from[0]) * 4500 + number(d, from[1]) * 75 + number(d, from[2])) - 150; }
+static void address(const struct AtapiDrive* d, uint8_t* to, int32_t sector, bool red, bool relative) {
 	if (red) {
 		uint32_t const n = relative ? (uint32_t) (sector < 0 ? -sector : sector) : (uint32_t) (sector + 150);
 		to[0] = 0, to[1] = (uint8_t) (n / 4500), to[2] = (uint8_t) (n / 75 % 60), to[3] = (uint8_t) (n % 75);
+		for (unsigned i = 1; i < 4 && d->bcd; i++) {
+			to[i] = U8_to_BCD(to[i]);
+		}
 	} else {
 		put32(to, (uint32_t) sector);
 	}
@@ -328,14 +333,14 @@ static bool contents(struct AtapiDrive* d, struct Atapi* a, int64_t now) {
 			to[n] = to[n + 3] = 0;
 			to[n + 1] = (uint8_t) (0x10 | t->control);
 			to[n + 2] = (uint8_t) (track > last ? 0xaa : track);
-			address(to + n + 4, (int32_t) t->lba, red, false);
+			address(d, to + n + 4, (int32_t) t->lba, red, false);
 		}
 		to[2] = (uint8_t) first, to[3] = (uint8_t) last;
 	} else if (format == 1) {
 		to[2] = to[3] = 1;
 		to[4] = to[7] = 0;
 		to[5] = (uint8_t) (0x10 | d->toc.tracks[first].control), to[6] = (uint8_t) first;
-		address(to + 8, (int32_t) d->toc.tracks[first].lba, red, false);
+		address(d, to + 8, (int32_t) d->toc.tracks[first].lba, red, false);
 		n = 12;
 	} else if (format == 2) {
 		to[2] = to[3] = 1;
@@ -395,8 +400,8 @@ static bool subChannel(struct AtapiDrive* d, struct Atapi* a, int64_t now) {
 				from = 4500 * BCD_to_U8(q[3]) + 75 * BCD_to_U8(q[4]) + BCD_to_U8(q[5]);
 				from = to[7] ? from : -from;
 			}
-			address(to + 8, at, p[1] & 2, false);
-			address(to + 12, from, p[1] & 2, true);
+			address(d, to + 8, at, p[1] & 2, false);
+			address(d, to + 12, from, p[1] & 2, true);
 		} else if (format == 3) {
 			to[6] = (uint8_t) track;
 		}
@@ -515,7 +520,7 @@ static bool obey(struct AtapiDrive* d, struct Atapi* a, int64_t now) {
 		return reads(d, a, p[9] || p[0] == 0xbe ? READS_PARTS : READS_NEC, from, count, now);
 	}
 	case 0xd5: case 0xb9: {
-		int32_t const start = AMSF_to_LBA(p[3], p[4], p[5]), end = AMSF_to_LBA(p[6], p[7], p[8]);
+		int32_t const start = placeAt(d, p + 3), end = placeAt(d, p + 6);
 		a->flags = p[9], a->sub = p[10] & 7;
 		if (end < start || (a->sub != 0 && a->sub != 2)) {
 			return isWrong(a);
@@ -536,7 +541,7 @@ static bool obey(struct AtapiDrive* d, struct Atapi* a, int64_t now) {
 		discReadRaw(d->disc, from, raw);
 		memset(to, 0, 8);
 		to[0] = raw[15];
-		address(to + 4, from, p[1] & 2, false);
+		address(d, to + 4, from, p[1] & 2, false);
 		gives(d, a, 8, get16(p + 7), now);
 		return true;
 	}
@@ -563,14 +568,14 @@ static bool obey(struct AtapiDrive* d, struct Atapi* a, int64_t now) {
 		break;
 	}
 	case 0x47: {
-		int32_t const start = p[3] == 0xff && p[4] == 0xff && p[5] == 0xff ? here : AMSF_to_LBA(p[3], p[4], p[5]);
-		if (!plays(d, a, start, AMSF_to_LBA(p[6], p[7], p[8]))) {
+		int32_t const start = p[3] == 0xff && p[4] == 0xff && p[5] == 0xff ? here : placeAt(d, p + 3);
+		if (!plays(d, a, start, placeAt(d, p + 6))) {
 			return false;
 		}
 		break;
 	}
 	case 0x48: {
-		unsigned const first = p[4], last = p[7] > d->toc.last_track ? d->toc.last_track : p[7];
+		unsigned const first = number(d, p[4]), end = number(d, p[7]), last = end > d->toc.last_track ? d->toc.last_track : end;
 		if (first < d->toc.first_track || first > last) {
 			return isWrong(a);
 		}
