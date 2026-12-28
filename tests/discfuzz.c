@@ -99,7 +99,8 @@ static void tryPbpMoved(void) {
 	memcpy(psar, "PSISOIMG0000", 12);
 	uint8_t* toc = psar + 0x800;
 	toc[17] = 0x01;  // one track,
-	toc[29] = 0x16;  // of 16 sectors,
+	toc[28] = 0x02;  // of 16 sectors (the lead-out at 00:02:16),
+	toc[29] = 0x16;
 	toc[30] = 0x41;
 	toc[32] = 0x01;
 	toc[38] = 0x02;  // from 00:02:00
@@ -239,7 +240,7 @@ static void tryPbp(const char* name, int tracks, const int32_t* starts, int32_t 
 	toc[12] = 0xA1;
 	toc[17] = bcd(tracks);
 	toc[22] = 0xA2;
-	putMsf(toc + 27, length);
+	putMsf(toc + 27, length + 150);
 	for (int i = 0; i < tracks; i++) {
 		uint8_t* e = toc + 30 + i * 10;
 		e[0] = i ? 0x01 : 0x41;
@@ -266,6 +267,14 @@ static void tryPbp(const char* name, int tracks, const int32_t* starts, int32_t 
 		good = good && t.tracks[x].lba > t.tracks[x - 1].lba;
 	}
 	good = good && t.tracks[100].lba > t.tracks[tracks].lba;
+	// The lead-out where the table has it, when its tracks are in order and in the image
+	bool sound = starts[tracks - 1] < length;
+	for (int x = 1; x < tracks; x++) {
+		sound = sound && starts[x] > starts[x - 1];
+	}
+	if (sound) {
+		good = good && (int32_t) t.tracks[100].lba == length;
+	}
 	// A track the table places soundly stays there
 	if (tracks > 1 && starts[1] > starts[0] && (tracks == 2 || starts[2] > starts[1])) {
 		good = good && (int32_t) t.tracks[2].lba == starts[1];

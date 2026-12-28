@@ -1309,13 +1309,14 @@ static struct Disc* openPbp(const char* path, int index) {
 	fseek(f, base, SEEK_SET);
 	size_t got = fread(head, 1, sizeof head, f);
 	if (got < 0x4000 + 32 || memcmp(head, "PSISOIMG0000", 12) || !memcmp(head + 0x400, "\0PGD", 4)) goto fail;
-	// The TOC: A0, A1 (the last track), A2 (the image's length), then the tracks
+	// The TOC: A0, A1 (the last track), A2 (the lead-out's address, so the image's length 2 seconds on),
+	// then the tracks
 	const uint8_t* toc = head + 0x800;
 	int tracks = BCD_to_U8(toc[10 + 7]);
 	if (tracks < 1 || tracks > 99) goto fail;
 	d->first = 1;
 	d->last = tracks;
-	int32_t length = (BCD_to_U8(toc[20 + 7]) * 60 + BCD_to_U8(toc[20 + 8])) * 75 + BCD_to_U8(toc[20 + 9]);
+	int32_t length = (BCD_to_U8(toc[20 + 7]) * 60 + BCD_to_U8(toc[20 + 8])) * 75 + BCD_to_U8(toc[20 + 9]) - 150;
 	for (int i = 0; i < tracks; i++) {
 		const uint8_t* e = toc + 30 + i * 10;
 		int number = BCD_to_U8(e[2]);
