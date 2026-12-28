@@ -1143,6 +1143,30 @@ static void nibLongSyncs(const uint8_t* b, uint8_t* out) {
 	memset(out + to, b[NIB_TRACK - 1], NIB_TRACK - to);
 }
 
+// One protection has a sync of 15 cells before each of its sectors, which begin with 49 four times and EE. What wrote the file got a byte of
+// FF from most of those and missed it at others, so the turns differ and the loader finds fewer sectors. Where some have it, they all do.
+static bool nibMissedSyncs(const uint8_t* b, uint8_t* out) {
+	enum { BEFORE = 0x7F, SOME = 4 };
+	static const uint8_t head[] = { 0x49, 0x49, 0x49, 0x49, 0xEE };
+	uint32_t with = 0, without = 0;
+	for (uint32_t n = 1; n + sizeof(head) <= NIB_TRACK; n++) {
+		bool const here = !memcmp(b + n, head, sizeof(head));
+		with += here && b[n - 1] == 0xFF, without += here && b[n - 1] == BEFORE;
+	}
+	if (with < SOME || !without) {
+		return false;
+	}
+	for (uint32_t n = 0, to = 0; to < NIB_TRACK; n++) {
+		if (n && n + sizeof(head) <= NIB_TRACK && b[n - 1] == BEFORE && !memcmp(b + n, head, sizeof(head))) {
+			out[to++] = 0xFF;
+		}
+		if (to < NIB_TRACK) {
+			out[to++] = b[n];
+		}
+	}
+	return true;
+}
+
 // Dumps known to have lost most of track 32 by the CRC of what the file has there: it goes on with track 31 after some sectors, or with
 // nothing. One maker's loader reads sector 1 twice and wants what's behind it to differ, as there's a patch that nobody wrote
 static const uint32_t nibLost[] = { 0xC02D5D60, 0x390133E7, 0x6883FBA4, 0xEDDB82C8, 0x7B92D1AD, 0xF448354E };
@@ -1234,8 +1258,9 @@ static bool nibTrack(const uint8_t* file, size_t size, unsigned half, struct Arq
 	if (!b) {
 		return false;
 	}
-	uint8_t real[NIB_TRACK], mended[NIB_TRACK];
+	uint8_t real[NIB_TRACK], mended[NIB_TRACK], synced[NIB_TRACK];
 	b = nibMend(b, mended) ? mended : b;
+	b = nibMissedSyncs(b, synced) ? synced : b;
 	if (speed == 2) {
 		nibLongSyncs(b, real);
 		b = real;

@@ -2041,6 +2041,38 @@ static void nibBlankInside(void) {
 	arqDiskClose(disk);
 }
 
+// Sectors that begin with 49 four times and EE after a sync of 15 cells, whose FF the file has on one turn and lacks on the other: they all
+// have it on the track, which is as long as with every one of them
+static void nibMissed(void) {
+	enum { TRACK = 8192, SECTORS = 22, SIZE = 325, TURN = SECTORS * SIZE };
+	static uint8_t disk[TURN], nib[256 + TRACK];
+	uint32_t seed = 5;
+	for (uint32_t k = 0; k < TURN; k++) {
+		static const uint8_t bytes[8] = { 0xD7, 0x65, 0xA9, 0xD6, 0x5A, 0xB5, 0x96, 0xAD }, head[7] = { 0x7F, 0xFF, 0x49, 0x49, 0x49, 0x49, 0xEE };
+		seed = seed * 1103515245 + 12345;
+		disk[k] = k % SIZE < 7 ? head[k % SIZE] : bytes[seed >> 16 & 7];
+	}
+	memset(nib, 0, sizeof(nib));
+	memcpy(nib, "MNIB-1541-RAW\1\0\0", 16);
+	nib[16] = 42, nib[17] = 2;
+	for (uint32_t k = 200, to = 0; to < TRACK; k++) {
+		bool const missed = k % SIZE == 1 && k / SIZE % 3 == 1;
+		if (!missed) {
+			nib[256 + to++] = disk[k % TURN];
+		}
+	}
+	struct ArqDisk* const opened = arqDiskOpenCommodore(nib, sizeof(nib));
+	const struct ArqDiskTrack* const t = opened ? arqDiskTrack(opened, 40, 0) : NULL;
+	unsigned syncs = 0, ones = 0;
+	for (uint32_t n = 0; t && n < t->count; n++) {
+		ones = t->cells[n >> 3] >> (~n & 7) & 1 ? ones + 1 : 0;
+		syncs += ones == 15;
+	}
+	check("syncs the file missed: every sector has one", syncs, SECTORS);
+	check("syncs the file missed: the turn", t ? t->count : 0, TURN * 8);
+	arqDiskClose(opened);
+}
+
 int main(void) {
 	sectorImage(80, 2, 9);
 	sectorImage(80, 1, 9);
@@ -2070,6 +2102,7 @@ int main(void) {
 	nibHugeSync();
 	nibOwnMarks();
 	nibBlankInside();
+	nibMissed();
 	nibNoisyGap();
 	nibMidSector();
 	nibAlike();
