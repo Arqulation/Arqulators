@@ -52,7 +52,7 @@ static bool absent(const struct Upd765* f, const struct Upd765Drives* d) {
 }
 
 static bool ready(const struct Upd765* f, const struct Upd765Drives* d, unsigned drive) {
-	return f->spinning >= READY_TIME && d->heads[drive] && d->disk[drive];
+	return d->heads[drive] && (d->forced || (f->spinning >= READY_TIME && d->disk[drive]));
 }
 
 // A drive with one head has it whatever the chip asks for
@@ -902,7 +902,7 @@ void upd765Run(struct Upd765* f, const struct Upd765Drives* d, uint32_t time) {
 		if (f->phase == PHASE_EXECUTION) {
 			if (!ready(f, d, unit(f))) {
 				finish(f, ST0_ABNORMAL | ST0_NOT_READY);
-			} else {
+			} else if (d->disk[unit(f)]) {      // (else no index hole comes by either, and it waits until it's reset)
 				part = runTransfer(f, d, part);
 				f->loaded = ticks(f, d, 16u * (f->unload ? f->unload : 16));
 			}
