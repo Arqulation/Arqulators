@@ -856,7 +856,7 @@ void atapiPower(struct AtapiDrive* d, struct Atapi* a) {
 
 void atapiLoaded(struct AtapiDrive* d, struct Atapi* a, struct Disc* disc) {
 	holds(d, disc);
-	if (!disc == a->hasDisc) {
+	if ((disc != NULL) != a->hasDisc) {
 		atapiInsert(d, a, disc);
 	}
 	int32_t const most = total(d);
