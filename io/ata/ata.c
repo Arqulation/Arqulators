@@ -20,7 +20,8 @@ enum Doing { NOTHING, DETECTS, TESTS, HELD, COMMAND };
 enum { HUNKS = 8 };                    // read ahead of the game
 
 struct AtaDisk {
-	chd_file* chd;
+	chd_file* chd;                    // NULL with a store
+	struct AtaStore store;
 	uint8_t* hunks[HUNKS];
 	uint32_t held[HUNKS], hunkSize, sectorsAll;
 	unsigned next;
@@ -71,7 +72,7 @@ uint16_t* ataIdentity(struct AtaDisk* d) {
 size_t ataAbout(struct AtaDisk* d, const char tag[4], void* data, size_t size) {
 	uint32_t const code = (uint32_t) (uint8_t) tag[0] << 24 | (uint32_t) (uint8_t) tag[1] << 16 | (uint32_t) (uint8_t) tag[2] << 8 | (uint8_t) tag[3];
 	uint32_t length = 0;
-	if (chd_get_metadata(d->chd, code, 0, data, (uint32_t) size, &length, NULL, NULL) != CHDERR_NONE) {
+	if (!d->chd || chd_get_metadata(d->chd, code, 0, data, (uint32_t) size, &length, NULL, NULL) != CHDERR_NONE) {
 		return 0;
 	}
 	return length < size ? length : size;
@@ -114,9 +115,26 @@ struct AtaDisk* ataOpen(const char* path, int64_t second, char* problem, size_t 
 	return d;
 }
 
+struct AtaDisk* ataOpenStore(const struct AtaStore* store, unsigned cylinders, unsigned heads, unsigned sectors, int64_t second) {
+	if (!cylinders || cylinders > 0xFFFFF || !heads || heads > 16 || !sectors || sectors > 255) {
+		return NULL;
+	}
+	struct AtaDisk* const d = calloc(1, sizeof(*d));
+	if (d) {
+		d->store = *store;
+		d->cylinders = cylinders, d->heads = heads, d->sectors = sectors, d->sectorsAll = cylinders * heads * sectors;
+		d->second = second;
+		identify(d);
+	}
+	return d;
+}
+
 static bool sectorRead(struct AtaDisk* d, const struct AtaKept* k, uint32_t number, uint8_t* data) {
 	if (number >= d->sectorsAll) {
 		return false;
+	}
+	if (d->store.read) {
+		return d->store.read(d->store.on, number, data);
 	}
 	for (uint32_t i = 0; i < k->count; i++) {
 		if (k->numbers[i] == number) {
@@ -142,6 +160,9 @@ static bool sectorRead(struct AtaDisk* d, const struct AtaKept* k, uint32_t numb
 }
 
 static bool sectorWrite(const struct AtaDisk* d, struct AtaKept* k, uint32_t number, const uint8_t* data) {
+	if (d->store.write) {
+		return number < d->sectorsAll && d->store.write(d->store.on, number, data);
+	}
 	uint32_t i = 0;
 	while (i < k->count && k->numbers[i] != number) {
 		i++;

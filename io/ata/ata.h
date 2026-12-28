@@ -37,6 +37,12 @@ struct Ata {                          // part of a board's state
 };
 
 struct AtaDisk* ataOpen(const char* path, int64_t second, char* problem, size_t size);  // second: units of time in one; NULL if it can't be, with why
+struct AtaStore {                     // or a machine's own place for the sectors, for one that writes all over its disk: AtaKept can be NULL then
+	bool (*read)(void* on, uint32_t number, uint8_t* data);
+	bool (*write)(void* on, uint32_t number, const uint8_t* data);
+	void* on;
+};
+struct AtaDisk* ataOpenStore(const struct AtaStore* store, unsigned cylinders, unsigned heads, unsigned sectors, int64_t second);  // NULL if it can't be
 void ataClose(struct AtaDisk* d);
 size_t ataAbout(struct AtaDisk* d, const char tag[4], void* data, size_t size);  // what its image has under a tag besides ("KEY ", "CIS "): how many bytes, 0 for none
 uint16_t* ataIdentity(struct AtaDisk* d);          // 256 words, for a board whose game asks for a certain disk
