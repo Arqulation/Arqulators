@@ -3,6 +3,8 @@
  * SPDX-License-Identifier: GPL-2.0-or-later */
 #include "atapi.h"
 
+#include <stdio.h>
+
 enum { BUSY = 0x80, READY = 0x40, DONE = 0x10, DRQ = 8, FAILED = 1 };
 enum { IS_COMMAND = 1, IS_IN = 2 };
 enum Doing { NOTHING, ASKS, RUNS, READS, ENDS, RESETS, HELD };
@@ -12,6 +14,7 @@ enum { PLAYS = 0x11, PAUSED, PLAYED, BROKE, SILENT };
 enum { READS_DATA, READS_PARTS, READS_NEC };
 enum { LEADOUT = 100, BUFFERED = 64 };   // (a buffer of 128 KB)
 
+static const char* nameOf(const struct AtapiDrive* d) { return d->name ? d->name : "ARQ     CD-ROM DRIVE    1.0 "; }
 static int64_t microseconds(const struct AtapiDrive* d, int64_t n) { return n * d->second / 1000000; }
 
 static void put16(uint8_t* to, unsigned n) { to[0] = (uint8_t) (n >> 8), to[1] = (uint8_t) n; }
@@ -426,7 +429,7 @@ static bool obey(struct AtapiDrive* d, struct Atapi* a, int64_t now) {
 	if (p[0] == 0x12) {
 		memset(to, 0, 36);
 		to[0] = 5, to[1] = 0x80, to[3] = 0x21, to[4] = 31;
-		memcpy(to + 8, "ARQ     CD-ROM DRIVE    1.0 ", 28);
+		memcpy(to + 8, nameOf(d), 28);
 		if (p[1] & 1) {
 			return isWrong(a);
 		}
@@ -619,7 +622,15 @@ static void selected(struct Atapi* a) {
 // --- The registers ---
 
 static void identify(struct AtapiDrive* d, struct Atapi* a, int64_t now) {
-	static char const model[] = "ARQ CD-ROM DRIVE                        ", version[] = "1.0     ";
+	// (The maker, a space and the drive)
+	char const* const name = nameOf(d);
+	char model[41], version[9];
+	int maker = 8;
+	while (maker && name[maker - 1] == ' ') {
+		maker--;
+	}
+	snprintf(model, sizeof(model), "%.*s %-39.16s", maker, name, name + 8);
+	snprintf(version, sizeof(version), "%-8.4s", name + 24);
 	uint8_t* const to = a->buffer;
 	memset(to, 0, 512);
 #define WORD(n, data) (to[2 * (n)] = (uint8_t) (data), to[2 * (n) + 1] = (uint8_t) ((data) >> 8))

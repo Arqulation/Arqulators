@@ -19,6 +19,7 @@ struct AtapiDrive {                   // the host's side, in no state
 	struct Toc toc;
 	int64_t second;                   // units of time in one
 	unsigned speed;                   // times 75 sectors a second
+	const char* name;                 // the maker in 8 characters, the drive in 16 and its version in 4, or NULL: some drivers take only their maker's
 	int32_t heard;                    // the sector whose samples are here
 	uint8_t samples[2352];
 };
