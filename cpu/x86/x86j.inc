@@ -3350,6 +3350,10 @@ static bool x86jView_(void) {
 // From a block to the next for as long as there is one, and why it ended; 0 when nothing was done
 static int x86jBlocks_(void) {
 	struct X86jFrame* const f = x86jFrame_;
+	// (Code in a ROM isn't compiled: that is known before anything else is looked at)
+	if (!(x86.cr0 & X86_PG) && !X86J_IS_RAM((x86.base[X86_CS] + x86.ip) & X86J_LINES)) {
+		return 0;
+	}
 	x86jView_();
 	uint32_t at;
 	if (!x86jWhere_(x86.ip, &at)) {
