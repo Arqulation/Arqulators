@@ -3009,7 +3009,7 @@ static bool x86jView_(void) {
 		last |= (uint64_t) x86.rights[s] << 8 * s;
 	}
 	last |= (uint64_t) (uint8_t) ((x86.cpl == 3) << 1 | (x86.cr0 & X86_PG ? 4 : 0) | (x86.cr0 & X86_WP ? 8 : 0) | (x86.cpl ? 16 : 0) | (x86.cr0 & X86_PE ? 32 : 0)) << 48;
-	last |= (uint64_t) ((X86J_LINES >> 20 & 1) | (x86.flags & X86_VM ? 2 : 0) | (x86.flags & X86_VM && x86pIopl_() == 3 ? 4 : 0) | x86jCpu << 3) << 56;
+	last |= (uint64_t) ((X86J_LINES >> 20 & 1) | (x86.flags & X86_VM ? 2 : 0) | ((x86.flags & X86_VM ? 3 : x86.cpl) <= x86pIopl_() ? 4 : 0) | x86jCpu << 3) << 56;
 	memcpy(about + 48, &last, 8);
 	if (!memcmp(about, x86j_.about, sizeof(about))) {
 		return true;
@@ -3032,7 +3032,7 @@ static bool x86jView_(void) {
 	} else if (x86.flags & X86_VM) {
 		v.mode |= J_IN_REAL | (x86pIopl_() == 3 ? J_TRUSTED : 0);
 	} else {
-		v.mode |= x86.cpl ? 0 : J_TRUSTED;
+		v.mode |= x86.cpl <= x86pIopl_() ? J_TRUSTED : 0;
 	}
 	for (unsigned s = 0; s < 6; s++) {
 		// (Most often one has changed)
