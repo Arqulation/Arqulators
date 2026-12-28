@@ -503,11 +503,7 @@ static void stubs(struct Jit* j, struct A64* e) {
 		if (uncached) {
 			a64_eor_w_imm(e, W0, W0, (uint32_t) VARIANT_UNCACHED << 28);
 		}
-#ifdef V810_OWN_BUS
-		a64_mov_w_imm(e, W1, V810JIT_AFTER(0x06u << 10)); // a JMP's
-#else
-		a64_mov_w_imm(e, W1, 0);
-#endif
+		a64_mov_w_imm(e, W1, AFTER_JUMP);
 		emitGo(e, stubExit);
 	}
 

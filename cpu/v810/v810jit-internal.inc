@@ -27,6 +27,13 @@ enum {
 #endif
 };
 
+// What is left after a JMP to where no block is
+#ifdef V810_OWN_BUS
+#define AFTER_JUMP V810JIT_AFTER(0x06u << 10)
+#else
+#define AFTER_JUMP 0x80000000u // (nothing, but told from an event)
+#endif
+
 enum Kind {
 	K_MOV, K_ADD, K_SUB, K_CMP, K_SHL, K_SHR, K_SAR, K_JMP, K_MUL, K_MULU, K_OR, K_AND, K_XOR, K_NOT, K_MOVI, K_ADDI, K_SETF, K_CMPI,
 	K_SHLI, K_SHRI, K_SARI, K_BCOND, K_MOVEA, K_ADDI16, K_JR, K_JAL, K_ORI, K_ANDI, K_XORI, K_MOVHI, K_LOAD, K_STORE, K_STEP, K_END,

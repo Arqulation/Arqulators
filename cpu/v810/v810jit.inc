@@ -985,14 +985,9 @@ bool V810JIT_NAME(Run)(V810JIT_BUS* f) {
 			break;
 		}
 	}
-	// (From inside a block, the exact processor goes on until a branch)
+	// (From inside a block, the exact processor goes on until a branch. Where a JMP went, one may start.)
 	uint32_t const now = c->pc;
-	j->next = now;
-#ifdef V810_OWN_BUS
-	if (!j->h.raw && j->h.after == V810JIT_AFTER(0x06u << 10)) {
-		j->next = 1; // where a JMP goes and no block is yet, one may start
-	}
-#endif
+	j->next = !j->h.raw && j->h.after == AFTER_JUMP ? 1 : now;
 	if (++j->exits[1] % IDLE_SAMPLE == 0) {
 		nominate(j, now);
 	}
