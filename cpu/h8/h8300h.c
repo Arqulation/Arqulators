@@ -588,7 +588,7 @@ static void plan(struct H8* c) {
 	due = c->converted && c->converted < due ? c->converted : due;
 	c->due = due == INT64_MAX ? 0 : due;
 }
-static void catchUp(struct H8* c) {
+static void catchUpDue(struct H8* c) {
 	while (c->due && c->clock >= c->due) {
 		int64_t const now = c->due;
 		for (unsigned n = 0; n < H8_SERIALS; n++) {
@@ -603,6 +603,11 @@ static void catchUp(struct H8* c) {
 		dogTo(c, now);
 		converterTo(c, now);
 		plan(c);
+	}
+}
+static inline void catchUp(struct H8* c) {  // (on every access: the loop only when something is due)
+	if (c->due && c->clock >= c->due) {
+		catchUpDue(c);
 	}
 }
 void h8Trigger(struct H8* c, bool level) {
@@ -937,7 +942,7 @@ static bool smallWrite16(struct H8* c, uint32_t at, uint16_t data) {  // the reg
 static bool own(uint32_t at) {
 	return at >= OWN_HIGH || (at & ~0xFFU) == OWN_LOW;
 }
-static uint8_t load(struct H8* c, uint32_t at) {
+static inline uint8_t load(struct H8* c, uint32_t at) {
 	if (at <= bus->romMask) {
 		return bus->rom[at];
 	}
