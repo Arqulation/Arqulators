@@ -345,6 +345,20 @@ static bool nibGood(const uint8_t* b, uint32_t size) {
 
 static unsigned bitOf(const uint8_t* b, uint32_t n) { return b[n >> 3] >> (~n & 7) & 1; }
 
+// Whether a sector with the right sum begins at a cell
+static bool goodAt(const struct ArqDiskTrack* t, uint32_t from) {
+	enum { SECTOR = 325 };
+	uint8_t block[SECTOR];
+	if (from + SECTOR * 8 >= t->count) {
+		return false;
+	}
+	for (unsigned i = 0; i < SECTOR; i++) {
+		unsigned const at = from + i * 8, shift = at & 7;
+		block[i] = (uint8_t) ((t->cells[at >> 3] << 8 | (shift ? t->cells[(at >> 3) + 1] : 0)) >> (8 - shift));
+	}
+	return nibGood(block, SECTOR);
+}
+
 // Whether most of the fluxes in some cells come evenly, three cells apart or more: a gap that a drive's clock slips in now and then
 static bool even(const uint8_t* b, uint32_t from, uint32_t to) {
 	uint32_t ones = 0, same = 0, last = from, apart = 0;
@@ -435,6 +449,39 @@ static void nibPatches(struct ArqDiskTrack* t) {
 	}
 }
 
+// Where a few bytes after a sector's end stop, when they're like nothing anyone writes (no pattern comes again in them) and six bytes of
+// steady filler follow them up to the next sync: or 0
+static uint32_t nibGarbled(const struct ArqDiskTrack* t, uint32_t from) {
+	enum { SYNC = 20, LEAST = 34, MOST = 72, FILLER = 48, FILLED = 56, FAR = 160 };  // (the noise can have ten 1s in it)
+	uint32_t sync = from, ones = 0;
+	while (sync < t->count && sync < from + FAR && ones < SYNC) {
+		ones = bitOf(t->cells, sync++) ? ones + 1 : 0;
+	}
+	if (ones < SYNC) {
+		return 0;
+	}
+	sync -= SYNC;
+	uint32_t to = sync;
+	while (to > from + 8 && bitOf(t->cells, to - 1) == bitOf(t->cells, to - 9)) {
+		to--;
+	}
+	to -= 8;
+	if (to < from + LEAST || to > from + MOST || sync - to < FILLER || sync - to > FILLED) {
+		return 0;
+	}
+	static const uint8_t EVERY[] = { 2, 3, 4, 5, 8 };
+	for (unsigned i = 0; i < sizeof EVERY; i++) {
+		uint32_t same = 0, all = to - from - EVERY[i];
+		for (uint32_t n = from + EVERY[i]; n < to; n++) {
+			same += bitOf(t->cells, n) == bitOf(t->cells, n - EVERY[i]);
+		}
+		if (same * 4 >= all * 3) {
+			return 0;
+		}
+	}
+	return to;
+}
+
 // The same right after a sector of DOS's whose sum is right, where writing stopped: there two such runs are enough. They can begin in the two
 // bytes after the sum already, which say nothing. A protection reads on past the sector, and wants the bytes there to change.
 static void nibEnds(struct ArqDiskTrack* t) {
@@ -449,12 +496,7 @@ static void nibEnds(struct ArqDiskTrack* t) {
 		if (!sync) {
 			continue;
 		}
-		uint8_t block[SECTOR];
-		for (unsigned i = 0; i < SECTOR; i++) {
-			unsigned const at = n + i * 8, shift = at & 7;
-			block[i] = (uint8_t) ((t->cells[at >> 3] << 8 | (shift ? t->cells[(at >> 3) + 1] : 0)) >> (8 - shift));
-		}
-		if (!nibGood(block, SECTOR)) {
+		if (!goodAt(t, n)) {
 			continue;
 		}
 		uint32_t from = 0, last = 0, runs = 0, zeros = 0, longest = 0;
@@ -472,6 +514,11 @@ static void nibEnds(struct ArqDiskTrack* t) {
 		}
 		if (runs >= 2 && longest >= LONG && !nibFiller(t->cells, from, last)) {
 			setWeak(t, from, last);
+			continue;
+		}
+		uint32_t const end = n + SECTOR * 8, stop = nibGarbled(t, end);
+		if (stop) {
+			setWeak(t, end, stop);
 		}
 	}
 }
@@ -485,11 +532,29 @@ static bool hasSync(const uint8_t* cells, uint32_t from, uint32_t to) {
 	return ones >= SYNC;
 }
 
+// Whether a cell is in a sector with the right sum
+static bool inGood(const struct ArqDiskTrack* t, uint32_t cell) {
+	enum { SYNC = 10, SECTOR = 325 * 8 };
+	uint32_t ones = 0;
+	for (uint32_t n = cell; n-- && cell - n <= SECTOR + SYNC;) {
+		ones = bitOf(t->cells, n) ? ones + 1 : 0;
+		if (ones == SYNC) {
+			uint32_t from = n + SYNC;
+			while (from < cell && bitOf(t->cells, from)) {
+				from++;
+			}
+			return goodAt(t, from);
+		}
+	}
+	return false;
+}
+
 // Filler of one byte for long, a few odd ones, then filler of another: writing stopped there and began again. A drive comes out of such a
 // place some cells early or late, not the same each time, and what follows, up to a sync, is in step with its bytes only now and then. A
 // protection without syncs waits for the turn when it is. (Where the odd ones have a sync themselves, what follows is in step again at once. The DOS
 // needs that one where the way to the next is longer than it waits. And 55 and AA are the same cells one apart:
-// on a track without any sync nothing is out of step after them, and a protection may count the odd bytes.)
+// on a track without any sync nothing is out of step after them, and a protection may count the odd bytes. Nor is it a join
+// where it's all the data of a sector with the right sum.)
 static void nibJoins(struct ArqDiskTrack* t) {
 	enum { FILLER = 64, ODD = 8, AROUND = 8 };
 	const uint8_t* const b = t->cells;
@@ -505,7 +570,7 @@ static void nibJoins(struct ArqDiskTrack* t) {
 		bool const alike = b[n] + was == 0xFF && (was == 0x55 || was == 0xAA);
 		// (A sync is no filler: where one begins is where it was written)
 		if (end - n >= FILLER && b[n] != 0xFF) {
-			if (ended && n - ended <= ODD && b[n] != was && !(alike && plain) && !hasSync(b, ended * 8, n * 8)) {
+			if (ended && n - ended <= ODD && b[n] != was && !(alike && plain) && !hasSync(b, ended * 8, n * 8) && !inGood(t, ended * 8)) {
 				setWeak(t, (ended - AROUND) * 8, (n + AROUND) * 8);
 			}
 			ended = end, was = b[n];

@@ -1642,8 +1642,16 @@ static void nibFillerSync(void) {
 static void nibSectorEnd(void) {
 	enum { TURN = 7142, TRACK = 8192, BLOCK = 361 };
 	static const uint8_t bytes[8] = { 0x49, 0x65, 0xA9, 0xD6, 0x5A, 0xB5, 0x96, 0xAD }, codes[16] = { 10, 11, 18, 19, 14, 15, 22, 23, 9, 25, 26, 27, 13, 29, 30, 21 };
-	static const uint8_t end[] = { 0xA0, 0xE1, 0xD2, 0xD2, 0xCC, 0xCA, 0xCD, 0x40, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55 };
-	for (unsigned good = 0; good < 2; good++) {
+	// (what was heard has long runs of 0s, or none; ten 1s in a row; or it's the end of a sector of zeros that was there before)
+	enum { ENDS = 4 };
+	static const uint8_t ends[ENDS][14] = {
+		{ 0xA0, 0xE1, 0xD2, 0xD2, 0xCC, 0xCA, 0xCD, 0x40, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55 },
+		{ 0xAD, 0xB5, 0xF9, 0xFF, 0x3C, 0xFC, 0xF1, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55 },
+		{ 0xAD, 0xB5, 0xE4, 0xFE, 0xFB, 0xFF, 0x0A, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA },
+		{ 0xAD, 0xB5, 0x4A, 0x52, 0x94, 0xA5, 0x29, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55 } };
+	for (unsigned test = 0; test < ENDS * 2; test++) {
+		unsigned const good = test & 1;
+		const uint8_t* const end = ends[test / 2];
 		static uint8_t turn[TURN], nib[256 + TRACK];
 		uint32_t seed = 7;
 		for (uint32_t k = 0; k < TURN; k++) {
@@ -1663,7 +1671,8 @@ static void nibSectorEnd(void) {
 			unsigned const nibble = k / 5, value = nibble & 1 ? sector[nibble / 2] & 15 : sector[nibble / 2] >> 4;
 			at[k / 8] |= (uint8_t) ((codes[value] >> (4 - k % 5) & 1) << (7 - k % 8));
 		}
-		memcpy(at + 323, end, sizeof(end));
+		memcpy(at + 323, end, sizeof(ends[0]));
+		memset(at + 336, 0xFF, BLOCK - 5 - 336);
 		memset(nib, 0, sizeof(nib));
 		memcpy(nib, "MNIB-1541-RAW\1\0\0", 16);
 		nib[16] = 2, nib[17] = 2;
@@ -1677,7 +1686,44 @@ static void nibSectorEnd(void) {
 			weak += t->weak[k >> 3] >> (~k & 7) & 1;
 		}
 		check("a sector's end has a track", t != NULL, 1);
-		check(good ? "and what follows a good sector is weak" : "and what follows a bad one isn't", weak >= 50 && weak <= 64, good);
+		check(good ? "and what follows a good sector is weak" : "and what follows a bad one isn't", test / 2 == ENDS - 1 ? weak > 0 : weak >= 34 && weak <= 64, good && test / 2 < ENDS - 1);
+		arqDiskClose(disk);
+	}
+}
+
+// A sector's data can be two long fillers with a few bytes between them. That's no join, so none of it is weak: unless its sum is wrong.
+static void nibGoodFillers(void) {
+	enum { TURN = 7142, TRACK = 8192, BLOCK = 361 };
+	static const uint8_t bytes[8] = { 0x49, 0x65, 0xA9, 0xD6, 0x5A, 0xB5, 0x96, 0xAD }, codes[16] = { 10, 11, 18, 19, 14, 15, 22, 23, 9, 25, 26, 27, 13, 29, 30, 21 };
+	for (unsigned good = 0; good < 2; good++) {
+		static uint8_t turn[TURN], nib[256 + TRACK];
+		uint32_t seed = 7;
+		for (uint32_t k = 0; k < TURN; k++) {
+			seed = seed * 1103515245 + 12345;
+			turn[k] = k % BLOCK < 5 && k < TURN - 20 ? 0xFF : bytes[seed >> 16 & 7];
+		}
+		uint8_t* const at = turn + 2 * BLOCK + 5;
+		uint8_t sector[260] = { 7 };
+		for (unsigned k = 1; k < 257; k++) {
+			sector[k] = k < 120 ? 0x0F : k < 123 ? (uint8_t) (k * 29) : 0xF0;  // (55 and AA on the disk)
+			sector[257] ^= sector[k];
+		}
+		sector[257] ^= good ? 0 : 1;
+		memset(at, 0, 325);
+		for (unsigned k = 0; k < 2600; k++) {
+			unsigned const nibble = k / 5, value = nibble & 1 ? sector[nibble / 2] & 15 : sector[nibble / 2] >> 4;
+			at[k / 8] |= (uint8_t) ((codes[value] >> (4 - k % 5) & 1) << (7 - k % 8));
+		}
+		memset(nib, 0, sizeof(nib));
+		memcpy(nib, "MNIB-1541-RAW\1\0\0", 16);
+		nib[16] = 2, nib[17] = 2;
+		for (uint32_t k = 0; k < TRACK; k++) {
+			nib[256 + k] = turn[(k + 5) % TURN];
+		}
+		struct ArqDisk* const disk = arqDiskOpenCommodore(nib, sizeof(nib));
+		const struct ArqDiskTrack* const t = disk ? arqDiskTrack(disk, 0, 0) : NULL;
+		check("a sector of two fillers has a track", t != NULL, 1);
+		check("and is weak only with a wrong sum", t && t->weak != NULL, !good);
 		arqDiskClose(disk);
 	}
 }
@@ -1703,6 +1749,7 @@ int main(void) {
 	nibLongTurn();
 	nibPatch();
 	nibJoin();
+	nibGoodFillers();
 	nibNoisyGap();
 	nibMidSector();
 	nibAlike();
