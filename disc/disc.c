@@ -1490,13 +1490,15 @@ fail:
 	return NULL;
 }
 
-// A .ecm by itself: one data track.
-static struct Disc* openEcm(const char* path) {
+// A .ecm by itself, or a .bin a list names with no sheet: one data track.
+static struct Disc* openTrack(const char* path, bool ecm) {
 	struct Disc* d = newDisc();
 	int64_t size;
 	uint8_t head[16];
 	FILE* f = openImage(d, path, &size);
-	if (!f || !d->ecm[0] || size < 2352 || size % 2352 || !readFile(d, f, 0, head, 16)) {
+	// (a .bin's first sector starts with the sync pattern, which tells it from any other .bin)
+	static const uint8_t sync[12] = { 0, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0 };
+	if (!f || (ecm && !d->ecm[0]) || size < 2352 || size % 2352 || !readFile(d, f, 0, head, 16) || (!ecm && memcmp(head, sync, 12))) {
 		discClose(d);
 		return NULL;
 	}
@@ -1516,6 +1518,14 @@ static struct Disc* openEcm(const char* path) {
 	return d;
 }
 
+// A list's .bin: by the sheet of its name beside it (its tracks), else by itself.
+static struct Disc* openListedBin(const char* path) {
+	char cue[1024];
+	sibling(path, ".cue", cue, sizeof cue);
+	struct Disc* d = openCue(cue);
+	return d ? d : openTrack(path, false);
+}
+
 // An image by its kind; a .ccd without its .sub read as the sheet it amounts to.
 static struct Disc* openImageFile(const char* path, int index) {
 	if (hasExtension(path, ".chd")) return openChd(path);
@@ -1526,7 +1536,7 @@ static struct Disc* openImageFile(const char* path, int index) {
 		return d ? d : openCcdSheet(path);
 	}
 	if (hasExtension(path, ".pbp")) return openPbp(path, index);
-	if (hasExtension(path, ".ecm")) return openEcm(path);
+	if (hasExtension(path, ".ecm")) return openTrack(path, true);
 	if (hasExtension(path, ".mds")) return openMds(path);
 	return NULL;
 }
@@ -1550,7 +1560,8 @@ static struct Disc* openIndex(const char* path, int index, int depth) {
 		if (!m3uEntry(path, index, entry, sizeof entry)) return NULL;
 		return openIndex(entry, 0, depth + 1);
 	}
-	struct Disc* d = openImageFile(path, index);
+	// (depth: a .bin from a list; by itself it isn't a disc image, as it may be a cartridge)
+	struct Disc* d = depth && hasExtension(path, ".bin") ? openListedBin(path) : openImageFile(path, index);
 	if (d && playStation) {
 		// (game.bin.ecm's are game.sbi and game.ppf)
 		char base[1024];
