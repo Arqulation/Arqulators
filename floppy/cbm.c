@@ -876,10 +876,32 @@ static void nibBlank(struct ArqDiskTrack* t) {
 	}
 }
 
+// Whether a cell is in a sector's data, by the mark after the last sync before it, and that has a wrong sum
+static bool inBad(const struct ArqDiskTrack* t, uint32_t at) {
+	enum { SYNC = 10, SECTOR = 325 * 8, DATA = 0x55 };
+	for (uint32_t n = at, ones = 0; n && at - n < SECTOR + SYNC; n--) {
+		ones = bitOf(t->cells, n - 1) ? ones + 1 : 0;
+		if (ones < SYNC) {
+			continue;
+		}
+		uint32_t start = n - 1 + SYNC;
+		uint8_t mark = 0;
+		while (start < at && bitOf(t->cells, start)) {
+			start++;
+		}
+		for (uint32_t i = 0; i < 8 && start + i < t->count; i++) {
+			mark = (uint8_t) (mark << 1 | bitOf(t->cells, start + i));
+		}
+		return mark == DATA && start + SECTOR <= t->count && !goodAt(t, start);
+	}
+	return false;
+}
+
 // Blank disk with data after it and no sync between is what a drive makes of it, another time every time: a protection reads such a sector twice
 // and wants it to change. What gives it away is that its 1s, every fourth cell, go on a cell or two off now and then. Filler never does.
+// In a sector's data with a wrong sum, less of it will do.
 static void nibNoise(struct ArqDiskTrack* t) {
-	enum { EVERY = 4, SHORT = 5, NEAR = 24, STRETCHES = 4, LEAST = 256 };
+	enum { EVERY = 4, SHORT = 5, NEAR = 24, STRETCHES = 4, LEAST = 256, FEW = 3, LESS = 192 };
 	uint32_t from = 0, to = 0, stretches = 0, last = 0, first = 0;
 	for (uint32_t n = 0; n <= t->count; n++) {
 		if (n < t->count && !bitOf(t->cells, n)) {
@@ -895,7 +917,8 @@ static void nibNoise(struct ArqDiskTrack* t) {
 			}
 			from = stretches++ ? from : first, to = last;
 		}
-		if (stretches >= STRETCHES && to - from >= LEAST && (n == t->count || n - to > NEAR)) {
+		if (stretches >= FEW && to - from >= LESS && (n == t->count || n - to > NEAR) &&
+				((stretches >= STRETCHES && to - from >= LEAST) || inBad(t, from))) {
 			setWeak(t, from + 1, to);
 			stretches = 0;
 		}

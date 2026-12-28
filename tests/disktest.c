@@ -2013,6 +2013,34 @@ static void nibOwnMarks(void) {
 	}
 }
 
+// A sector with a wrong sum and some 30 bytes of blank disk in it, as a drive heard them: those are weak
+static void nibBlankInside(void) {
+	enum { TURN = 7700, TRACK = 8192, AT = 2000, SECTOR = 325 };
+	static const uint8_t heard[33] = { 0x22, 0x22, 0x22, 0x23, 0x11, 0x11, 0x11, 0x11, 0x18, 0xA2, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22,
+		0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x31, 0x44, 0x44, 0x88, 0xD5 };
+	static uint8_t nib[256 + TRACK];
+	memset(nib, 0, sizeof(nib));
+	memcpy(nib, "MNIB-1541-RAW\1\0\0", 16);
+	nib[16] = 36, nib[17] = 2;
+	uint32_t seed = 1;
+	for (uint32_t k = 0; k < TRACK; k++) {
+		static const uint8_t bytes[8] = { 0x49, 0x65, 0xA9, 0xD6, 0x5A, 0xB5, 0x96, 0xAD };
+		seed = (k % TURN ? seed : 1) * 1103515245 + 12345;
+		uint32_t const at = k % TURN;
+		nib[256 + k] = at >= AT && at < AT + 5 ? 0xFF : at == AT + 5 ? 0x55 : at > AT + 5 && at < AT + 38 ? 0xCE :
+			at >= AT + 38 && at < AT + 71 ? heard[at - AT - 38] : at >= AT + 71 && at < AT + 5 + SECTOR ? 0x55 :
+			at >= AT + 5 + SECTOR && at < AT + 10 + SECTOR ? 0xFF : bytes[seed >> 16 & 7];
+	}
+	struct ArqDisk* const disk = arqDiskOpenCommodore(nib, sizeof(nib));
+	const struct ArqDiskTrack* const t = disk ? arqDiskTrack(disk, 34, 0) : NULL;
+	uint32_t weak = 0;
+	for (uint32_t k = 0; t && t->weak && k < t->count; k++) {
+		weak += t->weak[k >> 3] >> (~k & 7) & 1;
+	}
+	check("blank disk inside a sector is weak", weak > 190 && weak < 264, 1);
+	arqDiskClose(disk);
+}
+
 int main(void) {
 	sectorImage(80, 2, 9);
 	sectorImage(80, 1, 9);
@@ -2041,6 +2069,7 @@ int main(void) {
 	nibLostTrack();
 	nibHugeSync();
 	nibOwnMarks();
+	nibBlankInside();
 	nibNoisyGap();
 	nibMidSector();
 	nibAlike();
