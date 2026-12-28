@@ -54,6 +54,9 @@ struct DisksGame {
 	// out. The second has the game's second disk in it and so on, but for the one that's in the first.
 	unsigned more;
 	void (*insertMore)(unsigned drive, struct ArqDisk* disk);
+	// Whether the machine can start from a disk, NULL when that can't be told. Where it can't from the first but can from one after it, that
+	// one is in at the start: some sets have their sides the wrong way round.
+	bool (*starts)(struct ArqDisk* disk);
 };
 
 // Whether a path is a playlist or has one of the extensions, an archive's file being the one after #.

@@ -742,6 +742,12 @@ bool disksOpen(retro_environment_t environment, retro_log_printf_t log, const st
 	if (!count) {
 		return false;
 	}
+	for (unsigned i = 1; how.starts && !hash && !how.starts(images[0].disk) && i < count; i++) {
+		if (owns(i) && how.starts(images[i].disk)) {
+			inserted = i;
+			break;
+		}
+	}
 	ofGame = how.blankAlone ? 0 : count;
 	if (how.blank) {
 		addBlanks();
