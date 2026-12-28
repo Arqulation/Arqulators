@@ -19,7 +19,12 @@ enum {
 	COMPILE_AFTER = 2,
 	IDLE_SAMPLE = 8,   // one event in this many is looked at
 	IDLE_NOMINATE = 2, // of those, in a loop
-	IDLE_GIVE_UP = 16384, // rounds without anything passed over: some loops are busy for thousands before they wait
+	// Rounds without anything passed over
+#ifdef V810_OWN_BUS
+	IDLE_GIVE_UP = 1024, // (the bus may take hundreds to be as it was)
+#else
+	IDLE_GIVE_UP = 16384, // (some loops are busy for thousands before they wait)
+#endif
 };
 
 enum Kind {
@@ -34,6 +39,11 @@ struct Inst {
 	uint8_t cost;     // what it takes at least on going on
 	uint8_t loaded, stored; // as it leaves them
 	uint16_t rest;    // the most clocks from its end to the last instruction's start
+#ifdef V810_OWN_BUS
+	uint32_t after;   // what it leaves for the next (V810JIT_AFTER)
+	uint8_t wait, variant; // V810JIT_WAITS and V810JIT_VARIANT, after the one before it
+	uint64_t run;     // with the cache off: the fetches from here to the next that has to know the time, if they're asked for here
+#endif
 };
 
 struct Block;
@@ -123,6 +133,11 @@ struct Jit {
 	uint32_t idle[64];   // branches whose loops look like waiting ones, and those that weren't
 	uint32_t notIdle[64];
 	uint16_t idleRounds[64];
+#ifdef V810_OWN_BUS
+	struct Loop {
+		uint32_t to, at, hits; // where it goes back to, the branch that does, and how often an event found it there
+	} loops[1024];             // outside the RAM, by every 16 bytes of them
+#endif
 	bool killed;
 	void (*enter)(void* map, void* code);
 	bool stats;
@@ -144,7 +159,9 @@ static inline uint32_t pcOf(uint32_t key) {
 	return V810JIT_PC_OF(key);
 }
 
+#ifndef V810_OWN_BUS
 static uint32_t jitKey(const V810JIT_BUS* f, uint32_t pc, bool loaded, unsigned stored);
+#endif
 
 static inline uint32_t lookupAt(uint32_t pc) {
 	return (pc >> 1 ^ pc >> 17) & ((1u << LOOKUP_BITS) - 1);
@@ -158,6 +175,13 @@ static uint64_t jitHelpStore(V810JIT_BUS* f, uint32_t a, uint64_t kindAndValue);
 static uint64_t jitHelpWritten(V810JIT_BUS* f, uint32_t a, uint32_t size);
 static uint64_t jitHelpStep(V810JIT_BUS* f, uint32_t pc, uint32_t next);
 static uint64_t jitHelpAgain(V810JIT_BUS* f, uint32_t from);
+#ifdef V810_OWN_BUS
+static uint64_t jitHelpMiss(V810JIT_BUS* f, uint32_t a, uint32_t ahead);
+#ifdef V810JIT_PROGRAM
+static uint64_t jitHelpRun(V810JIT_BUS* f, uint32_t a, uint64_t run);
+static uint64_t jitHelpJumped(V810JIT_BUS* f, uint32_t a, uint32_t none);
+#endif
+#endif
 
 // Backend
 static bool backendInit(struct Jit* j);

@@ -105,6 +105,7 @@ static inline void a64_cset_w(struct A64* e, int rd, int c) {
 }
 
 static inline void a64_ldr_w(struct A64* e, int rt, int rn, uint32_t off) { A32(aLdr(&a_, rt, rn, (int32_t) off)); }
+static inline void a64_ldrb_w(struct A64* e, int rt, int rn, uint32_t off) { A32(aLdrb(&a_, rt, rn, (int32_t) off)); }
 static inline void a64_str_w(struct A64* e, int rt, int rn, uint32_t off) { A32(aStr(&a_, rt, rn, (int32_t) off)); }
 static inline void a64_ldr_x(struct A64* e, int rt, int rn, uint32_t off) { a64_ldr_w(e, rt, rn, off); }
 static inline void a64_ldr_w_reg(struct A64* e, int rt, int rn, int rm) { A32(aMemR(&a_, true, false, rt, rn, rm, 0)); }
