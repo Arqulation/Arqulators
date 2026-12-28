@@ -1317,10 +1317,22 @@ static struct Disc* openPbp(const char* path, int index) {
 		t->format = audio ? FORMAT_AUDIO : FORMAT_MODE2_RAW;
 		t->control = audio ? 0 : SUBQ_CTRLF_DATA;
 		t->lba = (BCD_to_U8(e[7]) * 60 + BCD_to_U8(e[8])) * 75 + BCD_to_U8(e[9]) - 150;
-		if (t->lba < 0 || (i && t->lba <= d->tracks[number - 1].lba)) goto fail;
+		if (t->lba < 0) goto fail;
 		for (int k = 0; k < 100; k++) t->index[k] = -1;
 		t->index[1] = 0;
 	}
+	// A converter that leaves the audio out still lists its tracks: all with one start, or starts past the
+	// image's end. They are kept, silent, so that the disc boots and has the tracks a game counts. From a
+	// start that isn't after the one before it, they're put past the image, 4 seconds (the shortest a
+	// track is) apart.
+	for (int x = 2; x <= tracks; x++) {
+		if (d->tracks[x].lba > d->tracks[x - 1].lba) continue;
+		while (x > 2 && d->tracks[x - 1].lba >= d->tracks[x].lba) x--;
+		int32_t at = d->tracks[x - 1].lba + 300;
+		if (at < length) at = length;
+		for (; x <= tracks; x++, at += 300) d->tracks[x].lba = at;
+	}
+	if (tracks > 1 && length <= d->tracks[tracks].lba) length = d->tracks[tracks].lba + 300;
 	for (int x = 1; x <= tracks; x++) {
 		struct Track* t = &d->tracks[x];
 		int32_t next = x < tracks ? d->tracks[x + 1].lba : length;
