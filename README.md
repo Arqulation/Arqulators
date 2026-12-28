@@ -36,7 +36,7 @@ layout every core's options follow, in RetroArch and in the app alike.
   `emit/x64a64.h` its operations as x86-64 code, so those recompilers run on x86-64 as they are.
 - `common/crc32.h`: the CRC-32 (zip's, PNG's and the game databases'), header-only; `common/sha256.h`:
   SHA-256, for knowing a dump by its hash (arqGEN, arqSNES), header-only; `common/md5.h`: MD5, for tables
-  keyed by it (arqATR, arqSAT), header-only.
+  keyed by it (arqATR, arqSAT), header-only; `common/funopen64.h`: Android's `funopen64` on macOS and iOS.
 - `gb/`: arqGB, arqGBA's Game Boy and Game Boy Color core, which arqSNES's Super Game Boy runs too
   (`arqulators-gb`).
 - `cpu/arm`: the ARM7TDMI's exact interpreter and decoder, from arqGBA, with the ARM946E-S's ARMv5TE and the
