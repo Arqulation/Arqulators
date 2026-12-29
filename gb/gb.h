@@ -272,7 +272,11 @@ struct GBDots {
 	bool objectsOn;
 	// The registers as the drawing has them: a write reaches each a dot or so apart.
 	uint8_t lcdc, scx, scy, wx, bgp, obp0, obp1;
-	uint8_t fine;
+	// The fine scroll: as the line's start took it, and as it compares it, up to dot fineAt of a write.
+	uint8_t fine, fineWas;
+	int16_t fineAt;
+	// The pixel the next tile's column is found from.
+	int16_t from;
 	// The fetcher: its step, the tile's number, attributes and row, and its two bytes.
 	uint8_t step, tile, attributes, row, low, high;
 	// The queue of the background's pixels: how many of the tile's are left.
@@ -284,8 +288,8 @@ struct GBDots {
 	bool leftSeen;
 	uint16_t fetched;
 	// The window: whether tiles are its own, which is next, its row, and its line counter.
-	// windowCut: it was switched on or off on this line.
-	bool window, windowSeen, windowCut;
+	// windowCut: it was switched on or off on this line. windowHeld: it still starts, though just switched off.
+	bool window, windowSeen, windowCut, windowHeld;
 	uint8_t windowTile, windowRow, windowLine;
 };
 

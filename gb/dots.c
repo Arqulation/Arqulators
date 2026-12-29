@@ -35,7 +35,7 @@ static void fetch(struct GB* gb, struct GBDots* d) {
 			d->window = false;
 		}
 		uint8_t const y = d->window ? d->windowRow : (uint8_t) (gb->ppu.line + d->scy);
-		unsigned const column = d->window ? d->windowTile : (unsigned) (d->scx >> 3) + (d->x < -8 ? 0 : (d->fine + d->x + 8) >> 3);
+		unsigned const column = d->window ? d->windowTile : (uint8_t) (d->scx + (d->x < -8 ? 0 : d->from + 8)) >> 3;
 		bool const high = d->lcdc & (d->window ? LCDC_WINDOW_MAP : LCDC_BG_MAP);
 		uint16_t const at = (high ? 0x1C00 : 0x1800) + y / 8 * 32 + (column & 31);
 		d->tile = gb->vram[at];
@@ -197,6 +197,7 @@ static void startWindow(struct GB* gb, struct GBDots* d) {
 	d->windowTile = 0;
 	d->windowRow = d->windowLine;
 	d->windowLine += gb->cgbMode || (d->lcdc & LCDC_BG);
+	d->windowCut &= !d->windowHeld;
 	d->count = 0;
 	d->step = 0;
 }
@@ -205,15 +206,17 @@ static void startWindow(struct GB* gb, struct GBDots* d) {
 static void dot(struct GB* gb, struct GBDots* d, bool draw) {
 	++d->at;
 	// The fine scroll: pixels are dropped until as many have gone as SCX's low bits say.
-	if (d->x < -8 && ((d->x + 16) & 7) == (d->scx & 7)) {
-		d->fine = d->scx & 7;
+	uint8_t const fine = (d->at <= d->fineAt ? d->fineWas : d->scx) & 7;
+	if (d->x < -8 && ((d->x + 16) & 7) == fine) {
+		d->fine = fine;
 		d->x = -8;
 	}
+	d->from = d->x;
 	if (!d->waiting) {
-		if (!d->window && d->windowSeen && (d->lcdc & LCDC_WINDOW)) {
+		if (!d->window && d->windowSeen && ((d->lcdc & LCDC_WINDOW) || d->windowHeld)) {
 			int const last = gbColor(gb) ? 166 : 165;
 			// The original also starts it a pixel late, when it was switched on just then.
-			bool const late = !gbColor(gb) && d->x > 0 && d->wx == d->x + 6;
+			bool const late = !gbColor(gb) && d->windowCut && d->x > 0 && d->wx == d->x + 6;
 			if (d->x >= -7 && d->wx <= last && (d->wx == d->x + 7 || late)) {
 				startWindow(gb, d);
 				// With a fine scroll, one dot more at WX 0.
@@ -290,6 +293,10 @@ static void dot(struct GB* gb, struct GBDots* d, bool draw) {
 			++d->x;
 		}
 	}
+	// On a Color the fetcher counts from the pixel before this dot's went.
+	if (!gbColor(gb)) {
+		d->from = d->x;
+	}
 	fetch(gb, d);
 }
 
@@ -363,8 +370,12 @@ void gbDotsWrite(struct GB* gb, uint8_t reg, uint8_t value) {
 			if ((d->lcdc ^ value) & LCDC_TILES) {
 				d->tilesAt = d->at + 1;
 			}
+			uint8_t const off = value & (~LCDC_WINDOW | d->lcdc);
 			d->lcdc = (d->lcdc & ~LCDC_TILES) | (value & LCDC_TILES);
 			runTo(gb, fetched);
+			// The window goes on a dot later.
+			d->lcdc = off;
+			runTo(gb, fetched + 1);
 			d->lcdc = value;
 			break;
 		}
@@ -376,7 +387,9 @@ void gbDotsWrite(struct GB* gb, uint8_t reg, uint8_t value) {
 		// pixel; the window goes on a dot later too, but off at once.
 		d->lcdc = d->x ? (value & ~shown) | (was & shown) : value;
 		d->lcdc &= ~LCDC_WINDOW | was;
+		d->windowHeld = was & LCDC_WINDOW;
 		runTo(gb, now);
+		d->windowHeld = false;
 		d->lcdc = value;
 		break;
 	}
@@ -386,6 +399,9 @@ void gbDotsWrite(struct GB* gb, uint8_t reg, uint8_t value) {
 		break;
 	case 0x43:
 		runTo(gb, fetched);
+		// The original compares the fine scroll with the old value for a dot more, but for the first dot.
+		d->fineWas = d->scx;
+		d->fineAt = color || !d->at ? 0 : d->at + 1;
 		d->scx = value;
 		break;
 	case 0x47:
@@ -401,8 +417,12 @@ void gbDotsWrite(struct GB* gb, uint8_t reg, uint8_t value) {
 		*palette = value;
 		break;
 	}
+	case 0x4A:
+		// gbPpuWrite has whether it's the window's line, from here on.
+		runTo(gb, now + (color && !gb->doubleSpeed ? 6 : 2));
+		break;
 	case 0x4B:
-		runTo(gb, now + 1);
+		runTo(gb, now + (color && !gb->doubleSpeed ? 2 : 1));
 		d->wx = value;
 		break;
 	default:
@@ -457,6 +477,7 @@ void gbDotsLoaded(struct GB* gb) {
 	static const uint8_t bools[] = {
 		offsetof(struct GBDots, active), offsetof(struct GBDots, objectsOn), offsetof(struct GBDots, leftSeen),
 		offsetof(struct GBDots, window), offsetof(struct GBDots, windowSeen), offsetof(struct GBDots, windowCut),
+		offsetof(struct GBDots, windowHeld),
 	};
 	for (size_t i = 0; i < sizeof(bools); ++i) {
 		bytes[bools[i]] = bytes[bools[i]] != 0;
