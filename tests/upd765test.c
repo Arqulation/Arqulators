@@ -389,6 +389,69 @@ static void singleDensity(bool high) {
 	d.disk[0] = NULL;
 }
 
+// A sector is written in pieces, and each goes on where the one before ended, on a track whose cells aren't quite as long as the
+// chip's: a 1.2 MB disk of 8 sectors of 1024 a side, every run of sectors written on a track that wasn't before, and read again
+static void highPieces(void) {
+	enum { TRACKS = 72, SECTORS = 8, SIZE = 1024, EACH = SECTORS * (16 + SIZE), FIRST = 0x2b0, WHOLE = FIRST + TRACKS * EACH };
+	static uint8_t high[WHOLE], data[SECTORS * SIZE];
+	memset(high, 0, sizeof(high));
+	high[0x1b] = 0x20;
+	for (unsigned n = 0; n < 4; n++) {
+		high[0x1c + n] = (uint8_t) (WHOLE >> 8 * n);
+	}
+	for (unsigned t = 0; t < TRACKS; t++) {
+		uint32_t const at = FIRST + t * EACH;
+		for (unsigned n = 0; n < 4; n++) {
+			high[0x20 + 4 * t + n] = (uint8_t) (at >> 8 * n);
+		}
+		for (unsigned n = 0; n < SECTORS; n++) {
+			uint8_t* const h = high + at + n * (16 + SIZE);
+			h[0] = (uint8_t) (t / 2), h[1] = t & 1, h[2] = (uint8_t) (n + 1), h[3] = 3, h[4] = SECTORS, h[0x0f] = SIZE >> 8;
+		}
+	}
+	for (unsigned i = 0; i < sizeof(data); i++) {
+		data[i] = (uint8_t) (i * 37 ^ i >> 7);
+	}
+	struct Upd765Drives const was = d;
+	d = (struct Upd765Drives) { .heads = { 2, 0 }, .cylinders = 77, .clock = 4000000, .disk = { arqDiskOpenHigh(high, sizeof(high)) } };
+	check("the 1.2 MB disk opens", d.disk[0] != NULL, 1);
+	upd765Reset(&f);
+	upd765Density(&f, true);
+	upd765Motor(&f, true);
+	upd765Run(&f, &d, 0);
+	for (unsigned n = 0; n < 200; n++) {
+		upd765Run(&f, &d, 5000000);
+	}
+	unsigned track = 0, wrong = 0;
+	for (unsigned from = 0; from < SECTORS; from++) {
+		for (unsigned many = 1; many <= SECTORS - from; many++, track++) {
+			uint8_t const seek[] = { 0x0f, 0, (uint8_t) (track / 2) }, sense[] = { 8 };
+			command(3, seek);
+			for (unsigned n = 0; n < 100000 && !upd765Interrupt(&f); n++) {
+				upd765Run(&f, &d, 8000);
+			}
+			command(1, sense);
+			uint8_t bytes[] = { 0x45, (uint8_t) (track % 2 * 4), (uint8_t) (track / 2), track & 1, (uint8_t) (from + 1), 3, SECTORS, 0x35, 0xff };
+			give = data;
+			stop = many * SIZE;
+			command(9, bytes);
+			wrong += (result[0] & 0xc0) != 0;
+			stop = 0;
+			bytes[0] = 0x46;
+			for (unsigned n = 0; n < many; n++) {
+				bytes[4] = bytes[6] = (uint8_t) (from + n + 1);
+				command(9, bytes);
+				wrong += count != SIZE || (result[2] & 0x20) || memcmp(got, data + n * SIZE, SIZE) != 0;
+			}
+		}
+	}
+	check("sectors of a 1.2 MB disk that aren't as they were written", wrong, 0);
+	arqDiskClose(d.disk[0]);
+	d = was;
+	upd765Density(&f, false);
+	upd765Reset(&f);
+}
+
 int main(void) {
 	build();
 	open();
@@ -654,6 +717,7 @@ int main(void) {
 	singleDensity(false);
 	singleDensity(true);
 	check("states loaded otherwise than saved", spoilt, 0);
+	highPieces();
 	printf("%d checks, %d failed\n", checks, failures);
 	return failures != 0;
 }

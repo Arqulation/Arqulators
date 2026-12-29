@@ -1301,26 +1301,30 @@ static void addOld(struct Pieces* p, const struct ArqDiskTrack* old, uint32_t fr
 }
 
 // Zones that say what the ones round them would, to within half a cell, are left out, so writing the same
-// place again and again doesn't pile them up.
-static void joinZones(struct ArqDiskTrack* t) {
-	uint32_t kept = 1;
+// place again and again doesn't pile them up. But the one from where the writing ended stays: the next piece goes on from
+// there, and with the cells before it moved in time, one of them would be lost or an old one left between the two.
+static void joinZones(struct ArqDiskTrack* t, uint32_t ended) {
+	uint32_t kept = 1, stays = 0;
 	for (uint32_t z = 1; z < t->zoneCount; z++) {
 		struct ArqDiskZone const a = t->zones[kept - 1], b = t->zones[z];
 		struct ArqDiskZone const c = z + 1 < t->zoneCount ? t->zones[z + 1] : (struct ArqDiskZone) { t->count, ARQ_DISK_TURN };
 		int64_t const even = a.time + (int64_t) (c.time - a.time) * (b.cell - a.cell) / (c.cell - a.cell);
 		int64_t const off = even > b.time ? even - b.time : b.time - even;
-		if (off * 2 >= (c.time - a.time) / (c.cell - a.cell)) {
+		bool const isEnd = !stays && b.time >= ended;
+		if (isEnd || off * 2 >= (c.time - a.time) / (c.cell - a.cell)) {
+			stays = isEnd ? kept : stays;
 			t->zones[kept++] = b;
 		}
 	}
 	t->zoneCount = kept;
 	// Still too many: the shortest go to the ones before them
 	while (t->zoneCount > ZONES_WRITTEN) {
-		uint32_t least = 1;
-		for (uint32_t z = 2; z < t->zoneCount; z++) {
+		uint32_t least = stays == 1 ? 2 : 1;
+		for (uint32_t z = least + 1; z < t->zoneCount; z++) {
 			uint32_t const end = z + 1 < t->zoneCount ? t->zones[z + 1].cell : t->count;
-			least = end - t->zones[z].cell < t->zones[least + 1].cell - t->zones[least].cell ? z : least;
+			least = z != stays && end - t->zones[z].cell < t->zones[least + 1].cell - t->zones[least].cell ? z : least;
 		}
+		stays -= least < stays;
 		memmove(&t->zones[least], &t->zones[least + 1], (--t->zoneCount - least) * sizeof(*t->zones));
 	}
 }
@@ -1424,7 +1428,7 @@ bool arqDiskWrite(struct ArqDisk* d, unsigned cylinder, unsigned head, uint32_t 
 		dropTrack(&p.t);
 		return false;
 	}
-	joinZones(&p.t);
+	joinZones(&p.t, (uint32_t) (end % ARQ_DISK_TURN));
 	joinWeak(&p.t);
 	p.t.changed = true;
 	dropTrack(old);

@@ -440,6 +440,7 @@ static void flush(struct Upd765* f, const struct Upd765Drives* d) {
 	uint32_t const cells = f->chunkBytes * 8u, time = chipTime(f, cells * CELL_TIME);
 	if (d->disk[drive]) {
 		arqDiskWrite(d->disk[drive], under(f, d, drive), side(f, d), f->written, f->chunk, cells, time);
+		f->at.cell = UINT32_MAX;
 	}
 	f->written = (f->written + time) % ARQ_DISK_TURN;
 	f->chunkBytes = 0;
@@ -618,6 +619,7 @@ static void transfer(struct Upd765* f, const struct Upd765Drives* d, unsigned mo
 	f->wait = f->loaded ? 0 : ticks(f, d, 2u * (f->load ? f->load : 128));
 	f->holes = f->sawId = f->ending = f->deleted = 0;
 	f->request = REQUEST_NONE;
+	f->at.cell = UINT32_MAX;
 	if (mode == MODE_WRITE) {
 		f->deleted = (f->command[0] & 0x1F) == 0x09;
 	} else if (mode == MODE_READ_TRACK) {
@@ -955,7 +957,7 @@ void upd765Loaded(struct Upd765* f, const struct Upd765Drives* d) {
 	}
 	if (!good) {
 		upd765Reset(f);
-	} else if (f->at.cell != UINT32_MAX) {
+	} else if (f->phase == PHASE_EXECUTION && f->at.cell != UINT32_MAX) {   // (each command finds it anew)
 		const struct ArqDiskTrack* const t = track(f, d);
 		if (t) {
 			arqDiskLoaded(t, &f->at);
