@@ -155,6 +155,21 @@ target_compile_definitions(tlcs900test-ares PRIVATE TLCS_ARES)
 target_link_libraries(tlcs900test-ares arqulators-tlcs900)
 add_test(NAME tlcs900-manual-ares COMMAND tlcs900test-ares)
 
+# The V810 against NEC's manual, its bit strings against a plain way and its floating point against wider arithmetic
+# (tests/v810test.c).
+add_executable(v810test v810test.c)
+set_target_properties(v810test PROPERTIES C_STANDARD 11)
+target_compile_options(v810test PRIVATE -Wall -Wextra -Wno-unused-function -O2)
+target_link_libraries(v810test arqulators-v810 m)
+add_test(NAME v810-manual COMMAND v810test)
+
+# The V810's recompiler against its instructions, by random programs in a small machine (tests/v810jittest.c).
+add_executable(v810jittest v810jittest.c)
+set_target_properties(v810jittest PROPERTIES C_STANDARD 11)
+target_compile_options(v810jittest PRIVATE -Wall -Wextra -Wno-unused-function -O2)
+target_link_libraries(v810jittest arqulators-v810)
+add_test(NAME v810-recompiler COMMAND v810jittest)
+
 # The V30MZ's clocks against NEC's manual (the repeats' against FluBBa's WSTimingTest too), its interrupts'
 # rules against the WSdev wiki's V30MZ pages, and the flags the manual leaves undefined as FluBBa's
 # WSCpuTest finds them on the chip (tests/v30test.c).
