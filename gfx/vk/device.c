@@ -884,6 +884,8 @@ bool gvkCommon(struct VkDev* d, char* error, size_t errorSize) {
 	d->vk.GetPhysicalDeviceMemoryProperties(d->gpu, &d->memory);
 	// Qualcomm's PCI vendor ID, which Adreno GPUs report.
 	d->orderBarrier = d->properties.vendorID == 0x5143;
+	// The device ID is the chip's, with its generation in the top byte.
+	d->secondDrawWaits = d->orderBarrier && d->properties.deviceID >> 24 == 6;
 	// Broadcom's PCI vendor ID, which the Raspberry Pi's V3D reports.
 	d->staticDepth = d->dynamicState && d->properties.vendorID == 0x14E4;
 	d->apiVersion = d->properties.apiVersion < d->apiVersion ? VK_MAKE_API_VERSION(0, VK_API_VERSION_MAJOR(d->properties.apiVersion),

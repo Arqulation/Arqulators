@@ -354,6 +354,12 @@ struct VkDev {
 	// what draws without it wrote just before, though Vulkan says it waits for them. There a barrier goes
 	// in the pass before such a draw.
 	bool orderBarrier;
+	// A workaround, for Adreno 6xx: now and then the GPU hangs in a pass whose draws read their targets
+	// where they draw. Seen on an Adreno 650 with Mesa 26.2.4; the cause isn't known, and no Mesa version is
+	// known to be free of it. In ten hangs the command reader had stopped at the same place, 17 draws into
+	// the pass. A wait before the pass's second such draw ended them: 0 in about 450 runs, next to 33 in as
+	// many without it. Waits from the 18th draw on didn't help.
+	bool secondDrawWaits;
 	// Extended dynamic state 1 (cull, front face, topology within its class, depth and stencil tests,
 	// vertex stride), 2 (depth bias enable) and 3's blend state (enable, equation, write mask).
 	// dynamicCore says whether they're core (1.3) or EXT, which decides the function names.
@@ -407,6 +413,8 @@ struct VkDev {
 		// unordered is set once a draw without rasterization order, or a clear, has written a color target
 		// since the Vulkan render pass began or since the last barrier in it (orderBarrier).
 		bool open, begun, active, discards, warned, unordered;
+		// Draws that read their target since the Vulkan render pass began, counted up to 2 (secondDrawWaits).
+		unsigned char fetched;
 		unsigned general, local;
 		struct GfxPass desc;
 		struct VkTex* textures[ATTACHMENTS];
