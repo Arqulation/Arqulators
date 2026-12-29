@@ -11,7 +11,8 @@
 void gbDotsWrite(struct GB*, uint8_t reg, uint8_t value);
 void gbDotsFinish(struct GB*);
 void gbDotsWindow(struct GB*);
-int gbDotsEnd(const struct GB*);
+// When the line drawn so far will end, in dots from its start, and how many of them wait at its last pixel.
+int gbDotsEnd(const struct GB*, unsigned* early);
 void gbDotsSave(const struct GB*, void* data);
 void gbDotsLoaded(struct GB*);
 

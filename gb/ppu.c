@@ -45,6 +45,8 @@ enum {
 	STEP_L153_ZERO,
 	STEP_L153_LYC0,
 	STEP_L153_COMPARE,
+	// Mode 0's interrupt before mode 3's end (after the rest, so that old states keep their numbers).
+	STEP_EARLY_INT,
 };
 
 enum {
@@ -163,14 +165,16 @@ static int lineWaits(const struct GB* gb, int at[11], unsigned dots[11]) {
 	return n;
 }
 
-// How long mode 3 lasts: 172 dots, the fine scroll's, and the waits.
-static unsigned drawLength(struct GB* gb) {
+// How long mode 3 lasts: 172 dots, the fine scroll's, and the waits, early of them at the last pixel.
+static unsigned drawLength(struct GB* gb, unsigned* early) {
 	findObjects(gb);
 	int at[11];
 	unsigned dots[11];
 	unsigned length = 172 + gb->ppu.fineScroll;
+	*early = 0;
 	for (int i = lineWaits(gb, at, dots); i--;) {
 		length += dots[i];
+		*early += at[i] == GB_WIDTH - 1 ? dots[i] : 0;
 	}
 	return length;
 }
@@ -615,21 +619,35 @@ static void beginLine(struct GB* gb, uint32_t start) {
 	}
 }
 
+// Mode 3 is to end at time end. Its last early dots are waits at the last pixel, for a window at WX 166 or
+// objects at X 167, and mode 0's interrupt doesn't wait for them (Gambatte's m2int_wxA6 and 10xposA7 tests).
+static void endDrawing(struct GB* gb, uint32_t end, unsigned early) {
+	struct GBPpu* ppu = &gb->ppu;
+	ppu->mode3Length = gbSince(end, ppu->drawStart) + 5;
+	uint32_t const at = end + 1 - early;
+	if (early > 1 && ppu->modeForInterrupt) {
+		next(gb, STEP_EARLY_INT, at);
+	} else {
+		next(gb, STEP_MODE0, end);
+	}
+}
+
 // Mode 3 has begun to fetch: the line is drawn as a whole where it ends.
 static void startDrawing(struct GB* gb, uint32_t at) {
 	struct GBPpu* ppu = &gb->ppu;
 	gb->dots.active = false;
 	ppu->drawStart = at;
 	ppu->fineScroll = ppu->scx & 7;
-	ppu->mode3Length = drawLength(gb);
+	unsigned early;
+	uint32_t end = at + drawLength(gb, &early) - 5;
 	if (!gbColor(gb) && ppu->carried) {
 		ppu->carried = false;
 		if (ppu->lcdc & LCDC_WINDOW) {
 			gbDotsWindow(gb);
-			ppu->mode3Length = gbDotsEnd(gb) + 4;
+			end = at + gbDotsEnd(gb, &early) - 1;
 		}
 	}
-	next(gb, STEP_MODE0, at + ppu->mode3Length - 5);
+	endDrawing(gb, end, early);
 }
 
 // Whether the Color's palettes are out of the CPU's reach: from 3 dots into mode 3, 2 at double speed or on
@@ -701,6 +719,11 @@ static void advance(struct GB* gb) {
 		break;
 	case STEP_DRAW:
 		startDrawing(gb, ppu->nextAt);
+		break;
+	case STEP_EARLY_INT:
+		ppu->modeForInterrupt = 0;
+		updateStat(gb);
+		next(gb, STEP_MODE0, ppu->drawStart + ppu->mode3Length - 5);
 		break;
 	case STEP_MODE0:
 		// Mode 3 ends: STAT shows mode 0 now, and its interrupt comes a dot later.
@@ -855,6 +878,7 @@ static bool interrupting(const struct GB* gb, int step, int line) {
 	case STEP_MODE0:
 		// An H-blank DMA moves a block then, and a Super Game Boy takes the line.
 		return gb->cgb.hdmaHblank || gb->sgbLine;
+	case STEP_EARLY_INT:
 	case STEP_HBLANK_INT:
 		return ppu->stat & 0x08;
 	case STEP_FIRST:
@@ -925,6 +949,10 @@ static void plan(struct GB* gb) {
 		case STEP_FIRST_MODE3:
 			step = STEP_FIRST_VRAM;
 			at += 5;
+			break;
+		case STEP_EARLY_INT:
+			step = STEP_MODE0;
+			at = ppu->drawStart + ppu->mode3Length - 5;
 			break;
 		case STEP_MODE0:
 			// Mode 3's end is known once it has started.
@@ -1145,6 +1173,7 @@ static bool stepPlaced(const struct GB* gb, uint32_t offset, uint32_t length) {
 		return offset == 84;
 	case STEP_DRAW:
 		return offset == 89;
+	case STEP_EARLY_INT:
 	case STEP_MODE0:
 		return offset <= length - 3;
 	case STEP_HBLANK_INT:
@@ -1206,7 +1235,10 @@ void gbPpuChecked(struct GB* gb) {
 		length = GB_LINE_DOTS;
 		ppu->lineEnd = ppu->lineStart + length;
 	}
-	if (!stepPlaced(gb, ppu->nextAt - ppu->lineStart, length)) {
+	// (Mode 0's early interrupt also needs mode 3's end after it, in the line.)
+	uint32_t const end = ppu->drawStart + ppu->mode3Length - 5;
+	bool const lost = ppu->step == STEP_EARLY_INT && (gbSince(end, ppu->nextAt) < 0 || gbSince(end, ppu->lineEnd - 3) > 0);
+	if (lost || !stepPlaced(gb, ppu->nextAt - ppu->lineStart, length)) {
 		ppu->step = STEP_LINE_END;
 		ppu->nextAt = ppu->lineEnd;
 		}
@@ -1348,7 +1380,7 @@ void gbPpuWrite(struct GB* gb, uint8_t reg, uint8_t value) {
 		now = NULL;
 		break;
 	}
-	bool const drawing = ppu->step == STEP_MODE0 && ppu->line < GB_HEIGHT && (ppu->lcdc & LCDC_ON) && now && *now != value;
+	bool const drawing = (ppu->step == STEP_MODE0 || ppu->step == STEP_EARLY_INT) && ppu->line < GB_HEIGHT && (ppu->lcdc & LCDC_ON) && now && *now != value;
 	// The scan looks at an object every 2 dots, by the height at the time.
 	if (reg == 0x40 && (ppu->lcdc & value & LCDC_ON) && (ppu->lcdc ^ value) & LCDC_TALL
 		&& (ppu->step == STEP_OAM_LATE || ppu->step == STEP_MODE3 || ppu->step == STEP_DRAW)) {
@@ -1370,8 +1402,9 @@ void gbPpuWrite(struct GB* gb, uint8_t reg, uint8_t value) {
 	gb->dots.windowSeen = ppu->windowSeen;
 	// The palettes and SCY don't change how long the line takes.
 	if (reg == 0x40 || reg == 0x43 || reg >= 0x4A) {
-		uint32_t const end = ppu->drawStart + gbDotsEnd(gb) - 1, last = ppu->lineEnd - 4;
-		ppu->nextAt = gbSince(end, last) > 0 ? last : end;
+		unsigned early;
+		uint32_t const end = ppu->drawStart + gbDotsEnd(gb, &early) - 1, last = ppu->lineEnd - 4;
+		endDrawing(gb, gbSince(end, last) > 0 ? last : end, early);
 		plan(gb);
 	}
 }

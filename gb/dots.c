@@ -374,11 +374,16 @@ void gbDotsWindow(struct GB* gb) {
 }
 
 // The dot the line ends at, should nothing more be written.
-int gbDotsEnd(const struct GB* gb) {
+int gbDotsEnd(const struct GB* gb, unsigned* early) {
 	struct GBDots d = gb->dots;
+	int edge = 0;
 	while (d.x < GB_WIDTH && d.at < MOST_DOTS) {
+		if (d.x == GB_WIDTH - 1 && !edge) {
+			edge = d.at + 1;
+		}
 		dot((struct GB*) gb, &d, false);
 	}
+	*early = edge ? d.at - edge : 0;
 	return d.at;
 }
 
