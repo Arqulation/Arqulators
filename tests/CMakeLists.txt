@@ -25,6 +25,13 @@ target_compile_options(migrate-test PRIVATE -Wall -Wextra)
 target_link_libraries(migrate-test arqulators-libretro)
 add_test(NAME migrate COMMAND migrate-test)
 
+# The options a core reads, kept until the frontend changes one (tests/optionstest.c).
+add_executable(optionstest optionstest.c)
+set_target_properties(optionstest PROPERTIES C_STANDARD 11)
+target_compile_options(optionstest PRIVATE -Wall -Wextra)
+target_link_libraries(optionstest arqulators-libretro)
+add_test(NAME options COMMAND optionstest)
+
 # The 68000 (cpu/m68k) run for a million instructions on random memory: its registers at the end and the
 # hash of every read, write and clock on the way. It is built both ways and must give the one result: with
 # its instructions all inlined into one function (which takes the compiler about 1.2 GB at -O1 and more
