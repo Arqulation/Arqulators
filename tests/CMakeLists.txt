@@ -287,6 +287,16 @@ target_compile_options(armv3test PRIVATE -Wall -Wextra -Wno-unused-function -O1)
 target_link_libraries(armv3test arqulators-arm)
 add_test(NAME armv3 COMMAND armv3test)
 
+# The same CPU's block loads with the base in the list, as ARMv4T and as ARMv5TE (tests/armblocktest.c).
+foreach(v5te 0 1)
+	add_executable(armblocktest-v5te${v5te} armblocktest.c)
+	set_target_properties(armblocktest-v5te${v5te} PROPERTIES C_STANDARD 11)
+	target_compile_options(armblocktest-v5te${v5te} PRIVATE -Wall -Wextra -Wno-unused-function -O1)
+	target_compile_definitions(armblocktest-v5te${v5te} PRIVATE ARM_V5TE=${v5te})
+	target_link_libraries(armblocktest-v5te${v5te} arqulators-arm)
+	add_test(NAME armblock-v5te${v5te} COMMAND armblocktest-v5te${v5te})
+endforeach()
+
 # The AY-3-8910 (snd/ay8910) and AY-3-8914: Skip, which takes steps in runs, against Step taking them one at
 # a time, for a million runs between random register writes (tests/ayskip.c).
 foreach(form ayskip ayskip-8914)
