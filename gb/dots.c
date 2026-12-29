@@ -77,6 +77,7 @@ static void fetch(struct GB* gb, struct GBDots* d) {
 	}
 	if (d->step >= 5 && !d->count) {
 		d->count = 8;
+		d->windowKept = 0;
 		d->queueLow = d->low;
 		d->queueHigh = d->high;
 		d->queueAttributes = d->attributes;
@@ -204,6 +205,8 @@ static void startWindow(struct GB* gb, struct GBDots* d) {
 	d->windowRow = d->windowLine;
 	d->windowLine += gb->cgbMode || (d->lcdc & LCDC_BG);
 	d->windowCut &= !d->windowHeld;
+	d->windowKept = 0x80 | d->step << 4 | d->count;
+	memcpy(d->keptTile, (uint8_t[]) { d->tile, d->attributes, d->row, d->low, d->high }, sizeof(d->keptTile));
 	d->count = 0;
 	d->step = 0;
 }
@@ -218,6 +221,18 @@ static void dot(struct GB* gb, struct GBDots* d, bool draw) {
 		d->x = -8;
 	}
 	d->from = d->x;
+	// Switched off while its first tile is fetched, on a Color the window doesn't start after all.
+	if (d->windowKept && gbColor(gb) && !(d->lcdc & LCDC_WINDOW)) {
+		d->window = false;
+		d->count = d->windowKept & 0xF;
+		d->step = d->windowKept >> 4 & 7;
+		d->tile = d->keptTile[0];
+		d->attributes = d->keptTile[1];
+		d->row = d->keptTile[2];
+		d->low = d->keptTile[3];
+		d->high = d->keptTile[4];
+		d->windowKept = 0;
+	}
 	if (!d->waiting) {
 		if (!d->window && d->windowSeen && ((d->lcdc & LCDC_WINDOW) || d->windowHeld)) {
 			int const last = gbColor(gb) ? 166 : 165;
@@ -355,6 +370,7 @@ void gbDotsWindow(struct GB* gb) {
 	// Its first tile goes by off the left edge.
 	gb->dots.windowTile = 1;
 	gb->dots.count = 8;
+	gb->dots.windowKept = 0;
 }
 
 // The dot the line ends at, should nothing more be written.
@@ -504,6 +520,8 @@ void gbDotsLoaded(struct GB* gb) {
 	d->step &= 7;
 	d->row &= 7;
 	d->count = d->count > 8 ? 8 : d->count;
+	d->windowKept = (d->windowKept & 0xF) > 8 || !(d->windowKept & 0x80) ? 0 : d->windowKept;
+	d->keptTile[2] &= 7;
 	d->objectAt &= 7;
 	d->object = d->object > 9 ? 0 : d->object;
 	d->waiting = d->waiting > OBJ_DOTS + 1 ? 0 : d->waiting;

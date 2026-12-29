@@ -293,6 +293,9 @@ struct GBDots {
 	// windowCut: it was switched on or off on this line. windowHeld: it still starts, though just switched off.
 	bool window, windowSeen, windowCut, windowHeld;
 	uint8_t windowTile, windowRow, windowLine;
+	// Until the window's first tile is there: 0x80, with the background's fetcher as the window found it (its
+	// step << 4, the pixels left in the queue, and the tile it had: number, attributes, row and bytes).
+	uint8_t windowKept, keptTile[5];
 };
 
 struct GBSerial {
