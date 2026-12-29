@@ -234,7 +234,8 @@ struct GBPpu {
 	uint16_t mode3Length;
 	// The objects on the line, found at mode 3's start, in OAM order: at most ten. With their count, in
 	// bits it left over, the line's fine scroll: SCX's low bits, which it takes only as it starts.
-	// Then, on the original, whether the window begins the next line: WX was 166 as this one ended.
+	// Then one bit for each model's own: on the original, whether the window begins the next line, as WX was
+	// 166 when this one ended; on a Color, whether its last return to normal speed took longer (gbStop).
 	uint8_t objectCount : 4, fineScroll : 3, carried : 1;
 	uint8_t objects[10];
 	uint8_t lcdc, stat, scy, scx, lyc, bgp, obp0, obp1, wy, wx, dma;

@@ -597,6 +597,18 @@ static void updateStat(struct GB* gb) {
 	ppu->statLine = line;
 }
 
+// A Color half a dot late after its return to normal speed (gbStop): its times are counted a whole dot late,
+// as its interrupts and LY are, but STAT's mode 0 comes as if it weren't late at all.
+static bool halfLate(const struct GB* gb) {
+	return gbColor(gb) && gb->ppu.carried;
+}
+
+// How many dots STEP_MODE0 comes sooner for that. (At double speed it is in time as it is: STAT otherwise
+// waits for STEP_HBLANK_INT then.)
+static unsigned sooner(const struct GB* gb) {
+	return halfLate(gb) && !gb->doubleSpeed;
+}
+
 static void next(struct GB* gb, int step, uint32_t at) {
 	struct GBPpu* ppu = &gb->ppu;
 	ppu->step = step;
@@ -628,7 +640,7 @@ static void endDrawing(struct GB* gb, uint32_t end, unsigned early) {
 	if (early > 1 && ppu->modeForInterrupt) {
 		next(gb, STEP_EARLY_INT, at);
 	} else {
-		next(gb, STEP_MODE0, end);
+		next(gb, STEP_MODE0, end - sooner(gb));
 	}
 }
 
@@ -660,7 +672,7 @@ bool gbPpuPalettesLocked(const struct GB* gb) {
 	}
 	if (ppu->mode == 3) {
 		int const left = gbSince(ppu->nextAt, gb->now);
-		return ppu->step == STEP_DRAW ? left <= (gb->doubleSpeed ? 3 : 2) : ppu->step == STEP_FIRST_VRAM ? left <= 3 : true;
+		return ppu->step == STEP_DRAW ? left <= (gb->doubleSpeed ? 3 + halfLate(gb) : 2) : ppu->step == STEP_FIRST_VRAM ? left <= 3 : true;
 	}
 	int const since = gbSince(gb->now, ppu->drawStart + ppu->mode3Length - 5);
 	return ppu->mode == 0 && ppu->line < GB_HEIGHT && since >= 0 && since < (gb->doubleSpeed ? 3 : 4);
@@ -723,11 +735,11 @@ static void advance(struct GB* gb) {
 	case STEP_EARLY_INT:
 		ppu->modeForInterrupt = 0;
 		updateStat(gb);
-		next(gb, STEP_MODE0, ppu->drawStart + ppu->mode3Length - 5);
+		next(gb, STEP_MODE0, ppu->drawStart + ppu->mode3Length - 5 - sooner(gb));
 		break;
 	case STEP_MODE0:
 		// Mode 3 ends: STAT shows mode 0 now, and its interrupt comes a dot later.
-		ppu->mode3Length = gbSince(ppu->nextAt, ppu->drawStart) + 5;
+		ppu->mode3Length = gbSince(ppu->nextAt, ppu->drawStart) + 5 + sooner(gb);
 		drawLine(gb);
 		// Even with the window off: it need only be on as the next line begins.
 		if (!gbColor(gb)) {
@@ -737,9 +749,9 @@ static void advance(struct GB* gb) {
 			gb->sgbLine(gb->user, ppu->line, gb->frame[ppu->line]);
 		}
 		if (gb->cgb.hdmaHblank) {
-			gbHdmaHblank(gb, ppu->nextAt + 3);
+			gbHdmaHblank(gb, ppu->nextAt + 3 + sooner(gb));
 		}
-		if (single) {
+		if (single || halfLate(gb)) {
 			ppu->mode = 0;
 			ppu->modeForInterrupt = 0;
 			// The Color (E) keeps OAM from the CPU's reads a dot longer (SameBoy).
@@ -748,7 +760,7 @@ static void advance(struct GB* gb) {
 			ppu->oamWriteBlocked = false;
 			ppu->vramWriteBlocked = false;
 		}
-		next(gb, STEP_HBLANK_INT, ppu->nextAt + 1);
+		next(gb, STEP_HBLANK_INT, ppu->nextAt + 1 + sooner(gb));
 		break;
 	case STEP_HBLANK_INT:
 		ppu->oamReadBlocked = false;
@@ -952,12 +964,12 @@ static void plan(struct GB* gb) {
 			break;
 		case STEP_EARLY_INT:
 			step = STEP_MODE0;
-			at = ppu->drawStart + ppu->mode3Length - 5;
+			at = ppu->drawStart + ppu->mode3Length - 5 - sooner(gb);
 			break;
 		case STEP_MODE0:
 			// Mode 3's end is known once it has started.
 			step = STEP_HBLANK_INT;
-			at += 1;
+			at += 1 + sooner(gb);
 			break;
 		case STEP_DRAW:
 		case STEP_FIRST_VRAM:

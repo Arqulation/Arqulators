@@ -148,6 +148,12 @@ void gbStop(struct GB* gb) {
 			gb->ppu.halfDotLate = false;
 			freeze -= 1;
 		}
+		// The first return to normal speed leaves it half a dot later than the dots here count, the next
+		// takes that back (Gambatte's lcd_offset and speedchange tests; ppu.c's halfLate).
+		if (!toDouble && !pending && (gb->ppu.lcdc & 0x80)) {
+			gb->ppu.carried = !gb->ppu.carried;
+			freeze += gb->ppu.carried ? 1 : -1;
+		}
 		gbPpuFreeze(gb, freeze);
 		if (!pending) {
 			cpu->halted = true;
