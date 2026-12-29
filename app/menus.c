@@ -137,12 +137,15 @@ static int browserCount, browserCapacity;
 // The folder browserEntries lists; emptied to read it again.
 char browserListed[PATH_SIZE];
 
-// Folders first, then by name, case ignored.
+// Folders first, hidden ones after the others, then by name, case ignored.
 static int compareEntries(const void* a, const void* b) {
 	const struct BrowserEntry* const x = a;
 	const struct BrowserEntry* const y = b;
 	if (x->directory != y->directory) {
 		return x->directory ? -1 : 1;
+	}
+	if ((x->name[0] == '.') != (y->name[0] == '.')) {
+		return x->name[0] == '.' ? 1 : -1;
 	}
 	return strcasecmp(x->name, y->name);
 }
@@ -163,7 +166,8 @@ static bool ensureEntries(int count) {
 }
 
 // Reads browserPath's folders and games (or cheat files), sorted, unless it's the folder read last.
-// File systems that don't say what an entry is, and symbolic links, are asked with stat.
+// File systems that don't say what an entry is, and symbolic links, are asked with stat. Hidden folders
+// are listed for cheat files alone: the app's own and RetroArch's are in .local and .config.
 static void readBrowser(void) {
 	if (!strcmp(browserListed, browserPath)) {
 		return;
@@ -184,7 +188,8 @@ static void readBrowser(void) {
 	}
 	struct dirent* e;
 	while ((e = readdir(dir))) {
-		if (e->d_name[0] == '.') {
+		bool const hidden = e->d_name[0] == '.';
+		if (hidden && (browserFor != BROWSE_CHEATS || !strcmp(e->d_name, ".") || !strcmp(e->d_name, ".."))) {
 			continue;
 		}
 #ifdef __ANDROID__
@@ -201,6 +206,9 @@ static void readBrowser(void) {
 				continue;
 			}
 			directory = S_ISDIR(st.st_mode);
+		}
+		if (hidden && !directory) {
+			continue;
 		}
 		// Only folders and the files the list is for.
 		if (!directory && !((browserFor == BROWSE_CHEATS ? cheatFile(e->d_name) : browserFor == BROWSE_DISCS ? discFile(e->d_name) : gameFile(e->d_name)))) {
@@ -219,7 +227,7 @@ static void readBrowser(void) {
 static void browse(int index, int delta);
 static void browseTo(int which, int delta);
 // browseTo's shortcuts past the console folders (consoleFolderPaths' indices)
-enum { SHORTCUT_LAST = CONSOLE_FOLDERS_MAX, SHORTCUT_GAMES };
+enum { SHORTCUT_LAST = CONSOLE_FOLDERS_MAX, SHORTCUT_GAMES, SHORTCUT_CHEATS };
 
 // A folder's name without the folders it's in.
 static const char* folderName(const char* path) {
@@ -368,6 +376,16 @@ void browserMenu(void) {
 			helpFor(gamesDirectory);
 		}
 		addHeader("This Folder");
+	} else if (browserFor == BROWSE_CHEATS) {
+		// To the cheats' own folder, or from it back to the games.
+		bool const cheatsHome = !strcmp(browserPath, cheatDirectory);
+		if (!cheatsHome || gamesDirectory[0]) {
+			addHeader("Shortcuts");
+			addChoice(cheatsHome ? "Games Folder" : "Cheats Folder", folderName(cheatsHome ? gamesDirectory : cheatDirectory), browseTo,
+			          cheatsHome ? SHORTCUT_GAMES : SHORTCUT_CHEATS);
+			helpFor(cheatsHome ? gamesDirectory : cheatDirectory);
+			addHeader("This Folder");
+		}
 	}
 	addItem("..", browse, -1);
 	helpFor(browserPath);
@@ -562,11 +580,11 @@ bool uiPickingGame(void) {
 	return gamePicked && app.menuOpen && depth && stack[depth - 1].build == browserMenu;
 }
 
-// A game list shortcut: a console's folder, the last game's, or the Games folder.
+// A game list shortcut: a console's folder, the last game's, the Games folder or the cheats'.
 static void browseTo(int which, int delta) {
 	if (!delta) {
 		const char* const path = which == SHORTCUT_LAST ? settings.directory : which == SHORTCUT_GAMES ? gamesDirectory
-			: consoleFolderPaths[which];
+			: which == SHORTCUT_CHEATS ? cheatDirectory : consoleFolderPaths[which];
 		snprintf(browserPath, sizeof(browserPath), "%s", path);
 		stack[depth - 1].selected = -1;
 	}
@@ -807,12 +825,16 @@ static void cheatNew(int argument, int delta) {
 	}
 }
 
-// The game list, for RetroArch cheat files; where it was in the games is kept for when it goes back.
+// The game list, for RetroArch cheat files, first in the cheats' own folder and then where it was left;
+// where it was in the games is kept for when it goes back.
 static void openCheatFiles(int argument, int delta) {
 	(void) argument;
 	if (!delta) {
 		if (browserFor == BROWSE_GAMES) {
 			snprintf(browserGamesPath, sizeof(browserGamesPath), "%s", browserPath);
+		}
+		if (browserFor != BROWSE_CHEATS) {
+			snprintf(browserPath, sizeof(browserPath), "%s", cheatDirectory);
 		}
 		browserFor = BROWSE_CHEATS;
 		browserListed[0] = '\0';
@@ -921,7 +943,7 @@ static void cheatsMenu(void) {
 	addItem("Add Cheat...", cheatNew, 0);
 	helpFor("Name a cheat, then type its code: Action Replay, GameShark, CodeBreaker or Game Genie.");
 	addItem("Load Cheat File...", openCheatFiles, 0);
-	snprintf(fileHelp, sizeof(fileHelp), "Adds the cheats in a RetroArch .cht file. This game's cheats are kept in %s.", cheatDirectory);
+	snprintf(fileHelp, sizeof(fileHelp), "Adds a copy of the cheats in a RetroArch .cht file, from any folder, to this game's own, kept in %s.", cheatDirectory);
 	helpFor(fileHelp);
 	if (appHooks.cheatRows) {
 		appHooks.cheatRows();

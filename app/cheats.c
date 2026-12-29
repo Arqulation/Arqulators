@@ -13,6 +13,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 struct Cheat* cheats;
 int cheatCount;
@@ -80,8 +81,16 @@ void cheatListLoad(void) {
 	readCheats(path, 0);
 }
 
-// A .cht file's cheats added after the game's; how many, or -1 if it can't be read.
+// A .cht file's cheats added after the game's; how many, or -1 if it can't be read. The game's own file is
+// read again instead, or its cheats would be there twice.
 int cheatListImport(const char* path) {
+	char own[FILE_SIZE];
+	cheatPath(own);
+	struct stat a, b;
+	if (!stat(path, &a) && !stat(own, &b) && a.st_dev == b.st_dev && a.st_ino == b.st_ino) {
+		cheatListLoad();
+		return cheatCount;
+	}
 	int const before = cheatCount;
 	if (!readCheats(path, before)) {
 		return -1;
