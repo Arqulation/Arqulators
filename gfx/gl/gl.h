@@ -158,6 +158,8 @@ enum {
 	X(void, DeleteShader, (GLuint shader))                                                                                     \
 	X(GLuint, CreateProgram, (void))                                                                                           \
 	X(void, AttachShader, (GLuint program, GLuint shader))                                                                     \
+	X(void, DetachShader, (GLuint program, GLuint shader))                                                                     \
+	X(void, GetAttachedShaders, (GLuint program, GLsizei most, GLsizei* count, GLuint* shaders))                               \
 	X(void, LinkProgram, (GLuint program))                                                                                     \
 	X(void, GetProgramiv, (GLuint program, GLenum name, GLint* value))                                                         \
 	X(void, GetProgramInfoLog, (GLuint program, GLsizei size, GLsizei* length, GLchar* log))                                  \

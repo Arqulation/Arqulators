@@ -212,6 +212,18 @@ static GLuint compile(struct GglDev* d, struct GglProg* p, GLenum kind, const st
 	return shader;
 }
 
+// Lets go of the shaders a program was linked from, once the link is done. They're deleted already, but while
+// they're attached the driver keeps their sources and what it compiled those to, for as long as the program
+// is there.
+static void detach(struct GglDev* d, GLuint program) {
+	GLuint shaders[2];
+	GLsizei count = 0;
+	d->gl.GetAttachedShaders(program, 2, &count, shaders);
+	for (int i = 0; i < count; ++i) {
+		d->gl.DetachShader(program, shaders[i]);
+	}
+}
+
 // ---- Programs kept between runs. Each linked program's binary, as the driver gives it back, goes in a
 // file named by a hash of the GPU, the driver and the program's sources, its constants' defines included.
 
@@ -395,6 +407,7 @@ static void finish(struct GglDev* d, struct GglProg* p, struct GglLinked* l, boo
 	if (d->binaries && save) {
 		cacheSave(d, l->name, l->key);
 	}
+	detach(d, l->name);
 	bindings(d, p, l->name);
 	flipFound(d, l);
 }
@@ -436,9 +449,12 @@ static void* work(void* user) {
 		d->gl.GetProgramiv(program, GL_LINK_STATUS, &ok);
 		if (!ok) {
 			d->gl.DeleteProgram(program);
-		} else if (d->binaries) {
-			// Saved here, since the game may end before it draws with it.
-			cacheSave(d, program, job->key);
+		} else {
+			if (d->binaries) {
+				// Saved here, since the game may end before it draws with it.
+				cacheSave(d, program, job->key);
+			}
+			detach(d, program);
 		}
 		// Other contexts see the program once this one has finished with it.
 		d->gl.Finish();
