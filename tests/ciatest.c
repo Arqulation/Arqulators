@@ -356,6 +356,20 @@ static void event8520(void) {
 	ciaWrite(&c, CIA_TOD1, 0);
 	ciaRun(&c, 5);
 	check("and once only while it stays", ciaRead(&c, CIA_ICR) >> 2 & 1, 0);
+	// Whether reading a byte holds the others: latch1 to latch9. The clock's stopped, a byte read with the alarm chosen
+	// or not, and the clock started again
+	for (int n = 0; n < 6; n++) {
+		ciaPower(&c, CIA_8520);
+		ciaWrite(&c, CIA_TOD1, 0), ciaWrite(&c, CIA_TOD0, 0), ciaWrite(&c, CIA_TOD2, 0);
+		ciaWrite(&c, CIA_CRB, n < 3 ? 0 : 0x80);
+		ciaRead(&c, CIA_TOD0 + n % 3);
+		ciaWrite(&c, CIA_CRB, 0);
+		ciaWrite(&c, CIA_TOD0, 0);
+		for (int i = 0; i < 0x100; i++) {
+			ciaTod(&c);
+		}
+		check("only the top byte's read holds them, and not with the alarm chosen", ciaRead(&c, CIA_TOD1), n != 2);
+	}
 }
 
 int main(void) {

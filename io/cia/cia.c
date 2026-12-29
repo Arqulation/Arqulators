@@ -250,7 +250,8 @@ static uint8_t todRead(struct Cia* c, unsigned n) {
 	if (n > top) {
 		return 0xFF;
 	}
-	if (n == top && !c->todLatched) {
+	// (Not on the 8520 while the alarm is chosen: vAmigaTS's latch9, where a real one goes on counting)
+	if (n == top && !c->todLatched && !(c->kind == CIA_8520 && c->crb & B_ALARM)) {
 		c->todLatched = 1;
 		c->todLatch = c->tod;
 	}
