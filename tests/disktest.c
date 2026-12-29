@@ -2135,6 +2135,45 @@ static void nibFirstSector(void) {
 	arqDiskClose(opened);
 }
 
+// The DOS's blocks with syncs of five bytes, of which the file has only four before two of them: they get their fifth back, and only they do
+static void nibFifth(void) {
+	enum { TRACK = 8192, BLOCKS = 42, HEADER = 5 + 10 + 9, SECTOR = 5 + 325 + 20, TURN = 21 * (HEADER + SECTOR) - 2 };
+	static uint8_t disk[TURN + 400], nib[256 + TRACK];
+	static const uint8_t bytes[8] = { 0xD7, 0x65, 0xA9, 0xD6, 0x5A, 0xB5, 0x96, 0xAD };
+	uint32_t seed = 11, to = 0;
+	for (unsigned block = 0; block < BLOCKS; block++) {
+		bool const sector = block & 1;
+		for (unsigned k = 0; k < (block == 12 || block == 25 ? 4 : 5); k++) {
+			disk[to++] = 0xFF;
+		}
+		for (unsigned k = 5; k < (sector ? SECTOR : HEADER); k++) {
+			seed = seed * 1103515245 + 12345;
+			bool const gap = k >= (sector ? 330 : 15);
+			disk[to++] = k == 5 ? sector ? 0x55 : 0x52 : gap ? 0x4A : bytes[seed >> 16 & 7];
+		}
+	}
+	memset(nib, 0, sizeof(nib));
+	memcpy(nib, "MNIB-1541-RAW\1\0\0", 16);
+	nib[16] = 24, nib[17] = 3;
+	for (uint32_t k = 0; k < TRACK; k++) {
+		nib[256 + k] = disk[(k + 5) % to];
+	}
+	struct ArqDisk* const opened = arqDiskOpenCommodore(nib, sizeof(nib));
+	const struct ArqDiskTrack* const t = opened ? arqDiskTrack(opened, 22, 0) : NULL;
+	unsigned whole = 0, ones = 0;
+	for (uint32_t n = 0; t && n < t->count * 2; n++) {
+		uint32_t const cell = n % t->count;
+		if (t->cells[cell >> 3] >> (7 - (cell & 7)) & 1) {
+			ones++;
+		} else {
+			whole += n >= t->count && ones >= 40 && ones <= 41, ones = 0;
+		}
+	}
+	check("a sync's fifth byte: every block has it", whole, BLOCKS);
+	check("a sync's fifth byte: the turn", t ? t->count : 0, (to + 2) * 8);
+	arqDiskClose(opened);
+}
+
 int main(void) {
 	sectorImage(80, 2, 9);
 	sectorImage(80, 1, 9);
@@ -2167,6 +2206,7 @@ int main(void) {
 	nibMissed();
 	nibStart();
 	nibFirstSector();
+	nibFifth();
 	nibNoisyGap();
 	nibMidSector();
 	nibAlike();

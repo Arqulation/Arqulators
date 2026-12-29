@@ -758,9 +758,10 @@ static uint32_t nibCutSync(const uint8_t* b, uint32_t size) {
 // them, and in the middle between two the one closer to the DOS's five. (Not where it's a single 1, which the gaps before syncs end in, nor a
 // sync of one or two bytes: it may be no longer than it has to be.)
 // A sync before one of the DOS's headers that has a single byte, on a track where most have more, lost one: they were written alike. The DOS
-// looks for a sync every 13 cycles or so, and would miss it. So it gets one byte back.
+// looks for a sync every 13 cycles or so, and would miss it. So it gets one byte back. And where nearly all the DOS's blocks on a track have a
+// sync of five bytes, one of four lost its fifth: the block is that much nearer to the one before, too. A protection times 40 of them in a row.
 static void nibSyncs(struct ArqDiskTrack* t) {
-	enum { FEWEST = 3, USUAL = 5, HALF = 4, HEADER = 0x52 };
+	enum { FEWEST = 3, USUAL = 5, HALF = 4, HEADER = 0x52, DATA = 0x55, MOST = 4 };
 	uint32_t const size = t->count / 8, room = size + size / 2 + 1;  // (a sync gets longer by a byte at most, and is two apart from the next)
 	uint8_t* const cells = calloc(1, room);
 	uint8_t* const weak = t->weak ? calloc(1, room) : NULL;
@@ -769,13 +770,20 @@ static void nibSyncs(struct ArqDiskTrack* t) {
 		free(weak);
 		return;
 	}
-	uint32_t single = 0, longer = 0;
-	for (uint32_t n = 0, sync = 0; n < size; n++) {
-		if (t->cells[n] == HEADER && sync) {
+	uint32_t single = 0, longer = 0, usual = 0, shorter = 0;
+	for (uint32_t n = 0, sync = 0, before = 0; n < size; n++) {
+		uint8_t const byte = t->cells[n];
+		if (byte == HEADER && sync) {
 			single += sync == 1, longer += sync > 1;
 		}
-		sync = t->cells[n] == 0xFF ? sync + 1 : 0;
+		if (byte == HEADER || byte == DATA) {
+			bool const half = (before & 15) == 15;  // (its first 1s are the end of that byte, and it's made whole below)
+			usual += sync == USUAL || (sync == USUAL - 1 && half), shorter += sync == USUAL - 1 && !half;
+		}
+		before = byte == 0xFF ? before : byte;
+		sync = byte == 0xFF ? sync + 1 : 0;
 	}
+	bool const lost = shorter && usual >= shorter * MOST;
 	uint32_t count = 0;
 	for (uint32_t n = 0; n < size; n++) {
 		uint8_t const byte = t->cells[n];
@@ -791,6 +799,10 @@ static void nibSyncs(struct ArqDiskTrack* t) {
 				more = 8 - ones;
 			} else if (ones > 1) {
 				bits -= ones;
+			}
+			uint8_t const next = n + 1 + sync < size ? t->cells[n + 1 + sync] : 0;
+			if (lost && sync == USUAL - 1 && ones < HALF && (next == HEADER || next == DATA)) {
+				more += 8;
 			}
 		} else if (byte != 0xFF && longer > single && t->cells[(n + 1) % size] == 0xFF && t->cells[(n + 2) % size] == HEADER) {
 			more = 8;
