@@ -15,7 +15,8 @@ extern "C" {
 
 static thread_local unsigned long co_active_buffer[64];
 static thread_local cothread_t co_active_handle = 0;
-static void (*co_swap)(cothread_t, cothread_t) = 0;
+/* arqulators: volatile, or clang knows where it goes and jumps there without leaving Thumb for the ARM code. */
+static void (*volatile co_swap)(cothread_t, cothread_t) = 0;
 
 #ifdef LIBCO_MPROTECT
   alignas(4096)
