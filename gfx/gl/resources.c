@@ -207,32 +207,60 @@ void* gglStream(GfxDevice* device, size_t size, size_t align, GfxRef* ref) {
 	return b->bytes + offset;
 }
 
-// Waits for a fence. freedreno with its threaded context makes a fence it sends only with a later submit,
-// and its ClientWaitSync with the flush bit didn't always send it: the wait never ended. A glFlush does
-// send it, so one comes before the wait when the fence isn't done yet (where ClientWaitSync would flush
-// anyway, so it costs no submit of its own), and again after each step the wait lasts. A fence still
-// unsignaled after GGL_FENCE_STEPS steps is taken as a lost GPU: false, after about 10 seconds where an
-// endless wait would freeze the game.
-static bool fenceWait(struct GglDev* d, GLsync fence) {
-	GLenum const now = d->gl.ClientWaitSync(fence, 0, 0);
-	if (now != GL_TIMEOUT_EXPIRED) {
-		return now != GL_WAIT_FAILED;
-	}
-	d->gl.Flush();
-	for (int i = 0; i < GGL_FENCE_STEPS; ++i) {
-		GLenum const waited = d->gl.ClientWaitSync(fence, GL_SYNC_FLUSH_COMMANDS_BIT, GGL_FENCE_STEP_MS * 1000000ull);
-		if (waited != GL_TIMEOUT_EXPIRED) {
-			return waited != GL_WAIT_FAILED;
-		}
-		d->gl.Flush();
-	}
-	return false;
-}
-
 static uint64_t nowNs(void) {
 	struct timespec t;
 	clock_gettime(CLOCK_MONOTONIC, &t);
 	return (uint64_t) t.tv_sec * 1000000000u + (uint64_t) t.tv_nsec;
+}
+
+// Waits for a fence. freedreno with its threaded context makes a fence it sends only with a later submit,
+// and its ClientWaitSync with the flush bit didn't always send it: the wait never ended. A glFlush does
+// send it, so one comes before the wait when the fence isn't done yet (where ClientWaitSync would flush
+// anyway, so it costs no submit of its own), and again after each step the wait lasts. It gives
+// up after that many steps, where an endless wait would freeze the game.
+static GLenum fenceState(struct GglDev* d, GLsync fence, int steps) {
+	GLenum state = d->gl.ClientWaitSync(fence, 0, 0);
+	if (state != GL_TIMEOUT_EXPIRED) {
+		return state;
+	}
+	d->gl.Flush();
+	// Both the steps and the clock, which stands still while a machine sleeps: a wait cut short by sleep, or by
+	// a driver that comes back early, isn't one the GPU didn't answer.
+	uint64_t const until = nowNs() + (uint64_t) steps * GGL_FENCE_STEP_MS * 1000000u;
+	for (int i = 0; state == GL_TIMEOUT_EXPIRED && (i < steps || nowNs() < until); ++i) {
+		state = d->gl.ClientWaitSync(fence, GL_SYNC_FLUSH_COMMANDS_BIT, GGL_FENCE_STEP_MS * 1000000ull);
+		if (state == GL_TIMEOUT_EXPIRED) {
+			d->gl.Flush();
+		}
+	}
+	return state;
+}
+
+// The same, and what comes of it. A fence that fails or never comes isn't proof on its own (it may be one of
+// a context since replaced), so a new one is asked: GL finishes work in order, and if that one comes, all
+// before it is done. The GPU is lost when that one doesn't come either, or when the context says a reset took
+// it (which only one made to be told of resets does). It isn't waited for again then.
+static bool fenceWait(struct GglDev* d, GLsync fence) {
+	if (d->base.lost) {
+		return false;
+	}
+	GLenum state = fenceState(d, fence, GGL_FENCE_STEPS);
+	GLenum const reset = d->gl.GetGraphicsResetStatus ? d->gl.GetGraphicsResetStatus() : GL_NO_ERROR;
+	if (reset == GL_NO_ERROR && (state == GL_TIMEOUT_EXPIRED || state == GL_WAIT_FAILED)) {
+		// (the failed wait's own error)
+		d->gl.GetError();
+		GLsync const again = d->gl.FenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+		state = again ? fenceState(d, again, GGL_FENCE_RETRY_STEPS) : GL_WAIT_FAILED;
+		if (again) {
+			d->gl.DeleteSync(again);
+		}
+	}
+	bool const done = state != GL_TIMEOUT_EXPIRED && state != GL_WAIT_FAILED;
+	if (!done || reset != GL_NO_ERROR || gfxLoseNow(&d->base)) {
+		gfxLose(&d->base, reset != GL_NO_ERROR ? "the GPU was reset" : "the GPU never finished its work", (int) (reset ? reset : state));
+		return false;
+	}
+	return true;
 }
 
 // Moves on to the next turn. Once that turn's last use is done, its streams are written from the start
@@ -296,6 +324,9 @@ void gglTurnsFree(struct GglDev* d) {
 void gglFlush(GfxDevice* device) {
 	struct GglDev* d = GGL(device);
 	gglSync(d);
+	if (gfxLoseNow(device)) {
+		gfxLose(device, "the GPU took no more work", 0);
+	}
 	turnNext(d);
 	d->gl.Flush();
 	++d->flushes;
@@ -332,7 +363,10 @@ void gglFlush(GfxDevice* device) {
 void gglFinish(GfxDevice* device) {
 	struct GglDev* d = GGL(device);
 	gglFlush(device);
-	d->gl.Finish();
+	// (a lost GPU may never finish)
+	if (!d->base.lost) {
+		d->gl.Finish();
+	}
 }
 
 // ---- Buffers
@@ -1022,13 +1056,12 @@ const void* gglReadbackWait(GfxDevice* device, GfxReadback* readback) {
 	struct GglDev* d = GGL(device);
 	struct GglReadback* r = (struct GglReadback*) readback;
 	if (!r->fence) {
-		return r->ready ? r->data : NULL;
+		return r->ready && !d->base.lost ? r->data : NULL;
 	}
 	bool const done = fenceWait(d, r->fence);
 	d->gl.DeleteSync(r->fence);
 	r->fence = NULL;
 	if (!done) {
-		gfxFail(device, "the GPU never finished a readback");
 		return NULL;
 	}
 	GLenum const target = r->fromBuffer ? GL_COPY_READ_BUFFER : GL_PIXEL_PACK_BUFFER;

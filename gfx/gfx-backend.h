@@ -83,6 +83,9 @@ struct GfxDevice {
 	const struct GfxBackend* backend;
 	struct GfxCaps caps;
 	char error[256];
+	// The GPU is lost (gfxLost), and how many submits and waits a test leaves until it is (gfxLoseAt).
+	bool lost;
+	int loseAt;
 	void (*log)(void* user, const char* message);
 	void* user;
 	// Each call's count and time while gfxCallTimes is on, NULL when it's off.
@@ -93,6 +96,10 @@ struct GfxDevice {
 void gfxLog(GfxDevice* d, const char* format, ...) __attribute__((format(printf, 2, 3)));
 // Records a failure: keeps its message for gfxError and logs it.
 void gfxFail(GfxDevice* d, const char* format, ...) __attribute__((format(printf, 2, 3)));
+// Takes the GPU as lost from now on, and records why the first time.
+void gfxLose(GfxDevice* d, const char* why, int result);
+// Counts a submit or a wait: whether a test wants the GPU lost at this one.
+bool gfxLoseNow(GfxDevice* d);
 
 // Returns a format's bytes per pixel, or 0 for depth formats.
 int gfxFormatBytes(enum GfxFormat format);

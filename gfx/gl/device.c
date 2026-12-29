@@ -114,6 +114,9 @@ GfxDevice* gfxGlCreate(const struct GfxGlOptions* options, char* error, size_t e
 	d->baseVertex = d->version >= (d->es ? 32 : 32) && d->gl.DrawElementsBaseVertex;
 	d->vertexBinding = d->version >= (d->es ? 31 : 43) && d->gl.BindVertexBuffer && d->gl.VertexAttribFormat && d->gl.VertexAttribIFormat &&
 	                   d->gl.VertexAttribBinding;
+	if (d->version < (d->es ? 32 : 45)) {
+		d->gl.GetGraphicsResetStatus = NULL;
+	}
 	// Nothing is known yet about what the caller's context has bound.
 	gglBindingsForget(d);
 	if (d->es && !d->gl.BufferStorage) {
@@ -239,7 +242,9 @@ static void destroy(GfxDevice* device) {
 	if (d->passOpen) {
 		gglEndPass(device);
 	}
-	d->gl.Finish();
+	if (!d->base.lost) {
+		d->gl.Finish();
+	}
 	while (d->programs) {
 		gglProgramFree(d, d->programs);
 	}
