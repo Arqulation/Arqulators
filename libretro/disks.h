@@ -41,6 +41,10 @@ struct DisksGame {
 	size_t blankSize;
 	// How many of them, for a game that wants one in each drive; 0 is one
 	unsigned blanks;
+	// One more after them, of the core's own with something on it, and what it's called; NULL for none
+	const uint8_t* extra;
+	size_t extraSize;
+	const char* extraName;
 	// The game isn't on a disk: the blank ones alone, for it to save on
 	bool blankAlone;
 	// What a playlist may name beside the disks that the core opens itself, as "cue|chd"; NULL for nothing

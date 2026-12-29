@@ -130,6 +130,7 @@ static void addBlanks(void) {
 	for (unsigned i = 0; i < (how.blanks ? how.blanks : 1); i++) {
 		addImage(how.blank, how.blankSize, "", i ? "Another blank disk" : "Blank disk to save on");
 	}
+	addImage(how.extra, how.extraSize, "", how.extraName);
 }
 
 static int byName(const void* a, const void* b) {
