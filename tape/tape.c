@@ -752,8 +752,20 @@ static bool cmtIs(const uint8_t* p, size_t size) {
 	return size >= 16 && ((p[0] == 0xD3 && !memcmp(p, p + 1, 9)) || !memcmp(p, "$$$", 3) || (p[0] == 0x3A && !((p[1] + p[2] + p[3]) & 0xFF) && p[4] == 0x3A));
 }
 
+// One that has noise first, which the recorder took for bytes: that's looked for when it's nothing else
+static bool cmtIsNoisy(const uint8_t* p, size_t size) {
+	enum { NOISE_MOST = 512 };
+	for (size_t i = 1; i < NOISE_MOST && i + 16 <= size; i++) {
+		if (p[i] == 0xD3 && !memcmp(p + i, p + i + 1, 9)) {
+			return true;
+		}
+	}
+	return false;
+}
+
 static bool readCmt(struct ArqTape* t) {
 	uint32_t room = 0;
+	t->count = 0;
 	struct ArqTapeBlock* const b = add(t, &room, ARQ_TAPE_SERIAL, 0);
 	if (b) {
 		b->size = (uint32_t) t->size;
@@ -788,7 +800,7 @@ struct ArqTape* arqTapeOpen(const uint8_t* data, size_t size) {
 	bool const waves = size > WAVE_HEADER && (!memcmp(data, "C64-TAPE-RAW", 12) || !memcmp(data, "C16-TAPE-RAW", 12));
 	bool const wav = size > 44 && !memcmp(data, "RIFF", 4) && !memcmp(data + 8, "WAVE", 4);
 	bool const t88 = size > T88_HEADER && !memcmp(data, "PC-8801 Tape Image(T88)", T88_HEADER);
-	if (!(t88 ? readT88(t) : cmtIs(data, size) ? readCmt(t) : wav ? readWav(t) : sharpIs(data, size) ? readSharp(t) : tzx ? readTzx(t) : cas ? readCas(t) : uef ? readUef(t) : waves ? readWaves(t) : readTap(t))) {
+	if (!(t88 ? readT88(t) : cmtIs(data, size) ? readCmt(t) : wav ? readWav(t) : sharpIs(data, size) ? readSharp(t) : tzx ? readTzx(t) : cas ? readCas(t) : uef ? readUef(t) : waves ? readWaves(t) : readTap(t) || (cmtIsNoisy(data, size) && readCmt(t)))) {
 		arqTapeClose(t);
 		return NULL;
 	}
