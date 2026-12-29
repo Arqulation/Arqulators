@@ -124,6 +124,11 @@ struct Archive* archiveOpen(const char* path, enum ArchiveMode mode, const char*
 		}
 		mode = ARCHIVE_RAM;
 	}
+	// Without /dev/shm (Android, macOS) there's no folder in RAM, so RAM is compressed RAM.
+	struct statvfs shm;
+	if (mode == ARCHIVE_RAM && statvfs("/dev/shm", &shm)) {
+		mode = ARCHIVE_RAM_COMPRESSED;
+	}
 	// A .7z's disc is decoded whole into memory first, wherever it then goes
 	uint64_t decode = hasExtension(path, ".7z") ? a->size : 0, spare = 256ull << 20, available = unpackMemoryAvailable();
 	bool ram = mode != ARCHIVE_STORAGE;
@@ -153,7 +158,6 @@ struct Archive* archiveOpen(const char* path, enum ArchiveMode mode, const char*
 	}
 	const char* base = "/dev/shm";
 	if (ram) {
-		struct statvfs shm;
 		uint64_t shmFree = !statvfs("/dev/shm", &shm) ? (uint64_t) shm.f_bavail * shm.f_frsize : 0;
 		if (a->size > shmFree) {
 			snprintf(error, errorSize, "Not enough RAM for this archive's disc (it needs %u MB, %u MB are free). Convert it to CHD, or unpack archives to storage",
