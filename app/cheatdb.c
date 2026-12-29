@@ -126,26 +126,31 @@ static uint32_t kindOf(const char* name) {
 	return RC_CONSOLE_UNKNOWN;
 }
 
-// The console's folders in the database, or NULL. Asked each frame the menu shows, so an archive is only
-// opened once a game.
-static const char* const* foldersNow(void) {
+// The game's console. Asked each frame the menu shows, so an archive is only opened once a game.
+uint32_t cheatConsole(void) {
 	static char asked[PATH_SIZE];
 	static uint32_t inside;
-	uint32_t console = appHooks.cheevosConsole ? appHooks.cheevosConsole(app.gameData, app.gameSize) : RC_CONSOLE_UNKNOWN;
-	if (console == RC_CONSOLE_UNKNOWN && app.loaded) {
-		if (strcmp(asked, app.gamePath)) {
-			snprintf(asked, sizeof(asked), "%s", app.gamePath);
-			inside = RC_CONSOLE_UNKNOWN;
-			struct string_list* const list = path_is_compressed_file(asked) ? file_archive_get_file_list(asked, NULL) : NULL;
-			for (size_t i = 0; list && i < list->size && inside == RC_CONSOLE_UNKNOWN; ++i) {
-				inside = kindOf(list->elems[i].data);
-			}
-			if (list) {
-				string_list_free(list);
-			}
-		}
-		console = inside;
+	uint32_t const console = appHooks.cheevosConsole ? appHooks.cheevosConsole(app.gameData, app.gameSize) : RC_CONSOLE_UNKNOWN;
+	if (console != RC_CONSOLE_UNKNOWN || !app.loaded) {
+		return console;
 	}
+	if (strcmp(asked, app.gamePath)) {
+		snprintf(asked, sizeof(asked), "%s", app.gamePath);
+		inside = RC_CONSOLE_UNKNOWN;
+		struct string_list* const list = path_is_compressed_file(asked) ? file_archive_get_file_list(asked, NULL) : NULL;
+		for (size_t i = 0; list && i < list->size && inside == RC_CONSOLE_UNKNOWN; ++i) {
+			inside = kindOf(list->elems[i].data);
+		}
+		if (list) {
+			string_list_free(list);
+		}
+	}
+	return inside;
+}
+
+// The console's folders in the database, or NULL.
+static const char* const* foldersNow(void) {
+	uint32_t const console = cheatConsole();
 	for (size_t i = 0; i < sizeof(systems) / sizeof(*systems); ++i) {
 		if (systems[i].console == console) {
 			return systems[i].folders;

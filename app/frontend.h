@@ -614,6 +614,8 @@ void netInit(void);
 // database doesn't have), and what was read of them let go as the game closes.
 void cheatDatabaseRow(void);
 void cheatDatabaseForget(void);
+// The game's console, as RetroAchievements numbers them (rc_consoles.h).
+uint32_t cheatConsole(void);
 
 // http.c: downloads to a file. httpPrepare (on the main thread, first) is false when there is no way
 // to download (no libcurl); httpDownload (on a worker thread) returns the HTTP status, 0 when the

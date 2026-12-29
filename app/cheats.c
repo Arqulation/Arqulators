@@ -9,6 +9,8 @@
 
 #include "frontend.h"
 
+#include <rc_consoles.h>
+
 #include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -152,6 +154,25 @@ static int fillRun(const char* p) {
 	return run;
 }
 
+// A Mega Drive or 32X Game Genie code (ABCD-EFGH) at the start of one of a cheat's codes, or 0. X, Y and Z
+// are letters of it, so nothing in it is to be filled in. Other systems' codes of that shape have only hex
+// digits, and there they are marks.
+static int genieCode(const char* code, const char* p) {
+	if (p != code && !strchr("+; ", p[-1])) {
+		return 0;
+	}
+	for (int i = 0; i < 9; ++i) {
+		if (i == 4 ? p[i] != '-' : !isalnum((unsigned char) p[i])) {
+			return 0;
+		}
+	}
+	if (p[9] && !strchr("+; ", p[9])) {
+		return 0;
+	}
+	uint32_t const console = cheatConsole();
+	return console == RC_CONSOLE_MEGA_DRIVE || console == RC_CONSOLE_SEGA_32X ? 9 : 0;
+}
+
 // A template is a hex code (it has a digit, as no NES Game Genie code does, where X, Y and Z are
 // letters of the code) whose only other characters are runs of one mark and separators. Returns its
 // longest run, 0 for a code that isn't one.
@@ -159,6 +180,11 @@ int cheatFillDigits(const char* code) {
 	int longest = 0;
 	bool digit = false;
 	for (const char* p = code; *p;) {
+		int const genie = genieCode(code, p);
+		if (genie) {
+			p += genie;
+			continue;
+		}
 		int const run = fillRun(p);
 		if (run) {
 			longest = run > longest ? run : longest;
@@ -193,6 +219,11 @@ bool cheatFilledCode(const struct Cheat* c, char* out, size_t size) {
 	memcpy(fill + pad, c->fill, given + 1);
 	size_t const length = pad + given;
 	for (char* p = out; *p;) {
+		int const genie = genieCode(out, p);
+		if (genie) {
+			p += genie;
+			continue;
+		}
 		int const run = fillRun(p);
 		for (int k = 0; k < run; ++k) {
 			p[k] = fill[length - run + k];
