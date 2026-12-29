@@ -1331,6 +1331,14 @@ static void writeRegister(struct GB* gb, uint8_t reg, uint8_t value) {
 	case 0x44:
 		break;
 	case 0x45:
+		// On a Color it counts 2 dots after the write; at double speed at once, unless half a dot late
+		// (Gambatte's lycEnable tests).
+		if (gbColor(gb) && (ppu->lcdc & LCDC_ON) && (!gb->doubleSpeed || halfLate(gb))) {
+			uint32_t const written = gb->now;
+			gb->now += 2;
+			catchUp(gb);
+			gb->now = written;
+		}
 		ppu->lyc = value;
 		updateStat(gb);
 		plan(gb);
