@@ -606,6 +606,22 @@ static void startDrawing(struct GB* gb, uint32_t at) {
 	next(gb, STEP_MODE0, at + ppu->mode3Length - 5);
 }
 
+// Whether the Color's palettes are out of the CPU's reach: from 3 dots into mode 3, 2 at double speed or on
+// the first line after the LCD is switched on, until 4 dots after its end, 3 at double speed (SameBoy;
+// Gambatte's cgbpal_m3 tests).
+bool gbPpuPalettesLocked(const struct GB* gb) {
+	const struct GBPpu* ppu = &gb->ppu;
+	if (!(ppu->lcdc & LCDC_ON)) {
+		return false;
+	}
+	if (ppu->mode == 3) {
+		int const left = gbSince(ppu->nextAt, gb->now);
+		return ppu->step == STEP_DRAW ? left <= (gb->doubleSpeed ? 3 : 2) : ppu->step == STEP_FIRST_VRAM ? left <= 3 : true;
+	}
+	int const since = gbSince(gb->now, ppu->drawStart + ppu->mode3Length - 5);
+	return ppu->mode == 0 && ppu->line < GB_HEIGHT && since >= 0 && since < (gb->doubleSpeed ? 3 : 4);
+}
+
 // Runs the step due now.
 static void advance(struct GB* gb) {
 	struct GBPpu* ppu = &gb->ppu;
@@ -662,6 +678,7 @@ static void advance(struct GB* gb) {
 		break;
 	case STEP_MODE0:
 		// Mode 3 ends: STAT shows mode 0 now, and its interrupt comes a dot later.
+		ppu->mode3Length = gbSince(ppu->nextAt, ppu->drawStart) + 5;
 		drawLine(gb);
 		if (gb->sgbLine && ppu->line < GB_HEIGHT) {
 			gb->sgbLine(gb->user, ppu->line, gb->frame[ppu->line]);

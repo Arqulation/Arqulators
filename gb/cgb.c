@@ -23,7 +23,7 @@ static bool colorHardware(const struct GB* gb) {
 // The palettes can't be reached while the PPU draws.
 static bool palettesLocked(struct GB* gb) {
 	gbPpuSync(gb);
-	return (gb->ppu.lcdc & LCDC_ON) && gb->ppu.mode == 3;
+	return gbPpuPalettesLocked(gb);
 }
 
 // Moves 16-byte blocks from the source to VRAM, the CPU waiting: 2 dots before the first byte, and

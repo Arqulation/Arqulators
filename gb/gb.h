@@ -841,6 +841,7 @@ void gbPpuReset(struct GB*);
 // A loaded state's PPU brought into the ranges its steps keep (gbLoadState).
 void gbPpuChecked(struct GB*);
 void gbPpuSync(struct GB*);
+bool gbPpuPalettesLocked(const struct GB*);
 uint8_t gbPpuRead(struct GB*, uint8_t reg);
 void gbPpuWrite(struct GB*, uint8_t reg, uint8_t value);
 void gbPpuEvent(struct GB*);
