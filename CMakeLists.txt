@@ -296,10 +296,32 @@ function(arqulators_pair_object objects output)
 		set(target --target=${CMAKE_C_COMPILER_TARGET})
 	endif()
 	target_compile_definitions(${objects} PRIVATE ARQ_PAIR_COPY)
+	# (Apple's linker takes each archive whole by name, and does the renaming itself: there is no objcopy)
+	if(APPLE)
+		# (Apple's compiler makes a global without an initialiser "common", which ld -r leaves global, so the
+		# two copies' would become one)
+		foreach(part ${objects} arqulators-libretro arqulators-archive)
+			target_compile_options(${part} PRIVATE -fno-common)
+		endforeach()
+		foreach(arch ${CMAKE_OSX_ARCHITECTURES})
+			list(APPEND target -arch ${arch})
+		endforeach()
+		if(CMAKE_OSX_SYSROOT) # (iOS: the objects are for the SDK's platform)
+			list(APPEND target -isysroot ${CMAKE_OSX_SYSROOT})
+		endif()
+		if(CMAKE_OSX_DEPLOYMENT_TARGET AND CMAKE_SYSTEM_NAME STREQUAL "iOS")
+			list(APPEND target -miphoneos-version-min=${CMAKE_OSX_DEPLOYMENT_TARGET})
+		endif()
+		set(whole -Wl,-force_load,$<TARGET_FILE:arqulators-libretro> -Wl,-force_load,$<TARGET_FILE:arqulators-archive>)
+		string(REPLACE ";" " " flat "${target}")
+		set(rename -DAPPLE_CC=${CMAKE_C_COMPILER} "-DAPPLE_TARGET=${flat}")
+	else()
+		set(whole -Wl,--whole-archive $<TARGET_FILE:arqulators-libretro> $<TARGET_FILE:arqulators-archive> -Wl,--no-whole-archive)
+		set(rename -DOBJCOPY=${CMAKE_OBJCOPY})
+	endif()
 	add_custom_command(OUTPUT ${object}
-		COMMAND ${CMAKE_C_COMPILER} ${target} -r -nostdlib -o ${object}.whole $<TARGET_OBJECTS:${objects}>
-			-Wl,--whole-archive $<TARGET_FILE:arqulators-libretro> $<TARGET_FILE:arqulators-archive> -Wl,--no-whole-archive
-		COMMAND ${CMAKE_COMMAND} -DNM=${CMAKE_NM} -DOBJCOPY=${CMAKE_OBJCOPY} -DIN=${object}.whole -DOUT=${object}
+		COMMAND ${CMAKE_C_COMPILER} ${target} -r -nostdlib -o ${object}.whole $<TARGET_OBJECTS:${objects}> ${whole}
+		COMMAND ${CMAKE_COMMAND} -DNM=${CMAKE_NM} ${rename} -DIN=${object}.whole -DOUT=${object}
 			-P ${ARQULATORS_PAIR_SCRIPT}
 		DEPENDS ${objects} arqulators-libretro arqulators-archive $<TARGET_OBJECTS:${objects}> ${ARQULATORS_PAIR_SCRIPT}
 		COMMAND_EXPAND_LISTS VERBATIM)

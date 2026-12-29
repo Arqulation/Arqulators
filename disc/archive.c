@@ -16,6 +16,7 @@
 #include <unistd.h>
 #include "inplace.h"
 #include "unpack.h"
+#include "../common/funopen64.h"
 
 struct Archive {
 	char path[4096];
@@ -233,8 +234,8 @@ static int readerClose(void* cookie) {
 	return 0;
 }
 
-#ifdef __ANDROID__
-// (Android has fopencookie only from API 32, funopen64 from 24)
+#if defined(__ANDROID__) || defined(__APPLE__)
+// (Android has fopencookie only from API 32, funopen64 from 24; macOS and iOS have only funopen)
 static int readerRead64(void* cookie, char* buf, int n) {
 	return (int) readerRead(cookie, buf, (size_t) n);
 }
@@ -249,7 +250,7 @@ static FILE* readerOpen(struct InPlaceFile* file) {
 	struct Reader* r = calloc(1, sizeof *r);
 	if (!r) return NULL;
 	r->file = file;
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(__APPLE__)
 	FILE* f = funopen64(r, readerRead64, NULL, readerSeek64, readerClose);
 #else
 	cookie_io_functions_t io = { readerRead, NULL, readerSeek, readerClose };
