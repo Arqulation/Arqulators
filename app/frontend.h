@@ -206,7 +206,7 @@ extern struct Option options[OPTIONS_MAX];
 extern int optionCount;
 extern struct Category categories[32];
 extern int categoryCount;
-extern bool optionsChanged;
+extern bool optionsChanged, optionsTold;   // (told: the core has heard of it in this frame)
 
 extern const char* actionNames[ACTIONS];
 // The buttons' and stick keys' names, NULL for those the core doesn't use (app.cmake).

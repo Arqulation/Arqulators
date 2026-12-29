@@ -499,10 +499,10 @@ static bool environment(unsigned command, void* data) {
 		}
 		return option != NULL;
 	}
-	// Whether an option changed since the core last asked.
+	// Whether an option changed since the core last asked. It hears so for the whole frame: some look twice.
 	case RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE:
 		*(bool*) data = optionsChanged;
-		optionsChanged = false;
+		optionsTold = optionsChanged;
 		return true;
 	case RETRO_ENVIRONMENT_SET_CORE_OPTIONS_UPDATE_DISPLAY_CALLBACK:
 		updateShown = data ? ((const struct retro_core_options_update_display_callback*) data)->callback : NULL;
@@ -2061,6 +2061,9 @@ void runFrames(void) {
 		runAheadFrame();
 	} else {
 		retro_run();
+	}
+	if (optionsTold) {
+		optionsTold = optionsChanged = false;
 	}
 	if (!app.rewinding && !netRunning()) {
 		rewindPush();

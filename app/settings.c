@@ -19,7 +19,7 @@ struct Option options[OPTIONS_MAX];
 int optionCount;
 struct Category categories[32];
 int categoryCount;
-bool optionsChanged;
+bool optionsChanged, optionsTold;
 
 const char* actionNames[ACTIONS] = {
 	"Menu", "Fast-Forward", "Rewind", "Pause", "Save State", "Load State", "Previous Slot", "Next Slot",
@@ -624,6 +624,7 @@ void optionSet(struct Option* option, const char* value) {
 		free(option->value);
 		option->value = strdup(value);
 		optionsChanged = true;
+		optionsTold = false;
 	}
 }
 
