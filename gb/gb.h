@@ -224,9 +224,9 @@ struct GBPpu {
 	uint8_t line;
 	uint8_t ly;
 	uint8_t step;
-	// How much of the line was drawn already, before a register that changes the picture was written
-	// while mode 3 drew it (0: none). It takes the byte that was padding, so states keep their layout.
-	uint8_t drawnTo;
+	// With SCANNED, how many of OAM's objects the scan had passed when LCDC's object height last changed
+	// during it. States up to arqGBA 2.6.1 may have the part of a line drawn so far, up to 160.
+	uint8_t scanned;
 	uint32_t lineStart;
 	uint32_t lineEnd;
 	uint32_t drawStart;
@@ -234,7 +234,9 @@ struct GBPpu {
 	uint16_t mode3Length;
 	// The objects on the line, found at mode 3's start, in OAM order: at most ten. With their count, in
 	// bits it left over, the line's fine scroll: SCX's low bits, which it takes only as it starts.
-	uint8_t objectCount : 4, fineScroll : 3;
+	// Then one bit for each model's own: on the original, whether the window begins the next line, as WX was
+	// 166 when this one ended; on a Color, whether its last return to normal speed took longer (gbStop).
+	uint8_t objectCount : 4, fineScroll : 3, carried : 1;
 	uint8_t objects[10];
 	uint8_t lcdc, stat, scy, scx, lyc, bgp, obp0, obp1, wy, wx, dma;
 	// The mode STAT shows, and the one its interrupt line goes by (-1: none), which differ for a dot
@@ -258,6 +260,43 @@ struct GBPpu {
 	bool hiddenFrame;
 	// When the CPU is locked out of OAM and VRAM, which isn't quite when STAT's mode says.
 	bool oamReadBlocked, oamWriteBlocked, vramReadBlocked, vramWriteBlocked;
+};
+
+// A line being drawn dot by dot (dots.c), from the first register written while mode 3 draws it.
+struct GBDots {
+	// The dots gone through, and the pixel the LCD takes next: from -16 while the fine scroll is
+	// dropped, then -8 to -1 for the tile off the left edge.
+	int16_t at, x;
+	// The dot LCDC bit 4 last changed on, and the second byte of the last tile read with it off.
+	int16_t tilesAt;
+	uint8_t lastHigh;
+	bool active;
+	// LCDC's object bit as the fetcher has it, a dot before the LCD.
+	bool objectsOn;
+	// The registers as the drawing has them: a write reaches each a dot or so apart.
+	uint8_t lcdc, scx, scy, wx, bgp, obp0, obp1;
+	// The fine scroll: as the line's start took it, and as it compares it, up to dot fineAt of a write.
+	uint8_t fine, fineWas;
+	int16_t fineAt;
+	// The pixel the next tile's column is found from.
+	int16_t from;
+	// The fetcher: its step, the tile's number, attributes and row, and its two bytes.
+	uint8_t step, tile, attributes, row, low, high;
+	// The queue of the background's pixels: how many of the tile's are left.
+	uint8_t count, queueLow, queueHigh, queueAttributes;
+	// The queue of the objects' pixels, from objectAt round: color | object << 2.
+	uint8_t objects[8], objectAt;
+	// The object being fetched, the dots left of that, dots to stand still first, and those fetched.
+	uint8_t object, waiting, hold, objectLow, objectHigh;
+	bool leftSeen;
+	uint16_t fetched;
+	// The window: whether tiles are its own, which is next, its row, and its line counter.
+	// windowCut: it was switched on or off on this line. windowHeld: it still starts, though just switched off.
+	bool window, windowSeen, windowCut, windowHeld;
+	uint8_t windowTile, windowRow, windowLine;
+	// Until the window's first tile is there: 0x80, with the background's fetcher as the window found it (its
+	// step << 4, the pixels left in the queue, and the tile it had: number, attributes, row and bytes).
+	uint8_t windowKept, keptTile[5];
 };
 
 struct GBSerial {
@@ -553,6 +592,8 @@ struct GB {
 
 	// Not saved: the cartridge and where it is mapped, and the frontend's hooks.
 	const uint8_t* rom;
+	// Saved apart (gbDotsSave).
+	struct GBDots dots;
 	// Set by the interpreter for a read in the same M-cycle as a 16-bit register steps (LD A,(HL+),
 	// POP), which the OAM bug treats as a read and a write at once. Only within an instruction.
 	bool oamStepRead;
@@ -806,6 +847,7 @@ void gbPpuReset(struct GB*);
 // A loaded state's PPU brought into the ranges its steps keep (gbLoadState).
 void gbPpuChecked(struct GB*);
 void gbPpuSync(struct GB*);
+bool gbPpuPalettesLocked(const struct GB*);
 uint8_t gbPpuRead(struct GB*, uint8_t reg);
 void gbPpuWrite(struct GB*, uint8_t reg, uint8_t value);
 void gbPpuEvent(struct GB*);
