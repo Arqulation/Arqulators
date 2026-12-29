@@ -224,8 +224,9 @@ struct GBPpu {
 	uint8_t line;
 	uint8_t ly;
 	uint8_t step;
-	// 0. States up to arqGBA 2.6.1 may have the part of a line drawn so far.
-	uint8_t unused;
+	// With SCANNED, how many of OAM's objects the scan had passed when LCDC's object height last changed
+	// during it. States up to arqGBA 2.6.1 may have the part of a line drawn so far, up to 160.
+	uint8_t scanned;
 	uint32_t lineStart;
 	uint32_t lineEnd;
 	uint32_t drawStart;

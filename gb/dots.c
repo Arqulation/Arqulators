@@ -102,7 +102,13 @@ static int objectHere(const struct GB* gb, const struct GBDots* d) {
 static void objectByte(struct GB* gb, struct GBDots* d, bool high) {
 	const uint8_t* object = &gb->oam[gb->ppu.objects[d->object] * 4];
 	int const height = d->lcdc & LCDC_TALL ? 16 : 8;
-	int row = (gb->ppu.line - (object[0] - 16)) & (height - 1);
+	int row = gb->ppu.line - (object[0] - 16);
+	if (row & ~15) {
+		// A DMA has moved it off the line since the scan.
+		*(high ? &d->objectHigh : &d->objectLow) = 0;
+		return;
+	}
+	row &= height - 1;
 	if (object[3] & 0x40) {
 		row = height - 1 - row;
 	}

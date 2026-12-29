@@ -58,15 +58,25 @@ enum {
 	LCDC_ON = 0x80,
 };
 
-// The objects on the line, in OAM order: at most ten.
-static void findObjects(struct GB* gb) {
+enum { SCANNED = 0xC0 };
+
+// The objects on the line, in OAM order, at most ten: those the scan passes before object to, by the height now.
+static void scanObjects(struct GB* gb, int to) {
 	struct GBPpu* ppu = &gb->ppu;
+	int const from = ppu->scanned >= SCANNED ? ppu->scanned - SCANNED : 0;
+	int count = from ? ppu->objectCount : 0;
 	uint64_t found = gbFindObjects(gb->oam, ppu->line, ppu->lcdc & LCDC_TALL ? 16 : 8);
-	int count = 0;
+	found &= ((1ull << to) - 1) & ~((1ull << from) - 1);
 	for (; found && count < 10; found &= found - 1) {
 		ppu->objects[count++] = __builtin_ctzll(found);
 	}
 	ppu->objectCount = count;
+	ppu->scanned = SCANNED + to;
+}
+
+static void findObjects(struct GB* gb) {
+	scanObjects(gb, 40);
+	gb->ppu.scanned = 0;
 }
 
 // The window shows from the line where WY matches LY with the window on, for the rest of the frame
@@ -289,6 +299,11 @@ static inline __attribute__((always_inline)) void drawLineDmg(struct GB* gb, uin
 		}
 		uint8_t flags = object[3];
 		int line = y - (object[0] - 16);
+		if (line & ~15) {
+			// A DMA has moved it off the line since the scan.
+			continue;
+		}
+		line &= height - 1;
 		if (flags & 0x40) {
 			line = height - 1 - line;
 		}
@@ -463,6 +478,10 @@ static inline __attribute__((always_inline)) void drawLineCgb(struct GB* gb, uin
 			}
 			uint8_t flags = object[3];
 			int row = y - (object[0] - 16);
+			if (row & ~15) {
+				continue;
+			}
+			row &= height - 1;
 			if (flags & 0x40) {
 				row = height - 1 - row;
 			}
@@ -1049,6 +1068,7 @@ static void lcdOn(struct GB* gb) {
 	struct GBPpu* ppu = &gb->ppu;
 	ppu->line = 0;
 	ppu->ly = 0;
+	ppu->scanned = 0;
 	ppu->firstLine = true;
 	ppu->hiddenFrame = true;
 	ppu->windowLine = 0;
@@ -1152,7 +1172,11 @@ void gbPpuChecked(struct GB* gb) {
 	if (ppu->objectCount > 10) {
 		ppu->objectCount = 10;
 	}
-	ppu->unused = 0;
+	if (ppu->step != STEP_OAM_LATE && ppu->step != STEP_MODE3 && ppu->step != STEP_DRAW) {
+		ppu->scanned = 0;
+	} else if (ppu->scanned < SCANNED || ppu->scanned > SCANNED + 40) {
+		ppu->scanned = 0;
+	}
 	for (int i = 0; i < 10; ++i) {
 		if (ppu->objects[i] >= GB_SIZE_OAM / 4) {
 			ppu->objects[i] = 0;
@@ -1311,6 +1335,18 @@ void gbPpuWrite(struct GB* gb, uint8_t reg, uint8_t value) {
 		break;
 	}
 	bool const drawing = ppu->step == STEP_MODE0 && ppu->line < GB_HEIGHT && (ppu->lcdc & LCDC_ON) && now && *now != value;
+	// The scan looks at an object every 2 dots, by the height at the time.
+	if (reg == 0x40 && (ppu->lcdc & value & LCDC_ON) && (ppu->lcdc ^ value) & LCDC_TALL
+		&& (ppu->step == STEP_OAM_LATE || ppu->step == STEP_MODE3 || ppu->step == STEP_DRAW)) {
+		// (A Color at normal speed goes by the taller of the two for a dot more.)
+		int const late = gbColor(gb) && !gb->doubleSpeed && !(value & LCDC_TALL) ? 3 : 5;
+		int const passed = (gbSince(gb->now, ppu->lineStart) - late) / 2;
+		int const from = ppu->scanned >= SCANNED ? ppu->scanned - SCANNED : 0;
+		int const to = passed > 40 ? 40 : passed;
+		if (to > from) {
+			scanObjects(gb, to);
+		}
+	}
 	if (!drawing || (reg == 0x40 && !(value & LCDC_ON))) {
 		writeRegister(gb, reg, value);
 		return;
