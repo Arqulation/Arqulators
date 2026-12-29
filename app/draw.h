@@ -68,6 +68,9 @@ void drawGfxSize(int* width, int* height);
 void drawGfxFrameBegin(void);
 void drawGfxFrameEnd(void);
 void drawGfxRestart(void);
+// Whether the GPU was lost under the device (gfxLost): it's stopped and started again then (main.c's
+// deviceAgain).
+bool drawGfxLost(void);
 bool drawGfxImageMake(DrawImage* image);
 void drawGfxImageUpload(DrawImage* image, const void* pixels, int pitch);
 void drawGfxImageFree(DrawImage* image);

@@ -373,6 +373,10 @@ const void* hwReadFrame(unsigned width, unsigned height, bool buffered);
 bool hwCanPresent(void);
 bool hwPresent(SDL_Texture* texture, unsigned width, unsigned height);
 void hwRendererGoing(void);
+// Around the display's device made again (it was lost): the core's context goes, and then comes back on the new
+// one. False when it can't.
+void hwDeviceGoing(void);
+bool hwDeviceBack(void);
 // Download a hardware picture only when screenshots, states or recording need it.
 bool pictureRead(void);
 // hwEnvironment handles a Vulkan core's environment calls, for gfx's device or vulkan.c's. hwVulkan says

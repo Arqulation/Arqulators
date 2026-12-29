@@ -170,6 +170,13 @@ bool drawGfxStart(bool gl) {
 		V.gl = false;
 		return false;
 	}
+	// For tests: APP_GPU_LOSE=n has the first device lost at its nth submit or wait.
+	static bool tried;
+	const char* lose = getenv("APP_GPU_LOSE");
+	if (lose && !tried) {
+		gfxLoseAt(V.device, atoi(lose));
+	}
+	tried = true;
 	V.drawProgram = gfxCreateProgram(V.device, &(struct GfxProgramInfo) { .vertex = GFX_CODE(draw_vert),
 	                                                                      .fragment = GFX_CODE(draw_frag),
 	                                                                      .bindings = { [0] = GFX_BIND_TEXTURE }, .constantBytes = 16,
@@ -244,6 +251,10 @@ void drawGfxSize(int* width, int* height) {
 // interval is set.
 void drawGfxRestart(void) {
 	V.stale = true;
+}
+
+bool drawGfxLost(void) {
+	return V.device && gfxLost(V.device);
 }
 
 // ---- Images

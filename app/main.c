@@ -1846,6 +1846,27 @@ void drawPicture(SDL_Rect to) {
 	SDL_RenderCopy(app.renderer, sharpTexture, NULL, &to);
 }
 
+#ifdef APP_GFX
+// The graphics driver reset the GPU, or it hung, and the device the window is drawn with is lost: another is
+// made, with the menus' textures and the core's context on it, and the game goes on.
+static void deviceAgain(void) {
+	fprintf(stderr, APP_ID ": the GPU was lost: the display starts again\n");
+	hwDeviceGoing();
+	uiRecreateTextures();
+	drawStop();
+	bool const drawn = drawStart();
+	// The next frame makes the game's texture again.
+	app.gameWidth = 0;
+	if (!drawn) {
+		fprintf(stderr, APP_ID ": it couldn't\n");
+	} else if (!hwDeviceBack()) {
+		osd("The graphics driver stopped working: open the game again to draw it");
+	} else {
+		osd("The graphics driver stopped working and was started again");
+	}
+}
+#endif
+
 static void present(void) {
 	drawFrameBegin();
 	bool const gpu = drawGfx();
@@ -1906,6 +1927,11 @@ static void present(void) {
 	touchDraw();
 	uiDraw();
 	drawFrameEnd();
+#ifdef APP_GFX
+	if (drawGfxLost()) {
+		deviceAgain();
+	}
+#endif
 	secondUpdate();
 }
 
