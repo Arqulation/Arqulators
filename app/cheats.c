@@ -167,7 +167,7 @@ int cheatFillDigits(const char* code) {
 		}
 		if (isdigit((unsigned char) *p)) {
 			digit = true;
-		} else if (!isxdigit((unsigned char) *p) && !strchr("+-: ", *p)) {
+		} else if (!isxdigit((unsigned char) *p) && !strchr("+-:;. ", *p)) {
 			return 0;
 		}
 		++p;
