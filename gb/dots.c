@@ -353,8 +353,9 @@ void gbDotsWrite(struct GB* gb, uint8_t reg, uint8_t value) {
 	int const now = gbSince(gb->now, gb->ppu.drawStart);
 	bool const color = gbColor(gb);
 	// Where each write reaches the drawing: on the original, a dot sooner for most; on a Color, a dot
-	// later for what the fetcher reads. (Worked out from the photos.)
-	int const lcd = now - 1, fetched = now + (color ? 1 : -1);
+	// later for what the fetcher reads. (Worked out from the photos, which are all at normal speed. At
+	// double speed it's at the write itself, as SameBoy has it.)
+	int const lcd = now - 1, fetched = now + (color ? !gb->doubleSpeed : -1);
 	switch (reg) {
 	case 0x40: {
 		if (color) {
@@ -380,7 +381,7 @@ void gbDotsWrite(struct GB* gb, uint8_t reg, uint8_t value) {
 		break;
 	}
 	case 0x42:
-		runTo(gb, fetched - (color && gb->doubleSpeed));
+		runTo(gb, fetched);
 		d->scy = value;
 		break;
 	case 0x43:
