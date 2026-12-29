@@ -2463,6 +2463,7 @@ static void handleEvent(const SDL_Event* given) {
 			saveState(-1);
 		}
 		writeSaves();
+		settingsWrite();
 		break;
 	case SDL_APP_DIDENTERFOREGROUND:
 		osdClear();
