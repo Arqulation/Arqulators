@@ -27,7 +27,6 @@ enum {
 // More than the longest line has: a line's end is found before it.
 #define MOST_DOTS 456
 
-
 static void fetch(struct GB* gb, struct GBDots* d) {
 	bool const color = gb->cgbMode;
 	switch (d->step) {
@@ -325,6 +324,15 @@ static void start(struct GB* gb) {
 	d->obp1 = ppu->obp1;
 	d->windowLine = ppu->windowLine;
 	d->windowSeen = ppu->windowSeen;
+	// The first tile is fetched twice, the first time for nothing; its second byte is the last one read.
+	if (!(d->lcdc & LCDC_TILES)) {
+		struct GBDots before = *d;
+		before.at = -1;
+		while (before.step < 5) {
+			fetch(gb, &before);
+		}
+		d->lastHigh = before.high;
+	}
 }
 
 // The dot the line ends at, should nothing more be written.
