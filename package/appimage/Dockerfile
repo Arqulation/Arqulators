@@ -18,9 +18,12 @@ ARG COMPILER=gcc
 RUN if [ "$COMPILER" = clang ]; then sh /clang.sh && rm -rf /var/lib/apt/lists/*; fi
 # SDL2 2.32.10, as ROCKNIX ships it, as a static library that loads X11, Wayland, KMS, ALSA and
 # PulseAudio when it runs, from the system it runs on: the AppImage then needs only glibc.
+# The patch: a key held as a virtual keyboard enters (on-screen keyboards, wtype) crashed the app on Wayland.
+COPY sdl-wayland-keys.patch /sdl-wayland-keys.patch
 RUN mkdir /sdl && cd /sdl && curl -sSfLO https://www.libsdl.org/release/SDL2-2.32.10.tar.gz \
 	&& echo "5f5993c530f084535c65a6879e9b26ad441169b3e25d789d83287040a9ca5165  SDL2-2.32.10.tar.gz" | sha256sum -c - \
 	&& tar xzf SDL2-2.32.10.tar.gz \
+	&& patch -d SDL2-2.32.10 -p1 < /sdl-wayland-keys.patch \
 	&& for arch in x86_64 aarch64; do \
 		mkdir /sdl/build-$arch && cd /sdl/build-$arch \
 		&& if [ $arch = aarch64 ]; then host=--host=aarch64-linux-gnu; export PKG_CONFIG_LIBDIR=/usr/lib/aarch64-linux-gnu/pkgconfig:/usr/share/pkgconfig; else host=; unset PKG_CONFIG_LIBDIR; fi \
