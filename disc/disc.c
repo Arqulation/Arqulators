@@ -1273,6 +1273,14 @@ static bool pbpSector(struct Disc* d, int32_t lba, uint8_t* buf) {
 		d->pbpBlock = block;
 	}
 	memcpy(buf, d->pbpRaw + (lba & 15) * 2352, 2352);
+	// A ripped image may move sectors without renaming them in their headers, and a drive that seeks to one
+	// by its header would wait for ever: each is given its own place (EDC and ECC don't cover it in Mode 2)
+	if (!memcmp(buf, "\0\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF", 12)) {
+		int32_t const a = lba + 150;
+		buf[12] = (uint8_t) (a / 4500 / 10 << 4 | a / 4500 % 10);
+		buf[13] = (uint8_t) (a / 75 % 60 / 10 << 4 | a / 75 % 60 % 10);
+		buf[14] = (uint8_t) (a % 75 / 10 << 4 | a % 75 % 10);
+	}
 	return true;
 }
 
@@ -1301,13 +1309,14 @@ static struct Disc* openPbp(const char* path, int index) {
 	fseek(f, base, SEEK_SET);
 	size_t got = fread(head, 1, sizeof head, f);
 	if (got < 0x4000 + 32 || memcmp(head, "PSISOIMG0000", 12) || !memcmp(head + 0x400, "\0PGD", 4)) goto fail;
-	// The TOC: A0, A1 (the last track), A2 (the image's length), then the tracks
+	// The TOC: A0, A1 (the last track), A2 (the lead-out's address, so the image's length 2 seconds on),
+	// then the tracks
 	const uint8_t* toc = head + 0x800;
 	int tracks = BCD_to_U8(toc[10 + 7]);
 	if (tracks < 1 || tracks > 99) goto fail;
 	d->first = 1;
 	d->last = tracks;
-	int32_t length = (BCD_to_U8(toc[20 + 7]) * 60 + BCD_to_U8(toc[20 + 8])) * 75 + BCD_to_U8(toc[20 + 9]);
+	int32_t length = (BCD_to_U8(toc[20 + 7]) * 60 + BCD_to_U8(toc[20 + 8])) * 75 + BCD_to_U8(toc[20 + 9]) - 150;
 	for (int i = 0; i < tracks; i++) {
 		const uint8_t* e = toc + 30 + i * 10;
 		int number = BCD_to_U8(e[2]);
@@ -1317,10 +1326,22 @@ static struct Disc* openPbp(const char* path, int index) {
 		t->format = audio ? FORMAT_AUDIO : FORMAT_MODE2_RAW;
 		t->control = audio ? 0 : SUBQ_CTRLF_DATA;
 		t->lba = (BCD_to_U8(e[7]) * 60 + BCD_to_U8(e[8])) * 75 + BCD_to_U8(e[9]) - 150;
-		if (t->lba < 0 || (i && t->lba <= d->tracks[number - 1].lba)) goto fail;
+		if (t->lba < 0) goto fail;
 		for (int k = 0; k < 100; k++) t->index[k] = -1;
 		t->index[1] = 0;
 	}
+	// A converter that leaves the audio out still lists its tracks: all with one start, or starts past the
+	// image's end. They are kept, silent, so that the disc boots and has the tracks a game counts. From a
+	// start that isn't after the one before it, they're put past the image, 4 seconds (the shortest a
+	// track is) apart.
+	for (int x = 2; x <= tracks; x++) {
+		if (d->tracks[x].lba > d->tracks[x - 1].lba) continue;
+		while (x > 2 && d->tracks[x - 1].lba >= d->tracks[x].lba) x--;
+		int32_t at = d->tracks[x - 1].lba + 300;
+		if (at < length) at = length;
+		for (; x <= tracks; x++, at += 300) d->tracks[x].lba = at;
+	}
+	if (tracks > 1 && length <= d->tracks[tracks].lba) length = d->tracks[tracks].lba + 300;
 	for (int x = 1; x <= tracks; x++) {
 		struct Track* t = &d->tracks[x];
 		int32_t next = x < tracks ? d->tracks[x + 1].lba : length;
@@ -1490,13 +1511,15 @@ fail:
 	return NULL;
 }
 
-// A .ecm by itself: one data track.
-static struct Disc* openEcm(const char* path) {
+// A .ecm by itself, or a .bin a list names with no sheet: one data track.
+static struct Disc* openTrack(const char* path, bool ecm) {
 	struct Disc* d = newDisc();
 	int64_t size;
 	uint8_t head[16];
 	FILE* f = openImage(d, path, &size);
-	if (!f || !d->ecm[0] || size < 2352 || size % 2352 || !readFile(d, f, 0, head, 16)) {
+	// (a .bin's first sector starts with the sync pattern, which tells it from any other .bin)
+	static const uint8_t sync[12] = { 0, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0 };
+	if (!f || (ecm && !d->ecm[0]) || size < 2352 || size % 2352 || !readFile(d, f, 0, head, 16) || (!ecm && memcmp(head, sync, 12))) {
 		discClose(d);
 		return NULL;
 	}
@@ -1516,6 +1539,14 @@ static struct Disc* openEcm(const char* path) {
 	return d;
 }
 
+// A list's .bin: by the sheet of its name beside it (its tracks), else by itself.
+static struct Disc* openListedBin(const char* path) {
+	char cue[1024];
+	sibling(path, ".cue", cue, sizeof cue);
+	struct Disc* d = openCue(cue);
+	return d ? d : openTrack(path, false);
+}
+
 // An image by its kind; a .ccd without its .sub read as the sheet it amounts to.
 static struct Disc* openImageFile(const char* path, int index) {
 	if (hasExtension(path, ".chd")) return openChd(path);
@@ -1526,7 +1557,7 @@ static struct Disc* openImageFile(const char* path, int index) {
 		return d ? d : openCcdSheet(path);
 	}
 	if (hasExtension(path, ".pbp")) return openPbp(path, index);
-	if (hasExtension(path, ".ecm")) return openEcm(path);
+	if (hasExtension(path, ".ecm")) return openTrack(path, true);
 	if (hasExtension(path, ".mds")) return openMds(path);
 	return NULL;
 }
@@ -1550,7 +1581,8 @@ static struct Disc* openIndex(const char* path, int index, int depth) {
 		if (!m3uEntry(path, index, entry, sizeof entry)) return NULL;
 		return openIndex(entry, 0, depth + 1);
 	}
-	struct Disc* d = openImageFile(path, index);
+	// (depth: a .bin from a list; by itself it isn't a disc image, as it may be a cartridge)
+	struct Disc* d = depth && hasExtension(path, ".bin") ? openListedBin(path) : openImageFile(path, index);
 	if (d && playStation) {
 		// (game.bin.ecm's are game.sbi and game.ppf)
 		char base[1024];

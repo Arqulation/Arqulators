@@ -41,6 +41,12 @@ target_compile_options(arqulators-h8 PRIVATE -Wall -Wextra)
 add_library(arqulators-mn10200 INTERFACE)
 target_include_directories(arqulators-mn10200 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/cpu/mn10200)
 
+# Analog Devices' ADSP-2105 and 2181 (cpu/adsp21xx).
+add_library(arqulators-adsp21xx STATIC cpu/adsp21xx/adsp21xx.c)
+target_include_directories(arqulators-adsp21xx PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/cpu/adsp21xx)
+set_target_properties(arqulators-adsp21xx PROPERTIES C_STANDARD 11 POSITION_INDEPENDENT_CODE ON)
+target_compile_options(arqulators-adsp21xx PRIVATE -Wall -Wextra)
+
 # The 65C816 (cpu/w65816), the same way: w65816.h has its registers, w65816.inc its instructions.
 add_library(arqulators-w65816 INTERFACE)
 target_include_directories(arqulators-w65816 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/cpu/w65816)
@@ -93,6 +99,11 @@ target_include_directories(arqulators-opl INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/
 add_library(arqulators-opm INTERFACE)
 target_include_directories(arqulators-opm INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/snd/opm)
 
+# Philips' SAA1099 (snd/saa1099), as in the SAM Coupé.
+add_library(arqulators-saa1099 STATIC EXCLUDE_FROM_ALL snd/saa1099/saa1099.c)
+target_include_directories(arqulators-saa1099 PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/snd/saa1099)
+set_target_properties(arqulators-saa1099 PROPERTIES C_STANDARD 11 POSITION_INDEPENDENT_CODE ON)
+
 # The AY-3-8910 family of PSGs (snd/ay8910), the same way: ay8910.h has its state, ay8910.inc its steps.
 add_library(arqulators-ay8910 INTERFACE)
 target_include_directories(arqulators-ay8910 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/snd/ay8910)
@@ -144,8 +155,8 @@ target_include_directories(arqulators-zoom PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/sn
 set_target_properties(arqulators-zoom PROPERTIES C_STANDARD 11 POSITION_INDEPENDENT_CODE ON)
 target_compile_options(arqulators-zoom PRIVATE -Wall -Wextra)
 
-# Yamaha's YMF271 (snd/ymf271) and YMZ280B (snd/ymz280b), the same way.
-foreach(chip ymf271 ymz280b)
+# Yamaha's YMF271 (snd/ymf271) and YMZ280B (snd/ymz280b) and Konami's 054539 (snd/k054539), the same way.
+foreach(chip ymf271 ymz280b k054539)
 	add_library(arqulators-${chip} STATIC snd/${chip}/${chip}.c)
 	target_include_directories(arqulators-${chip} PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/snd/${chip})
 	set_target_properties(arqulators-${chip} PROPERTIES C_STANDARD 11 POSITION_INDEPENDENT_CODE ON)

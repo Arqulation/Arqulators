@@ -51,7 +51,9 @@ void sh2JitCount(struct Sh2* c, uint32_t head, uint32_t n);
 void sh2JitPoll(struct Sh2* c, uint32_t head, uint32_t A);
 #endif
 #ifdef SH2_SPINS
-void sh2JitSpin(struct Sh2* c, uint32_t head);
+void sh2JitSpin(struct Sh2* c, uint32_t head, uint32_t slot);
+bool sh2SpinStays(struct Sh2* c, int32_t until);
+void sh2SpinLeave(void);
 // Its loop goes from lo to hi: one too long for the wait loops' own check (sh2.c idleTry) isn't tried for it.
 void sh2SpinSpan(struct Sh2* c, uint32_t lo, uint32_t hi);
 #endif

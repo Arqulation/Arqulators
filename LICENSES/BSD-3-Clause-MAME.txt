@@ -10,12 +10,19 @@ cpu/m37702:
   src/devices/cpu/m37710/m37710.cpp, m37710.h, m37710cm.h, m37710il.h, m37710op.h
                                                 Copyright R. Belmont, Karl Stenerud
 
+cpu/adsp21xx:
+  src/devices/cpu/adsp2100/adsp2100.cpp, adsp2100.h, 2100ops.hxx
+                                                Copyright Aaron Giles
+
 snd/c352:
   src/devices/sound/c352.cpp, c352.h            Copyright R. Belmont, superctr
 
 io/z80:
   src/devices/machine/z80ctc.cpp                Copyright Wilbert Pol
   src/devices/machine/z80dma.cpp                Copyright Couriersud
+
+snd/k054539:
+  src/devices/sound/k054539.cpp, k054539.h      Copyright Olivier Galibert
 
 snd/msm6295:
   src/devices/sound/okim6295.cpp, okim6295.h    Copyright Mirko Buffoni, Aaron Giles

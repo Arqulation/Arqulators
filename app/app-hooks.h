@@ -71,6 +71,9 @@ struct AppHooks {
 	// through cheevosCdreader when it has one (so the formats the core reads are read).
 	uint32_t (*cheevosConsole)(const uint8_t* data, size_t size);
 	struct rc_hash_cdreader* cheevosCdreader;
+	// The game's hash, for data RetroAchievements hashes by its file's kind (a package by what is in it).
+	// False has the data hashed as the console's usual.
+	bool (*cheevosHash)(char hash[33], const uint8_t* data, size_t size);
 	// The core's discs, by what the player knows them as: the Game tab's row for them, one of them,
 	// and the extensions of the files that can be added (NULL-terminated; NULL for any file).
 	const char* discMenu;

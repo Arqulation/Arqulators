@@ -54,7 +54,8 @@ static void text(uint16_t* words, const char* from, unsigned count) {
 static void identify(struct AtaDisk* d) {
 	uint16_t* const w = d->identity;
 	w[0] = 0x045A;
-	w[1] = w[54] = (uint16_t) d->cylinders, w[3] = w[55] = (uint16_t) d->heads, w[6] = w[56] = (uint16_t) d->sectors;
+	w[1] = w[54] = (uint16_t) (d->cylinders > 0xFFFF ? 16383 : d->cylinders),  // (a bigger one says the most it can)
+		 w[3] = w[55] = (uint16_t) d->heads, w[6] = w[56] = (uint16_t) d->sectors;
 	text(w + 10, "00000000000000000000", 10);
 	text(w + 23, "1.0", 4);
 	text(w + 27, "Hard Disk", 20);
@@ -65,6 +66,15 @@ static void identify(struct AtaDisk* d) {
 
 uint16_t* ataIdentity(struct AtaDisk* d) {
 	return d->identity;
+}
+
+size_t ataAbout(struct AtaDisk* d, const char tag[4], void* data, size_t size) {
+	uint32_t const code = (uint32_t) (uint8_t) tag[0] << 24 | (uint32_t) (uint8_t) tag[1] << 16 | (uint32_t) (uint8_t) tag[2] << 8 | (uint8_t) tag[3];
+	uint32_t length = 0;
+	if (chd_get_metadata(d->chd, code, 0, data, (uint32_t) size, &length, NULL, NULL) != CHDERR_NONE) {
+		return 0;
+	}
+	return length < size ? length : size;
 }
 
 struct AtaDisk* ataOpen(const char* path, int64_t second, char* problem, size_t size) {
@@ -82,7 +92,7 @@ struct AtaDisk* ataOpen(const char* path, int64_t second, char* problem, size_t 
 	}
 	if (chd_get_metadata(d->chd, HARD_DISK_METADATA_TAG, 0, shape, sizeof(shape) - 1, NULL, NULL, NULL) != CHDERR_NONE
 		|| sscanf(shape, "CYLS:%u,HEADS:%u,SECS:%u,BPS:%u", &d->cylinders, &d->heads, &d->sectors, &bytes) != 4 || bytes != ATA_SECTOR
-		|| !d->cylinders || d->cylinders > 0xFFFF || !d->heads || d->heads > 16 || !d->sectors || d->sectors > 255) {
+		|| !d->cylinders || d->cylinders > 0xFFFFF || !d->heads || d->heads > 16 || !d->sectors || d->sectors > 255) {
 		snprintf(problem, size, "It isn't a hard disk's image: %s", path);
 		ataClose(d);
 		return NULL;
@@ -215,8 +225,12 @@ static void restart(const struct AtaDisk* d, struct Ata* a, int64_t now) {
 	busy(a, TESTS, now + nanoseconds(d, 2000000));
 }
 
+static bool isDma(uint8_t command) {  // reads whose data the board takes by itself: one interrupt, when all of it is gone
+	return command == 0xC8 || command == 0xC9;
+}
+
 static bool isRead(uint8_t command) {
-	return command == 0x20 || command == 0x21 || command == 0x40 || command == 0x41 || command == 0xC4 || command == 0xE4;
+	return command == 0x20 || command == 0x21 || command == 0x40 || command == 0x41 || command == 0xC4 || command == 0xE4 || isDma(command);
 }
 
 static void sectorGone(struct AtaDisk* d, struct Ata* a, struct AtaKept* k, int64_t now);
@@ -230,6 +244,10 @@ static void sectorComes(struct AtaDisk* d, struct Ata* a, struct AtaKept* k, int
 	}
 	if (a->count != 1) {
 		onward(a);
+	}
+	if (isDma(a->command)) {
+		a->status |= DRQ;
+		return;
 	}
 	a->untilIrq--;
 	if (!a->untilIrq || (a->count == 1 && !isMultiple)) {
@@ -250,7 +268,13 @@ static void sectorGone(struct AtaDisk* d, struct Ata* a, struct AtaKept* k, int6
 		irq(a, true);
 	} else if (isRead(a->command)) {
 		a->count -= a->count > 0;
-		if (a->count && a->command == 0xC4) {
+		if (isDma(a->command)) {
+			if (a->count) {
+				busy(a, COMMAND, now + nanoseconds(d, 40000));
+			} else {
+				irq(a, true);
+			}
+		} else if (a->count && a->command == 0xC4) {
 			sectorComes(d, a, k, now);
 		} else if (a->count) {
 			irq(a, false);
@@ -292,7 +316,7 @@ static void sectorFull(const struct AtaDisk* d, struct Ata* a, struct AtaKept* k
 static void commandStarts(const struct AtaDisk* d, struct Ata* a, int64_t now) {
 	a->untilIrq = 1;
 	switch (a->command) {
-	case 0x20: case 0x21: case 0x40: case 0x41: case 0xC4: case 0xE4:  // reads, checks
+	case 0x20: case 0x21: case 0x40: case 0x41: case 0xC4: case 0xC8: case 0xC9: case 0xE4:  // reads, checks
 		if ((a->command & 0xFE) == 0x40) {
 			a->untilIrq = a->count;
 		}
@@ -324,7 +348,7 @@ static void signature(struct Ata* a) {
 
 static void commandEnds(struct AtaDisk* d, struct Ata* a, struct AtaKept* k, int64_t now) {
 	switch (a->command) {
-	case 0x20: case 0x21: case 0x40: case 0x41: case 0xC4: case 0xE4: sectorComes(d, a, k, now); break;
+	case 0x20: case 0x21: case 0x40: case 0x41: case 0xC4: case 0xC8: case 0xC9: case 0xE4: sectorComes(d, a, k, now); break;
 	case 0x30: case 0x31: case 0xC5: sectorWritten(d, a, k); break;
 	case 0x90:
 		signature(a);
@@ -490,4 +514,22 @@ void ataLoaded(const struct AtaDisk* d, struct Ata* a) {
 	a->doing = a->doing > COMMAND ? NOTHING : a->doing;
 	a->due = a->doing == NOTHING || a->doing == HELD ? INT64_MAX : a->due < 0 ? 0 : a->due;
 	a->irq &= 1, a->isResetting &= 1;
+}
+
+bool ataDmaAsks(const struct Ata* a) {
+	return isDma(a->command) && (a->status & (BUSY | DRQ)) == DRQ && !(a->head & SECOND_DRIVE);
+}
+
+uint32_t ataPlace(const struct Ata* a) {
+	return placeOf(a) - (a->count != 1);  // (it has moved on, but for the last)
+}
+
+bool ataSector(struct AtaDisk* d, const struct AtaKept* k, uint32_t number, uint8_t* data) {
+	return sectorRead(d, k, number, data);
+}
+bool ataSectorPut(const struct AtaDisk* d, struct AtaKept* k, uint32_t number, const uint8_t* data) {
+	return sectorWrite(d, k, number, data);
+}
+uint32_t ataSectors(const struct AtaDisk* d) {
+	return d->sectorsAll;
 }

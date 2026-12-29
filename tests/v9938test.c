@@ -355,6 +355,34 @@ static void commands(void) {
 			printf("command %d, mode %d, %d: wrong\n", kind, mode, i);
 		}
 	}
+	// LMMC has its byte when it reads the dot: one that comes before that dot is written is the next one's
+	for (int i = 0; i < 40; i++) {
+		power(V9938_G4);
+		fill(V9938_G4);
+		area(0, 0, 10, 20, 30, 10, (int) rnd() & 15, 0);
+		uint8_t sent[300];
+		for (int k = 0; k < 300; k++) {
+			sent[k] = (uint8_t) (rnd() & 15);
+		}
+		set(44, sent[0]);
+		set(46, 0xB0);
+		for (int k = 1; k < 300; k++) {
+			for (int w = 0; w < 1000 && v->command.phase; w++) {
+				tRun(&o, 8);
+			}
+			for (int w = 0; w < 1000 && v->command.data && !v->command.phase; w++) {
+				tRun(&o, 8);
+			}
+			set(44, sent[k]);
+		}
+		tRun(&o, 4000);
+		CHECK(!v->command.running);
+		int wrong = 0;
+		for (int k = 0; k < 300; k++) {
+			wrong += get(v->vram, V9938_G4, 10 + k % 30, 20 + k / 30) != sent[k];
+		}
+		CHECK(!wrong);
+	}
 	// Reading dots back
 	power(V9938_G4);
 	fill(V9938_G4);

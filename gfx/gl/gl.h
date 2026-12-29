@@ -18,6 +18,8 @@
 #include "../gfx-backend.h"
 #include "../gfx-gl.h"
 
+#include <pthread.h>
+
 #include <stddef.h>
 #include <stdint.h>
 
@@ -343,10 +345,37 @@ struct GglLinked {
 	GLuint name;
 	bool pending;
 	uint64_t key;
+	// What the compile thread was asked for (GglWorker), or NULL.
+	struct GglJob* job;
 	// The location of its gfx_flip uniform (-1 if it has none) and the value it's set to (see
 	// arqulators-spirv's glsl.cpp).
 	GLint flipAt;
 	float flip[2];
+};
+
+// A program for the compile thread to link: its shaders' whole text, its cache file's key, and once done is set, its name (0 if
+// it didn't link).
+struct GglJob {
+	int count;
+	GLenum kinds[2];
+	char* texts[2];
+	uint64_t key;
+	GLuint name;
+	bool done;
+	struct GglJob* next;
+};
+
+// Links programs in the background for a driver that can't itself: a thread with a context that shares
+// the caller's objects. broken means there's no such context or it couldn't link, and then programs are
+// linked where they're asked for.
+struct GglWorker {
+	pthread_t thread;
+	pthread_mutex_t lock;
+	pthread_cond_t changed;
+	struct GfxEgl* egl;
+	struct GglJob* jobs;
+	bool started, broken, stop;
+	int linked;
 };
 
 struct GglProg {
@@ -424,6 +453,7 @@ struct GglDev {
 	// gfxPrepare. Its threads are only asked for at the first gfxPrepare, because a driver may keep them
 	// as long as the display.
 	bool parallel, parallelAsked;
+	struct GglWorker worker;
 	int programsLoaded;
 
 	struct GglBuf* buffers;
@@ -567,6 +597,7 @@ void gglFlush(GfxDevice* device);
 void gglFinish(GfxDevice* device);
 // commands.c
 void gglProgramFree(struct GglDev* d, struct GglProg* p);
+void gglWorkerFree(struct GglDev* d);
 void gglPassRestore(struct GglDev* d);
 // Returns the GL buffer that holds a buffer's byte at offset, and sets at to the offset in it. That's the
 // buffer's own, or for a stream block without persistent mapping, the buffer of the send it went in.

@@ -521,7 +521,10 @@ static void begin(struct Wd179x* f, const struct Wd179xDrives* d) {
 	}
 }
 
-static void force(struct Wd179x* f, uint8_t value) {
+static void force(struct Wd179x* f, const struct Wd179xDrives* d, uint8_t value) {
+	// The WD1772's motor starts for this one too, with no wait: the SAM Coupé's DOS then looks for index pulses, to
+	// see that there's a disk
+	f->motor = f->motor || d->kind == WD179X_1772;
 	if (!f->busy) {
 		f->typeOne = 1;
 		f->errors = 0;
@@ -539,7 +542,7 @@ static void force(struct Wd179x* f, uint8_t value) {
 static void execute(struct Wd179x* f, const struct Wd179xDrives* d, uint8_t value) {
 	if (value >> 4 == 0xD) {
 		flush(f, d);
-		force(f, value);
+		force(f, d, value);
 		return;
 	}
 	if (f->busy) {

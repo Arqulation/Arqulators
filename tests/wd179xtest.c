@@ -423,6 +423,18 @@ static void forced(void) {
 		get(0);
 	}
 	CHECK(pulses == 5);
+	// The WD1772's motor starts for a forced interrupt as well, so its index pulses are seen, and stops after nine
+	start(WD179X_1772);
+	put(0, 0xD0);
+	CHECK((get(0) & 0x81) == 0x80);
+	pulses = 0;
+	for (int i = 0, was = 0; i < 4000; i++) {
+		run(1000000);
+		int const is = get(0) >> 1 & 1;
+		pulses += is && !was;
+		was = is;
+	}
+	CHECK(pulses >= 8 && pulses <= 10 && !(get(0) & 0x80));
 	// The WD1772 turns its motor on, waits six turns, and turns it off after nine
 	start(WD179X_1772);
 	CHECK(!f.motor && !(get(0) & 0x80));

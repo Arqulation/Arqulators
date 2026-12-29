@@ -328,6 +328,13 @@ set(ARQULATORS_SP0256_012 "" CACHE FILEPATH "The SP0256-012's 2 KiB ROM, for the
 add_test(NAME sp0256 COMMAND sp0256test ${ARQULATORS_SP0256_012})
 add_test(NAME sp0256-wide COMMAND sp0256test-wide ${ARQULATORS_SP0256_012})
 
+# The ADSP-2105 and 2181 (cpu/adsp21xx): by hand, and random programs with their waits skipped and run (tests/adsp21test.c).
+add_executable(adsp21test adsp21test.c)
+set_target_properties(adsp21test PROPERTIES C_STANDARD 11)
+target_compile_options(adsp21test PRIVATE -Wall -Wextra -O2)
+target_link_libraries(adsp21test arqulators-adsp21xx)
+add_test(NAME adsp21 COMMAND adsp21test)
+
 # The MSM6295 (snd/msm6295) on a made-up sample ROM (tests/msm6295play.h): by hand, then given random
 # commands for a million samples, in runs and one at a time, what it gave when it was made, which was the
 # same as MAME's (tests/msm6295test.c).
@@ -399,7 +406,8 @@ add_test(NAME cpu-states COMMAND cpustatefuzz 1 300)
 
 # Disc images made to break disc/'s readers (tests/discfuzz.c): too many files in a cue sheet, a track
 # with no file, a .ccd that names its track again and again, lists that name themselves, a CHD whose hunks
-# aren't whole frames, a zip whose Zip64 size is past what an int64_t holds; and a good image of each kind.
+# aren't whole frames, a zip whose Zip64 size is past what an int64_t holds, .pbp tables that place their
+# audio tracks past the image or all at one start; and a good image of each kind.
 add_executable(discfuzz discfuzz.c)
 set_target_properties(discfuzz PROPERTIES C_STANDARD 11)
 target_compile_options(discfuzz PRIVATE -Wall -Wextra -O1)

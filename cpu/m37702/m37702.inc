@@ -78,7 +78,7 @@ static const uint8_t askOf[16] = {        // by the registers from 70 on
 static int portOf(unsigned at) {          // the registers from 2 to 14: two ports' latches, then which way their pins go
 	return at < 2 || at > 0x14 || (at & 1 && at > 0x11) ? -1 : (int) ((at - 2) >> 2 << 1 | (at & 1));
 }
-static uint8_t registerRead(const struct M37702* p, const struct M37702Bus* b, unsigned at) {
+static uint8_t registerRead(struct M37702* p, const struct M37702Bus* b, unsigned at) {
 	int const port = portOf(at);
 	if (port >= 0) {
 		uint8_t const driven = p->driven[port];
@@ -100,6 +100,9 @@ static uint8_t registerRead(const struct M37702* p, const struct M37702Bus* b, u
 	case 0x30: case 0x38: return p->serial[at >> 3 & 1][0];
 	case 0x34: case 0x3C: return p->serial[at >> 3 & 1][1];
 	case 0x35: case 0x3D: return p->serial[at >> 3 & 1][2];
+	case 0x36: case 0x3E:  // (reading it takes it: its RI falls)
+		p->serial[at >> 3 & 1][2] &= 0xF7;
+		return p->got[at >> 3 & 1];
 	case 0x40: return p->runs;
 	case 0x44: return p->up & 0x1F;
 	case 0x5E: return p->mode & 0xF7;
@@ -148,6 +151,12 @@ static void registerWrite(struct M37702* p, const struct M37702Bus* b, unsigned 
 		break;
 	case 0x1F: p->sweep = data; break;
 	case 0x30: case 0x38: serial[0] = data; break;
+	case 0x32: case 0x3A:  // a byte to send, while it may (TE)
+		if (serial[2] & 1 && b->send) {
+			serial[1] &= 0xF7, serial[2] &= 0xFD;  // (TXEPT and TI fall until it's gone)
+			b->send(at >> 3 & 1, data);
+		}
+		break;
 	case 0x34: case 0x3C: serial[1] = (uint8_t) ((data & ~8) | (serial[1] & 8)); break;
 	case 0x35: case 0x3D: serial[2] = (uint8_t) ((serial[2] & (data & 4 ? 0xFA : 0x0A)) | (data & 5)); break;
 	case 0x40:
@@ -170,7 +179,7 @@ static void registerWrite(struct M37702* p, const struct M37702Bus* b, unsigned 
 
 // --- Its memory ---
 
-static uint16_t readSlowly(const struct M37702* p, const struct M37702Bus* b, uint32_t at, uint16_t mask) {
+static uint16_t readSlowly(struct M37702* p, const struct M37702Bus* b, uint32_t at, uint16_t mask) {
 	if (at < RAM) {
 		unsigned const low = mask & 0xFF ? registerRead(p, b, at) : 0, high = mask & 0xFF00 ? registerRead(p, b, at + 1) : 0;
 		return (uint16_t) (high << 8 | low);
@@ -198,13 +207,13 @@ static const uint8_t* source(const struct M37702* p, const struct M37702Bus* b, 
 	const uint8_t* const memory = at < 0x10000 ? b->read[at >> 8] : b->bank[at >> 16];
 	return !memory ? NULL : memory + (at < 0x10000 ? at & 0xFF : at & 0xFFFF);
 }
-static unsigned read8(const struct M37702* p, const struct M37702Bus* b, uint32_t at) {
+static unsigned read8(struct M37702* p, const struct M37702Bus* b, uint32_t at) {
 	at &= SPACE;
 	const uint8_t* const memory = source(p, b, at);
 	unsigned const up = (at & 1) * 8;
 	return memory ? *memory : (uint8_t) (readSlowly(p, b, at & ~1u, (uint16_t) (0xFF << up)) >> up);
 }
-static unsigned read16(const struct M37702* p, const struct M37702Bus* b, uint32_t at) {
+static unsigned read16(struct M37702* p, const struct M37702Bus* b, uint32_t at) {
 	at &= SPACE;
 	if (at & 1) {
 		unsigned const low = read8(p, b, at);
@@ -213,7 +222,7 @@ static unsigned read16(const struct M37702* p, const struct M37702Bus* b, uint32
 	const uint8_t* const memory = source(p, b, at);
 	return memory ? (unsigned) (memory[1] << 8 | memory[0]) : readSlowly(p, b, at, 0xFFFF);
 }
-static uint32_t read24(const struct M37702* p, const struct M37702Bus* b, uint32_t at) {
+static uint32_t read24(struct M37702* p, const struct M37702Bus* b, uint32_t at) {
 	uint32_t const low = read16(p, b, at);
 	return (uint32_t) read8(p, b, at + 2) << 16 | low;
 }
@@ -854,6 +863,17 @@ void M37702_NAME(Loaded)(struct M37702* p) {
 		p->due[n] = p->due[n] == INT64_MAX || (p->due[n] >= 0 && p->due[n] <= FAR) ? p->due[n] : INT64_MAX;
 	}
 	p->level &= 7, p->waits &= 3, p->held = p->held != 0, p->looks = p->looks != 0, p->likeMame = (M37702_LIKE_MAME) != 0;
-	memset(p->spare, 0, sizeof(p->spare));
 	soonest(p);
+}
+void M37702_NAME(Sent)(struct M37702* p, unsigned serial) {
+	p->serial[serial & 1][1] |= 8, p->serial[serial & 1][2] |= 2;
+	M37702_NAME(Ask)(p, serial & 1 ? M37702_SENT1 : M37702_SENT0);
+}
+void M37702_NAME(Got)(struct M37702* p, unsigned serial, uint8_t data) {
+	uint8_t* const control = &p->serial[serial & 1][2];
+	if (!(*control & 4)) return;  // (it doesn't receive: RE)
+	if (*control & 8) *control |= 0x10;  // (the last wasn't taken: overrun)
+	*control |= 8;
+	p->got[serial & 1] = data;
+	M37702_NAME(Ask)(p, serial & 1 ? M37702_GOT1 : M37702_GOT0);
 }

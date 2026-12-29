@@ -89,6 +89,57 @@ static void put32le(uint8_t* p, uint32_t v) {
 	put16le(p + 2, v >> 16);
 }
 
+// A .pbp whose sectors name some other place, as a ripped image's may: each is read naming its own, so
+// that a seek to it ends, and one with no sync pattern is read as it is
+static void tryPbpMoved(void) {
+	static uint8_t pbp[0x28 + 0x100000 + 16 * 2352];
+	memcpy(pbp, "\0PBP", 4);
+	put32le(pbp + 0x24, 0x28);
+	uint8_t* psar = pbp + 0x28;
+	memcpy(psar, "PSISOIMG0000", 12);
+	uint8_t* toc = psar + 0x800;
+	toc[17] = 0x01;  // one track,
+	toc[28] = 0x02;  // of 16 sectors (the lead-out at 00:02:16),
+	toc[29] = 0x16;
+	toc[30] = 0x41;
+	toc[32] = 0x01;
+	toc[38] = 0x02;  // from 00:02:00
+	put16le(psar + 0x4004, 16 * 2352);
+	// (all but the last have a header, and it says 00:30:00)
+	for (int i = 0; i < 16; i++) {
+		uint8_t* s = psar + 0x100000 + i * 2352;
+		if (i < 15) {
+			memset(s + 1, 0xFF, 10);
+			s[13] = 0x30;
+			s[15] = 2;
+		}
+		s[0x10] = 0x5A;
+		s[2351] = 0xA5;
+	}
+	writeFile("moved.pbp", pbp, sizeof pbp);
+	tryOpen("moved.pbp", true, true);
+	char p[1024];
+	path(p, sizeof p, "moved.pbp");
+	struct Disc* d = discOpen(p);
+	if (!d) {
+		return;
+	}
+	bool good = true;
+	for (int lba = 0; lba < 16; lba++) {
+		uint8_t buf[2352 + 96], want[2352];
+		memcpy(want, psar + 0x100000 + lba * 2352, 2352);
+		if (lba < 15) {
+			want[13] = 0x02;
+			want[14] = (uint8_t) (lba / 10 << 4 | lba % 10);
+		}
+		discReadRaw(d, lba, buf);
+		good = good && !memcmp(buf, want, 2352);
+	}
+	printf("%-12s headers %s\n", "moved.pbp", good ? "good" : "WRONG");
+	failures += !good;
+	discClose(d);
+}
+
 // A version 5 CHD with no compression: hunks of hunkBytes, all of them 0x5A..0xA5 sectors (or zeros if
 // they aren't whole frames), and one data track's metadata.
 static void writeChd(const char* name, uint32_t hunkBytes, uint32_t hunks) {
@@ -164,6 +215,85 @@ static void writeZip(const char* zipName, const char* member, const void* data, 
 	free(z);
 }
 
+static uint8_t bcd(int v) {
+	return (uint8_t) (v / 10 << 4 | v % 10);
+}
+
+static void putMsf(uint8_t* p, int32_t sectors) {
+	p[0] = bcd(sectors / 75 / 60);
+	p[1] = bcd(sectors / 75 % 60);
+	p[2] = bcd(sectors % 75);
+}
+
+// A .pbp of one disc: a data track of one uncompressed block (a.bin's first sector over and over), and
+// audio tracks listed at starts, with the table's image length. The table's tracks must come out in
+// order and end before the lead-out, those in the image where the table has them.
+static void tryPbp(const char* name, int tracks, const int32_t* starts, int32_t length, const uint8_t* sector, bool shouldOpen) {
+	static uint8_t pbp[0x28 + 0x100000 + 16 * 2352];
+	memset(pbp, 0, sizeof pbp);
+	memcpy(pbp, "\0PBP", 4);
+	put32le(pbp + 0x24, 0x28);
+	uint8_t* psar = pbp + 0x28;
+	memcpy(psar, "PSISOIMG0000", 12);
+	uint8_t* toc = psar + 0x800;
+	toc[2] = 0xA0;
+	toc[12] = 0xA1;
+	toc[17] = bcd(tracks);
+	toc[22] = 0xA2;
+	putMsf(toc + 27, length + 150);
+	for (int i = 0; i < tracks; i++) {
+		uint8_t* e = toc + 30 + i * 10;
+		e[0] = i ? 0x01 : 0x41;
+		e[2] = bcd(i + 1);
+		putMsf(e + 7, starts[i] + 150);
+	}
+	put32le(psar + 0x4000, 0);
+	put16le(psar + 0x4004, 16 * 2352);
+	for (int i = 0; i < 16; i++) {
+		memcpy(psar + 0x100000 + i * 2352, sector, 2352);
+	}
+	writeFile(name, pbp, sizeof pbp);
+	tryOpen(name, shouldOpen, true);
+	char p[1024];
+	path(p, sizeof p, name);
+	struct Disc* d = discOpen(p);
+	if (!d) {
+		return;
+	}
+	struct Toc t;
+	discToc(d, &t);
+	bool good = t.last_track == tracks;
+	for (int x = 2; x <= tracks; x++) {
+		good = good && t.tracks[x].lba > t.tracks[x - 1].lba;
+	}
+	good = good && t.tracks[100].lba > t.tracks[tracks].lba;
+	// The lead-out where the table has it, when its tracks are in order and in the image
+	bool sound = starts[tracks - 1] < length;
+	for (int x = 1; x < tracks; x++) {
+		sound = sound && starts[x] > starts[x - 1];
+	}
+	if (sound) {
+		good = good && (int32_t) t.tracks[100].lba == length;
+	}
+	// A track the table places soundly stays there
+	if (tracks > 1 && starts[1] > starts[0] && (tracks == 2 || starts[2] > starts[1])) {
+		good = good && (int32_t) t.tracks[2].lba == starts[1];
+	}
+	uint8_t buf[2352 + 96];
+	discReadRaw(d, 0, buf);
+	good = good && buf[2351] == 0xA5;
+	// A track the image doesn't hold is silent
+	if (tracks > 1) {
+		discReadRaw(d, t.tracks[tracks].lba + 10, buf);
+		for (int i = 0; i < 2352; i++) {
+			good = good && !buf[i];
+		}
+	}
+	printf("%-12s table %s\n", name, good ? "good" : "WRONG");
+	failures += !good;
+	discClose(d);
+}
+
 int main(int argc, char** argv) {
 	if (argc != 2) {
 		return 2;
@@ -177,6 +307,7 @@ int main(int argc, char** argv) {
 	}
 	writeFile("a.bin", bin, sizeof bin);
 	writeFile("b.img", bin, sizeof bin);
+	tryPbpMoved();
 
 	// Cue sheets: a good one; more FILE lines than a disc has tracks; a track before any file
 	writeText("good.cue", "FILE \"a.bin\" BINARY\n  TRACK 01 MODE1/2352\n    INDEX 01 00:00:00\n");
@@ -211,6 +342,26 @@ int main(int argc, char** argv) {
 	writeText("y.m3u", "x.m3u\n");
 	tryOpen("x.m3u", false, true);
 
+	// A list that names a .bin: by its sheet when it has one beside it, else as one data track of whole
+	// sectors, which start with their sync pattern. A .bin by itself stays refused.
+	static uint8_t raw[10 * 2352];
+	for (int s = 0; s < 10; s++) {
+		memset(raw + s * 2352 + 1, 0xFF, 10);
+		raw[s * 2352 + 15] = 2;
+		raw[s * 2352 + 0x10] = 0x5A;
+		raw[s * 2352 + 2351] = 0xA5;
+	}
+	writeFile("alone.bin", raw, sizeof raw);
+	writeText("alone.m3u", "alone.bin\n");
+	tryOpen("alone.m3u", true, true);
+	tryOpen("alone.bin", false, true);
+	writeFile("sheet.bin", bin, sizeof bin);
+	writeText("sheet.cue", "FILE \"sheet.bin\" BINARY\n  TRACK 01 MODE1/2352\n    INDEX 01 00:00:00\n");
+	writeText("sheet.m3u", "sheet.bin\n");
+	tryOpen("sheet.m3u", true, true);
+	writeText("notdisc.m3u", "a.bin\n");
+	tryOpen("notdisc.m3u", false, true);
+
 	// CHDs: a good one; one whose hunks don't hold whole frames
 	writeChd("good.chd", 8 * 2448, 4);
 	tryOpen("good.chd", true, true);
@@ -241,6 +392,21 @@ int main(int argc, char** argv) {
 			inPlaceClose(a);
 		}
 	}
+
+	// .pbp tables as converters that leave the audio out write them: tracks past the image's end, or all
+	// with the same start
+	int32_t const inside[] = { 0, 4, 8 };
+	tryPbp("good.pbp", 3, inside, 16, bin, true);
+	int32_t const past[] = { 0, 126490, 133049 };
+	tryPbp("past.pbp", 3, past, 16, bin, true);
+	int32_t same[60] = { 0 };
+	for (int i = 1; i < 60; i++) {
+		same[i] = 8;
+	}
+	tryPbp("same.pbp", 60, same, 16, bin, true);
+	int32_t const back[] = { 0, 9, 5 };
+	tryPbp("back.pbp", 3, back, 16, bin, true);
+	tryPbp("empty.pbp", 1, inside, 0, bin, false);
 
 	printf("%u wrong\n", failures);
 	return failures ? 1 : 0;

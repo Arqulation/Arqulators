@@ -38,12 +38,18 @@ struct Ata {                          // part of a board's state
 
 struct AtaDisk* ataOpen(const char* path, int64_t second, char* problem, size_t size);  // second: units of time in one; NULL if it can't be, with why
 void ataClose(struct AtaDisk* d);
+size_t ataAbout(struct AtaDisk* d, const char tag[4], void* data, size_t size);  // what its image has under a tag besides ("KEY ", "CIS "): how many bytes, 0 for none
 uint16_t* ataIdentity(struct AtaDisk* d);          // 256 words, for a board whose game asks for a certain disk
 void ataPower(const struct AtaDisk* d, struct Ata* a);
 uint16_t ataRead(struct AtaDisk* d, struct Ata* a, struct AtaKept* k, unsigned reg, int64_t now);
 void ataWrite(struct AtaDisk* d, struct Ata* a, struct AtaKept* k, unsigned reg, uint16_t data, int64_t now);
 uint8_t ataState(const struct AtaDisk* d, struct Ata* a, int64_t now);  // the status, with the interrupt left as it is
 void ataControl(const struct AtaDisk* d, struct Ata* a, uint8_t data, int64_t now);
+bool ataDmaAsks(const struct Ata* a);  // whether a DMA read has a word to take, with ataRead(ATA_DATA)
+uint32_t ataPlace(const struct Ata* a); // while it does, the number of the sector the words are from
+bool ataSector(struct AtaDisk* d, const struct AtaKept* k, uint32_t number, uint8_t* data);  // one read at once, for a board that fills its memory again
+bool ataSectorPut(const struct AtaDisk* d, struct AtaKept* k, uint32_t number, const uint8_t* data);  // and one written: the two are enough for a disk on another bus
+uint32_t ataSectors(const struct AtaDisk* d);  // how many it has
 bool ataIrq(const struct Ata* a);     // its interrupt line, after any of these
 void ataHappen(struct AtaDisk* d, struct Ata* a, struct AtaKept* k, int64_t now);
 void ataFrame(struct Ata* a, int64_t units);
