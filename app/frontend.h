@@ -537,7 +537,8 @@ void recordStop(void);
 // cheats.c
 struct Cheat {
 	char description[128];
-	char code[1024];
+	// As long as it is (a DS cheat's can be 15,000 characters); NULL until given.
+	char* code;
 	bool enabled;
 	// For a code with XX or ?? in it (a template, as RetroArch's cheat database has some), the hex
 	// digits they take; empty until given.
@@ -555,8 +556,10 @@ int cheatListImport(const char* path);
 void cheatPlainText(char* text);
 // How many hex digits a cheat's code takes for its XX or ?? (its longest run of them), 0 for none.
 int cheatFillDigits(const char* code);
-// The code with its XX or ?? filled in from fill; false while it has them and no fill.
-bool cheatFilledCode(const struct Cheat* c, char* out, size_t size);
+// The code with its XX or ?? filled in from fill, to be freed; NULL while it has them and no fill.
+char* cheatFilledCode(const struct Cheat* c);
+void cheatSetCode(struct Cheat* c, const char* code);
+void cheatListFree(void);
 
 // net.c
 enum NetMode {

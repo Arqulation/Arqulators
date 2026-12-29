@@ -17,22 +17,48 @@
 #include <string.h>
 #include <sys/stat.h>
 
+// The most cheats a file gives: RetroArch's longest list has 30,911.
+enum { CHEATS_MOST = 65536 };
+
 struct Cheat* cheats;
 int cheatCount;
+static int cheatRoom;
 
 // The game's cheat file, by its name, as RetroArch names it.
 static void cheatPath(char out[FILE_SIZE]) {
 	snprintf(out, FILE_SIZE, "%s/%s.cht", cheatDirectory, app.gameName);
 }
 
+// A cheat's code, a copy of the one given.
+void cheatSetCode(struct Cheat* c, const char* code) {
+	char* const copy = strdup(code);
+	if (copy) {
+		free(c->code);
+		c->code = copy;
+	}
+}
+
+void cheatListFree(void) {
+	for (int i = 0; i < cheatCount; ++i) {
+		free(cheats[i].code);
+	}
+	free(cheats);
+	cheats = NULL;
+	cheatCount = cheatRoom = 0;
+}
+
 // Room for count cheats, the new ones empty; returns the last, or NULL without the memory.
 static struct Cheat* growTo(int count) {
-	if (count > cheatCount) {
-		struct Cheat* grown = realloc(cheats, count * sizeof(*cheats));
+	if (count > cheatRoom) {
+		int const room = count + count / 2 + 16;
+		struct Cheat* grown = realloc(cheats, room * sizeof(*cheats));
 		if (!grown) {
 			return NULL;
 		}
 		cheats = grown;
+		cheatRoom = room;
+	}
+	if (count > cheatCount) {
 		memset(&cheats[cheatCount], 0, (count - cheatCount) * sizeof(*cheats));
 		cheatCount = count;
 	}
@@ -52,12 +78,13 @@ static bool readCheats(const char* path, int base) {
 	if (!f) {
 		return false;
 	}
-	char line[2048];
-	while (fgets(line, sizeof(line), f)) {
+	char* line = NULL;
+	size_t room = 0;
+	while (getline(&line, &room, f) >= 0) {
 		int index;
 		char field[16];
 		char* equals = strchr(line, '=');
-		if (!equals || sscanf(line, "cheat%d_%15[a-z]", &index, field) != 2 || index < 0 || index > 999) {
+		if (!equals || sscanf(line, "cheat%d_%15[a-z]", &index, field) != 2 || index < 0 || index >= CHEATS_MOST) {
 			continue;
 		}
 		char* value = equals + 1 + strspn(equals + 1, " \t\"");
@@ -70,22 +97,21 @@ static bool readCheats(const char* path, int base) {
 			cheatPlainText(value);
 			snprintf(c->description, sizeof(c->description), "%s", value);
 		} else if (!strcmp(field, "code")) {
-			snprintf(c->code, sizeof(c->code), "%s", value);
+			cheatSetCode(c, value);
 		} else if (!strcmp(field, "enable")) {
 			c->enabled = !strcmp(value, "true");
 		} else if (!strcmp(field, "fill")) {
 			snprintf(c->fill, sizeof(c->fill), "%s", value);
 		}
 	}
+	free(line);
 	fclose(f);
 	return true;
 }
 
 // The game's cheats, from its file, as it loads.
 void cheatListLoad(void) {
-	free(cheats);
-	cheats = NULL;
-	cheatCount = 0;
+	cheatListFree();
 	char path[FILE_SIZE];
 	cheatPath(path);
 	readCheats(path, 0);
@@ -108,8 +134,10 @@ int cheatListImport(const char* path) {
 	// Without a code (RetroArch's own way of writing to memory) there's nothing to give the core
 	int kept = before;
 	for (int i = before; i < cheatCount; ++i) {
-		if (cheats[i].code[0]) {
+		if (cheats[i].code && cheats[i].code[0]) {
 			cheats[kept++] = cheats[i];
+		} else {
+			free(cheats[i].code);
 		}
 	}
 	cheatCount = kept;
@@ -131,7 +159,7 @@ void cheatListSave(void) {
 	}
 	fprintf(f, "cheats = %d\n\n", cheatCount);
 	for (int i = 0; i < cheatCount; ++i) {
-		fprintf(f, "cheat%d_desc = \"%s\"\ncheat%d_code = \"%s\"\ncheat%d_enable = %s\n", i, cheats[i].description, i, cheats[i].code, i,
+		fprintf(f, "cheat%d_desc = \"%s\"\ncheat%d_code = \"%s\"\ncheat%d_enable = %s\n", i, cheats[i].description, i, cheats[i].code ? cheats[i].code : "", i,
 		        cheats[i].enabled ? "true" : "false");
 		if (cheats[i].fill[0]) {
 			fprintf(f, "cheat%d_fill = \"%s\"\n", i, cheats[i].fill);
@@ -173,13 +201,13 @@ static int genieCode(const char* code, const char* p) {
 	return console == RC_CONSOLE_MEGA_DRIVE || console == RC_CONSOLE_SEGA_32X ? 9 : 0;
 }
 
-// A template is a hex code (it has a digit, as no NES Game Genie code does, where X, Y and Z are
-// letters of the code) whose only other characters are runs of one mark and separators. Returns its
+// A template is a hex code (it has a digit or a colon, as no NES Game Genie code does, where X, Y and Z
+// are letters of the code) whose only other characters are runs of one mark and separators. Returns its
 // longest run, 0 for a code that isn't one.
 int cheatFillDigits(const char* code) {
 	int longest = 0;
 	bool digit = false;
-	for (const char* p = code; *p;) {
+	for (const char* p = code; p && *p;) {
 		int const genie = genieCode(code, p);
 		if (genie) {
 			p += genie;
@@ -191,7 +219,7 @@ int cheatFillDigits(const char* code) {
 			p += run;
 			continue;
 		}
-		if (isdigit((unsigned char) *p)) {
+		if (isdigit((unsigned char) *p) || *p == ':') {
 			digit = true;
 		} else if (!isxdigit((unsigned char) *p) && !strchr("+-:;. ", *p)) {
 			return 0;
@@ -201,15 +229,16 @@ int cheatFillDigits(const char* code) {
 	return digit ? longest : 0;
 }
 
-// Each run of XX or ?? takes the fill's last digits, as many as it has, the fill padded with zeros.
-bool cheatFilledCode(const struct Cheat* c, char* out, size_t size) {
+// The code with its XX or ?? filled in, to be freed: each run takes the fill's last digits, as many as it has,
+// the fill padded with zeros. NULL while it has no fill.
+char* cheatFilledCode(const struct Cheat* c) {
 	int const digits = cheatFillDigits(c->code);
-	snprintf(out, size, "%s", c->code);
-	if (!digits) {
-		return true;
+	if (digits && (!c->fill[0] || digits > 64)) {
+		return NULL;
 	}
-	if (!c->fill[0] || digits > 64) {
-		return false;
+	char* const out = strdup(c->code);
+	if (!digits || !out) {
+		return out;
 	}
 	// The fill, zeros before it up to the longest run
 	char fill[sizeof(c->fill) + 64];
@@ -230,7 +259,7 @@ bool cheatFilledCode(const struct Cheat* c, char* out, size_t size) {
 		}
 		p += run ? run : 1;
 	}
-	return true;
+	return out;
 }
 
 // The core takes the enabled ones, their XX or ?? filled in (one without its fill waits); none in
@@ -241,9 +270,10 @@ void cheatListApply(void) {
 	}
 	retro_cheat_reset();
 	for (int i = 0; i < cheatCount && !cheevosHardcore(); ++i) {
-		char code[sizeof(cheats[i].code)];
-		if (cheats[i].enabled && cheats[i].code[0] && cheatFilledCode(&cheats[i], code, sizeof(code))) {
+		char* const code = cheats[i].enabled && cheats[i].code && cheats[i].code[0] ? cheatFilledCode(&cheats[i]) : NULL;
+		if (code) {
 			retro_cheat_set(i, true, code);
+			free(code);
 		}
 	}
 }
@@ -253,13 +283,14 @@ void cheatListAdd(const char* description, const char* code) {
 	struct Cheat* c = growTo(cheatCount + 1);
 	if (c) {
 		snprintf(c->description, sizeof(c->description), "%s", description);
-		snprintf(c->code, sizeof(c->code), "%s", code);
+		cheatSetCode(c, code);
 		c->enabled = true;
 	}
 }
 
 void cheatListRemove(int index) {
 	if (index >= 0 && index < cheatCount) {
+		free(cheats[index].code);
 		memmove(&cheats[index], &cheats[index + 1], (cheatCount - index - 1) * sizeof(*cheats));
 		--cheatCount;
 	}

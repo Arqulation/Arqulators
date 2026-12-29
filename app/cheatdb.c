@@ -242,9 +242,10 @@ static void forget(void) {
 // The names of a file's cheats that have a code: those that only poke memory through RetroArch have none.
 static void readNames(struct ChtFile* file) {
 	FILE* const f = fopen(file->path, "r");
-	char line[2048], name[128] = "";
+	char *line = NULL, name[128] = "";
+	size_t room = 0;
 	int named = -1;
-	while (f && fgets(line, sizeof(line), f)) {
+	while (f && getline(&line, &room, f) >= 0) {
 		int index;
 		char field[16];
 		char* const equals = strchr(line, '=');
@@ -258,14 +259,18 @@ static void readNames(struct ChtFile* file) {
 			snprintf(name, sizeof(name), "%s", value);
 			named = index;
 		} else if (!strcmp(field, "code") && *value) {
-			char (*const grown)[128] = realloc(file->names, (size_t) (file->count + 1) * sizeof(*grown));
-			if (!grown) {
-				break;
+			// Room for 1024 more at a time
+			if (file->count % 1024 == 0) {
+				char (*const grown)[128] = realloc(file->names, (size_t) (file->count + 1024) * sizeof(*grown));
+				if (!grown) {
+					break;
+				}
+				file->names = grown;
 			}
-			file->names = grown;
-			snprintf(file->names[file->count++], sizeof(*grown), "%s", named == index && *name ? name : "(no name)");
+			snprintf(file->names[file->count++], sizeof(*file->names), "%s", named == index && *name ? name : "(no name)");
 		}
 	}
+	free(line);
 	if (f) {
 		fclose(f);
 	}

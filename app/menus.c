@@ -724,7 +724,7 @@ static void askCheatFill(bool thenOn) {
 	int const digits = cheatFillDigits(cheats[cheatShown].code);
 	// The code's own mark, such as XX, YY or ??
 	char mark[8] = "XX";
-	for (const char* p = cheats[cheatShown].code; *p; ++p) {
+	for (const char* p = cheats[cheatShown].code; p && *p; ++p) {
 		if (strchr("XxYyZz?", *p)) {
 			int n = 0;
 			while (n + 1 < (int) sizeof(mark) && p[n] == *p) {
@@ -742,7 +742,7 @@ static void askCheatFill(bool thenOn) {
 
 static void cheatCodeDone(const char* text) {
 	if (cheatShown < cheatCount) {
-		snprintf(cheats[cheatShown].code, sizeof(cheats[cheatShown].code), "%s", text);
+		cheatSetCode(&cheats[cheatShown], text);
 		cheatListApply();
 		cheatListSave();
 	}
@@ -782,7 +782,7 @@ static void cheatMenu(void) {
 	struct Cheat* c = &cheats[cheatShown];
 	addValue("Enabled", onOff(c->enabled), cheatToggle, cheatShown);
 	helpFor("Whether the cheat is on while you play.");
-	addChoice("Code", c->code, cheatEdit, 0);
+	addChoice("Code", c->code ? c->code : "", cheatEdit, 0);
 	helpFor("The cheat's code; choose it to change it.");
 	if (cheatFillDigits(c->code)) {
 		addChoice("Value", c->fill[0] ? c->fill : "Not Set", cheatEdit, 3);

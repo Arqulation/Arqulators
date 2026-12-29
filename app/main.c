@@ -1611,9 +1611,7 @@ void unloadGame(void) {
 	}
 	app.gameWidth = 0;
 	cheatDatabaseForget();
-	free(cheats);
-	cheats = NULL;
-	cheatCount = 0;
+	cheatListFree();
 }
 
 // Starts the core with no game: a Game Boy Advance with no cartridge, waiting for a single-pak game
