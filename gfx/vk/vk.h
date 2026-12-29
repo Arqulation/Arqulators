@@ -68,7 +68,7 @@ enum {
 	X(DestroyDebugUtilsMessengerEXT) X(GetPhysicalDeviceSurfaceSupportKHR) X(GetPhysicalDeviceSurfaceCapabilitiesKHR)               \
 	X(GetPhysicalDeviceSurfaceFormatsKHR) X(GetPhysicalDeviceSurfacePresentModesKHR) X(DestroySurfaceKHR)
 #define GFX_VK_DEVICE(X)                                                                                                     \
-	X(GetDeviceQueue) X(DestroyDevice) X(DeviceWaitIdle) X(QueueSubmit) X(CreateCommandPool) X(DestroyCommandPool)            \
+	X(GetDeviceQueue) X(DestroyDevice) X(DeviceWaitIdle) X(QueueWaitIdle) X(QueueSubmit) X(CreateCommandPool) X(DestroyCommandPool)            \
 	X(ResetCommandPool) X(AllocateCommandBuffers) X(BeginCommandBuffer) X(EndCommandBuffer) X(CreateFence) X(DestroyFence)     \
 	X(WaitForFences) X(ResetFences) X(CreateBuffer) X(DestroyBuffer) X(GetBufferMemoryRequirements) X(BindBufferMemory)       \
 	X(CreateImage) X(DestroyImage) X(GetImageMemoryRequirements) X(BindImageMemory) X(CreateImageView) X(DestroyImageView)     \
@@ -363,7 +363,6 @@ struct VkDev {
 	// where it is (seen with Mesa 25.3, after a draw that writes depth elsewhere in the pass).
 	bool staticDepth;
 	int validationErrors;
-	bool lost;
 
 	// A libretro frontend's device, and the pictures handed to it (one for each frame it has in flight).
 	const struct retro_hw_render_interface_vulkan* frontend;
@@ -585,6 +584,7 @@ bool gvkPrepared(GfxDevice* device, GfxProgram* program, const struct GfxState* 
 // present.c
 void gvkSwapchainFree(struct VkDev* d);
 void gvkLockQueue(struct VkDev* d);
+void gvkLose(struct VkDev* d, const char* why, VkResult result);
 void gvkUnlockQueue(struct VkDev* d);
 
 // frontend.c

@@ -85,7 +85,7 @@ enum {
 	GL_DEPTH_BUFFER_BIT = 0x0100, GL_STENCIL_BUFFER_BIT = 0x0400, GL_COLOR_BUFFER_BIT = 0x4000,
 	GL_FRAGMENT_SHADER = 0x8B30, GL_VERTEX_SHADER = 0x8B31, GL_COMPUTE_SHADER = 0x91B9, GL_COMPILE_STATUS = 0x8B81, GL_LINK_STATUS = 0x8B82,
 	GL_COMPLETION_STATUS_KHR = 0x91B1,
-	GL_SYNC_GPU_COMMANDS_COMPLETE = 0x9117, GL_SYNC_FLUSH_COMMANDS_BIT = 0x0001, GL_WAIT_FAILED = 0x911D,
+	GL_SYNC_GPU_COMMANDS_COMPLETE = 0x9117, GL_SYNC_FLUSH_COMMANDS_BIT = 0x0001, GL_WAIT_FAILED = 0x911D, GL_NO_ERROR = 0,
 	GL_TIMEOUT_EXPIRED = 0x911B,
 	GL_VENDOR = 0x1F00, GL_RENDERER = 0x1F01, GL_VERSION = 0x1F02, GL_EXTENSIONS = 0x1F03, GL_NUM_EXTENSIONS = 0x821D,
 	GL_MAJOR_VERSION = 0x821B, GL_MINOR_VERSION = 0x821C, GL_MAX_TEXTURE_SIZE = 0x0D33, GL_MAX_SAMPLES = 0x8D57,
@@ -158,6 +158,8 @@ enum {
 	X(void, DeleteShader, (GLuint shader))                                                                                     \
 	X(GLuint, CreateProgram, (void))                                                                                           \
 	X(void, AttachShader, (GLuint program, GLuint shader))                                                                     \
+	X(void, DetachShader, (GLuint program, GLuint shader))                                                                     \
+	X(void, GetAttachedShaders, (GLuint program, GLsizei most, GLsizei* count, GLuint* shaders))                               \
 	X(void, LinkProgram, (GLuint program))                                                                                     \
 	X(void, GetProgramiv, (GLuint program, GLenum name, GLint* value))                                                         \
 	X(void, GetProgramInfoLog, (GLuint program, GLsizei size, GLsizei* length, GLchar* log))                                  \
@@ -202,7 +204,9 @@ enum {
 // KHR_parallel_shader_compile, EXT_shader_framebuffer_fetch_non_coherent's barrier and a color mask for
 // each target (GL 3.0 and GLES 3.2, or OES_draw_buffers_indexed or EXT_draw_buffers_indexed with their
 // suffix).
+// GetGraphicsResetStatus is GL 4.5's and GLES 3.2's.
 #define GGL_OPTIONAL(X)                                                                                                        \
+	X(GLenum, GetGraphicsResetStatus, (void))                                                                                  \
 	X(void, ColorMaski, (GLuint buffer, GLboolean r, GLboolean g, GLboolean b, GLboolean a))                                   \
 	X(void, MaxShaderCompilerThreadsKHR, (GLuint count))                                                                       \
 	X(void, ClipControl, (GLenum origin, GLenum depth))                                                                        \
@@ -256,6 +260,7 @@ enum {
 	// before it takes the GPU as lost (fenceWait in resources.c).
 	GGL_FENCE_STEP_MS = 100,
 	GGL_FENCE_STEPS = 100,
+	GGL_FENCE_RETRY_STEPS = 20,
 	// How many different driver debug messages are tracked (by their text), and how often each is logged.
 	GGL_MESSAGES = 64,
 	GGL_REPEATS = 3,
@@ -343,7 +348,8 @@ struct GglTimer {
 struct GglLinked {
 	uint32_t specs[GFX_SPECS_MAX];
 	GLuint name;
-	bool pending;
+	// pending: it's being linked. renew: to be made again from its binary (gglRenew).
+	bool pending, renew;
 	uint64_t key;
 	// What the compile thread was asked for (GglWorker), or NULL.
 	struct GglJob* job;
@@ -455,6 +461,12 @@ struct GglDev {
 	bool parallel, parallelAsked;
 	struct GglWorker worker;
 	int programsLoaded;
+	// Programs to be made again from their binaries: how many, and the one the driver is making now, for program
+	// renewing's linked program number renewingAt (a name of 0: none).
+	int renewals;
+	struct GglProg* renewing;
+	int renewingAt;
+	GLuint renewed;
 
 	struct GglBuf* buffers;
 	struct GglTex* textures;
@@ -598,6 +610,7 @@ void gglFinish(GfxDevice* device);
 // commands.c
 void gglProgramFree(struct GglDev* d, struct GglProg* p);
 void gglWorkerFree(struct GglDev* d);
+void gglRenew(struct GglDev* d);
 void gglPassRestore(struct GglDev* d);
 // Returns the GL buffer that holds a buffer's byte at offset, and sets at to the offset in it. That's the
 // buffer's own, or for a stream block without persistent mapping, the buffer of the send it went in.

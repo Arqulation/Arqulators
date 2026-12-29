@@ -526,3 +526,27 @@ const void* hwReadFrame(unsigned width, unsigned height, bool buffered) {
 void hwRendererGoing(void) {
 	presentationContext = NULL;
 }
+
+static bool wasAsked, wasVulkan;
+
+void hwDeviceGoing(void) {
+	wasAsked = wasVulkan = false;
+	// A Vulkan device made for the core alone isn't the display's.
+	if (hwVulkanRunning() || !asked) return;
+#ifdef APP_GFX
+	wasVulkan = vulkan;
+#endif
+	wasAsked = true;
+	hwStop();
+}
+
+bool hwDeviceBack(void) {
+	if (!wasAsked) return true;
+#ifdef APP_GFX
+	// The core drew with Vulkan, and the display is back without it.
+	if (wasVulkan && !drawVulkan()) return false;
+	vulkan = wasVulkan;
+#endif
+	asked = true;
+	return hwStart(&app.geometry);
+}

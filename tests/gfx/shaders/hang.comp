@@ -1,0 +1,12 @@
+#version 450
+// Never ends, for gfx-test --hang: the driver has to reset the GPU.
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0) coherent volatile buffer Words {
+	uint words[];
+};
+
+void main() {
+	while (words[0] != 0xFFFFFFFFu) {
+		words[1 + gl_LocalInvocationID.x] += 1;
+	}
+}

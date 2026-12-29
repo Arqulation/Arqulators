@@ -651,7 +651,7 @@ const void* gvkReadbackWait(GfxDevice* device, GfxReadback* readback) {
 		gvkFlush(device);
 	}
 	gvkWaitTurn(d, r->serial);
-	if (d->lost) {
+	if (d->base.lost) {
 		return NULL;
 	}
 	vmaInvalidateAllocation(d->allocator, r->buffer.allocation, 0, VK_WHOLE_SIZE);

@@ -483,6 +483,47 @@ static bool activate(struct VkDev* d, const struct VkUse* uses, int n) {
 
 // ---- Submission
 
+// Every call that records into a command buffer
+#define RECORDED(X) \
+	X(CmdBeginRenderPass) X(CmdEndRenderPass) X(CmdBindPipeline) X(CmdBindDescriptorSets) X(CmdPushConstants) \
+	X(CmdBindVertexBuffers) X(CmdBindIndexBuffer) X(CmdDraw) X(CmdDrawIndexed) X(CmdDispatch) X(CmdSetViewport) \
+	X(CmdSetScissor) X(CmdSetBlendConstants) X(CmdSetStencilReference) X(CmdSetDepthBias) X(CmdClearAttachments) \
+	X(CmdPipelineBarrier) X(CmdCopyBuffer) X(CmdCopyBufferToImage) X(CmdCopyImageToBuffer) X(CmdCopyImage) \
+	X(CmdBlitImage) X(CmdResolveImage) X(CmdClearColorImage) X(CmdClearDepthStencilImage) X(CmdResetQueryPool) \
+	X(CmdWriteTimestamp) X(CmdPushDescriptorSetKHR) X(CmdBeginRendering) X(CmdEndRendering) \
+	X(CmdSetStencilCompareMask) X(CmdSetStencilWriteMask) X(CmdSetCullMode) X(CmdSetFrontFace) \
+	X(CmdSetPrimitiveTopology) X(CmdSetDepthTestEnable) X(CmdSetDepthWriteEnable) X(CmdSetDepthCompareOp) \
+	X(CmdSetStencilTestEnable) X(CmdSetStencilOp) X(CmdBindVertexBuffers2) X(CmdSetDepthBiasEnable) \
+	X(CmdSetColorBlendEnableEXT) X(CmdSetColorBlendEquationEXT) X(CmdSetColorWriteMaskEXT)
+
+static VKAPI_ATTR void VKAPI_CALL recordNothing(void) {
+}
+
+// Takes the device as lost. Nothing is recorded for it from now on: a driver may crash there, with no memory for
+// a command buffer to grow (Turnip's vkCmdDrawIndexed followed a null pointer). gfx itself goes on as before,
+// turn after turn, so that what was to be freed is.
+void gvkLose(struct VkDev* d, const char* why, VkResult result) {
+	if (d->base.lost) {
+		return;
+	}
+	gfxLose(&d->base, why, (int) result);
+#define NOTHING(name) d->vk.name = d->vk.name ? (PFN_vk##name) recordNothing : NULL;
+	RECORDED(NOTHING)
+#undef NOTHING
+}
+
+// Waits for a turn's work, if it was submitted. A lost device's waits end too, as Vulkan has it.
+static void turnWait(struct VkDev* d, struct Turn* t) {
+	if (!t->submitted) {
+		return;
+	}
+	VkResult const r = d->vk.WaitForFences(d->device, 1, &t->fence, VK_TRUE, UINT64_MAX);
+	t->submitted = false;
+	if (r != VK_SUCCESS || gfxLoseNow(&d->base)) {
+		gvkLose(d, "the GPU never finished its work", r);
+	}
+}
+
 // Submits the chunk. The turn's last chunk goes with the turn's fence, and then the next turn's
 // resources are made ready once the last work that used them is done.
 static void submit(struct VkDev* d, bool last) {
@@ -526,15 +567,20 @@ static void submit(struct VkDev* d, bool last) {
 	int const signals = last ? d->signalCount : 0;
 	VkSubmitInfo const info = { VK_STRUCTURE_TYPE_SUBMIT_INFO, NULL, waitCount, waits, stages, n, list, (uint32_t) signals, d->signals };
 	gvkLockQueue(d);
-	VkResult const r = d->lost ? VK_ERROR_DEVICE_LOST : d->vk.QueueSubmit(d->queue, 1, &info, last ? t->fence : VK_NULL_HANDLE);
+	VkResult const r = d->base.lost || gfxLoseNow(&d->base) ? VK_ERROR_DEVICE_LOST : d->vk.QueueSubmit(d->queue, 1, &info, last ? t->fence : VK_NULL_HANDLE);
 	gvkUnlockQueue(d);
 	d->waitNext = VK_NULL_HANDLE;
 	if (last) {
 		d->signalCount = 0;
 	}
-	if (r != VK_SUCCESS && !d->lost) {
-		d->lost = true;
-		gfxFail(&d->base, "the GPU took no more work (%d): it's lost", (int) r);
+	if (r != VK_SUCCESS && !d->base.lost) {
+		// The turn's earlier chunks went without a fence, and none comes after them now: what they use is
+		// let go once the queue is idle, which a lost device's is at once. (Only this queue is ours to wait
+		// for: a frontend's device may have others.)
+		gvkLockQueue(d);
+		d->vk.QueueWaitIdle(d->queue);
+		gvkUnlockQueue(d);
+		gvkLose(d, "the GPU took no more work", r);
 	}
 	d->cb = d->early = VK_NULL_HANDLE;
 	++d->chunk;
@@ -548,10 +594,7 @@ static void submit(struct VkDev* d, bool last) {
 	t->submitted = r == VK_SUCCESS;
 	d->turn = (d->turn + 1) % TURNS;
 	t = &d->turns[d->turn];
-	if (t->submitted) {
-		d->vk.WaitForFences(d->device, 1, &t->fence, VK_TRUE, UINT64_MAX);
-		t->submitted = false;
-	}
+	turnWait(d, t);
 	d->vk.ResetFences(d->device, 1, &t->fence);
 	collect(d, t);
 	d->vk.ResetCommandPool(d->device, t->pool, 0);
@@ -568,8 +611,8 @@ static void submit(struct VkDev* d, bool last) {
 void gvkWaitTurn(struct VkDev* d, uint64_t serial) {
 	for (int i = 0; i < TURNS; ++i) {
 		struct Turn* t = &d->turns[i];
-		if (t->serial == serial && t->submitted) {
-			d->vk.WaitForFences(d->device, 1, &t->fence, VK_TRUE, UINT64_MAX);
+		if (t->serial == serial) {
+			turnWait(d, t);
 		}
 	}
 }
@@ -582,9 +625,7 @@ void gvkFinish(GfxDevice* device) {
 	struct VkDev* d = DEV(device);
 	submit(d, true);
 	for (int i = 0; i < TURNS; ++i) {
-		if (d->turns[i].submitted) {
-			d->vk.WaitForFences(d->device, 1, &d->turns[i].fence, VK_TRUE, UINT64_MAX);
-		}
+		turnWait(d, &d->turns[i]);
 	}
 }
 
@@ -669,7 +710,11 @@ static bool turnDone(struct VkDev* d, uint64_t serial) {
 	for (int i = 0; i < TURNS; ++i) {
 		struct Turn* t = &d->turns[i];
 		if (t->serial == serial) {
-			return !t->submitted || d->vk.GetFenceStatus(d->device, t->fence) == VK_SUCCESS;
+			VkResult const r = t->submitted ? d->vk.GetFenceStatus(d->device, t->fence) : VK_SUCCESS;
+			if (r < 0) {
+				gvkLose(d, "the GPU's work ended in an error", r);
+			}
+			return r == VK_SUCCESS;
 		}
 	}
 	return true;
@@ -678,7 +723,7 @@ static bool turnDone(struct VkDev* d, uint64_t serial) {
 bool gvkTimerTake(GfxDevice* device, GfxTimer* timer, uint64_t* nanoseconds) {
 	struct VkDev* d = DEV(device);
 	struct VkTimer* t = (struct VkTimer*) timer;
-	if (!t || !t->count || !turnDone(d, t->serial[t->first])) {
+	if (!t || !t->count || !turnDone(d, t->serial[t->first]) || d->base.lost) {
 		return false;
 	}
 	uint64_t stamps[2];

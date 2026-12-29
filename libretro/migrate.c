@@ -109,6 +109,9 @@ static bool endsWith(const char* name, const char* end) {
 	return n >= e && !strcmp(name + n - e, end);
 }
 
+// Files copied, so that a folder with none to copy isn't reported.
+static int filesCopied;
+
 static bool copyFile(const char* from, const char* to, const struct Names* names) {
 	FILE* const in = fopen(from, "rb");
 	if (!in) {
@@ -141,6 +144,7 @@ static bool copyFile(const char* from, const char* to, const struct Names* names
 		if (!ok) {
 			remove(partial);
 		}
+		filesCopied += ok;
 	}
 	return ok;
 }
@@ -188,8 +192,12 @@ static bool copyIfNew(const char* from, const char* to, const struct Names* name
 	if (!exists(from) || (exists(to) && !(isFolder(to) && emptyFolder(to)))) {
 		return false;
 	}
+	filesCopied = 0;
 	bool const ok = copyTree(from, to, names);
-	fprintf(stderr, "%s: %s copied from %s%s\n", names ? names->shown : "Arqulators", to, from, ok ? "" : ", not all of it");
+	if (filesCopied || !ok) {
+		fprintf(stderr, "%s: %s %s %s%s\n", names ? names->shown : "Arqulators", to, filesCopied ? "copied from" : "not copied from", from,
+		        ok || !filesCopied ? "" : ", not all of it");
+	}
 	return true;
 }
 

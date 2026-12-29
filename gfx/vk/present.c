@@ -193,7 +193,7 @@ bool gfxVkSwapchain(GfxDevice* device, int width, int height, bool vsync) {
 
 GfxTexture* gfxVkAcquire(GfxDevice* device) {
 	struct VkDev* d = DEV(device);
-	if (!d->swapchain || d->lost) {
+	if (!d->swapchain || d->base.lost) {
 		return NULL;
 	}
 	if (d->swapAcquired) {
@@ -201,6 +201,9 @@ GfxTexture* gfxVkAcquire(GfxDevice* device) {
 	}
 	VkSemaphore const acquired = d->acquired[d->acquireNext];
 	VkResult const r = d->vk.AcquireNextImageKHR(d->device, d->swapchain, UINT64_MAX, acquired, VK_NULL_HANDLE, &d->swapIndex);
+	if (r == VK_ERROR_DEVICE_LOST) {
+		gvkLose(d, "the GPU gave no image to draw", r);
+	}
 	if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) {
 		return NULL;
 	}
@@ -235,10 +238,17 @@ bool gfxVkPresent(GfxDevice* device) {
 	}
 	gvkFlush(device);
 	d->swapAcquired = false;
+	// Nothing signals the semaphore a present would wait for.
+	if (d->base.lost) {
+		return false;
+	}
 	VkPresentInfoKHR const info = { VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, NULL, 1, &d->rendered[d->swapIndex], 1, &d->swapchain, &d->swapIndex, NULL };
 	gvkLockQueue(d);
 	VkResult const r = d->vk.QueuePresentKHR(d->presentQueue, &info);
 	gvkUnlockQueue(d);
+	if (r == VK_ERROR_DEVICE_LOST) {
+		gvkLose(d, "the GPU showed no picture", r);
+	}
 	// On Android, suboptimal also means the display is rotated from the swapchain's transform. Since the
 	// compositor rotates the picture, as asked, that's no reason to make the swapchain again. A new size
 	// comes through the window instead.
