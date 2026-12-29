@@ -285,13 +285,13 @@ static void gives(struct AtapiDrive* d, struct Atapi* a, unsigned size, unsigned
 }
 
 static unsigned page(const struct Atapi* a, const struct AtapiDrive* d, unsigned code, unsigned which, uint8_t* to) {
-	static uint8_t const sizes[4] = { 8, 8, 16, 18 };
-	static uint8_t const codes[4] = { 1, 13, 14, 0x2a };
+	static uint8_t const sizes[5] = { 8, 8, 16, 18, 16 };
+	static uint8_t const codes[5] = { 1, 13, 14, 0x2a, 15 };
 	unsigned n = 0;
-	while (n < 4 && codes[n] != code) {
+	while (n < 5 && codes[n] != code) {
 		n++;
 	}
-	if (n == 4) {
+	if (n == 5 || (code == 15 && !d->bcd)) {
 		return 0;
 	}
 	memset(to, 0, sizes[n]);
@@ -305,7 +305,7 @@ static unsigned page(const struct Atapi* a, const struct AtapiDrive* d, unsigned
 			to[8 + 2 * i] = mask ? 15 : which ? (uint8_t) (1 << i) : a->ports[i][0];
 			to[9 + 2 * i] = mask || which ? 0xff : a->ports[i][1];
 		}
-	} else if (code == 0x2a && !mask) {
+	} else if (code >= 15 && !mask) {
 		to[4] = 0x31, to[5] = 3;
 		to[6] = (uint8_t) (0x29 | (a->locked ? 2 : 0));
 		to[7] = 3;

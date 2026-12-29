@@ -20,7 +20,8 @@ struct AtapiDrive {                   // the host's side, in no state
 	int64_t second;                   // units of time in one
 	unsigned speed;                   // times 75 sectors a second
 	const char* name;                 // the maker in 8 characters, the drive in 16 and its version in 4, or NULL: some drivers take only their maker's
-	uint8_t bcd;                      // 1 for NEC's first ones, and their driver: minutes, seconds and frames are in BCD both ways, and so is a track to play
+	uint8_t bcd;                      // 1 for NEC's first ones, and their driver: minutes, seconds and frames are in BCD both ways, and so is a track to play;
+	                                  // and what a drive can do, mode page 2Ah, is page 0Fh too
 	uint8_t spare[3];
 	int32_t heard;                    // the sector whose samples are here
 	uint8_t samples[2352];
