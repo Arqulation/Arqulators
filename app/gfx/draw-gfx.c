@@ -17,6 +17,7 @@
 #include "gfx-gl.h"
 #include "gfx-vulkan.h"
 
+#include <SDL_syswm.h>
 #include <SDL_vulkan.h>
 
 #include <stdlib.h>
@@ -87,6 +88,14 @@ static struct {
 
 static VkSurfaceKHR makeSurface(VkInstance instance, void* user) {
 	(void) user;
+#ifdef __ANDROID__
+	// In the background the window has nothing to make a surface on, which SDL doesn't check.
+	SDL_SysWMinfo info;
+	SDL_VERSION(&info.version);
+	if (!SDL_GetWindowWMInfo(app.window, &info) || !info.info.android.window) {
+		return VK_NULL_HANDLE;
+	}
+#endif
 	VkSurfaceKHR surface = VK_NULL_HANDLE;
 	return SDL_Vulkan_CreateSurface(app.window, instance, &surface) ? surface : VK_NULL_HANDLE;
 }

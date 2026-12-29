@@ -506,6 +506,9 @@ struct VkDev {
 	uint32_t swapCount, swapIndex, acquireNext;
 	VkSemaphore acquired[SWAP_IMAGES + 1], rendered[SWAP_IMAGES];
 	bool swapAcquired;
+	// Set when the surface no longer shows on the window, so the next swapchain gets a new one: Android takes
+	// the window's away while the app is in the background or the screen is off.
+	bool surfaceLost;
 	// Set when the display was rotated from the swapchain's transform when the swapchain was made, so the
 	// compositor rotates the picture (on Android, a portrait panel shown in landscape).
 	bool swapTurned;

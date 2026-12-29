@@ -2002,7 +2002,7 @@ static VkSurfaceKHR headlessSurface(VkInstance instance, void* user) {
 
 // Draws frames into the swapchain's images and presents them, reading each one back before it goes. They
 // are green, which has the same bytes in BGRA as in RGBA. This runs with vsync, then without at another
-// size.
+// size, then on a new surface after the first is lost.
 static void testSwapchain(void) {
 	config = "swapchain";
 	void* library = dlopen("libvulkan.so.1", RTLD_NOW | RTLD_LOCAL);
@@ -2015,8 +2015,11 @@ static void testSwapchain(void) {
 	                           error, sizeof error);
 	CHECK(d, "no device with a surface: %s", error);
 	GfxReadback* r = gfxCreateReadback(d, 80 * 60 * 4);
-	int const sizes[2][2] = { { 64, 48 }, { 80, 60 } };
-	for (int s = 0; s < 2; ++s) {
+	int const sizes[3][2] = { { 64, 48 }, { 80, 60 }, { 80, 60 } };
+	for (int s = 0; s < 3; ++s) {
+		if (s == 2) {
+			gfxVkLoseSurface(d);
+		}
 		CHECK(gfxVkSwapchain(d, sizes[s][0], sizes[s][1], s == 0), "no swapchain: %s", gfxError(d));
 		for (int frame = 0; frame < 6; ++frame) {
 			GfxTexture* image = gfxVkAcquire(d);
