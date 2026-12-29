@@ -348,7 +348,8 @@ struct GglTimer {
 struct GglLinked {
 	uint32_t specs[GFX_SPECS_MAX];
 	GLuint name;
-	bool pending;
+	// pending: it's being linked. renew: to be made again from its binary (gglRenew).
+	bool pending, renew;
 	uint64_t key;
 	// What the compile thread was asked for (GglWorker), or NULL.
 	struct GglJob* job;
@@ -460,6 +461,12 @@ struct GglDev {
 	bool parallel, parallelAsked;
 	struct GglWorker worker;
 	int programsLoaded;
+	// Programs to be made again from their binaries: how many, and the one the driver is making now, for program
+	// renewing's linked program number renewingAt (a name of 0: none).
+	int renewals;
+	struct GglProg* renewing;
+	int renewingAt;
+	GLuint renewed;
 
 	struct GglBuf* buffers;
 	struct GglTex* textures;
@@ -603,6 +610,7 @@ void gglFinish(GfxDevice* device);
 // commands.c
 void gglProgramFree(struct GglDev* d, struct GglProg* p);
 void gglWorkerFree(struct GglDev* d);
+void gglRenew(struct GglDev* d);
 void gglPassRestore(struct GglDev* d);
 // Returns the GL buffer that holds a buffer's byte at offset, and sets at to the offset in it. That's the
 // buffer's own, or for a stream block without persistent mapping, the buffer of the send it went in.

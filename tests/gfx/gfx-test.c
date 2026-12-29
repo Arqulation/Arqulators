@@ -1754,6 +1754,88 @@ static void testGlThread(const char* folder) {
 	}
 }
 
+// Drivers whose program binaries are of no use: one with no formats, one that gives nothing back, and one that
+// won't take its own. What was linked has to stay and draw the same, linked by the caller and by the thread. And
+// as the driver gives them, when each program is made again from its binary while it's in use.
+enum { BINARY_NO_FORMATS, BINARY_EMPTY, BINARY_REFUSED, BINARY_AS_IS, BINARY_KINDS };
+static int binaryKind, binaryCalls, binaryLoads;
+
+static void binaryIntegerv(unsigned name, int* value) {
+	((void (*)(unsigned, int*)) glFunction("glGetIntegerv"))(name, value);
+	// GL_NUM_PROGRAM_BINARY_FORMATS
+	if (name == 0x87FE && binaryKind == BINARY_NO_FORMATS) {
+		*value = 0;
+	}
+}
+
+static void binaryGet(unsigned program, int size, int* length, unsigned* format, void* binary) {
+	__atomic_add_fetch(&binaryCalls, 1, __ATOMIC_RELAXED);
+	((void (*)(unsigned, int, int*, unsigned*, void*)) glFunction("glGetProgramBinary"))(program, size, length, format, binary);
+	if (binaryKind == BINARY_EMPTY) {
+		*length = 0;
+	}
+}
+
+static void binaryLoad(unsigned program, unsigned format, const void* binary, int size) {
+	__atomic_add_fetch(&binaryLoads, 1, __ATOMIC_RELAXED);
+	uint8_t* spoiled = malloc((size_t) size);
+	for (int i = 0; spoiled && i < size; ++i) {
+		spoiled[i] = (uint8_t) (((const uint8_t*) binary)[i] ^ (binaryKind == BINARY_REFUSED ? 0xFF : 0));
+	}
+	((void (*)(unsigned, unsigned, const void*, int)) glFunction("glProgramBinary"))(program, format, spoiled, size);
+	free(spoiled);
+}
+
+static void* binaryFunction(const char* name) {
+	return !strcmp(name, "glGetIntegerv") ? (void*) binaryIntegerv : !strcmp(name, "glGetProgramBinary") ? (void*) binaryGet :
+	       !strcmp(name, "glProgramBinary") ? (void*) binaryLoad : glFunction(name);
+}
+
+static void testGlBinaries(const char* folder) {
+	for (int i = 0; i < 2 * BINARY_KINDS; ++i) {
+		char error[256] = "", own[300];
+		binaryKind = i / 2, binaryCalls = 0, binaryLoads = 0;
+		snprintf(own, sizeof own, "%s/binaries-%d", folder, i);
+		CHECK(!mkdir(own, 0700), "no folder");
+		GfxDevice* d = gfxGlCreate(&(struct GfxGlOptions) { .getProcAddress = binaryFunction, .log = logged, .debug = true, .cacheDirectory = own, .compileThread = i & 1 },
+		                           error, sizeof error);
+		CHECK(d, "no device: %s", error);
+		struct Programs p;
+		GfxReadback* r = gfxCreateReadback(d, W * H * 4);
+		CHECK(programs(d, &p) && r, "no programs: %s", gfxError(d));
+		struct GfxState const s = colorState();
+		gfxPrepare(d, p.color, &s, NULL);
+		testTriangles(d, &p, r);
+		testTextures(d, &p, r);
+		for (int turn = 0; turn < 40; ++turn) {
+			gfxFlush(d);
+		}
+		testTriangles(d, &p, r);
+		testTextures(d, &p, r);
+		int const loads = binaryLoads;
+		// These go while they're being made again, or before.
+		for (uint32_t n = 0; n < 4; ++n) {
+			struct GfxState other = { 0 };
+			other.specs[0] = 400 + n;
+			gfxPrepare(d, p.fill, &other, NULL);
+			while (!gfxPrepared(d, p.fill, &other, NULL)) {
+				nanosleep(&(struct timespec) { .tv_nsec = 1000000 }, NULL);
+			}
+		}
+		gfxFlush(d);
+		gfxDestroyReadback(d, r);
+		gfxDestroyProgram(d, p.color);
+		gfxDestroyProgram(d, p.textured);
+		gfxDestroyProgram(d, p.fill);
+		int const wrong = gfxGlErrors(d);
+		gfxDestroy(d);
+		CHECK(!wrong, "binaries of no use (%d): %d GL errors", i, wrong);
+		CHECK((binaryCalls > 0) == (binaryKind != BINARY_NO_FORMATS), "binaries of no use (%d): asked for %d times", i, binaryCalls);
+		CHECK((loads > 0) == (binaryKind >= BINARY_REFUSED), "binaries of no use (%d): given back %d times", i, loads);
+	}
+	printf("[%s] draws the same without usable program binaries, and with programs made again from theirs\n", config);
+}
+
 static void runGl(const char* name, bool es) {
 	config = name;
 	EGLDisplay const display = eglGetPlatformDisplay(EGL_PLATFORM_SURFACELESS_MESA, EGL_DEFAULT_DISPLAY, NULL);
@@ -1848,6 +1930,9 @@ static void runGl(const char* name, bool es) {
 		CHECK(n > 12 && n < 200, "only %d submits and waits", n - 2);
 		printf("[%s] lost at each of %d submits and waits\n", config, n - 2);
 		testGlThread(folder);
+		if (loaded[1]) {
+			testGlBinaries(folder);
+		}
 		char command[256];
 		snprintf(command, sizeof command, "rm -rf %s", folder);
 		(void) !system(command);

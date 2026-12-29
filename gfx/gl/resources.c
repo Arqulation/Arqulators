@@ -328,6 +328,7 @@ void gglFlush(GfxDevice* device) {
 		gfxLose(device, "the GPU took no more work", 0);
 	}
 	turnNext(d);
+	gglRenew(d);
 	d->gl.Flush();
 	++d->flushes;
 	// Running a turn ahead pays when the CPU would wait for the GPU, and costs when it wouldn't: the GPU,

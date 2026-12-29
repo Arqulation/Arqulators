@@ -96,6 +96,11 @@ void gglProgramFree(struct GglDev* d, struct GglProg* p) {
 			d->usedProgram = 0;
 		}
 		d->gl.DeleteProgram(p->linked[i].name);
+		d->renewals -= p->linked[i].renew;
+	}
+	if (d->renewing == p) {
+		d->gl.DeleteProgram(d->renewed);
+		d->renewing = NULL, d->renewed = 0;
 	}
 	if (d->program == p) {
 		d->program = NULL;
@@ -238,30 +243,44 @@ static void cachePath(struct GglDev* d, uint64_t key, char* path, size_t size) {
 	snprintf(path, size, "%s/gl-program-%016llx.bin", d->cacheDirectory, (unsigned long long) key);
 }
 
-// Loads the program from the cache, linked as it was. Returns false if there's none or the driver won't
-// take it.
-static bool cacheLoad(struct GglDev* d, GLuint program, uint64_t key) {
+// Gives the driver the program's binary from the cache. Returns false if there's none.
+static bool cacheRead(struct GglDev* d, GLuint program, uint64_t key) {
 	char path[4200];
 	cachePath(d, key, path, sizeof path);
 	FILE* f = fopen(path, "rb");
 	if (!f) {
 		return false;
 	}
+	bool read = false;
 	uint32_t format = 0;
 	long size = 0;
 	void* binary = NULL;
 	if (fread(&format, sizeof format, 1, f) == 1 && !fseek(f, 0, SEEK_END) && (size = ftell(f) - (long) sizeof format) > 0 &&
 	    !fseek(f, (long) sizeof format, SEEK_SET) && (binary = malloc((size_t) size)) && fread(binary, 1, (size_t) size, f) == (size_t) size) {
 		d->gl.ProgramBinary(program, format, binary, (GLsizei) size);
+		read = true;
 	}
 	free(binary);
 	fclose(f);
+	return read;
+}
+
+// Loads the program from the cache, linked as it was. Returns false if there's none or the driver won't
+// take it.
+static bool cacheLoad(struct GglDev* d, GLuint program, uint64_t key) {
+	if (!cacheRead(d, program, key)) {
+		return false;
+	}
 	GLint ok = 0;
 	d->gl.GetProgramiv(program, GL_LINK_STATUS, &ok);
 	return ok;
 }
 
-static void cacheSave(struct GglDev* d, GLuint program, uint64_t key) {
+// Saves the linked program, and returns it as made again from what was saved. One that comes from its binary
+// takes a fraction of the memory, since a driver may keep all it made of the sources (on Adreno, an emulator with
+// 500 programs peaked at 1,000 MB, and at 470 like this). If the driver gives no binary, or won't take its own
+// back, or again isn't set, it's the program as linked.
+static GLuint cacheSave(struct GglDev* d, GLuint program, uint64_t key, bool again) {
 	GLint size = 0;
 	d->gl.GetProgramiv(program, GL_PROGRAM_BINARY_LENGTH, &size);
 	void* binary = size > 0 ? malloc((size_t) size) : NULL;
@@ -281,7 +300,16 @@ static void cacheSave(struct GglDev* d, GLuint program, uint64_t key) {
 			remove(temporary);
 		}
 	}
+	if (got > 0 && again) {
+		GLuint const copy = d->gl.CreateProgram();
+		GLint ok = 0;
+		d->gl.ProgramBinary(copy, format, binary, got);
+		d->gl.GetProgramiv(copy, GL_LINK_STATUS, &ok);
+		d->gl.DeleteProgram(ok ? program : copy);
+		program = ok ? copy : program;
+	}
 	free(binary);
+	return program;
 }
 
 // Finds the program's linked program for these specialization constants, if it's been started.
@@ -405,11 +433,55 @@ static void finish(struct GglDev* d, struct GglProg* p, struct GglLinked* l, boo
 		return;
 	}
 	if (d->binaries && save) {
-		cacheSave(d, l->name, l->key);
+		// Made again here, the driver would compile it again before its first draw, and the frame would wait. One
+		// that can do that in the background gets it from gglRenew.
+		l->name = cacheSave(d, l->name, l->key, !d->parallel);
+		l->renew = d->parallel;
+		d->renewals += l->renew;
 	}
 	detach(d, l->name);
 	bindings(d, p, l->name);
 	flipFound(d, l);
+}
+
+// Makes the programs that were linked from their sources again from the binaries saved, one at a time (see
+// cacheSave for why). The first is drawn with until the driver says the other is ready. Outside passes only.
+void gglRenew(struct GglDev* d) {
+	if (d->renewed) {
+		GLint done = 0, ok = 0;
+		d->gl.GetProgramiv(d->renewed, GL_COMPLETION_STATUS_KHR, &done);
+		if (!done) {
+			return;
+		}
+		struct GglLinked* l = &d->renewing->linked[d->renewingAt];
+		d->gl.GetProgramiv(d->renewed, GL_LINK_STATUS, &ok);
+		if (ok) {
+			GLuint const first = l->name;
+			l->name = d->renewed;
+			bindings(d, d->renewing, l->name);
+			flipFound(d, l);
+			d->gl.DeleteProgram(first);
+		} else {
+			d->gl.DeleteProgram(d->renewed);
+		}
+		d->renewing = NULL, d->renewed = 0;
+	}
+	for (struct GglProg* p = d->renewals ? d->programs : NULL; p; p = p->next) {
+		for (int i = 0; i < p->linkedCount; ++i) {
+			struct GglLinked* l = &p->linked[i];
+			if (!l->renew) {
+				continue;
+			}
+			l->renew = false, --d->renewals;
+			GLuint const program = d->gl.CreateProgram();
+			if (cacheRead(d, program, l->key)) {
+				d->renewing = p, d->renewingAt = i, d->renewed = program;
+			} else {
+				d->gl.DeleteProgram(program);
+			}
+			return;
+		}
+	}
 }
 
 // ---- The compile thread
@@ -444,7 +516,7 @@ static void* work(void* user) {
 		}
 		w->jobs = job->next;
 		pthread_mutex_unlock(&w->lock);
-		GLuint const program = jobLink(d, job);
+		GLuint program = jobLink(d, job);
 		GLint ok = 0;
 		d->gl.GetProgramiv(program, GL_LINK_STATUS, &ok);
 		if (!ok) {
@@ -452,7 +524,7 @@ static void* work(void* user) {
 		} else {
 			if (d->binaries) {
 				// Saved here, since the game may end before it draws with it.
-				cacheSave(d, program, job->key);
+				program = cacheSave(d, program, job->key, true);
 			}
 			detach(d, program);
 		}
