@@ -1344,7 +1344,7 @@ static void testMemory(GfxDevice* d, struct Programs* p, GfxReadback* r) {
 		gfxFlush(d);
 	}
 	struct GfxMemoryUse const big = gfxMemoryUse(d);
-	for (int i = 0; i < 3 * 125; ++i) {
+	for (int i = 0; i < 4 * 125; ++i) {
 		CHECK(gfxStream(d, 1024, 0, &ref), "no stream: %s", gfxError(d));
 		gfxFlush(d);
 	}
