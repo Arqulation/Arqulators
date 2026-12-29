@@ -479,6 +479,9 @@ struct GglDev {
 	struct GglFramebuffer framebuffers[GGL_FRAMEBUFFERS];
 	unsigned framebufferUse;
 	GLuint samplers[2][3][3];
+	// Second objects with the same settings, only on a driver that faults when a draw keeps the texture units
+	// of the one before (device.c keepsFaulting); 0 elsewhere.
+	GLuint otherSamplers[2][3][3];
 	GLuint vertexArray;
 
 	struct GglTurn turns[GGL_TURNS];
