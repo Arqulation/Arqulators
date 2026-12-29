@@ -855,6 +855,70 @@ static void trdDisk(void) {
 	free(f);
 }
 
+// --- .mfm
+
+// The cells of a disk's tracks as they are, the last cylinder's missing, and spoilt ones
+static void mfmDisk(void) {
+	enum { SECTORS = 9, CYLINDERS = 3, HEADS = 2, HEADER = 19, ENTRY = 11, ROOM = 1 << 17 };
+	uint8_t* const image = noise(80 * SECTORS * 512);
+	image[0x0B] = 0;
+	struct ArqDisk* const from = arqDiskOpen(image, 80 * SECTORS * 512);
+	uint8_t* const f = calloc(1, ROOM);
+	memcpy(f, "HXCMFM", 7);
+	f[7] = CYLINDERS;
+	f[9] = HEADS;
+	f[15] = HEADER;
+	size_t size = 1024;
+	// (Each side is another of the disk's cylinders)
+	for (unsigned i = 0; i < CYLINDERS * HEADS; i++) {
+		unsigned const c = i / HEADS;
+		const struct ArqDiskTrack* const t = arqDiskTrack(from, i, 0);
+		uint32_t const bytes = c < 2 ? t->count / 8 : 0;
+		uint8_t* const e = f + HEADER + i * ENTRY;
+		e[0] = (uint8_t) c;
+		e[2] = i % HEADS;
+		for (int k = 0; k < 4; k++) {
+			e[3 + k] = (uint8_t) (bytes >> 8 * k);
+			e[7 + k] = (uint8_t) (size >> 8 * k);
+		}
+		memcpy(f + size, t->cells, bytes);
+		size += bytes;
+	}
+	struct ArqDisk* const d = arqDiskOpen(f, size);
+	check("a .mfm opens", d && arqDiskKind(d) == ARQ_DISK_MFM && arqDiskCylinders(d) == CYLINDERS && arqDiskHeads(d) == HEADS, 1);
+	int bad = 0;
+	for (unsigned i = 0; d && i < 2 * HEADS; i++) {
+		for (unsigned s = 0; s < SECTORS; s++) {
+			struct Found const a = find(arqDiskTrack(d, i / HEADS, i % HEADS), (uint8_t) (s + 1), 512, 1);
+			bad += !a.idGood || !a.dataGood || memcmp(a.bytes, image + (i * SECTORS + s) * 512, 512);
+		}
+	}
+	check("its sectors not read back", bad, 0);
+	check("a track it hasn't is unformatted", d && arqDiskTrack(d, 2, 1)->weak, 1);
+	arqDiskClose(d);
+	for (int r = 0; r < 300; r++) {
+		size_t const cut = r & 1 ? size : 1 + dice() % size;
+		uint8_t* const exact = malloc(cut);
+		memcpy(exact, f, cut);
+		for (int k = 0; k < 3; k++) {
+			size_t const at = 7 + dice() % (HEADER - 7 + CYLINDERS * HEADS * ENTRY);
+			if (at < cut) {
+				exact[at] = (uint8_t) dice();
+			}
+		}
+		struct ArqDisk* const x = arqDiskOpen(exact, cut);
+		for (unsigned c = 0; x && c < arqDiskCylinders(x); c++) {
+			arqDiskTrack(x, c, 0);
+			arqDiskTrack(x, c, 1);
+		}
+		arqDiskClose(x);
+		free(exact);
+	}
+	arqDiskClose(from);
+	free(f);
+	free(image);
+}
+
 // --- .fdi
 
 // A stream packed as Disk2FDI does, the high byte of each number and then the low, each in a tree with all 256
@@ -1033,6 +1097,7 @@ int main(void) {
 	trdDisk();
 	d88Disk();
 	fdiDisk();
+	mfmDisk();
 	spoilt();
 	printf("%d checks, %d failures\n", checks, failures);
 	return failures != 0;
