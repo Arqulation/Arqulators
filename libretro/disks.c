@@ -445,7 +445,7 @@ static void insertNow(void) {
 	struct ArqDisk* after = NULL;   // the game's disk after those
 	for (unsigned n = 0; n < count; n++) {
 		unsigned const i = n < ofGame ? (n + starter) % ofGame : n;
-		if (owns(i) && disks++ && disks <= how.more + 1 && !chosen[disks - 2]) {
+		if (owns(i) && disks++ && disks <= how.more + 1 && !chosen[disks - 2] && !how.startsOut) {
 			now[disks - 2] = images[i].disk;
 		} else if (n < ofGame && owns(i) && disks == how.more + 2) {
 			after = images[i].disk;
@@ -787,6 +787,7 @@ bool disksOpen(retro_environment_t environment, retro_log_printf_t log, const st
 		changesPath[0] = length > 0 && length < PATH ? changesPath[0] : 0;
 	}
 	bringBack();
+	out = how.startsOut;
 	insertNow();
 	offer();
 	return true;

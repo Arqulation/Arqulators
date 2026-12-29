@@ -47,6 +47,8 @@ struct DisksGame {
 	const char* extraName;
 	// The game isn't on a disk: the blank ones alone, for it to save on
 	bool blankAlone;
+	// The machine starts from something else: every drive is empty until the player puts a disk in, or chooses one for it
+	bool startsOut;
 	// What a playlist may name beside the disks that the core opens itself, as "cue|chd"; NULL for nothing
 	const char* others;
 	// The disks' kind, NULL for floppy/disk.h's. Another kind has no turns.
