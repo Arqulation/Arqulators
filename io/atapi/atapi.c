@@ -364,6 +364,18 @@ static bool contents(struct AtapiDrive* d, struct Atapi* a, int64_t now) {
 	return true;
 }
 
+// Where the head is once music has ended: it stays on the track by following it for a turn and jumping back, so the place goes up and then down
+// again. (A program can wait for the place to go down to know that the music is over. The sectors to a turn are by the disc's measures: from
+// 25 mm out, 1.6 um between turns and 17.33 mm to a sector, which makes their square 82 and one more every 862 sectors)
+static int32_t rests(const struct AtapiDrive* d, int32_t end, int64_t now) {
+	int32_t turn = 9;
+	while ((turn + 1) * (turn + 1) <= 82 + end / 862) {
+		turn++;
+	}
+	int32_t const at = end + 1 - turn + (int32_t) (now % d->second * 75 / d->second % turn);
+	return at < 0 ? 0 : at;
+}
+
 static bool subChannel(struct AtapiDrive* d, struct Atapi* a, int64_t now) {
 	uint8_t const* const p = a->packet;
 	uint8_t* const to = a->buffer;
@@ -380,7 +392,7 @@ static bool subChannel(struct AtapiDrive* d, struct Atapi* a, int64_t now) {
 		}
 		int32_t at = a->play;
 		if (to[1] != PLAYS && to[1] != PAUSED) {
-			at = a->next > 0 ? a->next - 1 : a->play;
+			at = a->next > 0 ? a->next - 1 : a->play ? rests(d, a->play, now) : 0;
 		}
 		at = at < 0 ? 0 : at >= total(d) ? total(d) - 1 : at;
 		to[4] = (uint8_t) format;
