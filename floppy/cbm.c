@@ -799,10 +799,9 @@ static uint32_t nibCutSync(const uint8_t* b, uint32_t size) {
 // sync of one or two bytes: it may be no longer than it has to be.)
 // A sync before one of the DOS's headers that has a single byte, on a track where most have more, lost one: they were written alike. The DOS
 // looks for a sync every 13 cycles or so, and would miss it. So it gets one byte back.
-// And where most of the DOS's blocks on a track have a sync of five bytes that begins at the same cell of a byte, one of four that begins there
-// too gets longer, over the last byte of the gap before it. A protection times 40 of them in a row, and others time how far apart the blocks
-// are, which stays as it is. (Where they begin at any cell, one of four bytes is no shorter than the rest)
-static void nibSyncs(struct ArqDiskTrack* t) {
+// Where the file is known to have lost a fifth byte (lost), a sync of four before one of the DOS's blocks gets longer, over the last byte of the
+// gap before it. Not on other tracks: some protections count the bytes in a gap, and others time how far apart the blocks are.
+static void nibSyncs(struct ArqDiskTrack* t, bool lost) {
 	enum { FEWEST = 3, USUAL = 5, HALF = 4, HEADER = 0x52, DATA = 0x55 };
 	uint32_t const size = t->count / 8, room = size + size / 2 + 1;  // (a sync gets longer by a byte at most, and is two apart from the next)
 	uint8_t* const cells = calloc(1, room);
@@ -812,21 +811,12 @@ static void nibSyncs(struct ArqDiskTrack* t) {
 		free(weak);
 		return;
 	}
-	uint32_t single = 0, longer = 0, all[2] = { 0 }, usual[2][8] = { { 0 } };  // (of headers and of sectors)
-	for (uint32_t n = 0, sync = 0, before = 0; n < size; n++) {
-		uint8_t const byte = t->cells[n];
-		if (byte == HEADER && sync) {
+	uint32_t single = 0, longer = 0;
+	for (uint32_t n = 0, sync = 0; n < size; n++) {
+		if (t->cells[n] == HEADER && sync) {
 			single += sync == 1, longer += sync > 1;
 		}
-		if ((byte == HEADER || byte == DATA) && sync > 1) {
-			unsigned ones = 0;
-			while (before >> ones & 1) {
-				ones++;
-			}
-			all[byte == DATA]++, usual[byte == DATA][ones & 7] += sync == USUAL;
-		}
-		before = byte == 0xFF ? before : byte;
-		sync = byte == 0xFF ? sync + 1 : 0;
+		sync = t->cells[n] == 0xFF ? sync + 1 : 0;
 	}
 	uint32_t count = 0;
 	for (uint32_t n = 0; n < size; n++) {
@@ -846,8 +836,7 @@ static void nibSyncs(struct ArqDiskTrack* t) {
 				bits -= ones;
 			}
 			uint8_t const next = n + 1 + sync < size ? t->cells[n + 1 + sync] : 0;
-			over = sync == USUAL - 1 && ones < HALF && (next == HEADER || next == DATA) &&
-				usual[next == DATA][ones] * 2 > all[next == DATA];
+			over = lost && sync == USUAL - 1 && ones < HALF && (next == HEADER || next == DATA);
 		} else if (byte != 0xFF && longer > single && t->cells[(n + 1) % size] == 0xFF && t->cells[(n + 2) % size] == HEADER) {
 			more = 8;
 		}
@@ -1279,6 +1268,10 @@ static bool nibCutStart(const uint8_t* b, uint8_t* out) {
 // nothing. One maker's loader reads sector 1 twice and wants what's behind it to differ, as there's a patch that nobody wrote
 static const uint32_t nibLost[] = { 0xC02D5D60, 0x390133E7, 0x6883FBA4, 0xEDDB82C8, 0x7B92D1AD, 0xF448354E };
 
+// Tracks known to have lost the fifth byte of some syncs, the same way: one maker's loader times 40 syncs in a row there, and wants all of them
+// as long as the DOS makes them
+static const uint32_t nibShortened[] = { 0x33C0F77E, 0xB1613E20 };
+
 // So many bytes, a multiple of four, as GCR
 static void nibWrite(uint8_t* to, const uint8_t* from, uint32_t bytes) {
 	static const uint8_t codes[16] = { 10, 11, 18, 19, 14, 15, 22, 23, 9, 25, 26, 27, 13, 29, 30, 21 };
@@ -1293,14 +1286,16 @@ static void nibWrite(uint8_t* to, const uint8_t* from, uint32_t bytes) {
 	}
 }
 
-static bool nibIsLost(const uint8_t* b) {
+static bool nibKnown(const uint8_t* b, const uint32_t* list, size_t size) {
 	uint32_t const crc = arqCrc32(b, NIB_TRACK);
-	bool lost = false;
-	for (unsigned n = 0; n < sizeof(nibLost) / sizeof(*nibLost); n++) {
-		lost |= nibLost[n] == crc;
+	bool known = false;
+	for (size_t n = 0; n < size / sizeof(*list); n++) {
+		known |= list[n] == crc;
 	}
-	return lost;
+	return known;
 }
+
+static bool nibIsLost(const uint8_t* b) { return nibKnown(b, nibLost, sizeof(nibLost)); }
 
 // Such a track with its sectors in place again: those the file still has, sector 1 as formatting leaves it with the patch behind it, and the
 // others the same way if that's what all the rest are. If they aren't, what was in them isn't known: they've a header only
@@ -1367,6 +1362,7 @@ static bool nibTrack(const uint8_t* file, size_t size, unsigned half, struct Arq
 		return false;
 	}
 	uint8_t real[NIB_TRACK], mended[NIB_TRACK], synced[NIB_TRACK];
+	bool const shortened = nibKnown(b, nibShortened, sizeof(nibShortened));
 	b = nibMend(b, mended) ? mended : b;
 	b = nibMissedSyncs(b, synced) || nibCutStart(b, synced) ? synced : b;
 	if (speed == 2) {
@@ -1419,7 +1415,7 @@ static bool nibTrack(const uint8_t* file, size_t size, unsigned half, struct Arq
 	nibHole(out);
 	nibEnds(out);
 	nibJoins(out);
-	nibSyncs(out);
+	nibSyncs(out, shortened);
 	nibShortSyncs(out);
 	nibBlank(out);
 	nibNoise(out);

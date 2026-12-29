@@ -1884,6 +1884,38 @@ static void nibFillers(void) {
 	}
 }
 
+// Makes the last four bytes fit, so that all of them have this CRC
+static void fitCrc(uint8_t* b, uint32_t size, uint32_t wanted) {
+	uint8_t* const end = b + size - 4;
+	memset(end, 0, 4);
+	uint32_t const was = arqCrc32(b, size);
+	uint32_t changes[32], bits[32], last = 0;
+	for (unsigned i = 0; i < 32; i++) {
+		end[i / 8] = (uint8_t) (1u << i % 8);
+		changes[i] = arqCrc32(b, size) ^ was, bits[i] = 1u << i;
+		end[i / 8] = 0;
+	}
+	for (unsigned c = 0; c < 32; c++) {
+		unsigned p = c;
+		while (!(changes[p] >> c & 1)) {
+			p++;
+		}
+		uint32_t const change = changes[p], bit = bits[p];
+		changes[p] = changes[c], bits[p] = bits[c], changes[c] = change, bits[c] = bit;
+		for (unsigned r = 0; r < 32; r++) {
+			if (r != c && changes[r] >> c & 1) {
+				changes[r] ^= change, bits[r] ^= bit;
+			}
+		}
+	}
+	for (unsigned c = 0; c < 32; c++) {
+		last ^= (was ^ wanted) >> c & 1 ? bits[c] : 0;
+	}
+	for (unsigned i = 0; i < 4; i++) {
+		end[i] = (uint8_t) (last >> i * 8);
+	}
+}
+
 // A track known by its CRC to have lost most of its sectors has all of them again, with the ones it still had and a weak patch behind sector 1.
 // One cell more or less in it, or the same on another track, and it stays what the file has. (Its last four bytes are made to fit.)
 static void nibLostTrack(void) {
@@ -1898,32 +1930,7 @@ static void nibLostTrack(void) {
 		dosSector(b + 100, 32, 14, 3);
 		dosSector(b + 500, 32, 15, 4);
 		memset(b + 900, 0xFF, 5);
-		uint32_t const was = arqCrc32(b, TRACK);
-		uint32_t changes[32], bits[32], last = 0;
-		for (unsigned i = 0; i < 32; i++) {
-			b[TRACK - 4 + i / 8] = (uint8_t) (1u << i % 8);
-			changes[i] = arqCrc32(b, TRACK) ^ was, bits[i] = 1u << i;
-			b[TRACK - 4 + i / 8] = 0;
-		}
-		for (unsigned c = 0; c < 32; c++) {
-			unsigned p = c;
-			while (!(changes[p] >> c & 1)) {
-				p++;
-			}
-			uint32_t const change = changes[p], bit = bits[p];
-			changes[p] = changes[c], bits[p] = bits[c], changes[c] = change, bits[c] = bit;
-			for (unsigned r = 0; r < 32; r++) {
-				if (r != c && changes[r] >> c & 1) {
-					changes[r] ^= change, bits[r] ^= bit;
-				}
-			}
-		}
-		for (unsigned c = 0; c < 32; c++) {
-			last ^= (was ^ 0x6883FBA4) >> c & 1 ? bits[c] : 0;
-		}
-		for (unsigned i = 0; i < 4; i++) {
-			b[TRACK - 4 + i] = (uint8_t) (last >> i * 8);
-		}
+		fitCrc(b, TRACK, 0x6883FBA4);
 		check("the track is the one that's known", arqCrc32(b, TRACK), 0x6883FBA4);
 		b[TRACK - 1] ^= (uint8_t) test;
 		struct ArqDisk* const disk = arqDiskOpenCommodore(nib, sizeof(nib));
@@ -2135,8 +2142,9 @@ static void nibFirstSector(void) {
 	arqDiskClose(opened);
 }
 
-// The DOS's blocks with syncs of five bytes, of which the file has only four before two of them: they get their fifth back, and only they do
-static void nibFifth(bool anywhere) {
+// Two syncs of a track have lost their fifth byte. Only on a track known by its CRC they get it back, over the gap before them, so the turn
+// stays as long as it was
+static void nibFifth(bool known) {
 	enum { TRACK = 8192, BLOCKS = 42, HEADER = 5 + 10 + 9, SECTOR = 5 + 325 + 20, TURN = 21 * (HEADER + SECTOR) - 2 };
 	static uint8_t disk[TURN + 400], nib[256 + TRACK];
 	static const uint8_t bytes[8] = { 0xD7, 0x65, 0xA9, 0x52, 0x5A, 0x55, 0x96, 0xAD };
@@ -2150,7 +2158,7 @@ static void nibFifth(bool anywhere) {
 		for (unsigned k = 5; k < (sector ? SECTOR : HEADER); k++) {
 			seed = seed * 1103515245 + 12345;
 			bool const gap = k >= (sector ? 330 : 15);
-			disk[to++] = k == 5 ? sector ? 0x55 : 0x52 : gap ? (anywhere && block != 11 && block != 24 && k + 1 == (sector ? SECTOR : HEADER) ? (uint8_t[4]) { 0x4A, 0x49, 0x4B, 0x57 }[block / 2 & 3] : 0x4A) : bytes[seed >> 16 & 7];
+			disk[to++] = k == 5 ? sector ? 0x55 : 0x52 : gap ? 0x4A : bytes[seed >> 16 & 7];
 		}
 	}
 	memset(nib, 0, sizeof(nib));
@@ -2158,6 +2166,9 @@ static void nibFifth(bool anywhere) {
 	nib[16] = 24, nib[17] = 3;
 	for (uint32_t k = 0; k < TRACK; k++) {
 		nib[256 + k] = disk[(k + 5) % to];
+	}
+	if (known) {
+		fitCrc(nib + 256, TRACK, 0x33C0F77E);
 	}
 	struct ArqDisk* const opened = arqDiskOpenCommodore(nib, sizeof(nib));
 	const struct ArqDiskTrack* const t = opened ? arqDiskTrack(opened, 22, 0) : NULL;
@@ -2170,12 +2181,9 @@ static void nibFifth(bool anywhere) {
 			whole += n >= t->count && ones >= 40 && ones <= 41, shorter += n >= t->count && ones >= 30 && ones < 40, ones = 0;
 		}
 	}
-	if (anywhere) {
-		check("a sync's fifth byte: syncs that begin anywhere stay", shorter, 2);
-	} else {
-		check("a sync's fifth byte: every block has it", whole, BLOCKS);
-		check("a sync's fifth byte: the turn stays", t ? t->count : 0, to * 8);
-	}
+	check("a sync's fifth byte: every block has it, on a known track only", whole, known ? BLOCKS : BLOCKS - 2);
+	check("a sync's fifth byte: the others stay as they are", shorter, known ? 0 : 2);
+	check("a sync's fifth byte: the turn stays", t ? t->count : 0, to * 8);
 	arqDiskClose(opened);
 }
 
