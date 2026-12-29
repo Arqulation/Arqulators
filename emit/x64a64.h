@@ -21,6 +21,7 @@
 #include <string.h>
 #include <sys/mman.h>
 
+#include "codemem.h"
 #include "x64/emit.h"
 
 typedef uint8_t a64ins;
@@ -744,7 +745,7 @@ static inline void a64_patch(uint8_t* at, const uint8_t* target)
 // Executable memory for size bytes of code, after the page of slots (NULL if there's none).
 static inline a64ins* a64_code_alloc(size_t size)
 {
-	void* p = mmap(NULL, size + 4096, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	void* p = mmap(NULL, size + 4096, PROT_READ | PROT_WRITE | PROT_EXEC, CODEMEM_FLAGS, -1, 0);
 	if (p == MAP_FAILED) {
 		return NULL;
 	}

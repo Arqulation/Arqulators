@@ -11,6 +11,8 @@
 #include <string.h>
 #include <sys/mman.h>
 
+#include "codemem.h"
+
 // Code is counted in instructions.
 typedef uint32_t a64ins;
 
@@ -265,15 +267,17 @@ static inline void a64_patch(uint32_t* at, const uint32_t* target)
 // Executable memory for size bytes of code (NULL if there's none).
 static inline a64ins* a64_code_alloc(size_t size)
 {
-	void* p = mmap(NULL, size, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	void* p = mmap(NULL, size, PROT_READ | PROT_WRITE | PROT_EXEC, CODEMEM_FLAGS, -1, 0);
 	return p == MAP_FAILED ? NULL : (a64ins*) p;
 }
 
 // A branch to target written at a link site.
 static inline void a64_link(uint32_t* at, const void* target)
 {
+	codeMemWrite();
 	*at = 0x14000000 | (uint32_t) (((const uint32_t*) target - at) & 0x03FFFFFF);
-	__builtin___clear_cache((char*) at, (char*) (at + 1));
+	codeMemRun();
+	codeMemFlush((char*) at, (char*) (at + 1));
 }
 
 #endif

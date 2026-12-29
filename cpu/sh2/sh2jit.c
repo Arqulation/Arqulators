@@ -19,6 +19,7 @@
  * compare and shift instructions, BF/BT, and BRA with an ALU or load/store instruction in its delay
  * slot. Anything else ends the block and runs in the interpreter. */
 #include "sh2jit-internal.h"
+#include "codemem.h"
 
 bool sh2JitOn;
 
@@ -1930,7 +1931,9 @@ struct Entry* lookupOrCompile(struct Sh2* c, unsigned which, bool mayFlush)
 				linksReset();
 				blocksReset();
 			}
+			codeMemWrite();
 			en->code = backendCompile(c, which, &fast);
+			codeMemRun();
 		}
 		en->fast = en->code ? fast : NULL;
 		linksResolve(which, en);
