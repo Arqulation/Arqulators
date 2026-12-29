@@ -945,6 +945,7 @@ static void cheatsMenu(void) {
 	addItem("Load Cheat File...", openCheatFiles, 0);
 	snprintf(fileHelp, sizeof(fileHelp), "Adds a copy of the cheats in a RetroArch .cht file, from any folder, to this game's own, kept in %s.", cheatDirectory);
 	helpFor(fileHelp);
+	cheatDatabaseRow();
 	if (appHooks.cheatRows) {
 		appHooks.cheatRows();
 	}

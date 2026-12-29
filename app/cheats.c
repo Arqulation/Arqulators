@@ -37,13 +37,20 @@ static struct Cheat* growTo(int count) {
 	return &cheats[count - 1];
 }
 
+// RetroArch's database has some descriptions as a web page had them, &amp; for &.
+void cheatPlainText(char* text) {
+	for (char* p = text; (p = strstr(p, "&amp;")); ++p) {
+		memmove(p + 1, p + 5, strlen(p + 5) + 1);
+	}
+}
+
 // Reads a .cht file's cheats into the list after the first base. Returns false if it can't be read.
 static bool readCheats(const char* path, int base) {
 	FILE* f = fopen(path, "r");
 	if (!f) {
 		return false;
 	}
-	char line[1024];
+	char line[2048];
 	while (fgets(line, sizeof(line), f)) {
 		int index;
 		char field[16];
@@ -58,6 +65,7 @@ static bool readCheats(const char* path, int base) {
 			break;
 		}
 		if (!strcmp(field, "desc")) {
+			cheatPlainText(value);
 			snprintf(c->description, sizeof(c->description), "%s", value);
 		} else if (!strcmp(field, "code")) {
 			snprintf(c->code, sizeof(c->code), "%s", value);
@@ -95,6 +103,14 @@ int cheatListImport(const char* path) {
 	if (!readCheats(path, before)) {
 		return -1;
 	}
+	// Without a code (RetroArch's own way of writing to memory) there's nothing to give the core
+	int kept = before;
+	for (int i = before; i < cheatCount; ++i) {
+		if (cheats[i].code[0]) {
+			cheats[kept++] = cheats[i];
+		}
+	}
+	cheatCount = kept;
 	return cheatCount - before;
 }
 

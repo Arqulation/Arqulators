@@ -1531,6 +1531,7 @@ void unloadGame(void) {
 		app.game = NULL;
 	}
 	app.gameWidth = 0;
+	cheatDatabaseForget();
 	free(cheats);
 	cheats = NULL;
 	cheatCount = 0;
