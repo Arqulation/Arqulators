@@ -358,6 +358,16 @@ int main(void) {
 		check("a .cmt", nec && nec->serial && nec->count == 1 && !nec->blocks[0].number ? nec->blocks[0].size : 0, 16);
 		arqTapeClose(nec);
 	}
+	uint8_t noisy[300];
+	memset(noisy, 0xA7, sizeof(noisy));
+	memset(noisy + 254, 0xD3, 10);
+	nec = arqTapeOpen(noisy, sizeof(noisy));
+	check("a .cmt after noise", nec && nec->serial && nec->count == 1 ? nec->blocks[0].size : 0, sizeof(noisy));
+	arqTapeClose(nec);
+	noisy[258] = 0;
+	nec = arqTapeOpen(noisy, sizeof(noisy));
+	check("noise alone is no .cmt", nec && nec->serial, 0);
+	arqTapeClose(nec);
 	check("some spoilt images open", opened > 5000, 1);
 	printf("%d checks, %d failed\n", checks, failures);
 	return failures != 0;
