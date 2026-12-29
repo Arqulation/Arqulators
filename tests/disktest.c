@@ -2174,6 +2174,29 @@ static void nibFifth(void) {
 	arqDiskClose(opened);
 }
 
+// A .g64 made of a .nib, with a track that's nearly all sync: too long by the bytes that were counted too many, which go from the sync
+static void g64HugeSync(void) {
+	enum { SYNC = 7168, REST = 260, LENGTH = SYNC + REST, AT = 12 + 84 * 8, HALF = 70 };
+	static uint8_t g64[AT + 2 + LENGTH];
+	for (unsigned speed = 2; speed < 4; speed++) {
+		memset(g64, 0, sizeof(g64));
+		memcpy(g64, "GCR-1541", 8);
+		g64[9] = 84, g64[10] = LENGTH & 0xFF, g64[11] = LENGTH >> 8;
+		g64[12 + HALF * 4] = AT & 0xFF, g64[13 + HALF * 4] = AT >> 8;
+		g64[12 + 84 * 4 + HALF * 4] = (uint8_t) speed;
+		g64[AT] = LENGTH & 0xFF, g64[AT + 1] = LENGTH >> 8;
+		memset(g64 + AT + 2, 0x6B, LENGTH);
+		memset(g64 + AT + 2, 0x11, 80);
+		memset(g64 + AT + 2 + 80, 0xFF, SYNC);
+		struct ArqDisk* const opened = arqDiskOpenCommodore(g64, sizeof(g64));
+		const struct ArqDiskTrack* const t = opened ? arqDiskTrack(opened, HALF, 0) : NULL;
+		check("a .g64's huge sync: the turn", t ? t->count : 0, (LENGTH - (speed == 2 ? SYNC / 28 : 0)) * 8);
+		check("a .g64's huge sync: what's after it", t ? t->cells[80 + SYNC - (speed == 2 ? SYNC / 28 : 0)] : 0, 0x6B);
+		check("a .g64's huge sync: nothing where nothing was written", t ? t->cells[40] : 1, speed == 2 ? 0 : 0x11);
+		arqDiskClose(opened);
+	}
+}
+
 int main(void) {
 	sectorImage(80, 2, 9);
 	sectorImage(80, 1, 9);
@@ -2207,6 +2230,7 @@ int main(void) {
 	nibStart();
 	nibFirstSector();
 	nibFifth();
+	g64HugeSync();
 	nibNoisyGap();
 	nibMidSector();
 	nibAlike();

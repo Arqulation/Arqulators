@@ -162,6 +162,23 @@ static bool d64Track(const uint8_t* file, size_t size, unsigned half, struct Arq
 	return made;
 }
 
+// A .g64 can be made of a .nib, whose bytes in a long sync are 27 cycles apart where one takes 28 at speed 2 (nibLongSyncs below). In a track
+// that is nearly all sync that makes the turn too long, and everything else on it too short: how many bytes to leave out, and where.
+static uint32_t g64Excess(const uint8_t* b, uint32_t length, unsigned speed, uint32_t* at) {
+	enum { HUGE_SYNC = 2048, REAL = 28, OVER = 50 };
+	uint32_t longest = 0;
+	for (uint32_t n = 0, ones = 0; n < length; n++) {
+		ones = b[n] == 0xFF ? ones + 1 : 0;
+		if (ones > longest) {
+			longest = ones, *at = n + 1 - ones;
+		}
+	}
+	uint32_t const turn = cbmTurn(speed);
+	return speed == 2 && longest >= HUGE_SYNC && length > turn + turn / OVER ? longest / REAL : 0;
+}
+
+static void nibBlank(struct ArqDiskTrack* t);
+
 static bool g64Track(const uint8_t* file, size_t size, unsigned half, struct ArqDiskTrack* out) {
 	if (half >= file[9]) {
 		return false;
@@ -172,7 +189,30 @@ static bool g64Track(const uint8_t* file, size_t size, unsigned half, struct Arq
 		return false;
 	}
 	size_t const length = file[at] | (size_t) file[at + 1] << 8;
-	return length && length <= CBM_CELLS_MOST / 8 && length <= size - 2 - at && finish(out, file + at + 2, (uint32_t) length);
+	if (!length || length > CBM_CELLS_MOST / 8 || length > size - 2 - at) {
+		return false;
+	}
+	const uint8_t* const b = file + at + 2;
+	const uint8_t* const s = file + G64_HEAD + file[9] * 4 + half * 4;
+	bool const whole = !(s[1] | s[2] | s[3]) && s[0] < 4;  // (one speed all round)
+	uint32_t const bytes = (uint32_t) length;
+	uint32_t from = 0;
+	uint32_t const excess = whole ? g64Excess(b, bytes, s[0], &from) : 0;
+	if (!excess) {
+		return finish(out, b, bytes);
+	}
+	uint8_t* const cut = malloc(bytes);
+	if (!cut) {
+		return false;
+	}
+	memcpy(cut, b, from);
+	memcpy(cut + from, b + from + excess, bytes - from - excess);
+	bool const made = finish(out, cut, bytes - excess);
+	free(cut);
+	if (made) {
+		nibBlank(out);  // (it has what the drive made up where nothing was written, as a .nib does)
+	}
+	return made;
 }
 
 // Where the first sync of a track ends that has none before a place, 0 without one. (A short one: some have a sync nearly all the way round,
