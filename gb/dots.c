@@ -348,6 +348,15 @@ static void start(struct GB* gb) {
 	}
 }
 
+// A line that is window from its start: on the original, WX 166 is only met as a line ends.
+void gbDotsWindow(struct GB* gb) {
+	start(gb);
+	startWindow(gb, &gb->dots);
+	// Its first tile goes by off the left edge.
+	gb->dots.windowTile = 1;
+	gb->dots.count = 8;
+}
+
 // The dot the line ends at, should nothing more be written.
 int gbDotsEnd(const struct GB* gb) {
 	struct GBDots d = gb->dots;

@@ -622,6 +622,13 @@ static void startDrawing(struct GB* gb, uint32_t at) {
 	ppu->drawStart = at;
 	ppu->fineScroll = ppu->scx & 7;
 	ppu->mode3Length = drawLength(gb);
+	if (!gbColor(gb) && ppu->carried) {
+		ppu->carried = false;
+		if (ppu->lcdc & LCDC_WINDOW) {
+			gbDotsWindow(gb);
+			ppu->mode3Length = gbDotsEnd(gb) + 4;
+		}
+	}
 	next(gb, STEP_MODE0, at + ppu->mode3Length - 5);
 }
 
@@ -699,6 +706,10 @@ static void advance(struct GB* gb) {
 		// Mode 3 ends: STAT shows mode 0 now, and its interrupt comes a dot later.
 		ppu->mode3Length = gbSince(ppu->nextAt, ppu->drawStart) + 5;
 		drawLine(gb);
+		// Even with the window off: it need only be on as the next line begins.
+		if (!gbColor(gb)) {
+			ppu->carried = ppu->windowSeen && ppu->wx == 166;
+		}
 		if (gb->sgbLine && ppu->line < GB_HEIGHT) {
 			gb->sgbLine(gb->user, ppu->line, gb->frame[ppu->line]);
 		}
@@ -1069,6 +1080,7 @@ static void lcdOn(struct GB* gb) {
 	ppu->line = 0;
 	ppu->ly = 0;
 	ppu->scanned = 0;
+	ppu->carried = false;
 	ppu->firstLine = true;
 	ppu->hiddenFrame = true;
 	ppu->windowLine = 0;
@@ -1255,6 +1267,8 @@ static void writeRegister(struct GB* gb, uint8_t reg, uint8_t value) {
 		} else if (!(old & LCDC_ON) && (value & LCDC_ON)) {
 			lcdOn(gb);
 		} else {
+			// Switched on between WX 166 and the line it begins, the window goes on a row.
+			ppu->windowLine += !gbColor(gb) && ppu->carried && (value & ~old & LCDC_WINDOW);
 			checkWindow(gb);
 		}
 		break;
