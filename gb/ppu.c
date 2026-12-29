@@ -5,6 +5,7 @@
  *
  * The STAT logic and the line timing follow SameBoy (Copyright (c) Lior Halphon), under the Expat (MIT) license:
  * see LICENSES/SameBoy.txt. */
+#include "dots.h"
 #include "gb.h"
 
 #include <stddef.h>
@@ -105,7 +106,7 @@ static int lineWaits(const struct GB* gb, int at[11], unsigned dots[11]) {
 		at[n] = ppu->wx - 7;
 		dots[n++] = 6 + (!ppu->wx && ppu->fineScroll);
 	}
-	if (!(ppu->lcdc & LCDC_OBJ) && !gb->cgbMode) {
+	if (!(ppu->lcdc & LCDC_OBJ) && !gbColor(gb)) {
 		return n;
 	}
 	// The objects are reached from left to right: the first in a background tile waits for its fetch.
@@ -194,31 +195,6 @@ static inline uint64_t tileRow(const struct GB* gb, uint16_t address) {
 	return spread[gb->vram[address]] | spread[gb->vram[address + 1]] << 1;
 }
 
-// The same for a background tile, when a register is written between the reads of its two bytes (split):
-// the second comes from the other tile area (LCDC bit 4: address bit 12, for tiles 0-127), or from
-// another row (SCY, on the original: SPLIT_ROW plus the rows' exclusive or). As LCDC bit 4 goes off on a
-// Color, the byte being read on that dot is the tile's number instead (mealybug-tearoom's notes; the CPU
-// CGB D differs).
-enum { SPLIT_NONE, SPLIT_AREA, SPLIT_FIRST_NUMBER, SPLIT_SECOND_NUMBER, SPLIT_ROW = 8 };
-static inline uint64_t tileRowSplit(const struct GB* gb, uint16_t address, uint8_t tile, unsigned split) {
-	if (__builtin_expect(split == SPLIT_NONE, 1)) {
-		return tileRow(gb, address);
-	}
-	uint8_t first = gb->vram[address], second = gb->vram[address + 1];
-	if (split >= SPLIT_ROW) {
-		second = gb->vram[(address ^ (split - SPLIT_ROW) << 1) + 1];
-	} else if (!(tile & 0x80)) {
-		if (split == SPLIT_AREA) {
-			second = gb->vram[(address ^ 0x1000) + 1];
-		} else if (split == SPLIT_FIRST_NUMBER) {
-			first = tile;
-		} else {
-			second = tile;
-		}
-	}
-	return spread[first] | spread[second] << 1;
-}
-
 // A line's 21 tiles of pixels, from the first tile's left edge, to out[0] to out[GB_WIDTH - 1] with the
 // first skip (the fine scroll) left off: the tiles wholly on the line straight there, the two at its
 // edges through a tile's room, so nothing outside the line is written. info gets every tile's.
@@ -234,7 +210,7 @@ static void expandLine(uint32_t* out, uint8_t* info, const uint64_t* pixels, con
 }
 
 // Draws the line whole: background and window a tile at a time, then the objects.
-static inline __attribute__((always_inline)) void drawLineDmg(struct GB* gb, uint16_t* out, uint32_t* video, unsigned split) {
+static inline __attribute__((always_inline)) void drawLineDmg(struct GB* gb, uint16_t* out, uint32_t* video) {
 	struct GBPpu* ppu = &gb->ppu;
 	int y = ppu->line;
 	// A Super Game Boy takes the lines of the first frame after the LCD is switched on, which the LCD
@@ -255,7 +231,7 @@ static inline __attribute__((always_inline)) void drawLineDmg(struct GB* gb, uin
 		unsigned column = ppu->scx >> 3;
 		for (int t = 0; t < 21; ++t) {
 			uint8_t tile = gb->vram[map + ((column + t) & 31)];
-			uint64_t pixels = tileRowSplit(gb, tileAt(tileFlip, tile) + fineY * 2, tile, split);
+			uint64_t pixels = tileRow(gb, tileAt(tileFlip, tile) + fineY * 2);
 			memcpy(&row[t * 8], &pixels, 8);
 		}
 		// Layer Selection: a hidden background is colour 0; a hidden window isn't drawn, though its
@@ -274,7 +250,7 @@ static inline __attribute__((always_inline)) void drawLineDmg(struct GB* gb, uin
 			int tiles = 0;
 			for (int t = firstTile; !hideWindow && t * 8 + start < GB_WIDTH; ++t, ++tiles) {
 				uint8_t tile = gb->vram[wmap + t];
-				uint64_t pixels = tileRowSplit(gb, tileAt(tileFlip, tile) + wfine * 2, tile, split);
+				uint64_t pixels = tileRow(gb, tileAt(tileFlip, tile) + wfine * 2);
 				memcpy(&window[tiles * 8], &pixels, 8);
 			}
 			if (tiles) {
@@ -373,7 +349,7 @@ static void lineColors(const struct GB* gb, const uint8_t* palettes, int count, 
 	}
 }
 
-static inline __attribute__((always_inline)) void drawLineCgb(struct GB* gb, uint16_t* frameLine, uint32_t* videoLine, unsigned split) {
+static inline __attribute__((always_inline)) void drawLineCgb(struct GB* gb, uint16_t* frameLine, uint32_t* videoLine) {
 	struct GBPpu* ppu = &gb->ppu;
 	struct GBCgb* cgb = &gb->cgb;
 	int y = ppu->line;
@@ -416,7 +392,7 @@ static inline __attribute__((always_inline)) void drawLineCgb(struct GB* gb, uin
 			uint8_t tile = gb->vram[at];
 			uint8_t a = color ? gb->vram[0x2000 + at] : 0;
 			unsigned row = a & 0x40 ? 7 - fineY : fineY;
-			pixels[t] = flipRow(tileRowSplit(gb, (a & 0x08 ? 0x2000 : 0) + tileAt(tileFlip, tile) + row * 2, tile, split), a & 0x20);
+			pixels[t] = flipRow(tileRow(gb, (a & 0x08 ? 0x2000 : 0) + tileAt(tileFlip, tile) + row * 2), a & 0x20);
 			colors[t] = bg[a & 7];
 			front[t] = a & 0x80 ? 4 : 0;
 		}
@@ -444,7 +420,7 @@ static inline __attribute__((always_inline)) void drawLineCgb(struct GB* gb, uin
 				uint8_t tile = gb->vram[wmap + t];
 				uint8_t a = color ? gb->vram[0x2000 + wmap + t] : 0;
 				unsigned row = a & 0x40 ? 7 - wfine : wfine;
-				pixels[tiles] = flipRow(tileRowSplit(gb, (a & 0x08 ? 0x2000 : 0) + tileAt(tileFlip, tile) + row * 2, tile, split), a & 0x20);
+				pixels[tiles] = flipRow(tileRow(gb, (a & 0x08 ? 0x2000 : 0) + tileAt(tileFlip, tile) + row * 2), a & 0x20);
 				colors[tiles] = bg[a & 7];
 				front[tiles] = a & 0x80 ? 4 : 0;
 			}
@@ -526,177 +502,29 @@ static inline __attribute__((always_inline)) void drawLineCgb(struct GB* gb, uin
 	}
 }
 
-// A part drawn aside, apart from the whole line's, which a constant SPLIT_NONE leaves no test for in each tile.
-static __attribute__((noinline)) void drawAside(struct GB* gb, uint16_t* frame, uint32_t* video, unsigned split) {
-	if (gbColor(gb)) {
-		drawLineCgb(gb, frame, video, split);
-	} else {
-		drawLineDmg(gb, frame, video, split);
-	}
-}
-
-// Draws the line's pixels from x0 up to x1 with the registers as they are now. The whole line at
-// mode 3's end is drawn in place. Otherwise (a register that changes the picture is written while the
-// line is being drawn) the line is drawn in full aside and only those pixels copied, and the window's
-// line doesn't move. split: see tileRowSplit.
-static void drawSpan(struct GB* gb, int x0, int x1, bool whole, unsigned split) {
-	struct GBPpu* ppu = &gb->ppu;
-	int y = ppu->line;
-	if (y >= GB_HEIGHT || x0 >= x1) {
-		return;
-	}
-	uint16_t* frameLine = gb->frame[y];
-	uint32_t* videoLine = gb->video ? gb->video + y * GB_WIDTH : NULL;
-	if (whole) {
-		if (gbColor(gb)) {
-			drawLineCgb(gb, frameLine, videoLine, SPLIT_NONE);
-		} else {
-			drawLineDmg(gb, frameLine, videoLine, SPLIT_NONE);
-		}
-		return;
-	}
-	uint16_t frameAside[GB_WIDTH];
-	uint32_t videoAside[GB_WIDTH];
-	uint8_t const windowLine = ppu->windowLine;
-	bool video;
-	if (gbColor(gb)) {
-		drawAside(gb, frameAside, videoAside, split);
-		video = gb->video && gb->videoTable;
-	} else {
-		drawAside(gb, frameAside, videoLine ? videoAside : NULL, split);
-		video = videoLine;
-	}
-	ppu->windowLine = windowLine;
-	if (video) {
-		memcpy(&videoLine[x0], &videoAside[x0], (x1 - x0) * sizeof(*videoLine));
-	} else {
-		memcpy(&frameLine[x0], &frameAside[x0], (x1 - x0) * sizeof(*frameLine));
-	}
-}
-
-// Mode 3 ends: the line, or what's left of it.
+// Mode 3 ends: the line, or what's left of one being drawn dot by dot.
 static void drawLine(struct GB* gb) {
 	struct GBPpu* ppu = &gb->ppu;
-	int const from = ppu->drawnTo;
-	ppu->drawnTo = 0;
-	// A frame no one will see (Frame Skip, a frame run again): only the window's line count moves.
-	if (gb->noDraw) {
-		if (gb->ppu.line < GB_HEIGHT && !gb->ppu.hiddenFrame && windowOnLine(gb)) {
-			++gb->ppu.windowLine;
-		}
+	if (gb->dots.active) {
+		gbDotsFinish(gb);
 		return;
 	}
-	if (from) {
-		// The part drawn aside leaves the window's line as it was: the rest moves it.
-		drawSpan(gb, from, GB_WIDTH, false, SPLIT_NONE);
-		if (ppu->line < GB_HEIGHT && !ppu->hiddenFrame && windowOnLine(gb)) {
+	int const y = ppu->line;
+	// A frame no one will see (Frame Skip, a frame run again): only the window's line count moves.
+	if (gb->noDraw) {
+		if (y < GB_HEIGHT && !ppu->hiddenFrame && windowOnLine(gb)) {
 			++ppu->windowLine;
 		}
 		return;
 	}
-	drawSpan(gb, 0, GB_WIDTH, true, SPLIT_NONE);
-}
-
-// The pixel the LCD is given now, while mode 3 draws: from the first, MIDLINE_LEAD dots after the fetch
-// starts and past the fine scroll's dropped pixels, one a dot, holding through each wait. (Worked out
-// with the mealybug-tearoom m3_ tests' pictures.)
-#define MIDLINE_LEAD 9
-_Static_assert(offsetof(struct GBPpu, lineStart) == 4, "drawnTo is in what was padding");
-// Below 0 before the first: how far off it is says whether its tile has been fetched.
-// wait: the last wait reached: its pixel (or MIDLINE_NONE), the dots since it began, and whether it's the
-// window's, which comes before an object's at the same pixel.
-#define MIDLINE_NONE (-99)
-struct MidlineWait {
-	int at, since;
-	bool over, window;
-};
-static int pixelNow(struct GB* gb, struct MidlineWait* last) {
-	const struct GBPpu* ppu = &gb->ppu;
-	int32_t x = gbSince(gb->now, ppu->drawStart) - MIDLINE_LEAD - ppu->fineScroll;
-	// The waits so far, left to right: the LCD holds at a wait's pixel while it lasts.
-	int at[11];
-	unsigned dots[11];
-	int n = lineWaits(gb, at, dots);
-	*last = (struct MidlineWait) { MIDLINE_NONE, 0, true, false };
-	bool const window = windowWaits(gb);
-	for (int pixel = -8; pixel <= GB_WIDTH && x > pixel;) {
-		int next = GB_WIDTH + 1, first = 0;
-		unsigned wait = 0;
-		for (int i = 0; i < n; ++i) {
-			if (at[i] >= pixel && at[i] < next) {
-				next = at[i];
-				first = i;
-			}
-		}
-		if (next > GB_WIDTH || x <= next) {
-			break;
-		}
-		bool const windows = window && !first;
-		for (int i = first; i < (windows ? 1 : n); ++i) {
-			if (at[i] == next) {
-				wait += dots[i];
-				at[i] = MIDLINE_NONE;
-			}
-		}
-		*last = (struct MidlineWait) { next, x - next, x - next >= (int32_t) wait, windows };
-		x = x - (int32_t) wait < next ? next : x - (int32_t) wait;
-		pixel = next;
-	}
-	return x > GB_WIDTH ? GB_WIDTH : x;
-}
-
-// A register that changes the picture is about to be written: if the line is being drawn, the pixels
-// already given to the LCD are drawn with the registers as they were. One the fetcher reads (scroll,
-// tile map, tile data) reaches the picture from the first tile fetched MIDLINE_FETCH dots or more after
-// the write. fetched: that many dots more; MIDLINE_DATA for what is read with the tile's data, after its
-// map entry; MIDLINE_LCD for a register the LCD reads as each pixel goes out.
-#define MIDLINE_FETCH 8
-#define MIDLINE_DATA (-2)
-#define MIDLINE_LCD (-MIDLINE_FETCH)
-static void beforeMidlineWrite(struct GB* gb, int fetched, unsigned split) {
-	struct GBPpu* ppu = &gb->ppu;
-	if (ppu->step != STEP_MODE0 || ppu->line >= GB_HEIGHT || gb->noDraw || ppu->hiddenFrame) {
+	if (y >= GB_HEIGHT) {
 		return;
 	}
-	struct MidlineWait wait;
-	int x = pixelNow(gb, &wait);
-	if (fetched != MIDLINE_LCD) {
-		// The Color's fetch is a dot ahead. (This and the rest from test ROMs run beside SameBoy.)
-		fetched += gbColor(gb);
-		// The background's tiles, or the window's, which start at its left edge.
-		int const start = windowOnLine(gb) ? ppu->wx - 7 : GB_WIDTH;
-		bool const inWindow = x >= start;
-		int const edge = inWindow ? start : -ppu->fineScroll;
-		bool const atWindow = wait.window && wait.at == start;
-		if (x == start && (wait.at != start || (atWindow && !wait.over))) {
-			// The LCD waits there for the window's first tile.
-			int const since = atWindow ? wait.since : 0;
-			split = split == SPLIT_FIRST_NUMBER && !(since & 1) ? SPLIT_NONE : split == SPLIT_SECOND_NUMBER && !(since & 1) ? SPLIT_AREA : split;
-			x += since > -fetched ? 8 : 0;
-		} else {
-			// While the LCD waits for an object, the tile being fetched is finished first.
-			if (wait.at != MIDLINE_NONE && !atWindow && (wait.at >= start) == inWindow) {
-				int const left = 5 - ((wait.at - edge) & 7);
-				int const done = wait.at + (left < 0 ? 0 : wait.since < left ? wait.since : left);
-				x = x < done ? done : x;
-			}
-			// A tile's number is read for its data only by a write on the very dot of the read.
-			if (!((x - edge) & 1)) {
-				split = split == SPLIT_FIRST_NUMBER ? SPLIT_NONE : split == SPLIT_SECOND_NUMBER ? SPLIT_AREA : split;
-			}
-			int const end = inWindow ? GB_WIDTH : start;
-			x = ((x - edge + MIDLINE_FETCH + fetched + 7) & ~7) + edge;
-			x = x > end ? end : x;
-		}
-		// SCY moves only the background.
-		if (split >= SPLIT_ROW && inWindow) {
-			split = SPLIT_NONE;
-		}
-		x = x > GB_WIDTH ? GB_WIDTH : x;
-	}
-	if (x > ppu->drawnTo) {
-		drawSpan(gb, ppu->drawnTo, x, false, split);
-		ppu->drawnTo = x;
+	uint32_t* const video = gb->video ? gb->video + y * GB_WIDTH : NULL;
+	if (gbColor(gb)) {
+		drawLineCgb(gb, gb->frame[y], video);
+	} else {
+		drawLineDmg(gb, gb->frame[y], video);
 	}
 }
 
@@ -771,10 +599,10 @@ static void beginLine(struct GB* gb, uint32_t start) {
 // Mode 3 has begun to fetch: the line is drawn as a whole where it ends.
 static void startDrawing(struct GB* gb, uint32_t at) {
 	struct GBPpu* ppu = &gb->ppu;
+	gb->dots.active = false;
 	ppu->drawStart = at;
 	ppu->fineScroll = ppu->scx & 7;
 	ppu->mode3Length = drawLength(gb);
-	ppu->drawnTo = 0;
 	next(gb, STEP_MODE0, at + ppu->mode3Length - 5);
 }
 
@@ -1225,6 +1053,7 @@ static void lcdOff(struct GB* gb) {
 	if (gb->cgb.hdmaHblank && gb->cgb.hdmaBlocks && ppu->mode != 0) {
 		gbHdmaHblank(gb, gb->now);
 	}
+	gb->dots.active = false;
 	// The screen shows nothing while the LCD is off.
 	gbBlankFrame(gb);
 	ppu->oamReadBlocked = false;
@@ -1306,10 +1135,7 @@ void gbPpuChecked(struct GB* gb) {
 	if (ppu->objectCount > 10) {
 		ppu->objectCount = 10;
 	}
-	// A part drawn only while mode 3 draws, and no wider than the line (an older state has 0 there).
-	if (ppu->drawnTo > GB_WIDTH || ppu->step != STEP_MODE0) {
-		ppu->drawnTo = 0;
-	}
+	ppu->unused = 0;
 	for (int i = 0; i < 10; ++i) {
 		if (ppu->objects[i] >= GB_SIZE_OAM / 4) {
 			ppu->objects[i] = 0;
@@ -1330,8 +1156,7 @@ void gbPpuChecked(struct GB* gb) {
 	if (!stepPlaced(gb, ppu->nextAt - ppu->lineStart, length)) {
 		ppu->step = STEP_LINE_END;
 		ppu->nextAt = ppu->lineEnd;
-		ppu->drawnTo = 0;
-	}
+		}
 	if (!gbNearNow(gb, ppu->nextAt)) {
 		uint32_t by = gb->now - ppu->nextAt;
 		ppu->lineStart += by;
@@ -1378,29 +1203,11 @@ uint8_t gbPpuRead(struct GB* gb, uint8_t reg) {
 	}
 }
 
-void gbPpuWrite(struct GB* gb, uint8_t reg, uint8_t value) {
+static void writeRegister(struct GB* gb, uint8_t reg, uint8_t value) {
 	struct GBPpu* ppu = &gb->ppu;
-	gbPpuSync(gb);
 	switch (reg) {
 	case 0x40: {
 		uint8_t old = ppu->lcdc;
-		if ((old ^ value) & ~LCDC_ON && (old & value & LCDC_ON)) {
-			uint8_t const change = old ^ value;
-			bool const map = change & (LCDC_BG_MAP | LCDC_WINDOW_MAP);
-			if (change & LCDC_TILES) {
-				// The tile's second byte is read 2 dots after its first: a write can come between them.
-				beforeMidlineWrite(gb, MIDLINE_DATA - 2, SPLIT_NONE);
-				bool const number = gbColor(gb) && (old & LCDC_TILES);
-				beforeMidlineWrite(gb, MIDLINE_DATA, number ? SPLIT_SECOND_NUMBER : SPLIT_AREA);
-				ppu->lcdc ^= LCDC_TILES;
-				if (number) {
-					beforeMidlineWrite(gb, 0, SPLIT_FIRST_NUMBER);
-				}
-			}
-			if (map || !(change & LCDC_TILES)) {
-				beforeMidlineWrite(gb, map ? 0 : MIDLINE_LCD, SPLIT_NONE);
-			}
-		}
 		ppu->lcdc = value;
 		if ((old & LCDC_ON) && !(value & LCDC_ON)) {
 			lcdOff(gb);
@@ -1417,35 +1224,9 @@ void gbPpuWrite(struct GB* gb, uint8_t reg, uint8_t value) {
 		plan(gb);
 		break;
 	case 0x42:
-		if (ppu->scy != value) {
-			// On the original the row in the tile is read with each of its bytes: a tile between has its map
-			// entry by the old SCY and its row by the new. The Color keeps the row it had for the map.
-			if (!gbColor(gb)) {
-				uint8_t const line = ppu->line;
-				uint8_t const mixed = (((line + ppu->scy) & 0xF8) | ((line + value) & 7)) - line;
-				unsigned const rows = ((line + ppu->scy) ^ (line + value)) & 7;
-				beforeMidlineWrite(gb, MIDLINE_DATA - 2, SPLIT_NONE);
-				beforeMidlineWrite(gb, MIDLINE_DATA, rows ? SPLIT_ROW + rows : SPLIT_NONE);
-				ppu->scy = mixed;
-			}
-			// The Color takes SCY 2 dots later than the original (mealybug-tearoom's notes and pictures, though
-			// not SameBoy), one of them its fetch's lead. At double speed there are no pictures: there it's as
-			// SameBoy has it.
-			beforeMidlineWrite(gb, gbColor(gb) && !gb->doubleSpeed, SPLIT_NONE);
-		}
 		ppu->scy = value;
 		break;
 	case 0x43:
-		if (ppu->scx != value) {
-			// The fine scroll is taken as the line's first pixels are dropped, a dot sooner on a Color
-			// at single speed: a write before that changes it for the whole line.
-			struct MidlineWait wait;
-			if (ppu->step == STEP_MODE0 && pixelNow(gb, &wait) < -8 - (gbColor(gb) && !gb->doubleSpeed)) {
-				ppu->fineScroll = value & 7;
-				ppu->scx = (ppu->scx & ~7) | (value & 7);
-			}
-			beforeMidlineWrite(gb, 0, SPLIT_NONE);
-		}
 		ppu->scx = value;
 		break;
 	case 0x44:
@@ -1460,21 +1241,12 @@ void gbPpuWrite(struct GB* gb, uint8_t reg, uint8_t value) {
 		gbDmaStart(gb, value);
 		break;
 	case 0x47:
-		if (ppu->bgp != value) {
-			beforeMidlineWrite(gb, MIDLINE_LCD, SPLIT_NONE);
-		}
 		ppu->bgp = value;
 		break;
 	case 0x48:
-		if (ppu->obp0 != value) {
-			beforeMidlineWrite(gb, MIDLINE_LCD, SPLIT_NONE);
-		}
 		ppu->obp0 = value;
 		break;
 	case 0x49:
-		if (ppu->obp1 != value) {
-			beforeMidlineWrite(gb, MIDLINE_LCD, SPLIT_NONE);
-		}
 		ppu->obp1 = value;
 		break;
 	case 0x4A:
@@ -1482,10 +1254,57 @@ void gbPpuWrite(struct GB* gb, uint8_t reg, uint8_t value) {
 		checkWindow(gb);
 		break;
 	default:
-		if (ppu->wx != value) {
-			beforeMidlineWrite(gb, MIDLINE_LCD, SPLIT_NONE);
-		}
 		ppu->wx = value;
 		break;
+	}
+}
+
+void gbPpuWrite(struct GB* gb, uint8_t reg, uint8_t value) {
+	struct GBPpu* ppu = &gb->ppu;
+	gbPpuSync(gb);
+	// What the picture is made from, written while mode 3 draws a line: from there, that line goes dot by dot.
+	const uint8_t* now;
+	switch (reg) {
+	case 0x40:
+		now = &ppu->lcdc;
+		break;
+	case 0x42:
+		now = &ppu->scy;
+		break;
+	case 0x43:
+		now = &ppu->scx;
+		break;
+	case 0x47:
+		now = &ppu->bgp;
+		break;
+	case 0x48:
+		now = &ppu->obp0;
+		break;
+	case 0x49:
+		now = &ppu->obp1;
+		break;
+	case 0x4A:
+		now = &ppu->wy;
+		break;
+	case 0x4B:
+		now = &ppu->wx;
+		break;
+	default:
+		now = NULL;
+		break;
+	}
+	bool const drawing = ppu->step == STEP_MODE0 && ppu->line < GB_HEIGHT && (ppu->lcdc & LCDC_ON) && now && *now != value;
+	if (!drawing || (reg == 0x40 && !(value & LCDC_ON))) {
+		writeRegister(gb, reg, value);
+		return;
+	}
+	gbDotsWrite(gb, reg, value);
+	writeRegister(gb, reg, value);
+	gb->dots.windowSeen = ppu->windowSeen;
+	// The palettes and SCY don't change how long the line takes.
+	if (reg == 0x40 || reg == 0x43 || reg >= 0x4A) {
+		uint32_t const end = ppu->drawStart + gbDotsEnd(gb) - 1, last = ppu->lineEnd - 4;
+		ppu->nextAt = gbSince(end, last) > 0 ? last : end;
+		plan(gb);
 	}
 }

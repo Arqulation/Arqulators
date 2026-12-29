@@ -2,6 +2,7 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  * Licensed under the GNU General Public License, version 2 or (at your option) any later version: see LICENSE. */
+#include "dots.h"
 #include "gb.h"
 
 #include <string.h>
@@ -365,6 +366,7 @@ void gbSaveState(const struct GB* gb, void* data) {
 	// it is saved clear: the same console comes out the same on either.
 	memset((uint8_t*) data + offsetof(struct GB, attention), 0, sizeof(gb->attention));
 	memset((uint8_t*) data + offsetof(struct GB, stateEnd), 0, sizeof(gb->stateEnd));
+	gbDotsSave(gb, data);
 }
 
 // A state comes from a file, or from another console over netplay, so it is checked before it is
@@ -532,6 +534,7 @@ bool gbLoadState(struct GB* gb, const void* data, size_t size) {
 	gb->stateEnd = 0;
 	gb->colorsBuilt = false;
 	stateChecked(gb);
+	gbDotsLoaded(gb);
 	gbMapRom(gb);
 	if (gb->jit) {
 		gbJitStateLoaded(gb);

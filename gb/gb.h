@@ -224,9 +224,8 @@ struct GBPpu {
 	uint8_t line;
 	uint8_t ly;
 	uint8_t step;
-	// How much of the line was drawn already, before a register that changes the picture was written
-	// while mode 3 drew it (0: none). It takes the byte that was padding, so states keep their layout.
-	uint8_t drawnTo;
+	// 0. States up to arqGBA 2.6.1 may have the part of a line drawn so far.
+	uint8_t unused;
 	uint32_t lineStart;
 	uint32_t lineEnd;
 	uint32_t drawStart;
@@ -258,6 +257,36 @@ struct GBPpu {
 	bool hiddenFrame;
 	// When the CPU is locked out of OAM and VRAM, which isn't quite when STAT's mode says.
 	bool oamReadBlocked, oamWriteBlocked, vramReadBlocked, vramWriteBlocked;
+};
+
+// A line being drawn dot by dot (dots.c), from the first register written while mode 3 draws it.
+struct GBDots {
+	// The dots gone through, and the pixel the LCD takes next: from -16 while the fine scroll is
+	// dropped, then -8 to -1 for the tile off the left edge.
+	int16_t at, x;
+	// The dot LCDC bit 4 last changed on, and the second byte of the last tile read with it off.
+	int16_t tilesAt;
+	uint8_t lastHigh;
+	bool active;
+	// LCDC's object bit as the fetcher has it, a dot before the LCD.
+	bool objectsOn;
+	// The registers as the drawing has them: a write reaches each a dot or so apart.
+	uint8_t lcdc, scx, scy, wx, bgp, obp0, obp1;
+	uint8_t fine;
+	// The fetcher: its step, the tile's number, attributes and row, and its two bytes.
+	uint8_t step, tile, attributes, row, low, high;
+	// The queue of the background's pixels: how many of the tile's are left.
+	uint8_t count, queueLow, queueHigh, queueAttributes;
+	// The queue of the objects' pixels, from objectAt round: color | object << 2.
+	uint8_t objects[8], objectAt;
+	// The object being fetched, the dots left of that, dots to stand still first, and those fetched.
+	uint8_t object, waiting, hold, objectLow, objectHigh;
+	bool leftSeen;
+	uint16_t fetched;
+	// The window: whether tiles are its own, which is next, its row, and its line counter.
+	// windowCut: it was switched on or off on this line.
+	bool window, windowSeen, windowCut;
+	uint8_t windowTile, windowRow, windowLine;
 };
 
 struct GBSerial {
@@ -553,6 +582,8 @@ struct GB {
 
 	// Not saved: the cartridge and where it is mapped, and the frontend's hooks.
 	const uint8_t* rom;
+	// Saved apart (gbDotsSave).
+	struct GBDots dots;
 	// Set by the interpreter for a read in the same M-cycle as a 16-bit register steps (LD A,(HL+),
 	// POP), which the OAM bug treats as a read and a write at once. Only within an instruction.
 	bool oamStepRead;

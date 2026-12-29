@@ -239,6 +239,10 @@ static void power(struct GB* gb, const struct Cart* c, enum GBModel model, unsig
 	}
 	gb->megaDuck = c->duck;
 	gb->cpuQuarters = (uint8_t) quarters;
+	// As a frontend with its own picture: without one, a state within a line drawn dot by dot takes the
+	// place of the frame's next line until that is drawn.
+	static uint32_t picture[GB_HEIGHT * GB_WIDTH];
+	gb->video = picture;
 	if (!gbLoad(gb, c->rom, c->size, model)) {
 		printf("FAIL not loaded: %s\n", c->name);
 		exit(1);
