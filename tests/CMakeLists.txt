@@ -504,6 +504,13 @@ add_executable(v9990test v9990test.c)
 target_link_libraries(v9990test arqulators-v9990)
 add_test(NAME v9990 COMMAND v9990test 1)
 
+# Divisions of times without a 64-bit processor's instruction (common/over.h), against the compiler's (tests/overtest.c).
+add_executable(overtest overtest.c)
+set_target_properties(overtest PROPERTIES C_STANDARD 11)
+target_compile_options(overtest PRIVATE -Wall -Wextra -O2)
+target_link_libraries(overtest arqulators-common)
+add_test(NAME over COMMAND overtest)
+
 # Intel's support chips (io/intel): their data sheets' waveforms and tables, the timer run at once against a clock at a
 # time, and save states (tests/inteltest.c).
 add_executable(inteltest inteltest.c)
