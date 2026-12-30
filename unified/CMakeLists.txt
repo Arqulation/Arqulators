@@ -18,7 +18,9 @@ set(ROOT ${CMAKE_CURRENT_SOURCE_DIR}/..)
 add_subdirectory(${ROOT} shared EXCLUDE_FROM_ALL)
 arqulators_app(arqulators-app DESCRIPTOR ${CMAKE_CURRENT_SOURCE_DIR}/app.cmake
 	SOURCES ${ROOT}/app/unified/cores.c ${ROOT}/app/unified/corepage.c ${ROOT}/app/unified/hooks.c
+	${ROOT}/app/hooks/cdreader.c ${ROOT}/app/hooks/gdreader.c ${ROOT}/disc/gdimage.c
 	INCLUDES ${CMAKE_CURRENT_BINARY_DIR}/unified ${ROOT}/common ${ROOT}/libretro
+	LIBS arqulators-disc miniz
 	VULKAN_INCLUDE_DIR ${ROOT}/deps/vulkan/include)
 target_compile_definitions(arqulators-app PRIVATE APP_UNIFIED="0.1")
 target_compile_options(arqulators-app PRIVATE -Wall -Wextra)

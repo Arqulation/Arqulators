@@ -100,6 +100,16 @@ static bool gameFile(const char* name) {
 	return false;
 }
 
+static bool listedGame(const char* name) {
+#ifdef APP_UNIFIED
+	// A system's folder lists what its emulator opens: not a disc's tracks, which are another's cartridges.
+	if (!pickExtensions && !coreLists(browserPath, name)) {
+		return false;
+	}
+#endif
+	return gameFile(name);
+}
+
 static bool cheatFile(const char* name) {
 	const char* dot = strrchr(name, '.');
 	return dot && !strcasecmp(dot, ".cht");
@@ -211,7 +221,7 @@ static void readBrowser(void) {
 			continue;
 		}
 		// Only folders and the files the list is for.
-		if (!directory && !((browserFor == BROWSE_CHEATS ? cheatFile(e->d_name) : browserFor == BROWSE_DISCS ? discFile(e->d_name) : gameFile(e->d_name)))) {
+		if (!directory && !((browserFor == BROWSE_CHEATS ? cheatFile(e->d_name) : browserFor == BROWSE_DISCS ? discFile(e->d_name) : listedGame(e->d_name)))) {
 			continue;
 		}
 		if (!ensureEntries(browserCount + 1)) {
@@ -1786,16 +1796,20 @@ static int folderShown;
 static void foldersFill(void) {
 	static char gamesHelp[256], systemHelp[CONSOLES][128];
 	size_t at = (size_t) snprintf(gamesHelp, sizeof(gamesHelp), "ROCKNIX's roms, or a roms folder with ");
-	for (int i = 0; i < CONSOLES; ++i) {
+	// The first few, when they are too many to say
+	int const named = CONSOLES > 12 ? 4 : CONSOLES;
+	for (int i = 0; i < named; ++i) {
 		const char* const between = i == 0 ? "" : i == CONSOLES - 1 ? " or " : ", ";
 		at += (size_t) snprintf(gamesHelp + at, sizeof(gamesHelp) - at, "%s%s", between, consoleKeys[i]);
+	}
+	for (int i = 0; i < CONSOLES; ++i) {
 		snprintf(systemHelp[i], sizeof(systemHelp[i]), "A folder in the Games folder named %s or %s.", consoleKeys[i], consoleNames[i]);
 		folders[FOLDER_SYSTEMS + i].label = consoleNames[i];
 		folders[FOLDER_SYSTEMS + i].setting = settings.consoleFolders[i];
 		folders[FOLDER_SYSTEMS + i].autoHelp = systemHelp[i];
 		folders[FOLDER_SYSTEMS + i].help = "Listed first in Load Game.";
 	}
-	snprintf(gamesHelp + at, sizeof(gamesHelp) - at, " in it.");
+	snprintf(gamesHelp + at, sizeof(gamesHelp) - at, named < CONSOLES ? " or another system's folder in it." : " in it.");
 	folders[FOLDER_GAMES].autoHelp = gamesHelp;
 }
 
@@ -2062,6 +2076,26 @@ static void addCacheItem(void) {
 	items[itemCount - 1].confirm = true;
 }
 
+// With more systems than a page is for, those with no folder have a page of their own.
+static bool folderAway(int which) {
+	return CONSOLES > 16 && !folders[which].setting[0] && !folderPath(which);
+}
+
+static void otherSystemsMenu(void) {
+	for (int i = FOLDER_SYSTEMS; i < FOLDER_BIOS; ++i) {
+		if (folderAway(i)) {
+			addFolder(i);
+		}
+	}
+}
+
+static void openOtherSystems(int argument, int delta) {
+	(void) argument;
+	if (!delta) {
+		pushMenu(otherSystemsMenu, "Other Systems");
+	}
+}
+
 static void foldersMenu(void) {
 	foldersFill();
 	if (!noStates()) {
@@ -2070,8 +2104,18 @@ static void foldersMenu(void) {
 		helpFor("Saves a state when the game closes and loads it when the game starts again.");
 	}
 	addHeader("Game Folders");
-	for (int i = FOLDER_GAMES; i < FOLDER_BIOS; ++i) {
-		addFolder(i);
+	addFolder(FOLDER_GAMES);
+	int others = 0;
+	for (int i = FOLDER_SYSTEMS; i < FOLDER_BIOS; ++i) {
+		if (folderAway(i)) {
+			++others;
+		} else {
+			addFolder(i);
+		}
+	}
+	if (others) {
+		addItem("Other Systems...", openOtherSystems, 0);
+		helpFor("The systems with no folder in the Games folder: where each one's games are, if you have them.");
 	}
 	addHeader("Data Folders");
 	for (int i = FOLDER_BIOS; i < FOLDERS; ++i) {

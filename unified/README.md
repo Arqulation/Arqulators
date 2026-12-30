@@ -5,8 +5,10 @@ emulator's GitHub releases, the newest release or the nightly build, and opens e
 for it.
 
 **Load Game** lists every system's games together. The game's folder says which emulator it's for
-(`gb`, `nes`, `snes` and so on), or else its file's extension, or what is inside an archive. If that
-emulator isn't on the device yet, its page opens to download it, and then the game starts.
+(`gb`, `nes`, `snes` and so on), or else its file's extension, or what is inside an archive. When
+several emulators open such a file (a disc's `.cue`, a `.bin`) and no folder says whose it is, the app
+asks once and keeps the answer. If the emulator isn't on the device yet, its page opens to download it,
+and then the game starts.
 
 **Emulators**, on the General tab, downloads, updates and removes them. A download is checked against
 the SHA-256 GitHub lists for it before it's used, and an emulator that's replaced or removed keeps its
@@ -29,10 +31,10 @@ package/appimage/build.sh . && package/appimage/package.sh .
 ```
 
 `cores/` has a copy of each emulator's `app.cmake`; `update.sh` fetches them again, and
-`update.sh arqPCE` adds one.
+`update.sh arqPCE` adds one. arqCADE has no app of its own, so its file is written here.
 
 ## Not in it yet
 
 - Netplay, and what an emulator's own app adds to its core: arqGBA's LCD effects, arqSNES's NTSC and
-  PAL filter on the GPU.
+  PAL filter on the GPU, arqNDS's second display and input movies.
 - Android, which can't start the app again the way Linux does.

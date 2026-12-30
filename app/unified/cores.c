@@ -207,54 +207,157 @@ static const char* extensionOf(const char* path) {
 	return dot ? dot + 1 : "";
 }
 
-// Whether the core opens the game: by its extension, or an archive's first file that any core does.
-static bool opens(const struct Core* which, const char* extension, const char* inside) {
-	return inside[0] ? lists(which->archived, inside) : lists(which->extensions, extension);
-}
-
-// The core for a game: the one whose system the nearest folder is named for, if it opens such files,
-// else the first that does. NULL when none does.
-static const struct Core* coreOf(const char* path) {
-	const char* const extension = extensionOf(path);
-	char inside[32] = "";
-	if (path_is_compressed_file(path)) {
-		struct string_list* const list = file_archive_get_file_list(path, NULL);
-		for (size_t i = 0; list && i < list->size && !inside[0]; ++i) {
-			const char* const kind = extensionOf(list->elems[i].data);
-			for (int c = 0; c < coreCount && !inside[0]; ++c) {
-				if (strcasecmp(kind, "zip") && strcasecmp(kind, "7z") && lists(cores[c].archived, kind)) {
-					snprintf(inside, sizeof(inside), "%s", kind);
-				}
-			}
-		}
-		if (list) {
-			string_list_free(list);
-		}
-	}
+// The core whose system the nearest folder is named for, if it opens files with this extension. named is
+// whether any folder is.
+static const struct Core* coreOfFolder(const char* path, const char* extension, bool* named) {
 	char folder[PATH_SIZE];
 	snprintf(folder, sizeof(folder), "%s", path);
-	char* slash;
-	while ((slash = strrchr(folder, '/'))) {
-		*slash = '\0';
-		const char* const name = strrchr(folder, '/') ? strrchr(folder, '/') + 1 : folder;
+	*named = false;
+	for (char* slash; (slash = strrchr(folder, '/')); *slash = '\0') {
 		for (int c = 0; c < coreCount; ++c) {
 			for (const char* const* own = cores[c].folders; *own; ++own) {
-				if (!strcasecmp(name, *own) && opens(&cores[c], extension, inside)) {
-					return &cores[c];
+				if (!strcasecmp(slash + 1, *own)) {
+					*named = true;
+					if (lists(cores[c].extensions, extension)) {
+						return &cores[c];
+					}
 				}
 			}
-		}
-	}
-	for (int c = 0; c < coreCount; ++c) {
-		if (opens(&cores[c], extension, inside)) {
-			return &cores[c];
 		}
 	}
 	return NULL;
 }
 
+bool coreLists(const char* folder, const char* name) {
+	bool named;
+	return coreOfFolder(folder, extensionOf(name), &named) || !named;
+}
+
+static void rememberPath(char* out, size_t size) {
+	coreFolder(out, size);
+	size_t const length = strlen(out);
+	snprintf(out + length, size - length, "/chosen.txt");
+}
+
+// Lines of a core's id and a game's path; the last for a game counts.
+static const struct Core* remembered(const char* game) {
+	char path[PATH_SIZE], line[PATH_SIZE + 64];
+	rememberPath(path, sizeof(path));
+	FILE* const f = fopen(path, "r");
+	const struct Core* found = NULL;
+	while (f && fgets(line, sizeof(line), f)) {
+		line[strcspn(line, "\n")] = '\0';
+		char* const space = strchr(line, ' ');
+		if (!space || strcmp(space + 1, game)) {
+			continue;
+		}
+		*space = '\0';
+		for (int c = 0; c < coreCount; ++c) {
+			if (!strcmp(cores[c].id, line)) {
+				found = &cores[c];
+			}
+		}
+	}
+	if (f) {
+		fclose(f);
+	}
+	return found;
+}
+
+void coreRemember(const struct Core* which, const char* game) {
+	char path[PATH_SIZE];
+	coreFolder(path, sizeof(path));
+	char* const slash = strrchr(path, '/');
+	*slash = '\0';
+	mkdir(path, 0755);
+	*slash = '/';
+	mkdir(path, 0755);
+	rememberPath(path, sizeof(path));
+	FILE* const f = fopen(path, "a");
+	if (f) {
+		fprintf(f, "%s %s\n", which->id, game);
+		fclose(f);
+	}
+}
+
+bool coreRemembers(void) {
+	char path[PATH_SIZE];
+	rememberPath(path, sizeof(path));
+	return !access(path, F_OK);
+}
+
+void coreForget(void) {
+	char path[PATH_SIZE];
+	rememberPath(path, sizeof(path));
+	unlink(path);
+}
+
+static bool archive(const char* extension) {
+	return !strcasecmp(extension, "zip") || !strcasecmp(extension, "7z");
+}
+
+// The cores that open what is in an archive: a disc's sheet first, since its tracks are .bin files as
+// many cartridges are, then the first file that any core looks for in one. Cores that take archives whole
+// (an arcade board's chips) are for the files of theirs, or for names that say nothing.
+static int coresOfArchive(const char* path, const struct Core* found[CORES_MAX]) {
+	static const char discs[] = "cue|gdi|cdi|ccd|chd|iso|m3u|pbp|mds";
+	static const char unclear[] = "bin|rom|o|0|1|u1|u2";
+	struct string_list* const list = file_archive_get_file_list(path, NULL);
+	int count = 0;
+	bool clear = false;
+	for (int pass = 0; pass < 2 && !count; ++pass) {
+		for (size_t i = 0; list && i < list->size && !count; ++i) {
+			const char* const kind = extensionOf(list->elems[i].data);
+			for (int c = 0; c < coreCount && !archive(kind) && (pass || lists(discs, kind)); ++c) {
+				if (lists(cores[c].archived, kind)) {
+					found[count++] = &cores[c];
+				}
+			}
+			clear = count && !lists(unclear, kind);
+		}
+	}
+	bool wholes[CORES_MAX] = { 0 }, any = false;
+	for (int c = 0; c < coreCount && !clear; ++c) {
+		for (size_t i = 0; list && i < list->size && !cores[c].archived[0] && !wholes[c]; ++i) {
+			const char* const kind = extensionOf(list->elems[i].data);
+			any |= wholes[c] = !archive(kind) && lists(cores[c].extensions, kind);
+		}
+	}
+	for (int c = 0; c < coreCount && !clear; ++c) {
+		if (!cores[c].archived[0] && (wholes[c] || !any) && lists(cores[c].extensions, extensionOf(path))) {
+			found[count++] = &cores[c];
+		}
+	}
+	if (list) {
+		string_list_free(list);
+	}
+	return count;
+}
+
+// The cores for a game: its folder's, the one chosen for it before, or all that open such a file.
+static int coresOf(const char* path, const struct Core* found[CORES_MAX]) {
+	const char* const extension = extensionOf(path);
+	bool named;
+	if ((found[0] = coreOfFolder(path, extension, &named)) || (found[0] = remembered(path))) {
+		return 1;
+	}
+	if (archive(extension)) {
+		return coresOfArchive(path, found);
+	}
+	int count = 0;
+	for (int c = 0; c < coreCount; ++c) {
+		if (lists(cores[c].extensions, extension)) {
+			found[count++] = &cores[c];
+		}
+	}
+	return count;
+}
+
 // The files open as the app started stay open when it starts again: an AppImage's own keeps it mounted.
 static bool openAtStart[1024];
+
+// The core that --core named, for a game that others open too.
+static const struct Core* asked;
 
 void coreStart(int argc, char** argv) {
 	for (int i = 0; i < 1024; ++i) {
@@ -266,7 +369,7 @@ void coreStart(int argc, char** argv) {
 			++i;
 			for (int c = 0; c < coreCount; ++c) {
 				if (!strcmp(argv[i], cores[c].id)) {
-					which = &cores[c];
+					which = asked = &cores[c];
 				}
 			}
 			break;
@@ -274,11 +377,13 @@ void coreStart(int argc, char** argv) {
 	}
 	struct stat info;
 	if (!which && argc > 1 && argv[argc - 1][0] != '-' && !stat(argv[argc - 1], &info) && S_ISREG(info.st_mode)) {
-		which = coreOf(argv[argc - 1]);
+		const struct Core* found[CORES_MAX];
+		which = coresOf(argv[argc - 1], found) == 1 ? found[0] : NULL;
 	}
 	if (which && coreOpen(which)) {
 		unsetenv("ARQULATORS_TRIED");
 	}
+	coreHooksStart();
 }
 
 // The app again, with the core and its game.
@@ -303,10 +408,23 @@ static void startAgain(const struct Core* which, const char* path) {
 }
 
 bool coreForGame(const char* path) {
-	const struct Core* const which = coreOf(path);
-	if (!which) {
+	const struct Core* found[CORES_MAX];
+	int const count = coresOf(path, found);
+	if (!count) {
 		osd("No emulator here opens that file");
 		return false;
+	}
+	const struct Core* which = found[0];
+	if (count > 1) {
+		int i = 0;
+		while (i < count && found[i] != asked) {
+			++i;
+		}
+		if (i == count) {
+			coreChoose(found, count, path);
+			return false;
+		}
+		which = asked;
 	}
 	char file[FILE_SIZE];
 	corePath(file, sizeof(file), which, ".so");

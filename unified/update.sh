@@ -7,10 +7,11 @@
 
 # update.sh [emulator ...]: fetches the emulators' app.cmake from their main branches into cores/, by
 # their names on GitHub (arqGBA); without any, those there already. A new one is all it takes for the
-# app to have another emulator, if its core runs from a libretro frontend.
+# app to have another emulator, if its core runs from a libretro frontend. arqCADE has no app, so its file
+# is written here.
 set -e
 here=$(cd "$(dirname "$0")" && pwd)
-[ $# -gt 0 ] || set -- $(sed -n 's/^set(APP_NAME \(.*\))$/\1/p' "$here"/cores/*.cmake)
+[ $# -gt 0 ] || set -- $(sed -n 's/^set(APP_NAME \(.*\))$/\1/p' "$here"/cores/*.cmake | grep -vx arqCADE)
 for name; do
 	fresh=$here/cores/.fresh
 	curl -fsSL "https://raw.githubusercontent.com/Arqulation/$name/main/app.cmake" -o "$fresh"

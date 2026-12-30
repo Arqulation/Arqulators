@@ -36,6 +36,7 @@ struct Core {
 	int width, height;
 };
 
+enum { CORES_MAX = 64 };
 extern const struct Core cores[];
 extern const int coreCount;
 // The core loaded, or one that stands for none.
@@ -62,6 +63,10 @@ extern const struct Core* coreNow;
 // has no call for.
 #define CORE_NETPLAY false
 
+// What the core's own app would tell the shared one (hooks.c), filled in once the core is known.
+#define appHooks (*coreHooks)
+void coreHooksStart(void);
+
 const char* coreKey(const char* name);
 
 // Loads the core named by --core or the one for the game given, before the settings are read.
@@ -69,6 +74,14 @@ void coreStart(int argc, char** argv);
 // Whether the core loaded is the one for the game. If it's another's, the app starts again with it;
 // if that isn't downloaded, its page is shown. No return when it starts again.
 bool coreForGame(const char* path);
+
+// Whether the game list shows a file of a folder: one its emulator opens, when the folder is named for a
+// system of it.
+bool coreLists(const char* folder, const char* name);
+// A game that several cores open, in no system's folder, is asked about once: the answer is kept.
+void coreRemember(const struct Core* core, const char* game);
+bool coreRemembers(void);
+void coreForget(void);
 
 // The folder the cores are in, and a core's file there.
 void coreFolder(char* out, size_t size);
@@ -80,5 +93,7 @@ void addCores(void);
 // Between frames: a game whose core has come starts.
 void coreIdle(void);
 void coreOffer(const struct Core* core, const char* game);
+// Asks which of these cores is for the game, which then loads.
+void coreChoose(const struct Core* const* which, int count, const char* game);
 
 #endif

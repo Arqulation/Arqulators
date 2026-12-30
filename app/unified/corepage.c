@@ -36,7 +36,6 @@
 #define CORE_ARCH "x86_64"
 #endif
 
-enum { CORES_MAX = 64 };
 enum { STABLE, NIGHTLY };
 
 // A core's file as GitHub has it, or as it was downloaded.
@@ -65,6 +64,9 @@ static bool checking;
 static SDL_atomic_t jobAt;
 static int jobsDone;
 static char problem[160];
+
+// The cores GitHub said have no release yet, whose pages offer the nightly alone.
+static SDL_atomic_t unreleased[CORES_MAX];
 
 // The core whose page is shown, and the game waiting for it.
 static int shown;
@@ -183,7 +185,10 @@ static bool ask(const struct Core* core, int channel, struct Build* build, char*
 		return fail("GitHub has been asked too often. Try again in an hour", core);
 	}
 	if (code == 404) {
-		return fail(channel == NIGHTLY ? "it has no nightly build" : "it has no release yet", core);
+		if (channel == STABLE) {
+			SDL_AtomicSet(&unreleased[indexOf(core)], 1);
+		}
+		return fail(channel == NIGHTLY ? "it has no nightly build" : "it has no release yet, but a nightly", core);
 	}
 	if (!json) {
 		return fail("can't reach GitHub", core);
@@ -404,8 +409,10 @@ static void corePage(void) {
 		return;
 	}
 	bool const stable = there && have[shown].channel == STABLE, nightly = there && have[shown].channel == NIGHTLY;
-	addItem(stable ? "Update to the Newest Release" : "Download the Newest Release", get, STABLE);
-	helpFor("The finished version, tested on real devices. This is the one to have.");
+	if (!SDL_AtomicGet(&unreleased[shown])) {
+		addItem(stable ? "Update to the Newest Release" : "Download the Newest Release", get, STABLE);
+		helpFor("The finished version, tested on real devices. This is the one to have.");
+	}
 	addItem(nightly ? "Update to the Newest Nightly" : "Download the Newest Nightly", get, NIGHTLY);
 	helpFor("The newest work, built each day it changes. It may have faults the release doesn't.");
 	if (there) {
@@ -440,6 +447,14 @@ static void all(int update, int delta) {
 	}
 }
 
+static void forget(int argument, int delta) {
+	(void) argument;
+	if (!delta) {
+		coreForget();
+		osd("Such games are asked about again");
+	}
+}
+
 static void coresPage(void) {
 	bool const busy = showWork();
 	int updates = 0, there = 0;
@@ -467,6 +482,11 @@ static void coresPage(void) {
 		addChoice(cores[i].name, text, openCore, i);
 		helpFor(cores[i].about);
 	}
+	if (coreRemembers()) {
+		addHeader("Games in No System's Folder");
+		addItem("Forget Their Emulators", forget, 0);
+		helpFor("A game that several emulators open is asked about once. This asks again.");
+	}
 }
 
 static void openCores(int argument, int delta) {
@@ -480,6 +500,39 @@ static void openCores(int argument, int delta) {
 void addCores(void) {
 	addItem("Emulators...", openCores, 0);
 	helpFor("The emulators on this device: download, update or remove them.");
+}
+
+// The page that asks whose a game is.
+static const struct Core* choices[CORES_MAX];
+static int choiceCount;
+static char choiceFor[PATH_SIZE];
+
+static void choose(int index, int delta) {
+	if (delta) {
+		return;
+	}
+	coreRemember(choices[index], choiceFor);
+	popMenu();
+	// It loads between frames, as one whose core has come does.
+	snprintf(waiting, sizeof(waiting), "%s", choiceFor);
+	ready = true;
+}
+
+static void choicePage(void) {
+	addInfo(strrchr(choiceFor, '/') ? strrchr(choiceFor, '/') + 1 : choiceFor, "");
+	addHeader("Which Emulator Is It For?");
+	for (int i = 0; i < choiceCount; ++i) {
+		addChoice(choices[i]->name, coreInstalled(choices[i]) ? "" : "Not Downloaded", choose, i);
+		helpFor(choices[i]->about);
+	}
+}
+
+void coreChoose(const struct Core* const* which, int count, const char* game) {
+	memcpy(choices, which, (size_t) count * sizeof(*choices));
+	choiceCount = count;
+	snprintf(choiceFor, sizeof(choiceFor), "%s", game);
+	uiOpenMenu();
+	pushMenu(choicePage, "Load Game");
 }
 
 void coreOffer(const struct Core* core, const char* game) {
