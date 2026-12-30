@@ -1576,6 +1576,16 @@ void takeHostsSave(void) {
 
 // Games.
 
+// The game unpacked for the core (unpackContent), while it's open.
+static char unpacked[PATH_SIZE * 2];
+
+static void unpackedForget(void) {
+	if (unpacked[0]) {
+		remove(unpacked);
+	}
+	unpacked[0] = '\0';
+}
+
 // Closes the game: netplay and recording stop, and the save, and the state when Save and Load State
 // on Exit and Start is on, are written.
 void unloadGame(void) {
@@ -1613,6 +1623,7 @@ void unloadGame(void) {
 	free((void*) app.gameData);
 	app.gameData = NULL;
 	app.turns = 0;
+	unpackedForget();
 	loadedWith = NULL;
 	for (int i = 0; i < TOGETHER; ++i) {
 		free(loadedData[i]);
@@ -1674,6 +1685,39 @@ static void* readContent(const char* path, char named[PATH_SIZE * 2], size_t* si
 	if (!data) {
 		osd("Can't read %s", path);
 	}
+	return data;
+}
+
+// For a core that reads its game from a file but not from an archive: the archive's game, with its patch,
+// written to the cache folder until the game closes, and named that way for the core. A disc's image in an
+// archive isn't, since its files belong together.
+static void* unpackContent(const char* path, char named[PATH_SIZE * 2], size_t* size, int* patches, char* patchName) {
+	struct string_list* const discs = file_archive_get_file_list(path, "cue|cdi|gdi|ccd|chd");
+	bool const disc = discs && discs->size;
+	string_list_free(discs);
+	if (disc || !cacheDirectory[0]) {
+		osd("%s can't open this in an archive: unpack it first", CORE_NAME);
+		return NULL;
+	}
+	void* data = readContent(path, named, size);
+	if (!data) {
+		return NULL;
+	}
+	*patches = patchGame(path, &data, size, patchName, NAME_SIZE);
+	const char* const inside = strchr(named + strlen(path), '#');
+	const char* leaf = inside ? inside + 1 : strrchr(path, '/') ? strrchr(path, '/') + 1 : path;
+	leaf = strrchr(leaf, '/') ? strrchr(leaf, '/') + 1 : leaf;
+	char folder[PATH_SIZE + 16];
+	snprintf(folder, sizeof(folder), "%s/unpacked", cacheDirectory);
+	makeDirectories(folder);
+	snprintf(unpacked, sizeof(unpacked), "%s/%s", folder, leaf);
+	if (!writeFile(unpacked, data, *size)) {
+		osd("There's no room to unpack %s", leaf);
+		unpackedForget();
+		free(data);
+		return NULL;
+	}
+	snprintf(named, PATH_SIZE * 2, "%s", unpacked);
 	return data;
 }
 
@@ -1756,8 +1800,10 @@ bool loadGame(const char* path) {
 	if (info.need_fullpath) {
 		snprintf(named, sizeof(named), "%s", path);
 		if (path_is_compressed_file(path) && !info.block_extract) {
-			osd("%s can't open games in archives", CORE_NAME);
-			return false;
+			data = unpackContent(path, named, &size, &patches, patchName);
+			if (!data) {
+				return false;
+			}
 		}
 	} else {
 		data = readContent(path, named, &size);
@@ -1780,6 +1826,7 @@ bool loadGame(const char* path) {
 		retro_deinit();
 		gameSettingsEnd();
 		app.turns = 0;
+		unpackedForget();
 		osd("That game didn't load");
 		return false;
 	}
