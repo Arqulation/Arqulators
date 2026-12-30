@@ -2676,6 +2676,9 @@ static bool stormHandler(const struct Sh2* c, uint32_t A)
 	return !(A & 1) && *(const uint16_t*) (m + A) == 0x002B && *(const uint16_t*) (m + A + 2) == 0x0009;
 }
 
+// Whether a register may still be waiting for what was loaded into it (for the quick loop to say no early).
+#define SH2_WB_DUE true
+
 // One step; sel: the op to run (a constant, for the recompiler's per-op handlers), or 0x100 for the
 // one in Pipe_ID (the interpreter; it looks again after a spurious exception, SPEPRecover).
 #define SH2_OPSEL (sel == 0x100 ? (Pipe_ID >> 24) : sel)
@@ -4207,6 +4210,68 @@ static NO_INLINE int32_t runTurns(const int32_t* next_event_ts, const int32_t tu
 static uint32_t JitLastPC[2];
 static unsigned MasterAway;
 
+#ifdef SH2_QUICK
+static bool haltSkip(struct Sh2* c, int32_t until, bool ticks);
+#include "sh2quick.inc"
+
+// runTurns() with the quick loop, for Fast and Turbo: the plain steps are left to a CPU that's being looked at
+// for a wait loop.
+static NO_INLINE int32_t quickTurns(const int32_t* next_event_ts, const int32_t turn)
+{
+	struct Sh2* const m = &CPU[0];
+	struct Sh2* const s = &CPU[1];
+	int32_t eff_ts;
+	IdleDirty = 3;
+	MasterTried = false;
+	do {
+		const bool close = m->timestamp < m->jit_close_until;
+		const int32_t start = m->timestamp;
+		const int32_t until = MIN(*next_event_ts, start + (close ? closeTurn(turn) : turn));
+		do {
+			if (LIKELY(IdleMode[0] != IDLE_DETECT)) {
+				sh2Quick(m, until, next_event_ts);
+				continue;
+			}
+			sh2StepCpu(m);
+			if (UNLIKELY(m->DMA_PenaltyKludgeAccum)) {
+				m->timestamp += m->DMA_PenaltyKludgeAccum;
+				m->DMA_PenaltyKludgeAccum = 0;
+			}
+			if (IdleMode[0] == IDLE_DETECT || (IdleMode[0] && m->PC == Idle[0].head && !MasterTried)) {
+				masterIdle(*next_event_ts);
+			}
+			if (UNLIKELY(!--IdleTick)) {
+				idleTick();
+			}
+		} while (m->timestamp < until && SH7095_mem_timestamp < *next_event_ts);
+		if (UNLIKELY(close) && SH2_MODE == SH2_MODE_TURBO) {
+			m->timestamp += closeCharge(start);
+		}
+		if (LIKELY(IdleMode[1] == IDLE_ON && !(IdleDirty & 2) && m->timestamp < Park.limit)) {
+			Park.target = m->timestamp;
+		} else if (m->timestamp > s->timestamp) {
+			const int32_t bus = SH7095_mem_timestamp;
+			SH7095_mem_timestamp = s->timestamp;
+			if (LIKELY(!IdleMode[1])) {
+				while (s->timestamp < m->timestamp) {
+					sh2Quick(s, m->timestamp, NULL);
+				}
+			} else {
+				parkAfterMaster(false);
+			}
+			SH7095_mem_timestamp = MAX(bus, SH7095_mem_timestamp);
+		}
+		eff_ts = m->timestamp;
+		if (SH7095_mem_timestamp > eff_ts) {
+			eff_ts = SH7095_mem_timestamp;
+		} else {
+			SH7095_mem_timestamp = eff_ts;
+		}
+	} while (LIKELY(eff_ts < *next_event_ts));
+	return eff_ts;
+}
+#endif
+
 #ifdef SH2_SPINS
 void sh2SpinSpan(struct Sh2* c, uint32_t lo, uint32_t hi)
 {
@@ -4471,6 +4536,11 @@ int32_t sh2RunSlice(const int32_t* next_event_ts)
 	Sync = SH2_MODE == SH2_MODE_EXACT;
 	TurnIc = SH2_MODE == SH2_MODE_BALANCED;
 	if (!Sync) {
+#ifdef SH2_QUICK
+		if (!sh2JitOn && !TurnIc) {
+			return quickTurns(next_event_ts, SH2_TURN());
+		}
+#endif
 		return sh2JitOn ? (SH2_MODE == SH2_MODE_TURBO ? jitTurnsTurbo : jitTurns)(next_event_ts, SH2_TURN()) : runTurns(next_event_ts, SH2_TURN());
 	}
 	// Exact (Mednafen's loop with instruction-cache emulation): a master step, then the slave up to
