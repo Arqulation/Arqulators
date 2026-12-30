@@ -28,6 +28,10 @@ void mc6845Write(struct Mc6845* c, uint8_t value) {
 	if (c->address < 16) {
 		c->regs[c->address] = value & kept[c->address];
 	}
+	if (c->type == MC6845_MC6845 && (c->address == 4 || c->address == 9) && !(c->matched & MC6845_CLOSED) && !c->hsync && !c->adjusting &&
+		c->row == c->regs[4] && mc6845Last(c)) {
+		c->matched |= MC6845_DECIDED;
+	}
 }
 
 uint8_t mc6845Read(const struct Mc6845* c) {

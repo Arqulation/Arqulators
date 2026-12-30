@@ -243,9 +243,124 @@ static void umc(void) {
 	check("with the rows still counted", (unsigned) until(&c, 0, 64 * 1000), 64 * (312 - 12 * 8 - 6));
 }
 
+// Motorola's own: when it takes a line for the frame's last, and what a horizontal sync keeps from it
+static void motorolaAt(struct Mc6845* c, unsigned row, unsigned line, unsigned column) {
+	mc6845Power(c, MC6845_MC6845);
+	for (unsigned r = 0; r < 16; r++) {
+		set(c, r, firmware[r]);
+	}
+	toVsync(c);
+	to(c, 0, 0, 0);
+	to(c, row, line, column);
+}
+
+// On to the next line's start
+static void line(struct Mc6845* c) {
+	do {
+		mc6845Step(c);
+	} while (c->column);
+}
+
+static void motorola(void) {
+	struct Mc6845 c;
+	motorolaAt(&c, 38, 7, 5);
+	set(&c, 4, 10);
+	set(&c, 9, 3);
+	line(&c);
+	check("a last line stays one, whatever's written", c.row << 8 | c.line, 0);
+	motorolaAt(&c, 38, 7, 0);
+	set(&c, 4, 10);
+	line(&c);
+	check("but for R4 in its first character", c.row, 39);
+	motorolaAt(&c, 38, 7, 0);
+	set(&c, 9, 3);
+	line(&c);
+	check("where R9 is too late", c.row << 8 | c.line, 0);
+	motorolaAt(&c, 5, 3, 20);
+	set(&c, 4, 5);
+	set(&c, 9, 3);
+	set(&c, 4, 38);
+	line(&c);
+	check("a line made the last by a write", c.row << 8 | c.line, 0);
+	motorolaAt(&c, 5, 3, 50);
+	set(&c, 4, 5);
+	set(&c, 9, 3);
+	line(&c);
+	check("not by one during the horizontal sync", c.row << 8 | c.line, 6 << 8);
+	// One line's frames
+	motorolaAt(&c, 0, 0, 10);
+	set(&c, 4, 0);
+	set(&c, 9, 0);
+	line(&c);
+	check("the first line can't be made the last", c.row, 1);
+	motorolaAt(&c, 0, 0, 62);
+	set(&c, 4, 0);
+	set(&c, 9, 0);
+	line(&c);
+	check("but after its horizontal sync", c.row << 8 | c.line, 0);
+	line(&c);
+	check("and the line after that begins as one", c.row << 8 | c.line, 0);
+	line(&c);
+	check("but no third", c.row, 1);
+	motorolaAt(&c, 0, 0, 62);
+	set(&c, 4, 0);
+	set(&c, 9, 0);
+	for (int i = 0; i < 8; i++) {
+		to(&c, 0, 0, 50);
+		set(&c, 9, 7);
+		to(&c, 0, 0, 62);
+		set(&c, 9, 0);
+		line(&c);
+	}
+	check("they all are with R9 changed during each sync", c.row << 8 | c.line, 0);
+	// A horizontal sync where the line begins
+	motorolaAt(&c, 38, 6, 10);
+	set(&c, 2, 0);
+	to(&c, 38, 7, 0);
+	check("the display stays off", c.de || c.across, 0);
+	line(&c);
+	check("and the frame goes on", c.row, 39);
+	motorolaAt(&c, 29, 7, 10);
+	set(&c, 2, 50);
+	to(&c, 30, 0, 1);
+	check("no vertical sync right after a horizontal one", c.vsync, 0);
+	motorolaAt(&c, 29, 7, 10);
+	set(&c, 2, 0);
+	to(&c, 30, 0, 1);
+	check("one that starts with it is given", c.vsync, 1);
+	// The new address
+	motorolaAt(&c, 38, 7, 39);
+	set(&c, 13, 0x55);
+	line(&c);
+	check("a new address before the display's end", c.start & 0xFF, 0x55);
+	motorolaAt(&c, 38, 7, 40);
+	set(&c, 13, 0x55);
+	line(&c);
+	check("and after it", c.start & 0xFF, 0);
+	motorolaAt(&c, 38, 6, 50);
+	set(&c, 1, 0);
+	to(&c, 38, 7, 10);
+	unsigned const was = c.start;
+	set(&c, 12, 0x0F);
+	set(&c, 13, 0xF5);
+	line(&c);
+	check("with nothing displayed only its 0 bits", c.start, was & 0x0FF5);
+	// Added lines are counted apart, and in rows
+	motorolaAt(&c, 38, 6, 10);
+	set(&c, 5, 10);
+	to(&c, 39, 0, 0);
+	for (int i = 0; i < 8; i++) {
+		line(&c);
+	}
+	check("added lines go on into a second row", c.row << 8 | c.line, 40 << 8);
+	line(&c), line(&c);
+	check("and end after R5's", c.row << 8 | c.line, 0);
+}
+
 int main(void) {
 	hitachi();
 	umc();
+	motorola();
 	for (unsigned type = 0; type < MC6845_TYPES; type++) {
 		struct Mc6845 c;
 		mc6845Power(&c, type);

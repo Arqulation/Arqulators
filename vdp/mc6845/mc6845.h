@@ -16,7 +16,7 @@
 // every other frame is a line longer, for the half line each has on the chip; with bit 1 too, a frame takes every other
 // line of a row, the even ones and then the odd. mc6845Field says which. Without it, R8's low bits do nothing.
 //
-// How type 0 counts is after the "Amstrad CPC CRTC Compendium" by Longshot (CC BY-NC-ND), https://shaker.logonsystem.eu: technical
+// How types 0 to 2 count is after the "Amstrad CPC CRTC Compendium" by Longshot (CC BY-NC-ND), https://shaker.logonsystem.eu: technical
 // information sourced from it.
 //
 // Not here yet: the skews in R8, and the light pen.
@@ -50,7 +50,7 @@ struct Mc6845 {
 	uint8_t frames;          // for the cursor's blinking
 	uint8_t across, down;    // inside the displayed part, each way
 	uint8_t matched;         // bit 0: the row is R7's, so its sync has been. Bit 1: a sync is counted, but not on the pin.
-	                         // Bit 2: a horizontal sync is on the pin from the next character. Bits 3 to 7: enum Mc6845Hitachi, or Mc6845Umc
+	                         // Bit 2: a horizontal sync is on the pin from the next character. Bits 3 to 7: enum Mc6845Hitachi, Mc6845Umc or Mc6845Motorola
 	uint16_t start;          // the address this row starts from
 	uint16_t next;           // and the one after it
 	// The pins, during this character
@@ -241,6 +241,53 @@ static inline void mc6845UmcLine(struct Mc6845* c) {
 	}
 }
 
+// Motorola's decides that a line is the frame's last as it begins, or when R4 or R9 is written, and never takes it back. In matched:
+enum Mc6845Motorola {
+	MC6845_DECIDED = 8,     // this line is the last
+	MC6845_CLOSED = 16,     // a write can't make it so: the frame's first line, until a horizontal sync ends in it
+	MC6845_AGAIN = 32,      // the last horizontal sync ended in a last line, so the next line can't begin as one
+	MC6845_FULL = 64,       // the line began as its row's last
+};
+
+static inline bool mc6845MotorolaEnds(const struct Mc6845* c) {
+	uint8_t const adjust = (c->regs[5] + mc6845Field(c)) & 31;
+	return c->adjusting ? ((c->adjust + 1) & 31) == adjust : c->matched & MC6845_DECIDED && !adjust;
+}
+
+// The next row's address is taken where the display ends: a new one in the frame's last line
+static inline void mc6845MotorolaNext(struct Mc6845* c) {
+	if (c->column && mc6845MotorolaEnds(c)) {
+		c->next = (uint16_t) (c->regs[12] << 8 | c->regs[13]);
+	} else if (mc6845Last(c)) {
+		c->next = (c->start + c->regs[1]) & 0x3FFF;
+	}
+}
+
+static inline void mc6845MotorolaLine(struct Mc6845* c) {
+	if (mc6845MotorolaEnds(c)) {
+		// With nothing displayed the address is taken only now, and of a new one only the bits that are 0
+		uint16_t const next = c->regs[1] ? c->next : c->next & (uint16_t) (c->regs[12] << 8 | c->regs[13]);
+		mc6845NewFrame(c);
+		c->next = next;
+	} else {
+		if (c->adjusting) {
+			c->adjust = (c->adjust + 1) & 31;
+		} else if (c->matched & MC6845_DECIDED) {
+			c->adjusting = 1;
+			c->adjust = 0;
+		}
+		if (mc6845Last(c)) {
+			c->line = mc6845First(c);
+			c->row = (c->row + 1) & 127;
+			c->matched &= (uint8_t) ~1u;
+		} else {
+			c->line = (c->line + 1 + mc6845Halves(c)) & 31;
+		}
+	}
+	c->matched &= (uint8_t) ~(MC6845_DECIDED | MC6845_CLOSED | MC6845_FULL);
+	c->matched |= (!c->row && c->line == mc6845First(c) ? MC6845_CLOSED : 0) | (mc6845Last(c) ? MC6845_FULL : 0);
+}
+
 static inline void mc6845NewLine(struct Mc6845* c) {
 	if (c->vsync || c->matched & 2) {
 		// Only some makes have a length for it in R3
@@ -256,6 +303,8 @@ static inline void mc6845NewLine(struct Mc6845* c) {
 		mc6845HitachiLine(c);
 	} else if (c->type == MC6845_UM6845R) {
 		mc6845UmcLine(c);
+	} else if (c->type == MC6845_MC6845) {
+		mc6845MotorolaLine(c);
 	} else if (c->adjusting) {
 		c->line = (c->line + step) & 31;
 		// (Five bits: with R5 made 0 meanwhile they end by coming round)
@@ -289,6 +338,11 @@ static inline void mc6845Step(struct Mc6845* c) {
 	if (c->type == MC6845_HD6845S && c->column < 3) {
 		mc6845HitachiSettles(c);
 	}
+	bool const motorola = c->type == MC6845_MC6845, held = c->hsync, shown = c->across;
+	if (motorola && !c->column && !held && !c->adjusting && c->row == c->regs[4] && (c->matched & (MC6845_FULL | MC6845_AGAIN)) == MC6845_FULL) {
+		// Leaving the line's first character: R4 as it is now, and R9 as it was
+		c->matched |= MC6845_DECIDED;
+	}
 	// Past its end already, by a register changed meanwhile, a line is over at once on Amstrad's, and goes round on the others
 	if (c->column == c->regs[0] || (c->type >= MC6845_AMS40489 && c->column > c->regs[0])) {
 		c->column = 0;
@@ -299,7 +353,9 @@ static inline void mc6845Step(struct Mc6845* c) {
 	}
 	if (c->column == c->regs[1]) {
 		c->across = 0;
-		if (mc6845Last(c) && !mc6845RowEndMissed(c)) {
+		if (motorola) {
+			mc6845MotorolaNext(c);
+		} else if (mc6845Last(c) && !mc6845RowEndMissed(c)) {
 			c->next = (c->start + c->column) & 0x3FFF;
 			c->matched &= c->type == MC6845_UM6845R ? (uint8_t) ~MC6845_FRESH : 0xFF;
 		}
@@ -320,6 +376,20 @@ static inline void mc6845Step(struct Mc6845* c) {
 		c->hsync = 1;
 		c->hsyncCount = 0;
 	}
+	if (motorola && c->hsync) {
+		if (!c->column) {
+			// It doesn't see a line begin during one, so what the last ended with goes on
+			c->across = c->across && shown;
+		}
+		if (c->column >= c->regs[2] && (((c->hsyncCount + 1) & 15) == (c->regs[3] & 15) || c->column == c->regs[0])) {
+			c->matched &= (uint8_t) ~MC6845_AGAIN;
+			if (c->row == c->regs[4] && mc6845Last(c)) {
+				c->matched |= MC6845_AGAIN;
+			} else {
+				c->matched &= (uint8_t) ~MC6845_CLOSED;
+			}
+		}
+	}
 	if (c->type >= MC6845_AMS40489) {
 		// Amstrad's give it a character later, start and end
 		c->matched &= 3;
@@ -333,8 +403,8 @@ static inline void mc6845Step(struct Mc6845* c) {
 		// (On Hitachi's not in the line's first characters, but for where the row starts after a line of three or more)
 		bool const may = c->type != MC6845_HD6845S || (c->column ? c->column > 2 : c->matched & MC6845_MAY_SYNC);
 		if (may && !c->vsync && !(c->matched & 2)) {
-			// Motorola's counts one that begins inside a horizontal one, and lets no other begin, but never gives it
-			c->vsync = !(c->type == MC6845_MC6845 && c->hsync);
+			// Motorola's counts one that begins inside a horizontal one, or right after it, and lets no other begin, but never gives it
+			c->vsync = !(motorola && (held || (c->hsync && c->column)));
 			c->matched |= c->vsync ? 0 : 2;
 			c->vsyncCount = 0;
 		}
