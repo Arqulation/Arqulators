@@ -151,6 +151,30 @@ int main(void) {
 	expectMissing("system/arq_gba_libretro.so");
 	expectMissing("system/arqGBAx");
 
+	// What's copied is reported, and a folder with only a cache isn't, however often it's tried.
+	put("quiet/old/cache/gl-program-1.bin", "compiled");
+	put("told/old/notes.txt", "notes");
+	char said[4200];
+	snprintf(said, sizeof(said), "%s/said", home);
+	fflush(stderr);
+	int const screen = dup(2);
+	if (freopen(said, "w", stderr)) {
+		static const char* const folders[] = { "quiet", "quiet", "told", "told" };
+		for (int i = 0; i < 4; ++i) {
+			char from[4200], to[4200];
+			snprintf(from, sizeof(from), "%s/%s/old", home, folders[i]);
+			snprintf(to, sizeof(to), "%s/%s/new", home, folders[i]);
+			arqMigrateCopy(from, to, NULL);
+		}
+		fflush(stderr);
+		dup2(screen, 2);
+	}
+	close(screen);
+	expect("told/new/notes.txt", "notes");
+	char line[12700];
+	snprintf(line, sizeof(line), "Arqulators: %s/told/new copied from %s/told/old\n", home, home);
+	expect("said", line);
+
 	char command[8300];
 	snprintf(command, sizeof(command), "rm -rf '%s'", home);
 	if (system(command)) {

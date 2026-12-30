@@ -830,7 +830,11 @@ void gbRtcSet(struct GB* gb, const uint32_t r[11]) {
 }
 
 void gbRtcSetSpeed(struct GB* gb, unsigned percent) {
-	gbRtcSync(gb);
+	// A cartridge without a clock keeps its state as it is: in netplay a device sets this when it takes
+	// the host's state, and its own must still come out the same as the host's.
+	if (gb->cart.hasRtc) {
+		gbRtcSync(gb);
+	}
 	gb->rtcPercent = percent;
 	gb->rtcSpeedSet = true;
 }

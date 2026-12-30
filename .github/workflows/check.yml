@@ -1,0 +1,149 @@
+# Copyright (c) 2026 Magnominus
+#
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Licensed under the GNU General Public License, version 2 or (at your option) any later version: see LICENSE.
+
+# An emulator's checks on a pull request: the lines it adds are tidy, its libretro cores build for
+# x86-64 and 64-bit ARM Linux as the nightly's do, its tests pass, and each core loads on its own
+# processor. Called by the emulator's own check.yml, on pull_request, whose repository has Arqulators as
+# its arqulators submodule. It only reads: no secrets, nothing signed or published.
+#
+#   format
+#   cores ── load
+#
+# The checks' scripts come from the commit this file is from (.check), since an emulator's submodule may
+# be older than they are; the emulator is built with the submodule it pins.
+name: check
+
+on:
+  workflow_call:
+    inputs:
+      cores:
+        description: The libretro cores, by name, space-separated; empty, every one in libretro/.
+        type: string
+        default: ''
+      compiler:
+        description: gcc (Debian 11's GCC 10) or clang (clang 19, against the same libraries).
+        type: string
+        default: gcc
+      tests:
+        description: The targets that build the tests (all, and any left out of it); none, no tests.
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  # Apart from the build, so that its answer comes first.
+  format:
+    runs-on: ubuntu-24.04
+    steps:
+      # The pull request's own commits, not its merge with the base, so each line has its number.
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .check
+          sparse-checkout: package/check
+          persist-credentials: false
+      - name: check the added lines
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: .check/package/check/format.sh "$BASE"
+
+  # Built on Debian 11 by the nightly's own scripts, then tested there.
+  cores:
+    runs-on: ubuntu-24.04
+    container: debian:bullseye
+    steps:
+      # The checkout's scripts need git first, else actions/checkout downloads without it.
+      - name: set up git
+        run: |
+          printf 'deb http://archive.debian.org/debian bullseye main\ndeb http://archive.debian.org/debian-security bullseye-security main\n' > /etc/apt/sources.list
+          apt-get -o Acquire::Check-Valid-Until=false update && apt-get install -y --no-install-recommends git ca-certificates
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+          persist-credentials: false
+      - name: build the cores
+        shell: bash
+        env:
+          CORES: ${{ inputs.cores }}
+          COMPILER: ${{ inputs.compiler }}
+        run: |
+          git config --global --add safe.directory '*'
+          if [ -z "$CORES" ]; then
+            for info in libretro/*_libretro.info; do
+              core=${info#libretro/}
+              CORES+=" ${core%_libretro.info}"
+            done
+          fi
+          arqulators/package/cores/deps.sh
+          # shellcheck disable=SC2086  # one word per name
+          arqulators/package/cores/build.sh pr $CORES
+      - name: test
+        if: inputs.tests != ''
+        shell: bash
+        env:
+          TESTS: ${{ inputs.tests }}
+        run: |
+          # shellcheck disable=SC2086  # one word per name
+          cmake --build build-x86_64 -j"$(nproc)" --target $TESTS
+          cd build-x86_64
+          if ! ctest -j"$(nproc)" --timeout 300 --no-tests=error --output-on-failure; then
+            {
+              echo '### Tests that failed'
+              if [ -s Testing/Temporary/LastTestsFailed.log ]; then
+                sed 's/^[0-9]*:/- /' Testing/Temporary/LastTestsFailed.log
+              else
+                echo 'None ran: see the log.'
+              fi
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cores
+          path: files/*.zip
+
+  load:
+    needs: cores
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x86_64
+          - runner: ubuntu-24.04-arm
+            arch: aarch64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .check
+          sparse-checkout: package/check
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: cores
+          path: files
+      - name: load each core
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          for zip in files/*-"$ARCH".zip; do
+            unzip -o "$zip" -d core
+          done
+          failed=0
+          for so in core/*_libretro.so; do
+            .check/package/check/load.py "$so" "${so%.so}.info" || failed=1
+          done
+          exit $failed

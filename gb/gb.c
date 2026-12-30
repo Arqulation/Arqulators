@@ -2,6 +2,7 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  * Licensed under the GNU General Public License, version 2 or (at your option) any later version: see LICENSE. */
+#include "dots.h"
 #include "gb.h"
 
 #include <string.h>
@@ -146,6 +147,12 @@ void gbStop(struct GB* gb) {
 		if (toDouble && gb->ppu.halfDotLate) {
 			gb->ppu.halfDotLate = false;
 			freeze -= 1;
+		}
+		// The first return to normal speed leaves it half a dot later than the dots here count, the next
+		// takes that back (Gambatte's lcd_offset and speedchange tests; ppu.c's halfLate).
+		if (!toDouble && !pending && (gb->ppu.lcdc & 0x80)) {
+			gb->ppu.carried = !gb->ppu.carried;
+			freeze += gb->ppu.carried ? 1 : -1;
 		}
 		gbPpuFreeze(gb, freeze);
 		if (!pending) {
@@ -365,6 +372,7 @@ void gbSaveState(const struct GB* gb, void* data) {
 	// it is saved clear: the same console comes out the same on either.
 	memset((uint8_t*) data + offsetof(struct GB, attention), 0, sizeof(gb->attention));
 	memset((uint8_t*) data + offsetof(struct GB, stateEnd), 0, sizeof(gb->stateEnd));
+	gbDotsSave(gb, data);
 }
 
 // A state comes from a file, or from another console over netplay, so it is checked before it is
@@ -532,6 +540,7 @@ bool gbLoadState(struct GB* gb, const void* data, size_t size) {
 	gb->stateEnd = 0;
 	gb->colorsBuilt = false;
 	stateChecked(gb);
+	gbDotsLoaded(gb);
 	gbMapRom(gb);
 	if (gb->jit) {
 		gbJitStateLoaded(gb);
@@ -566,6 +575,7 @@ bool gbLoad(struct GB* gb, const uint8_t* rom, size_t size, enum GBModel model) 
 	bool duckLaptop = gb->duckLaptop;
 	uint32_t videoColors[5];
 	memcpy(videoColors, gb->videoColors, sizeof(videoColors));
+	gbFreeCheats(gb);
 	memset(gb, 0, sizeof(*gb));
 	gb->boot = boot;
 	gb->bootSize = bootSize;

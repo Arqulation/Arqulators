@@ -5,6 +5,8 @@
 // The recompiler's backend, which v810jit.inc includes: for AArch64, for 32-bit ARM through v810jit-a32.h, and for x86-64
 // through x64a64.h
 
+#include "../../emit/codemem.h"
+
 // w0 to w3 are scratch. The rest of these are spread over what x86-64 has, and the others are slots there.
 #ifdef __x86_64__
 #define A64X64_MAP { RDI, RSI, RDX, -1, -1, R8, R9, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, R15, -1, -1, -1, -1, -1, RBP, RBX, R12, R13, R14, -1 }
@@ -541,11 +543,13 @@ static bool backendInit(struct Jit* j) {
 #ifdef __arm__
 	e.map = (uintptr_t) j->map;
 #endif
+	codeMemWrite();
 	stubs(j, &e);
+	codeMemRun();
 	if (e.full) {
 		return false;
 	}
-	__builtin___clear_cache((char*) j->code, (char*) e.p);
+	codeMemFlush((char*) j->code, (char*) e.p);
 	j->start = j->code + 8192;
 	return true;
 }
@@ -1436,6 +1440,7 @@ static bool backendCompile(struct Jit* j, struct Block* b, const struct Inst* in
 #ifdef __arm__
 	e->map = x.c.map = (uintptr_t) j->map;
 #endif
+	codeMemWrite();
 	b->entry = j->hot;
 	if (!b->careful) {
 		a64_cmp_w_imm(e, RROOM, worst);
@@ -1587,14 +1592,15 @@ static bool backendCompile(struct Jit* j, struct Block* b, const struct Inst* in
 #endif
 	}
 	if (e->full || x.c.full || x.failed) {
+		codeMemRun();
 		return false;
 	}
 	uint8_t* const hot = j->hot;
 	uint8_t* const cold = j->cold;
 	j->hot = (uint8_t*) (((uintptr_t) e->p + 15) & ~(uintptr_t) 15);
 	j->cold = (uint8_t*) (((uintptr_t) x.c.p + 3) & ~(uintptr_t) 3);
-	__builtin___clear_cache((char*) hot, (char*) j->hot);
-	__builtin___clear_cache((char*) cold, (char*) j->cold);
+	codeMemFlush((char*) hot, (char*) j->hot);
+	codeMemFlush((char*) cold, (char*) j->cold);
 	for (unsigned n = 0; n < b->outs; n++) {
 		backendLink(b->out[n].site, b->out[n].stub);
 	}
@@ -1610,5 +1616,6 @@ static bool backendCompile(struct Jit* j, struct Block* b, const struct Inst* in
 			fclose(o);
 		}
 	}
+	codeMemRun();
 	return true;
 }

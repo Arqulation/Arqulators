@@ -11,10 +11,13 @@ set -e
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "${1:-$here/../../..}" && pwd)
 out=$root/build-appimage
-cmake -DDESCRIPTOR="$root/app.cmake" -DOUT="$out/app.sh" -P "$here/../describe.cmake"
+# The app for every emulator is this repository's own: pass its folder.
+app=$root
+[ -f "$root/app.cmake" ] || app=$root/unified
+cmake -DDESCRIPTOR="$app/app.cmake" -DOUT="$out/app.sh" -P "$here/../describe.cmake"
 . "$out/app.sh"
-cmake -DDESCRIPTOR="$root/app.cmake" -DIN="$here/app.desktop.in" -DOUT="$out/$APP_ID.desktop" -P "$here/../describe.cmake"
-cp "$root/app/icon.png" "$out/$APP_ID.png"
+cmake -DDESCRIPTOR="$app/app.cmake" -DIN="$here/app.desktop.in" -DOUT="$out/$APP_ID.desktop" -P "$here/../describe.cmake"
+cp "$([ "$app" = "$root" ] && echo "$root/app" || echo "$app")/icon.png" "$out/$APP_ID.png"
 docker build -q -t arqulators-appimage "$here" > /dev/null
 docker run --rm -u "$(id -u):$(id -g)" -v "$out:/out" -w /out -e APP_ID="$APP_ID" -e APP_NAME="$APP_NAME" arqulators-appimage sh -c '
 	set -e

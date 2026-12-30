@@ -78,7 +78,8 @@ static struct {
 	bool open;
 	char title[128];
 	char hint[200];
-	char text[256];
+	// Room for a cheat's code, the longest text there is to edit.
+	char text[16384];
 	bool hidden;
 	void (*done)(const char* text);
 	int row, column;
@@ -370,7 +371,9 @@ struct Item* addItem(const char* label, ItemFunction function, int argument) {
 		itemCapacity = capacity;
 	}
 	struct Item* item = &items[itemCount++];
-	memset(item, 0, sizeof(*item));
+	// Not its texts, which a list of thousands would clear each frame
+	item->label[0] = item->value[0] = '\0';
+	memset(&item->function, 0, sizeof(*item) - offsetof(struct Item, function));
 	snprintf(item->label, sizeof(item->label), "%s", label);
 	item->function = function;
 	item->argument = argument;
@@ -1538,12 +1541,17 @@ static void drawEntry(int width, int height, int u) {
 	fillBordered((SDL_Rect) { left, y, inner, fieldH }, u / 2, (SDL_Color) { 13, 18, 28, 255 }, accent, 2);
 	// The text, as stars when hidden, its start cut off if it's too long.
 	char shown[300];
-	size_t const n = SDL_min(strlen(entry.text), sizeof(shown) - 1);
+	size_t const length = strlen(entry.text), n = SDL_min(length, sizeof(shown) - 1);
 	if (entry.hidden) {
 		memset(shown, '*', n);
 		shown[n] = '\0';
 	} else {
-		snprintf(shown, sizeof(shown), "%s", entry.text);
+		// Its end, from the start of a character
+		const char* end = entry.text + length - n;
+		while (n < length && (*end & 0xC0) == 0x80) {
+			++end;
+		}
+		snprintf(shown, sizeof(shown), "%s", end);
 	}
 	char fitted[320];
 	textFit(FACE_BODY, keySize, shown, inner - u * 2, true, fitted, sizeof(fitted));
@@ -1635,8 +1643,10 @@ static void drawThumbnail(int left, int right, int top, int bottom, int u) {
 		}
 		free(rgb);
 	}
-	int const aw = thumbnail ? thumbnailWidth : app.gameWidth ? app.gameWidth : 240;
-	int const ah = thumbnail ? thumbnailHeight : app.gameHeight ? app.gameHeight : 160;
+	int seenW, seenH;
+	seenSize(&seenW, &seenH);
+	int const aw = thumbnail ? thumbnailWidth : seenW ? seenW : 240;
+	int const ah = thumbnail ? thumbnailHeight : seenH ? seenH : 160;
 	int h = bottom - top, w = h * aw / ah;
 	if (w > (right - left) / 2) {
 		w = (right - left) / 2;
@@ -1916,8 +1926,10 @@ static void drawMenu(int width, int height, int u) {
 	if (!version[0]) {
 		struct retro_system_info info = { 0 };
 		retro_get_system_info(&info);
-		snprintf(version, sizeof(version), APP_NAME " %s%s%s%s", info.library_version ? info.library_version : "", APP_COMMIT[0] ? " (" : "",
-			APP_COMMIT, APP_COMMIT[0] ? ")" : "");
+		// (a core downloaded was built from a commit of its own)
+		bool const commit = APP_COMMIT[0] && !strcmp(CORE_NAME, APP_NAME);
+		snprintf(version, sizeof(version), "%s %s%s%s%s", CORE_NAME, info.library_version ? info.library_version : "", commit ? " (" : "",
+			commit ? APP_COMMIT : "", commit ? ")" : "");
 	}
 	int const versionSize = u * 3 / 4, versionX = panel.x + panel.w - u - u / 2 - textWidth(FACE_BODY, versionSize, version);
 	int const hintsEnd = hintCount ? hintRects[hintCount - 1].x + hintRects[hintCount - 1].w : panel.x;

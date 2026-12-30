@@ -86,5 +86,7 @@ extern const struct AppHooks appHooks;
 // cheevosCdreader for a core whose discs disc/ reads (disc.h), so its hooks need no reader of their
 // own. It is in hooks/cdreader.c, which that core's app adds to its sources.
 extern struct rc_hash_cdreader appDiscReader;
+// The same for the Dreamcast's discs, whose two areas disc.h doesn't have (hooks/gdreader.c, disc/gdimage.c).
+extern struct rc_hash_cdreader appGdReader;
 
 #endif

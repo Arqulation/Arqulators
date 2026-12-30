@@ -19,14 +19,16 @@ struct Option options[OPTIONS_MAX];
 int optionCount;
 struct Category categories[32];
 int categoryCount;
-bool optionsChanged;
+bool optionsChanged, optionsTold;
 
 const char* actionNames[ACTIONS] = {
 	"Menu", "Fast-Forward", "Rewind", "Pause", "Save State", "Load State", "Previous Slot", "Next Slot",
 	"Screenshot", "Record", "Full Screen", "Restart", "Quit", "Show Frame Rate", "Typing",
 };
 
+#ifndef APP_UNIFIED
 const char* const buttonNames[KEYS] = { APP_BUTTON_NAMES };
+#endif
 
 // The names app.cmake's APP_PAD and APP_PAD_ALT give bindings: the face buttons by place, the stick
 // directions by stick and way.
@@ -96,7 +98,11 @@ void settingsDefaults(void) {
 	settings.dim = 1;
 	settings.accent = accentDefault();
 	snprintf(settings.nickname, sizeof(settings.nickname), "Player");
+#ifndef APP_UNIFIED
 	static const SDL_Scancode keys[KEYS] = { APP_KEYS };
+#else
+	const SDL_Scancode* const keys = coreNow->keys;
+#endif
 	// Libretro's A is the right face button and B the bottom one, as on a Game Boy; SDL names them
 	// by an Xbox pad's labels.
 	static const int pad[BUTTONS] = {
@@ -111,7 +117,7 @@ void settingsDefaults(void) {
 		SDL_SCANCODE_F6, SDL_SCANCODE_F8, SDL_SCANCODE_F12, SDL_SCANCODE_F9, SDL_SCANCODE_F11, SDL_SCANCODE_F2,
 		SDL_SCANCODE_UNKNOWN, SDL_SCANCODE_F3, SDL_SCANCODE_INSERT,
 	};
-	memcpy(settings.keys, keys, sizeof(keys));
+	memcpy(settings.keys, keys, sizeof(settings.keys));
 	// The stick rows on the sticks themselves, each way on its own direction.
 	static const int sticks[STICK_KEYS] = { PADB_LS_UP, PADB_LS_DOWN, PADB_LS_LEFT, PADB_LS_RIGHT, PADB_RS_UP, PADB_RS_DOWN, PADB_RS_LEFT, PADB_RS_RIGHT };
 	memcpy(settings.pad, pad, sizeof(pad));
@@ -123,6 +129,14 @@ void settingsDefaults(void) {
 	for (int i = 0; i < KEYS; ++i) {
 		settings.padAlt[i] = PAD_NONE;
 	}
+#ifdef APP_UNIFIED
+	for (int i = 0; i < coreNow->padCount; ++i) {
+		settings.pad[i] = coreNow->pad[i];
+	}
+	for (int i = 0; i < coreNow->padAltCount; ++i) {
+		settings.padAlt[i] = coreNow->padAlt[i];
+	}
+#endif
 #ifdef APP_PAD_ALT_DEFAULTS
 	static const int altDefaults[] = { APP_PAD_ALT_DEFAULTS };
 	memcpy(settings.padAlt, altDefaults, sizeof(altDefaults) < sizeof(settings.padAlt) ? sizeof(altDefaults) : sizeof(settings.padAlt));
@@ -360,6 +374,12 @@ void settingsRead(void) {
 	char path[FILE_SIZE];
 	snprintf(path, sizeof(path), "%s/frontend.cfg", configDirectory);
 	readLines(path, takeSetting);
+#ifdef APP_UNIFIED
+	// The controls are each core's own, as each console's buttons are.
+	padLayout = 0;
+	snprintf(path, sizeof(path), "%s/%s-controls.cfg", configDirectory, CORE_ID);
+	readLines(path, takeSetting);
+#endif
 #ifdef __ANDROID__
 	cheevosPath(path);
 	readLines(path, takeSetting);
@@ -423,6 +443,18 @@ void settingsWrite(void) {
 		fprintf(f, "player_pad_%d = \"%s\"\nport_device_%d = %u\n", i + 1, settings.playerPads[i], i + 1,
 		        gameOwn ? sharedDevices[i] : settings.portDevices[i]);
 	}
+#ifdef APP_UNIFIED
+	fclose(f);
+	snprintf(path, sizeof(path), "%s/%s-controls.cfg", configDirectory, CORE_ID);
+	f = fopen(path, "w");
+	if (!f) {
+		return;
+	}
+	fprintf(f, "# %s's controls; the menu changes them. Keys and buttons are SDL's numbers.\n", CORE_NAME);
+	for (int i = 0; i < PORTS; ++i) {
+		fprintf(f, "port_device_%d = %u\n", i + 1, gameOwn ? sharedDevices[i] : settings.portDevices[i]);
+	}
+#endif
 	// The controls (the shared ones while a game has its own).
 	const SDL_Scancode* const keys = gameOwn ? sharedKeys : settings.keys;
 	const int* const pad = gameOwn ? sharedPad : settings.pad;
@@ -456,7 +488,7 @@ static void takeSaved(const char* key, const char* value) {
 // arq_gba.cfg's values, read before the core starts.
 void optionsReadSaved(void) {
 	char path[FILE_SIZE];
-	snprintf(path, sizeof(path), "%s/" APP_ID ".cfg", configDirectory);
+	snprintf(path, sizeof(path), "%s/%s.cfg", configDirectory, CORE_ID);
 	readLines(path, takeSaved);
 }
 
@@ -485,12 +517,12 @@ void optionsWrite(void) {
 		return;
 	}
 	char path[FILE_SIZE];
-	snprintf(path, sizeof(path), "%s/" APP_ID ".cfg", configDirectory);
+	snprintf(path, sizeof(path), "%s/%s.cfg", configDirectory, CORE_ID);
 	FILE* f = fopen(path, "w");
 	if (!f) {
 		return;
 	}
-	fprintf(f, "# " APP_NAME "'s options: the menu's Core tab changes them, or edit each line's value, one of those\n# listed above it.\n\n");
+	fprintf(f, "# %s's options: the menu's Core tab changes them, or edit each line's value, one of those\n# listed above it.\n\n", CORE_NAME);
 	for (int i = 0; i < optionCount; ++i) {
 		struct Option* o = &options[i];
 		fprintf(f, "# %s:", o->description ? o->description : o->key);
@@ -561,9 +593,20 @@ static void takeGameLine(const char* key, const char* value) {
 	}
 }
 
+// The folder of the games' own settings: each core's in the app for every emulator.
+static void gameFolder(char* out, size_t size) {
+#ifdef APP_UNIFIED
+	snprintf(out, size, "%s/games-%s", configDirectory, CORE_ID);
+#else
+	snprintf(out, size, "%s/games", configDirectory);
+#endif
+}
+
 void gameSettingsStart(const char* name) {
 	gameSettingsEnd();
-	snprintf(gameFile, sizeof(gameFile), "%s/games/%s.cfg", configDirectory, name);
+	char folder[PATH_SIZE + 64];
+	gameFolder(folder, sizeof(folder));
+	snprintf(gameFile, sizeof(gameFile), "%.*s/%s.cfg", PATH_SIZE, folder, name);
 	FILE* const f = fopen(gameFile, "r");
 	if (!f) {
 		return;
@@ -590,7 +633,7 @@ bool gameSettingsOwn(void) {
 void gameSettingsKeep(bool keep) {
 	if (keep && !gameOwn && gameFile[0]) {
 		char folder[FILE_SIZE];
-		snprintf(folder, sizeof(folder), "%s/games", configDirectory);
+		gameFolder(folder, sizeof(folder));
 		mkdir(folder, 0755);
 		keepShared();
 		gameOwn = true;
@@ -624,6 +667,7 @@ void optionSet(struct Option* option, const char* value) {
 		free(option->value);
 		option->value = strdup(value);
 		optionsChanged = true;
+		optionsTold = false;
 	}
 }
 

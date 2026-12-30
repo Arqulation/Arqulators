@@ -19,6 +19,7 @@
  * compare and shift instructions, BF/BT, and BRA with an ALU or load/store instruction in its delay
  * slot. Anything else ends the block and runs in the interpreter. */
 #include "sh2jit-internal.h"
+#include "codemem.h"
 
 bool sh2JitOn;
 
@@ -1930,7 +1931,9 @@ struct Entry* lookupOrCompile(struct Sh2* c, unsigned which, bool mayFlush)
 				linksReset();
 				blocksReset();
 			}
+			codeMemWrite();
 			en->code = backendCompile(c, which, &fast);
+			codeMemRun();
 		}
 		en->fast = en->code ? fast : NULL;
 		linksResolve(which, en);
@@ -1940,7 +1943,7 @@ struct Entry* lookupOrCompile(struct Sh2* c, unsigned which, bool mayFlush)
 }
 
 // (mayFlush: false while other native code is running, under a helper's call.)
-#if defined(__aarch64__)
+#if SH2JIT_A64
 // Turbo's code leaves with an exception pending: the interpreter takes it, before the instruction the
 // code would go on with. One later, a loop that starts by reading a flag its interrupt handler sets, and
 // clears it further on, would always have read it just before the handler. Not in a delay slot, nor after
@@ -1956,11 +1959,11 @@ static __attribute__((cold, noinline)) void turboPending(struct Sh2* c)
 }
 #endif
 
-#if defined(__aarch64__)
+#if SH2JIT_A64
 extern void* ResumeStub[2];
 #endif
 
-#if defined(__aarch64__) || defined(__x86_64__)
+#if SH2JIT_A64 || SH2JIT_X64
 // Turbo, from the Dispatch stub: where to go in the block for this CPU's state, which the table doesn't hold
 // (NULL: out to the run loop).
 void* dispatchMiss(struct Sh2* c)
@@ -1968,7 +1971,7 @@ void* dispatchMiss(struct Sh2* c)
 	if (c->timestamp >= c->FRT_WDT_NextTS) {
 		return NULL;
 	}
-#if defined(__aarch64__)
+#if SH2JIT_A64
 	if (c->EPending) {
 		return NULL;
 	}
@@ -1994,7 +1997,7 @@ static inline __attribute__((always_inline)) bool jitRun(struct Sh2* c, unsigned
 		noteInterp(c);
 		return false;
 	}
-#if defined(__aarch64__)
+#if SH2JIT_A64
 	if (turbo && UNLIKELY(c->EPending)) {
 		turboPending(c);
 		return false;
@@ -2054,6 +2057,10 @@ bool sh2JitRunTurbo(struct Sh2* c, unsigned which)
 
 bool sh2JitRunNested(struct Sh2* c, unsigned which)
 {
+	// (syncSlave() asks with the recompiler off too, or with no memory for code: its tables were never set up then.)
+	if (!sh2JitOn) {
+		return false;
+	}
 	return Lean ? jitRun(c, which, false, true) : jitRun(c, which, false, false);
 }
 
@@ -2063,7 +2070,11 @@ void sh2JitSettle(struct Sh2* c)
 {
 	if (c->jit_resume) {
 		if (c->jit_mat) {
+#if SH2JIT_A64
+			MatStub(c, c->jit_snap, c->jit_mat);
+#else
 			((void (*)(struct Sh2*, uint32_t)) c->jit_mat)(c, c->jit_snap);
+#endif
 		}
 		if (Lean && c == &CPU[1]) {
 			// (Its place kept, as the Exit stub does.)

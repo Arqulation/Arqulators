@@ -16,6 +16,10 @@
 #if defined(__aarch64__)
 #define SH2JIT_A64 1
 typedef uint32_t jitins;
+#elif defined(__x86_64__) && defined(SH2_X64_AS_A64)
+// (sh2config.h: x86-64 runs AArch64's code, put into its own by emit/x64a64.h.)
+#define SH2JIT_A64 1
+typedef uint8_t jitins;
 #elif defined(__x86_64__)
 #define SH2JIT_X64 1
 typedef uint8_t jitins;
@@ -198,6 +202,10 @@ struct Poll pollSkipLoop(uint32_t T, uint32_t B);
 // The backend's part.
 // Into compiled code: EnterStub(c, code).
 extern void (*EnterStub)(struct Sh2* c, void* code);
+#if SH2JIT_A64
+// C's way to a state writer: MatStub(c, jit_snap, jit_mat).
+extern void (*MatStub)(struct Sh2* c, uint32_t snap, void* mat);
+#endif
 jitins* backendCodeAlloc(size_t size);
 // The stubs, at Code; CodeBlocks set past them.
 void backendStubs(void);

@@ -60,16 +60,26 @@ static uint32_t clampSize(uint32_t value, uint32_t low, uint32_t high) {
 	return value < low ? low : value > high ? high : value;
 }
 
-bool gfxVkSwapchain(GfxDevice* device, int width, int height, bool vsync) {
-	struct VkDev* d = DEV(device);
-	if (!d->surface || !d->vk.CreateSwapchainKHR || !d->vk.GetPhysicalDeviceSurfaceCapabilitiesKHR) {
-		gfxFail(device, "a swapchain on a device with no window");
-		return false;
+// Replaces a surface that was lost with the window's current one. False while the window has none.
+static bool surfaceAgain(struct VkDev* d) {
+	gvkSwapchainFree(d);
+	if (d->surface) {
+		d->vk.DestroySurfaceKHR(d->instance, d->surface, NULL);
 	}
-	// The GPU owns the images, the semaphores and the old swapchain until the work that used them is done.
-	gvkFinish(device);
+	d->surface = d->options.surface(d->instance, d->options.user);
+	VkBool32 can = VK_FALSE;
+	if (d->surface) {
+		d->vk.GetPhysicalDeviceSurfaceSupportKHR(d->gpu, d->presentFamily, d->surface, &can);
+	}
+	d->surfaceLost = !can;
+	return can;
+}
+
+static bool swapchainMake(GfxDevice* device, int width, int height, bool vsync) {
+	struct VkDev* d = DEV(device);
 	VkSurfaceCapabilitiesKHR caps;
 	if (d->vk.GetPhysicalDeviceSurfaceCapabilitiesKHR(d->gpu, d->surface, &caps) != VK_SUCCESS) {
+		d->surfaceLost = true;
 		gfxFail(device, "the window's surface is gone");
 		return false;
 	}
@@ -143,6 +153,8 @@ bool gfxVkSwapchain(GfxDevice* device, int width, int height, bool vsync) {
 	// Free the old swapchain and its images and semaphores, now that the new one has been made from it.
 	gvkSwapchainFree(d);
 	if (made != VK_SUCCESS) {
+		// Some drivers find a lost surface only here, and each has its own error for it.
+		d->surfaceLost = made != VK_ERROR_DEVICE_LOST && made != VK_ERROR_OUT_OF_HOST_MEMORY && made != VK_ERROR_OUT_OF_DEVICE_MEMORY;
 		gfxFail(device, "no swapchain (%d)", (int) made);
 		return false;
 	}
@@ -191,9 +203,32 @@ bool gfxVkSwapchain(GfxDevice* device, int width, int height, bool vsync) {
 	return true;
 }
 
+bool gfxVkSwapchain(GfxDevice* device, int width, int height, bool vsync) {
+	struct VkDev* d = DEV(device);
+	if (!d->options.surface || !d->vk.CreateSwapchainKHR || !d->vk.GetPhysicalDeviceSurfaceCapabilitiesKHR) {
+		gfxFail(device, "a swapchain on a device with no window");
+		return false;
+	}
+	// The GPU owns the images, the semaphores and the old swapchain until the work that used them is done.
+	gvkFinish(device);
+	for (int tries = 0; tries < 2; ++tries) {
+		if (d->surfaceLost && !surfaceAgain(d)) {
+			gfxFail(device, "the window has no surface");
+			return false;
+		}
+		if (swapchainMake(device, width, height, vsync)) {
+			return true;
+		}
+		if (!d->surfaceLost) {
+			return false;
+		}
+	}
+	return false;
+}
+
 GfxTexture* gfxVkAcquire(GfxDevice* device) {
 	struct VkDev* d = DEV(device);
-	if (!d->swapchain || d->lost) {
+	if (!d->swapchain || d->base.lost) {
 		return NULL;
 	}
 	if (d->swapAcquired) {
@@ -201,6 +236,10 @@ GfxTexture* gfxVkAcquire(GfxDevice* device) {
 	}
 	VkSemaphore const acquired = d->acquired[d->acquireNext];
 	VkResult const r = d->vk.AcquireNextImageKHR(d->device, d->swapchain, UINT64_MAX, acquired, VK_NULL_HANDLE, &d->swapIndex);
+	if (r == VK_ERROR_DEVICE_LOST) {
+		gvkLose(d, "the GPU gave no image to draw", r);
+	}
+	d->surfaceLost |= r == VK_ERROR_SURFACE_LOST_KHR;
 	if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) {
 		return NULL;
 	}
@@ -235,12 +274,24 @@ bool gfxVkPresent(GfxDevice* device) {
 	}
 	gvkFlush(device);
 	d->swapAcquired = false;
+	// Nothing signals the semaphore a present would wait for.
+	if (d->base.lost) {
+		return false;
+	}
 	VkPresentInfoKHR const info = { VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, NULL, 1, &d->rendered[d->swapIndex], 1, &d->swapchain, &d->swapIndex, NULL };
 	gvkLockQueue(d);
 	VkResult const r = d->vk.QueuePresentKHR(d->presentQueue, &info);
 	gvkUnlockQueue(d);
+	if (r == VK_ERROR_DEVICE_LOST) {
+		gvkLose(d, "the GPU showed no picture", r);
+	}
+	d->surfaceLost |= r == VK_ERROR_SURFACE_LOST_KHR;
 	// On Android, suboptimal also means the display is rotated from the swapchain's transform. Since the
 	// compositor rotates the picture, as asked, that's no reason to make the swapchain again. A new size
 	// comes through the window instead.
 	return r == VK_SUCCESS || (r == VK_SUBOPTIMAL_KHR && d->swapTurned);
+}
+
+void gfxVkLoseSurface(GfxDevice* device) {
+	DEV(device)->surfaceLost = true;
 }

@@ -36,7 +36,7 @@ layout every core's options follow, in RetroArch and in the app alike.
   `emit/x64a64.h` its operations as x86-64 code, so those recompilers run on x86-64 as they are.
 - `common/crc32.h`: the CRC-32 (zip's, PNG's and the game databases'), header-only; `common/sha256.h`:
   SHA-256, for knowing a dump by its hash (arqGEN, arqSNES), header-only; `common/md5.h`: MD5, for tables
-  keyed by it (arqATR, arqSAT), header-only.
+  keyed by it (arqATR, arqSAT), header-only; `common/funopen64.h`: Android's `funopen64` on macOS and iOS.
 - `gb/`: arqGB, arqGBA's Game Boy and Game Boy Color core, which arqSNES's Super Game Boy runs too
   (`arqulators-gb`).
 - `cpu/arm`: the ARM7TDMI's exact interpreter and decoder, from arqGBA, with the ARM946E-S's ARMv5TE and the
@@ -316,6 +316,13 @@ Its AppImages are built from the emulator's folder with `arqulators/package/appi
 Each night an emulator's `nightly.yml` calls `.github/workflows/nightly.yml` here, which builds its
 cores (`package/cores/build.sh`) and app, if main has changed, and puts them on the emulator's
 `nightly` pre-release, replacing the last night's.
+
+On a pull request, an emulator's `check.yml` calls `.github/workflows/check.yml` here: the added lines
+are tidy (`package/check/format.sh <base-commit>`, run by hand in the emulator's folder), the cores
+build as the nightly's do, the tests pass, and each core loads on x86-64 and 64-bit ARM
+(`package/check/load.py <core.so> <core.info>`). `package/check/add.sh <emulator folder>...` writes the
+`check.yml` of each that has a v1.0 release, and commits nothing. `test-format.sh`, `test-load.sh` and
+`test-add.sh` beside them test the three scripts.
 
 A Vulkan renderer takes `cmake/vulkan.cmake`, which needs nothing else of Arqulators (so not zlib):
 

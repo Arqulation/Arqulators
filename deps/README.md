@@ -25,5 +25,5 @@ glslang and the Vulkan headers are the files arqN64 and arqPSX carried, unchange
 
 # What the SH-2 takes
 
-- `libco/`: ares' libco (ISC, `LICENSE`), unchanged, as arqSAT carried it: the coroutine the slave
+- `libco/`: ares' libco (ISC, `LICENSE`), as arqSAT carried it, with one change marked in `arm.c` (`co_swap` is volatile): the coroutine the slave
   SH-2 runs on in Exact (`cpu/sh2`).

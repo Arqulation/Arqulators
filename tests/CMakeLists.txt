@@ -25,6 +25,13 @@ target_compile_options(migrate-test PRIVATE -Wall -Wextra)
 target_link_libraries(migrate-test arqulators-libretro)
 add_test(NAME migrate COMMAND migrate-test)
 
+# The options a core reads, kept until the frontend changes one (tests/optionstest.c).
+add_executable(optionstest optionstest.c)
+set_target_properties(optionstest PROPERTIES C_STANDARD 11)
+target_compile_options(optionstest PRIVATE -Wall -Wextra)
+target_link_libraries(optionstest arqulators-libretro)
+add_test(NAME options COMMAND optionstest)
+
 # The 68000 (cpu/m68k) run for a million instructions on random memory: its registers at the end and the
 # hash of every read, write and clock on the way. It is built both ways and must give the one result: with
 # its instructions all inlined into one function (which takes the compiler about 1.2 GB at -O1 and more
@@ -204,6 +211,14 @@ add_test(NAME opn-ym3438 COMMAND opnfuzz-ym3438 1 1000000)
 set_tests_properties(opn-ym3438 PROPERTIES PASS_REGULAR_EXPRESSION "1000000 0 -32 d729f8a58f789a66")
 target_compile_definitions(opnfuzz-opnb PRIVATE OPN_OPNB=1 OPN_CHANNELS=0x36 OPN_DAC=0)
 add_test(NAME opn-opnb COMMAND opnfuzz-opnb 1 1000000)
+
+# AArch64's operations as x86-64 code (emit/x64a64.h), each held against what AArch64 has it do.
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
+	add_executable(x64a64test x64a64test.c)
+	set_target_properties(x64a64test PROPERTIES C_STANDARD 11 C_EXTENSIONS ON)
+	target_compile_options(x64a64test PRIVATE -Wall -Wextra -O1)
+	add_test(NAME x64a64 COMMAND x64a64test)
+endif()
 set_tests_properties(opn-opnb PROPERTIES PASS_REGULAR_EXPRESSION "1000000 0 0 5bc0d547fe4617ab")
 
 # The OPLL (snd/opll) as a YM2413 and as the VRC7's: against the YM2413 Application Manual's tables and
@@ -301,6 +316,16 @@ set_target_properties(armv3test PROPERTIES C_STANDARD 11)
 target_compile_options(armv3test PRIVATE -Wall -Wextra -Wno-unused-function -O1)
 target_link_libraries(armv3test arqulators-arm)
 add_test(NAME armv3 COMMAND armv3test)
+
+# The same CPU's block loads with the base in the list, as ARMv4T and as ARMv5TE (tests/armblocktest.c).
+foreach(v5te 0 1)
+	add_executable(armblocktest-v5te${v5te} armblocktest.c)
+	set_target_properties(armblocktest-v5te${v5te} PROPERTIES C_STANDARD 11)
+	target_compile_options(armblocktest-v5te${v5te} PRIVATE -Wall -Wextra -Wno-unused-function -O1)
+	target_compile_definitions(armblocktest-v5te${v5te} PRIVATE ARM_V5TE=${v5te})
+	target_link_libraries(armblocktest-v5te${v5te} arqulators-arm)
+	add_test(NAME armblock-v5te${v5te} COMMAND armblocktest-v5te${v5te})
+endforeach()
 
 # The AY-3-8910 (snd/ay8910) and AY-3-8914: Skip, which takes steps in runs, against Step taking them one at
 # a time, for a million runs between random register writes (tests/ayskip.c).
@@ -501,6 +526,12 @@ add_executable(mc6845test mc6845test.c)
 target_compile_options(mc6845test PRIVATE -Wall -Wextra)
 target_link_libraries(mc6845test arqulators-mc6845)
 add_test(NAME mc6845 COMMAND mc6845test)
+# And interlaced, with the registers the BBC Micro's firmware gives it (tests/mc6845interlacetest.c)
+add_executable(mc6845interlacetest mc6845interlacetest.c)
+target_compile_options(mc6845interlacetest PRIVATE -Wall -Wextra)
+target_compile_definitions(mc6845interlacetest PRIVATE MC6845_INTERLACE=1)
+target_link_libraries(mc6845interlacetest arqulators-mc6845)
+add_test(NAME mc6845-interlace COMMAND mc6845interlacetest)
 
 # The Z80's CTC and DMA (tests/z80iotest.c)
 add_executable(z80iotest z80iotest.c)

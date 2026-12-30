@@ -26,7 +26,11 @@ static const uint32_t GuestOff[GUESTS] = {
 // The registers given out, the last two only in a block that doesn't read its instructions as it runs
 // (their address, and whether one had changed). x0-x2, x9-x12, x15-x17 and x30 stay free for the code
 // between.
+#if defined(__x86_64__)
+static const uint8_t RegPool[] = { 3, REP, 4, 5, 6, 7, 8, 13, 14, RPAGE, RSNAP };  // (x86's own registers first)
+#else
 static const uint8_t RegPool[] = { 3, 4, 5, 6, 7, 8, 13, 14, REP, RPAGE, RSNAP };
+#endif
 
 // (R0 is the first field of struct Sh2.)
 static int guestAt(uint32_t off)

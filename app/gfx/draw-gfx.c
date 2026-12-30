@@ -17,8 +17,10 @@
 #include "gfx-gl.h"
 #include "gfx-vulkan.h"
 
+#include <SDL_syswm.h>
 #include <SDL_vulkan.h>
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -87,6 +89,14 @@ static struct {
 
 static VkSurfaceKHR makeSurface(VkInstance instance, void* user) {
 	(void) user;
+#ifdef __ANDROID__
+	// In the background the window has nothing to make a surface on, which SDL doesn't check.
+	SDL_SysWMinfo info;
+	SDL_VERSION(&info.version);
+	if (!SDL_GetWindowWMInfo(app.window, &info) || !info.info.android.window) {
+		return VK_NULL_HANDLE;
+	}
+#endif
 	VkSurfaceKHR surface = VK_NULL_HANDLE;
 	return SDL_Vulkan_CreateSurface(app.window, instance, &surface) ? surface : VK_NULL_HANDLE;
 }
@@ -170,13 +180,20 @@ bool drawGfxStart(bool gl) {
 		V.gl = false;
 		return false;
 	}
+	// For tests: APP_GPU_LOSE=n has the first device lost at its nth submit or wait.
+	static bool tried;
+	const char* lose = getenv("APP_GPU_LOSE");
+	if (lose && !tried) {
+		gfxLoseAt(V.device, atoi(lose));
+	}
+	tried = true;
 	V.drawProgram = gfxCreateProgram(V.device, &(struct GfxProgramInfo) { .vertex = GFX_CODE(draw_vert),
 	                                                                      .fragment = GFX_CODE(draw_frag),
 	                                                                      .bindings = { [0] = GFX_BIND_TEXTURE }, .constantBytes = 16,
 	                                                                      .name = "the menus" });
 	V.pictureProgram = gfxCreateProgram(V.device, &(struct GfxProgramInfo) { .vertex = GFX_CODE(picture_vert),
 	                                                                         .fragment = GFX_CODE(picture_frag),
-	                                                                         .bindings = { [0] = GFX_BIND_TEXTURE }, .constantBytes = 32,
+	                                                                         .bindings = { [0] = GFX_BIND_TEXTURE }, .constantBytes = 48,
 	                                                                         .specs = 1, .name = "the picture" });
 	// SGSR's texture gathers need Vulkan, GL 4.0 or GLES 3.1. If the context can't link it, the SGSR
 	// filter falls back to Smooth. It uses fp16 when the GPU has 16-bit arithmetic, which is much faster
@@ -184,7 +201,7 @@ bool drawGfxStart(bool gl) {
 	if (V.pictureProgram) {
 		struct GfxCode const sgsr = gfxCaps(V.device)->smallMath ? (struct GfxCode) GFX_CODE(half_sgsr_frag) : (struct GfxCode) GFX_CODE(sgsr_frag);
 		V.sgsrProgram = gfxCreateProgram(V.device, &(struct GfxProgramInfo) { .vertex = GFX_CODE(picture_vert), .fragment = sgsr,
-		                                                                      .bindings = { [0] = GFX_BIND_TEXTURE }, .constantBytes = 32,
+		                                                                      .bindings = { [0] = GFX_BIND_TEXTURE }, .constantBytes = 48,
 		                                                                      .name = "the SGSR filter" });
 	}
 	V.white = calloc(1, sizeof *V.white);
@@ -244,6 +261,10 @@ void drawGfxSize(int* width, int* height) {
 // interval is set.
 void drawGfxRestart(void) {
 	V.stale = true;
+}
+
+bool drawGfxLost(void) {
+	return V.device && gfxLost(V.device);
 }
 
 // ---- Images
@@ -496,16 +517,18 @@ static const float wholeTexture[4] = { 0, 0, 1, 1 };
 
 // Draws the part of a picture's texture that uv gives into `to`, in a target of width by height, with
 // the filter.
-static void drawTexture(GfxTexture* texture, const float uv[4], SDL_Rect to, int width, int height, int filter) {
+static void drawTexture(GfxTexture* texture, const float uv[4], SDL_Rect to, int width, int height, int filter, unsigned turns) {
 	struct GfxState state = { .topology = GFX_TRIANGLE_STRIP };
 	bool const sgsr = filter == FILTER_SGSR && V.sgsrProgram;
 	filter = filter == FILTER_SGSR ? FILTER_SMOOTH : filter;
 	state.specs[0] = filter == FILTER_SMOOTH ? 1 : filter == FILTER_SHARP_SMOOTH ? 2 : 0;
 	gfxUse(V.device, sgsr ? V.sgsrProgram : V.pictureProgram, &state);
-	float const constants[8] = {
+	static float const cosines[4] = { 1, 0, -1, 0 }, sines[4] = { 0, 1, 0, -1 };
+	float const constants[12] = {
 		2.0f * (float) to.x / (float) width - 1.0f, 2.0f * (float) to.y / (float) height - 1.0f,
 		2.0f * (float) (to.x + to.w) / (float) width - 1.0f, 2.0f * (float) (to.y + to.h) / (float) height - 1.0f,
 		uv[0], uv[1], uv[2], uv[3],
+		cosines[turns & 3], sines[turns & 3],
 	};
 	gfxConstants(V.device, constants, sizeof constants);
 	gfxBindTexture(V.device, 0, texture, (struct GfxSampler) { filter == FILTER_SHARP ? GFX_NEAREST : GFX_LINEAR, 0, 0 });
@@ -514,13 +537,13 @@ static void drawTexture(GfxTexture* texture, const float uv[4], SDL_Rect to, int
 	gfxDraw(V.device, 4, 0);
 }
 
-void drawGfxPictureDraw(SDL_Rect to, int filter) {
+void drawGfxPictureDraw(SDL_Rect to, int filter, unsigned turns) {
 	flush();
 	GfxTexture* const texture = V.showCore ? V.core : V.picture ? V.picture->gfx : NULL;
 	if (!texture || !V.width || !V.height || !screenPass()) {
 		return;
 	}
-	drawTexture(texture, V.showCore ? V.coreUv : wholeTexture, to, V.width, V.height, filter);
+	drawTexture(texture, V.showCore ? V.coreUv : wholeTexture, to, V.width, V.height, filter, turns);
 	V.image = NULL;
 }
 
@@ -591,7 +614,7 @@ bool drawGfxCoreRead(void* pixels, bool keep) {
 	if (V.readTarget && V.readback) {
 		struct GfxPass const pass = { .colors = { { V.readTarget, GFX_DISCARD, false, { 0, 0, 0, 0 } } } };
 		gfxBeginPass(V.device, &pass);
-		drawTexture(V.core, V.coreUv, (SDL_Rect) { 0, 0, w, h }, w, h, FILTER_SHARP);
+		drawTexture(V.core, V.coreUv, (SDL_Rect) { 0, 0, w, h }, w, h, FILTER_SHARP, 0);
 		gfxEndPass(V.device);
 		gfxReadTexture(V.device, V.readback, V.readTarget, 0, 0, w, h);
 		const void* data = gfxReadbackWait(V.device, V.readback);
@@ -655,7 +678,7 @@ void drawGfxTexture(GfxTexture* texture, SDL_Rect to, int filter) {
 	if (!texture || !V.width || !V.height || !screenPass()) {
 		return;
 	}
-	drawTexture(texture, wholeTexture, to, V.width, V.height, filter);
+	drawTexture(texture, wholeTexture, to, V.width, V.height, filter, 0);
 	V.image = NULL;
 }
 

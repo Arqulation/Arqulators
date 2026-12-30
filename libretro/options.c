@@ -50,8 +50,9 @@ bool optionsGive(retro_environment_t environment, struct retro_core_options_v2* 
 }
 
 // The values read since the frontend last changed an option, with optionsRefresh.
+// The name is copied: a core may write it in a buffer it uses again for the next one.
 static struct {
-	const char* key;
+	char key[64];
 	bool given;
 	char value[128];
 } kept[VARIABLES_MOST];
@@ -72,17 +73,18 @@ void optionsForget(void) {
 
 const char* optionValue(retro_environment_t environment, const char* key) {
 	for (int i = 0; keeping && i < keptCount; ++i) {
-		if (kept[i].key == key || !strcmp(kept[i].key, key)) {
+		if (!strcmp(kept[i].key, key)) {
 			return kept[i].given ? kept[i].value : NULL;
 		}
 	}
 	struct retro_variable variable = { key, NULL };
 	const char* value = environment(RETRO_ENVIRONMENT_GET_VARIABLE, &variable) ? variable.value : NULL;
-	if (!keeping || keptCount == VARIABLES_MOST || (value && strlen(value) >= sizeof(kept[0].value))) {
+	if (!keeping || keptCount == VARIABLES_MOST || strlen(key) >= sizeof(kept[0].key) || (value && strlen(value) >= sizeof(kept[0].value))) {
 		return value;
 	}
 	int const i = keptCount++;
-	kept[i].key = key, kept[i].given = value != NULL;
+	kept[i].given = value != NULL;
+	snprintf(kept[i].key, sizeof(kept[i].key), "%s", key);
 	snprintf(kept[i].value, sizeof(kept[i].value), "%s", value ? value : "");
 	return value ? kept[i].value : NULL;
 }

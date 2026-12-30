@@ -419,10 +419,12 @@ static ScspDspCode sdjCompile(const struct Scsp* y, unsigned rp, bool wp)
 #endif
 		e.p = start;
 		e.end = SdjBuf + SDJ_BYTES / sizeof(a64ins);
+		codeMemWrite();
 		sdjProgram(&e, y, rp, wp);
+		codeMemRun();
 		if (!e.full) {
 #if defined(__aarch64__)
-			__builtin___clear_cache((char*) start, (char*) e.p);
+			codeMemFlush((char*) start, (char*) e.p);
 #endif
 			SdjUsed = (size_t) (e.p - SdjBuf);
 			SdjUsed = (SdjUsed + 15 / sizeof(a64ins)) & ~(size_t) (15 / sizeof(a64ins));
