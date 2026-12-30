@@ -19,6 +19,7 @@
 //   arm-decode.inc  ARM and Thumb instructions decoded into struct Inst
 //   arm-step.inc    the exact interpreter's instructions, their bus accesses in order
 //   arm-run.inc     stepping through the code with it, one instruction at a time
+//   ops-backend.inc for a recompiler on hosts where no code can be made: blocks as rows of operations that C runs
 // Each names its functions through ARM(name), which the emulator defines (to the name itself for one
 // CPU, or with a prefix for two).
 //
