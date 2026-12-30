@@ -16,7 +16,7 @@
 // every other frame is a line longer, for the half line each has on the chip; with bit 1 too, a frame takes every other
 // line of a row, the even ones and then the odd. mc6845Field says which. Without it, R8's low bits do nothing.
 //
-// How types 0 to 2 count is after the "Amstrad CPC CRTC Compendium" by Longshot (CC BY-NC-ND), https://shaker.logonsystem.eu: technical
+// How they count is after the "Amstrad CPC CRTC Compendium" by Longshot (CC BY-NC-ND), https://shaker.logonsystem.eu: technical
 // information sourced from it.
 //
 // Not here yet: the skews in R8, and the light pen.
@@ -288,6 +288,36 @@ static inline void mc6845MotorolaLine(struct Mc6845* c) {
 	c->matched |= (!c->row && c->line == mc6845First(c) ? MC6845_CLOSED : 0) | (mc6845Last(c) ? MC6845_FULL : 0);
 }
 
+// Amstrad's never count past R9 or R5: a line beyond them is the last too. Lines added are counted by the count of lines, in
+// the row they follow, and take no address for a row after them.
+static inline bool mc6845AmstradLast(const struct Mc6845* c) {
+	return mc6845Halves(c) ? (c->line | 1) >= (c->regs[9] | 1) : c->line >= c->regs[9];
+}
+
+static inline void mc6845AmstradLine(struct Mc6845* c) {
+	uint8_t const adjust = (c->regs[5] + mc6845Field(c)) & 31, step = 1 + mc6845Halves(c);
+	bool const last = mc6845AmstradLast(c), end = c->row == c->regs[4];
+	if (c->adjusting) {
+		c->line = (c->line + step) & 31;
+		if (++c->adjust >= adjust) {
+			mc6845NewFrame(c);
+		}
+	} else if (!last) {
+		c->line = (c->line + step) & 31;
+	} else if (!end) {
+		c->line = mc6845First(c);
+		c->row = (c->row + 1) & 127;
+		c->matched &= (uint8_t) ~1u;
+	} else if (adjust) {
+		c->line = mc6845First(c);
+		c->adjust = 0;
+		c->adjusting = 1;
+		c->matched &= (uint8_t) ~1u;
+	} else {
+		mc6845NewFrame(c);
+	}
+}
+
 static inline void mc6845NewLine(struct Mc6845* c) {
 	if (c->vsync || c->matched & 2) {
 		// Only some makes have a length for it in R3
@@ -298,34 +328,11 @@ static inline void mc6845NewLine(struct Mc6845* c) {
 			c->matched &= (uint8_t) ~2u;
 		}
 	}
-	uint8_t const adjust = c->regs[5] + mc6845Field(c), step = 1 + mc6845Halves(c);
-	if (c->type == MC6845_HD6845S) {
-		mc6845HitachiLine(c);
-	} else if (c->type == MC6845_UM6845R) {
-		mc6845UmcLine(c);
-	} else if (c->type == MC6845_MC6845) {
-		mc6845MotorolaLine(c);
-	} else if (c->adjusting) {
-		c->line = (c->line + step) & 31;
-		// (Five bits: with R5 made 0 meanwhile they end by coming round)
-		c->adjust = (c->adjust + 1) & 31;
-		if (c->adjust == (adjust & 31)) {
-			mc6845NewFrame(c);
-		}
-	} else if (!mc6845Last(c)) {
-		c->line = (c->line + step) & 31;
-	} else if (c->row != c->regs[4]) {
-		c->line = mc6845First(c);
-		c->row = (c->row + 1) & 127;
-		c->matched &= (uint8_t) ~1u;
-	} else if (adjust) {
-		c->line = mc6845First(c);
-		c->adjust = 0;
-		c->row = (c->row + 1) & 127;
-		c->matched &= (uint8_t) ~1u;
-		c->adjusting = 1;
-	} else {
-		mc6845NewFrame(c);
+	switch (c->type) {
+	case MC6845_HD6845S: mc6845HitachiLine(c); break;
+	case MC6845_UM6845R: mc6845UmcLine(c); break;
+	case MC6845_MC6845: mc6845MotorolaLine(c); break;
+	default: mc6845AmstradLine(c); break;
 	}
 	// The UM6845R takes a new start address all through the first row
 	if (c->type == MC6845_UM6845R && (!c->row || c->matched & (MC6845_FROM_TOP | MC6845_FRESH))) {
@@ -355,6 +362,8 @@ static inline void mc6845Step(struct Mc6845* c) {
 		c->across = 0;
 		if (motorola) {
 			mc6845MotorolaNext(c);
+		} else if (c->type >= MC6845_AMS40489) {
+			c->next = mc6845AmstradLast(c) && !c->adjusting ? (c->start + c->column) & 0x3FFF : c->next;
 		} else if (mc6845Last(c) && !mc6845RowEndMissed(c)) {
 			c->next = (c->start + c->column) & 0x3FFF;
 			c->matched &= c->type == MC6845_UM6845R ? (uint8_t) ~MC6845_FRESH : 0xFF;
