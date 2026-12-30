@@ -1190,6 +1190,7 @@ enum {
 	SET_DIM,
 	SET_TOUCH,
 	SET_SWAP_FACE_BUTTONS,
+	SET_TYPE_WITH_BUTTONS,
 	SET_QUIT_TWICE,
 	SET_QUIT_HOLD,
 };
@@ -1307,6 +1308,9 @@ static void changeSetting(int which, int delta) {
 	}
 	case SET_SWAP_FACE_BUTTONS:
 		settings.swapFaceButtons = !settings.swapFaceButtons;
+		break;
+	case SET_TYPE_WITH_BUTTONS:
+		settings.typeWithButtons = !settings.typeWithButtons;
 		break;
 	case SET_QUIT_TWICE:
 		settings.quitTwice = !settings.quitTwice;
@@ -1721,6 +1725,8 @@ static void controlsMenu(void) {
 #endif
 	addValue("Swap A/B and X/Y", onOff(settings.swapFaceButtons), changeSetting, SET_SWAP_FACE_BUTTONS);
 	helpFor(APP_HELP_SWAP);
+	addValue("Two-Thumb Typing", settings.typeWithButtons ? "Buttons" : "Sticks", changeSetting, SET_TYPE_WITH_BUTTONS);
+	helpFor("Typing a name or code. Sticks: each stick has half the keys, and L2 and R2 type; the D-pad and A still work. Buttons, for a controller without sticks: the D-pad and A, B, X and Y each have half, and L and R type.");
 	addValue("Quit Twice", onOff(settings.quitTwice), changeSetting, SET_QUIT_TWICE);
 	helpFor("The Quit hotkey quits on a second press within three seconds; the first only asks for it.");
 	char hold[16];

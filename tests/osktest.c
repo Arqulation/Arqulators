@@ -48,6 +48,22 @@ static void want(const char* what, const char* got, const char* wanted) {
 	}
 }
 
+// A pad with some buttons held, by libretro's numbers, and two fingers
+static unsigned padHeld;
+static int fingers[2][3];
+static int16_t input(unsigned port, unsigned device, unsigned index, unsigned id) {
+	(void) port;
+	if (device == RETRO_DEVICE_JOYPAD) return padHeld >> id & 1;
+	if (device != RETRO_DEVICE_POINTER || index > 1) return 0;
+	return (int16_t) (id == RETRO_DEVICE_ID_POINTER_PRESSED ? fingers[index][0] : fingers[index][id == RETRO_DEVICE_ID_POINTER_X ? 1 : 2]);
+}
+static const char* padDown(unsigned buttons) { padHeld = buttons; return held(oskButtons(input, 0, false)); }
+static void finger(unsigned which, int x, int y, int width, int height) {
+	fingers[which][0] = 1;
+	fingers[which][1] = (2 * x + 1) * 0x7FFF / width - 0x7FFF;
+	fingers[which][2] = (2 * y + 1) * 0x7FFF / height - 0x7FFF;
+}
+
 static void toggle(void) { oskUpdate(0); oskUpdate(OSK_TOGGLE); oskUpdate(0); }
 
 static void picture(const char* folder, const char* name, unsigned w, unsigned h) {
@@ -132,6 +148,28 @@ int main(int argc, char** argv) {
 		oskLoad(state, sizeof(state));
 		for (int f = 0; f < 4; f++) held((unsigned) rand() ^ (unsigned) rand() << 12);
 	}
+	// Two thumbs on the buttons: the D-pad and L, the face buttons by their places and R
+	enum { UP = 1 << RETRO_DEVICE_ID_JOYPAD_UP, X = 1 << RETRO_DEVICE_ID_JOYPAD_X, A = 1 << RETRO_DEVICE_ID_JOYPAD_A, Y = 1 << RETRO_DEVICE_ID_JOYPAD_Y,
+		L = 1 << RETRO_DEVICE_ID_JOYPAD_L, R = 1 << RETRO_DEVICE_ID_JOYPAD_R, L2 = 1 << RETRO_DEVICE_ID_JOYPAD_L2, START = 1 << RETRO_DEVICE_ID_JOYPAD_START };
+	static const struct OskPage* const one[] = { &board };
+	static uint16_t frame[256 * 192];
+	oskUse(NULL, 0); oskUse(one, 1); oskPadThumbs(true); toggle();
+	padDown(UP); padDown(0); padDown(X); padDown(0); padDown(A); padDown(0);
+	want("thumbs on the buttons", padDown(L | R), "W O "); padDown(0);
+	padDown(Y); padDown(0);
+	want("Y is left", padDown(R), "I "); padDown(0);
+	want("L2 deletes", padDown(L2), "BS "); padDown(0);
+	want("Start enters", padDown(START), "RETURN "); padDown(0);
+	if (argc > 1) picture(argv[1], "buttons", 256, 192);
+	oskPadThumbs(false);
+	// Two fingers: one holds Shift, the other types; off the keys nothing is
+	unsigned const first = oskDraw(frame, 256, 256, 192);
+	finger(0, 20, 192 - 25, 256, 192); finger(1, 128, 192 - 8, 256, 192);
+	want("two fingers", padDown(0), "SHIFT SPACE ");
+	finger(1, 128, (int) first - 4, 256, 192);
+	want("a finger off the keys", padDown(0), "SHIFT ");
+	fingers[0][0] = fingers[1][0] = 0;
+	want("fingers lifted", padDown(0), "");
 	// The PC keyboard: held by libretro's codes; its 32-bit picture the same as the 16-bit one
 	static const struct OskPage* const pc[] = { &oskPcKeyboard, &oskPcNumbers };
 	oskUse(NULL, 0); oskUse(pc, 2); toggle();

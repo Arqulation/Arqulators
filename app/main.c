@@ -1283,7 +1283,7 @@ void localPad(unsigned port, struct NetPad* out) {
 		}
 	}
 	int x = 0, y = 0;
-	if (port == 0 && askedLately(pointerAsked) && touchPointer(&x, &y)) {
+	if (port == 0 && askedLately(pointerAsked) && touchPointer(0, &x, &y)) {
 		out->touching = true;
 		out->pointer[0] = (int16_t) x;
 		out->pointer[1] = (int16_t) y;
@@ -1314,10 +1314,11 @@ static int16_t inputState(unsigned port, unsigned device, unsigned index, unsign
 		sticksAsked = SDL_GetTicks();
 		return netRunning() ? netStick(port, index, id) : localStick(port, index, id);
 	}
-	if (device == RETRO_DEVICE_POINTER && index == 0) {
+	// (A second finger, for typing on a core's keyboard, only out of netplay, which doesn't carry it)
+	if (device == RETRO_DEVICE_POINTER && (index == 0 || (index == 1 && !netRunning()))) {
 		pointerAsked = SDL_GetTicks();
 		int x = 0, y = 0;
-		bool const down = netRunning() ? netPointer(port, &x, &y) : touchPointer(&x, &y);
+		bool const down = netRunning() ? netPointer(port, &x, &y) : touchPointer((int) index, &x, &y);
 		switch (id) {
 		case RETRO_DEVICE_ID_POINTER_X: return (int16_t) (down ? x : 0);
 		case RETRO_DEVICE_ID_POINTER_Y: return (int16_t) (down ? y : 0);

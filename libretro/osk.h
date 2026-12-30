@@ -11,6 +11,9 @@
 // The D-pad moves one highlight and A presses it. The sticks move two, one on each half of the keyboard, and
 // L2 and R2 press theirs, so two thumbs type. (A page with fewer than six keys in its longest row, a keypad,
 // has the one highlight, which either stick moves and either trigger presses.)
+// Without sticks, oskPadThumbs has two thumbs type on the buttons: the D-pad moves the left highlight and the
+// face buttons the right one, by where they are, and L and R press them. On a touch screen two fingers type on the
+// keys themselves, one holding Shift while the other types.
 // Everything it keeps between frames is in OSK_STATE_SIZE bytes of the save states, so run-ahead, rewind and
 // netplay replay it.
 
@@ -63,8 +66,11 @@ enum { OSK_PAGES_MOST = 8, OSK_KEYS_MOST = 128, OSK_STATE_SIZE = 40 };
 // are the ones it already has
 void oskUse(const struct OskPage* const* pages, unsigned count);
 bool oskHas(void);
-// Pad port's buttons and sticks as oskUpdate takes them; toggle is whether the core's button that opens the
-// keyboard is held. Only the toggle counts while the game has the pad.
+// Whether two thumbs type on the D-pad and the face buttons (an option of the core's; off at first)
+void oskPadThumbs(bool on);
+// Pad port's buttons and sticks, and the fingers on the picture (as last drawn), as oskUpdate takes them;
+// toggle is whether the core's button that opens the keyboard is held. Only the toggle counts while the game
+// has the pad.
 unsigned oskButtons(retro_input_state_t state, unsigned port, bool toggle);
 // A frame's buttons (OSK_*): opens or closes the keypad, moves its highlight, presses and latches keys
 void oskUpdate(unsigned buttons);

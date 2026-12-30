@@ -309,6 +309,8 @@ static void takeSetting(const char* key, const char* value) {
 		settings.showMessages = yes;
 	} else if (!strcmp(key, "swap_face_buttons")) {
 		settings.swapFaceButtons = yes;
+	} else if (!strcmp(key, "type_with_buttons")) {
+		settings.typeWithButtons = yes;
 	} else if (!strcmp(key, "quit_twice")) {
 		settings.quitTwice = yes;
 	} else if (!strcmp(key, "quit_hold")) {
@@ -438,6 +440,7 @@ void settingsWrite(void) {
 	}
 	fprintf(f, "fast_forward = %d\nshow_messages = %s\ntouch_controls = %s\nswap_face_buttons = %s\n", settings.fastForward,
 	        no[settings.showMessages], no[settings.touchControls], no[settings.swapFaceButtons]);
+	fprintf(f, "type_with_buttons = %s\n", no[settings.typeWithButtons]);
 	fprintf(f, "quit_twice = %s\nquit_hold = %d\n", no[settings.quitTwice], settings.quitHold);
 	for (int i = 0; i < PORTS; ++i) {
 		fprintf(f, "player_pad_%d = \"%s\"\nport_device_%d = %u\n", i + 1, settings.playerPads[i], i + 1,

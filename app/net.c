@@ -905,7 +905,7 @@ int16_t netStick(unsigned port, unsigned index, unsigned id) {
 
 bool netPointer(unsigned port, int* x, int* y) {
 	if (!netTogether) {
-		return touchPointer(x, y);
+		return touchPointer(0, x, y);
 	}
 	if (port >= PEERS || !roll.used[port][roll.running % RING].touching) {
 		return false;

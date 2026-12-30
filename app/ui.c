@@ -107,7 +107,7 @@ static const char* const keyRows[2][4] = {
 // The keyboard's last row: these, each a few keys wide.
 static const char* const keySpecials[] = { "Shift", "Space", "Delete", "Done" };
 // The controller's buttons that do the same from anywhere.
-static const char* const keySpecialButtons[] = { "L", "Y", "X", "Start" };
+static const char* const keySpecialButtons[2][4] = { { "L", "Y", "X", "Start" }, { "", "R2", "L2", "Start" } };
 
 // Waiting for a key or button to bind (a controller's alternate with alt). A stick binds once it has
 // been near its middle since then, so a stick still pushed from moving through the menu doesn't.
@@ -525,7 +525,8 @@ void openEntry(const char* title, const char* hint, const char* text, bool hidde
 	entry.hidden = hidden;
 	entry.done = done;
 	entry.row = entry.column = 0;
-	entry.shift = entry.hands = false;
+	entry.shift = false;
+	entry.hands = settings.typeWithButtons;
 	memset(entry.hand, 0, sizeof(entry.hand));
 	// In the middle of each half: S and K
 	entry.hand[0].row = entry.hand[1].row = 2;
@@ -757,6 +758,8 @@ static void activate(int delta) {
 
 static void entryDelete(void);
 static void entrySpace(void);
+static void entryPress(int button);
+static void entryRelease(int button);
 
 // The on-screen keyboard: 4 rows of 12 keys, then Shift, Space, Delete and Done.
 static void entryType(void) {
@@ -827,6 +830,46 @@ static void handStick(int side, bool vertical, int value) {
 		entry.hand[side].next = SDL_GetTicks() + HAND_DELAY_MS;
 	}
 	*now = v;
+}
+
+// With Two-Thumb Typing on Buttons, a controller's button b pressed or let go: the D-pad and the face buttons, by
+// where they are, move a highlight each, L and R type theirs, Start is Done and Select cancels. Whether it was one of them.
+static bool thumbButton(int b, bool down) {
+	static const struct {
+		int button, side, dx, dy;
+	} ways[] = {
+		{ SDL_CONTROLLER_BUTTON_DPAD_UP, 0, 0, -1 }, { SDL_CONTROLLER_BUTTON_DPAD_DOWN, 0, 0, 1 },
+		{ SDL_CONTROLLER_BUTTON_DPAD_LEFT, 0, -1, 0 }, { SDL_CONTROLLER_BUTTON_DPAD_RIGHT, 0, 1, 0 },
+		{ SDL_CONTROLLER_BUTTON_Y, 1, 0, -1 }, { SDL_CONTROLLER_BUTTON_A, 1, 0, 1 },
+		{ SDL_CONTROLLER_BUTTON_X, 1, -1, 0 }, { SDL_CONTROLLER_BUTTON_B, 1, 1, 0 },
+	};
+	for (int i = 0; i < 8; ++i) {
+		if (ways[i].button != b) {
+			continue;
+		}
+		int const side = ways[i].side;
+		entry.hand[side].dx = down ? ways[i].dx : 0;
+		entry.hand[side].dy = down ? ways[i].dy : 0;
+		if (down) {
+			handMove(side, ways[i].dx, ways[i].dy);
+			entry.hand[side].next = SDL_GetTicks() + HAND_DELAY_MS;
+		}
+		return true;
+	}
+	switch (b) {
+	case SDL_CONTROLLER_BUTTON_LEFTSHOULDER:
+	case SDL_CONTROLLER_BUTTON_RIGHTSHOULDER:
+		(down ? entryPress : entryRelease)(b == SDL_CONTROLLER_BUTTON_LEFTSHOULDER ? TYPE_LEFT : TYPE_RIGHT);
+		return true;
+	case SDL_CONTROLLER_BUTTON_START:
+	case SDL_CONTROLLER_BUTTON_BACK:
+		if (down) {
+			closeEntry(b == SDL_CONTROLLER_BUTTON_START);
+		}
+		return true;
+	default:
+		return false;
+	}
 }
 
 // Types with a button: the key under a highlight, a delete or a space.
@@ -1172,6 +1215,9 @@ bool uiEvent(const SDL_Event* event) {
 		return true;
 	}
 	case SDL_CONTROLLERBUTTONDOWN: {
+		if (entry.open && settings.typeWithButtons && thumbButton(event->cbutton.button, true)) {
+			return true;
+		}
 		// The Quit hotkey quits, and the Menu hotkey closes the menus. With the Hotkey on None, a button
 		// the menus use themselves stays theirs, so an action bound to it alone can't take them over.
 		int const b = event->cbutton.button;
@@ -1244,6 +1290,9 @@ bool uiEvent(const SDL_Event* event) {
 		return true;
 	}
 	case SDL_CONTROLLERBUTTONUP:
+		if (entry.open && settings.typeWithButtons && thumbButton(event->cbutton.button, false)) {
+			return true;
+		}
 		entryRelease(event->cbutton.button == menuButton(BUTTON_A) ? TYPE_A : event->cbutton.button == SDL_CONTROLLER_BUTTON_X ? TYPE_DELETE :
 		             event->cbutton.button == SDL_CONTROLLER_BUTTON_Y ? TYPE_SPACE : -1);
 		if (event->cbutton.button >= SDL_CONTROLLER_BUTTON_DPAD_UP && event->cbutton.button <= SDL_CONTROLLER_BUTTON_DPAD_RIGHT) {
@@ -1262,7 +1311,7 @@ bool uiEvent(const SDL_Event* event) {
 			int const side = event->caxis.axis == SDL_CONTROLLER_AXIS_TRIGGERRIGHT;
 			bool const now = event->caxis.value > 16384;
 			if (entry.open && now != pulled[side]) {
-				(now ? entryPress : entryRelease)(side ? TYPE_RIGHT : TYPE_LEFT);
+				(now ? entryPress : entryRelease)(settings.typeWithButtons ? (side ? TYPE_SPACE : TYPE_DELETE) : side ? TYPE_RIGHT : TYPE_LEFT);
 			} else if (now && !pulled[side]) {
 				if (inBrowser()) {
 					shoulder.way = side ? 1 : -1;
@@ -1723,10 +1772,10 @@ static void drawEntry(int width, int height, int u) {
 			char label[24];
 			if (r < 4) {
 				snprintf(label, sizeof(label), "%c", keyRows[entry.shift][r][c]);
-			} else if (lastInputPad && !lastInputTouch) {
+			} else if (lastInputPad && !lastInputTouch && keySpecialButtons[settings.typeWithButtons][c / 3][0]) {
 				// The button that does it from anywhere, small in its corner
 				int const small = keySize * 3 / 4;
-				textDraw(FACE_BODY, small, rect->x + u / 3, rect->y + (rect->h - small) / 2, on ? onPill : accent, keySpecialButtons[c / 3]);
+				textDraw(FACE_BODY, small, rect->x + u / 3, rect->y + (rect->h - small) / 2, on ? onPill : accent, keySpecialButtons[settings.typeWithButtons][c / 3]);
 				snprintf(label, sizeof(label), "%s", keySpecials[c / 3]);
 			} else {
 				snprintf(label, sizeof(label), "%s", keySpecials[c / 3]);
@@ -1744,7 +1793,12 @@ static void drawEntry(int width, int height, int u) {
 		{ "B", true, "Esc", "Cancel", "Cancel", HINT_CANCEL, HINT_CANCEL },
 		{ "Start", false, "Ctrl+V", "Done", "Paste", HINT_DONE, HINT_PASTE },
 	};
-	drawHints(x, y, u, keyboardHints, 4);
+	static const struct Hint thumbHints[] = {
+		{ "L / R", false, "Enter", "Type", "Done", HINT_TYPE, HINT_DONE },
+		{ "Select", false, "Esc", "Cancel", "Cancel", HINT_CANCEL, HINT_CANCEL },
+		{ "Start", false, "Ctrl+V", "Done", "Paste", HINT_DONE, HINT_PASTE },
+	};
+	drawHints(x, y, u, settings.typeWithButtons ? thumbHints : keyboardHints, settings.typeWithButtons ? 3 : 4);
 }
 
 // Asks for the key or button to bind, over the menu.

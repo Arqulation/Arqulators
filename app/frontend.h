@@ -175,6 +175,8 @@ struct Settings {
 	// Swap A/B and X/Y: off, A is the right face button, as on a Game Boy and in RetroArch; on, A is
 	// the bottom one, on every controller.
 	bool swapFaceButtons;
+	// The keyboard for typing in the menus: two thumbs on the D-pad and face buttons, for a pad without sticks
+	bool typeWithButtons;
 	// Quit Twice: the Quit hotkey's first press only asks for another. Quit Hold: the seconds (0 to 5) the
 	// controller's quitting press is held, so a quick press of its buttons reaches the game.
 	bool quitTwice;
@@ -484,7 +486,7 @@ bool touchEvent(const SDL_Event* event);
 // The pointer the core reads: a finger on the game's picture that didn't come down on a control, or
 // the mouse's left button there, -0x7FFF to 0x7FFF across the picture each way. False while nothing
 // points.
-bool touchPointer(int* x, int* y);
+bool touchPointer(int which, int* x, int* y);
 
 // second.c: a core's second screen on a second display (app-hooks.h's secondScreen). Whether it's
 // wanted (the setting, the hook, two displays) and open; drawn after each frame; where the main
