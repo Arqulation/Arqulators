@@ -211,7 +211,7 @@ static void stubWriteBack(struct A64* e, unsigned which)
 	}
 }
 
-// Turbo: the CPU in x[c], its state written, goes back to C in the middle of a block: the place and that
+// Turbo and Fast: the CPU in x[c], its state written, goes back to C in the middle of a block: the place and that
 // state kept (sh2.h jit_again), so it goes on there if nothing has changed by then.
 static void emitPlaceKept(struct A64* e, int c)
 {
@@ -502,7 +502,6 @@ void backendStubs(void)
 	// Resume: a CPU's registers again after the other's turn, then on where it left (jit_back).
 	for (unsigned w = 0; w < 2; w++) {
 		StubResume[w] = e->p;
-		ResumeStub[w] = e->p;
 		if (Turn && w == 0) {
 			a64_ldr_w(e, 10, RMEMP, 0);
 			a64_ldr_w(e, 11, RC, OFF(jit_bus));
@@ -511,6 +510,8 @@ void backendStubs(void)
 			a64_str_w(e, 10, RMEMP, 0);
 			a64_str_w(e, WZR, RC, OFF(jit_held));
 		}
+		// (From C: the bus time is as it left it.)
+		ResumeStub[w] = e->p;
 		emitReload(e, w);
 		a64_ldr_w(e, RSNAP, RC, OFF(jit_snap));
 		a64_ldr_x(e, RPAGE, RC, OFF(jit_page));
@@ -594,7 +595,7 @@ void backendStubs(void)
 			a64_mov_w(e, 1, RSNAP);
 			a64_blr(e, 9);
 			a64_patch(noMat, e->p);
-			if (Lean) {
+			if (Lean || FAST) {
 				emitPlaceKept(e, RC);
 			}
 			toExit[nExit++] = a64_b(e);
@@ -615,7 +616,7 @@ void backendStubs(void)
 			a64_patch(none, e->p);
 			a64_mov_x_imm(e, 16, (uintptr_t) SlaveCatchUp);
 			a64_call_c(e, 16);
-			if (Lean) {
+			if (Lean || FAST) {
 				a64_cmp_w_imm(e, 0, 2);
 				a64ins* const notKept = a64_bcond(e, A64_NE);
 				a64_mov_x_imm(e, 10, (uintptr_t) StubResume[1]);
@@ -658,7 +659,7 @@ void backendStubs(void)
 			}
 		} else {
 			a64_ldr_w(e, 10, RC, OFF(jit_drop));
-			out[nout++] = a64_cbnz_w(e, 10);
+			dropped = a64_cbnz_w(e, 10);
 		}
 		if (w == 0 && Turn) {
 			a64_ldr_w(e, 10, RC, OFF(DMA_PenaltyKludgeAccum));
@@ -753,6 +754,23 @@ void backendStubs(void)
 		}
 		for (unsigned i = 0; i < nout; i++) {
 			a64_patch(out[i], e->p);
+		}
+		if (FAST) {
+			// Out for an event or a timer: its place kept, to go on there after.
+			a64_str_w(e, RSNAP, RC, OFF(jit_snap));
+			a64_str_x(e, RPAGE, RC, OFF(jit_page));
+			a64_str_x(e, 30, RC, OFF(jit_back));
+			stubWriteBack(e, w);
+			a64ins* const written = a64_cbz_x(e, 9);
+			a64_mov_x(e, 0, RC);
+			a64_mov_w(e, 1, RSNAP);
+			a64_blr(e, 9);
+			a64_patch(written, e->p);
+			emitPlaceKept(e, RC);
+			toExit[nExit++] = a64_b(e);
+		}
+		if (!Lean) {
+			a64_patch(dropped, e->p);
 		}
 		a64ins* lazy = a64_cbnz_x(e, 9);
 		a64_patch(a64_b(e), StubExitMem[w]);
@@ -1346,19 +1364,22 @@ struct Ctx {
 	bool checkNext;
 	bool missed;        // a fetch since the last boundary may have found a changed word (x29 bit 0)
 	unsigned srChecks;  // boundaries until exceptions pending are looked for after an LDC to SR
-	// Turbo: a branch back to the block's start stays in the block, its registers kept (loop: as they
+	// A branch back to the block's start stays in the block, its registers kept (loop: as they
 	// are at the head; not known until the block has been compiled once, which ends at `again`).
 	const struct Regs* loop;
 	a64ins* head;
 	bool again;
 	struct Regs end;
-	// Turbo: branches to places further on in the block, by the registers and timestamp they leave with.
+	// Branches to places further on in the block, by the registers and timestamp they leave with, and what
+	// Fast knows there of the waits and the exceptions pending.
 	struct Join {
 		uint32_t at;
 		a64ins* site;
 		struct Regs regs;
 		uint16_t tsPend;
 		bool wrote;
+		uint16_t wbDone;
+		bool repZero, snapZero, snapIsRep, maBehind;
 	} joins[8];
 	unsigned njoins;
 	uint32_t at;  // the instruction being compiled
@@ -3384,13 +3405,17 @@ static void emitOnLazy(struct Ctx* x, uint32_t T, bool snap)
 {
 	const uint16_t wT = wordAt(T);
 	const struct State on = { true, T + 4, wT | (uint32_t) Decode[wT] << 24, wordAt(T + 2), false };
-	if (Lean && !x->joined && T >= x->at + 4 && T - x->at <= 96 && x->njoins < sizeof(x->joins) / sizeof(x->joins[0]) &&
-	    !x->coldBack && !x->checkNext && !x->missed && !x->srChecks) {
+	if (snap && !Lean) {
+		emitSnap(x);
+	}
+	if (KEEPS && !x->joined && T >= x->at + 4 && T - x->at <= 96 && x->njoins < sizeof(x->joins) / sizeof(x->joins[0]) &&
+	    (FAST || (!x->coldBack && !x->checkNext && !x->missed && !x->srChecks))) {
 		// Further on in the block, if it gets there (turboJoin).
-		x->joins[x->njoins++] = (struct Join) { T, (a64_b)(&x->e), x->regs, x->tsPend, x->wrote };
+		x->joins[x->njoins++] = (struct Join) { T, (a64_b)(&x->e), x->regs, x->tsPend, x->wrote,
+		                                        x->wbDone, x->repZero, x->snapZero, x->snapIsRep, x->maBehind };
 		return;
 	}
-	if (Lean && T == x->pageAddr) {
+	if (KEEPS && T == x->pageAddr) {
 		// Round the block again.
 		if (!x->loop) {
 			if (!x->again) {
@@ -3404,9 +3429,6 @@ static void emitOnLazy(struct Ctx* x, uint32_t T, bool snap)
 		a64_patch(a64_b(&x->e), x->head);
 		a64_br(&x->e, 17);   // (not reached: marks the block's end for the check in compile())
 		return;
-	}
-	if (snap && !Lean) {
-		emitSnap(x);
 	}
 	if (KEEPS) {
 		regsFlush(x);
@@ -3593,6 +3615,16 @@ static void emitPollRound(struct Ctx* x, const struct Poll* p, uint32_t head, bo
 }
 #endif
 
+// What's known where a join leaves, as the main path's (Fast).
+static void joinKnown(struct Ctx* x, const struct Join* j)
+{
+	x->wbDone = j->wbDone;
+	x->repZero = j->repZero;
+	x->snapZero = j->snapZero;
+	x->snapIsRep = j->snapIsRep;
+	x->maBehind = j->maBehind;
+}
+
 // The joins to A, where the main path is now (dead: it isn't, the place is only branched to).
 static void turboJoin(struct Ctx* x, uint32_t A, bool dead)
 {
@@ -3605,6 +3637,7 @@ static void turboJoin(struct Ctx* x, uint32_t A, bool dead)
 		x->regs = x->joins[i].regs;
 		x->tsPend = x->joins[i].tsPend;
 		x->wrote = x->joins[i].wrote;
+		joinKnown(x, &x->joins[i]);
 	}
 	turboMeet(x, A);
 	const struct Regs regs = x->regs;
@@ -3619,6 +3652,11 @@ static void turboJoin(struct Ctx* x, uint32_t A, bool dead)
 			continue;
 		}
 		wrote &= j->wrote;
+		x->wbDone &= j->wbDone;
+		x->repZero &= j->repZero;
+		x->snapZero &= j->snapZero;
+		x->snapIsRep &= j->snapIsRep;
+		x->maBehind &= j->maBehind;
 		// (Out of line, unless there's nothing to do.)
 		x->e = x->cold;
 		x->tsPend = 0;
@@ -4147,6 +4185,7 @@ static void* compileBlock(struct Sh2* c, unsigned which, void** fast, const stru
 		x.regs = j->regs;
 		x.tsPend = j->tsPend;
 		x.wrote = j->wrote;
+		joinKnown(&x, j);
 		(a64_patch)(j->site, e->p);
 		emitOnLazy(&x, j->at, false);
 	}

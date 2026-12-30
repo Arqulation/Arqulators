@@ -267,7 +267,8 @@ struct Sh2 {
 	void* jit_page;   // x21 while switched out
 	void* jit_mat;    // writes its pipeline state if both go back to C while it's switched out
 	void* jit_back;   // where its code goes on after the other CPU's turn
-	// Turbo's slave, back in C at its turn's end: where its code goes on if nothing changes first (these).
+	// Turbo's slave and either of Fast's, back in C at a turn's end or for an event: where its code goes on if
+	// nothing changes first (these).
 	void* jit_again;
 	uint32_t jit_again_pc, jit_again_id, jit_again_if;
 	int32_t jit_again_ts;

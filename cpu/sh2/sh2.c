@@ -3137,6 +3137,9 @@ static __attribute__((cold)) void loadedCheck(struct Sh2* c)
 
 void sh2StateAction(struct Sh2* c, SH2_STATE* sm, bool load)
 {
+	if (load) {
+		c->jit_again = NULL;
+	}
 	IDLE_HOOK(c);
 	// The CPU's state up to its fixed identity (which, event, vector function).
 	if (load) {

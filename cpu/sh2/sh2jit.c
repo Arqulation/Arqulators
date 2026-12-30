@@ -183,6 +183,33 @@ static bool placeKept(struct Sh2* c)
 	return true;
 }
 
+#if defined(__aarch64__)
+#define FAST (!Lean && SH2_MODE == SH2_MODE_FAST)
+
+// Fast: the same for either CPU, back in C for an event, a timer or the other's turn. What it does there is the
+// same in the block it left as in one compiled from where it is, which there would be for nearly every
+// instruction: the copies crowd the caches. (Not with an exception pending: the block takes it that there's none.)
+static bool fastPlaceKept(struct Sh2* c)
+{
+	void* const at = c->jit_again;
+	c->jit_again = NULL;
+	if (!at || c->jit_drop || c->EPending || (c->Pipe_ID & 0x80FF0000) || c->timestamp != c->jit_again_ts || c->PC != c->jit_again_pc || c->Pipe_ID != c->jit_again_id || c->Pipe_IF != c->jit_again_if) {
+		return false;
+	}
+	// (The run loop's calls each run an instruction at least, and a block from its start does; the way back looks
+	// at the limit first.)
+	if (c == &CPU[0] ? SH7095_mem_timestamp >= *c->jit_next_event || c->timestamp >= c->jit_turn_until || c->DMA_PenaltyKludgeAccum : c->timestamp >= CPU[0].timestamp) {
+		return false;
+	}
+	c->jit_back = at;
+	WordCpu = c;
+	return true;
+}
+#else
+#define FAST false
+#define fastPlaceKept(c) false
+#endif
+
 // The slave's catch-up when it has no native code to go on with (from the master's Switch stub):
 // interpreter steps as the run loop does, until it catches up (0) or there's a block for its state
 // (1, then into it through Dispatch), or it goes on in the one it left (2).
@@ -204,7 +231,7 @@ int SlaveCatchUp(void)
 			break;
 		}
 		if (s->timestamp < s->FRT_WDT_NextTS) {
-			if (Lean && placeKept(s)) {
+			if ((Lean && placeKept(s)) || (FAST && fastPlaceKept(s))) {
 				return 2;
 			}
 			if (lookupOrCompile(s, 1, false)) {
@@ -2020,6 +2047,13 @@ static inline __attribute__((always_inline)) bool jitRun(struct Sh2* c, unsigned
 		return true;
 	}
 #endif
+#if defined(__aarch64__)
+	if (!turbo && FAST && c->jit_again && fastPlaceKept(c)) {
+		StatRuns++;
+		EnterStub(c, ResumeStub[which]);
+		return true;
+	}
+#endif
 	struct Entry* en = lookupOrCompile(c, which, mayFlush);
 	if (!en) {
 		noteInterp(c);
@@ -2077,7 +2111,7 @@ void sh2JitSettle(struct Sh2* c)
 			((void (*)(struct Sh2*, uint32_t)) c->jit_mat)(c, c->jit_snap);
 #endif
 		}
-		if (Lean && c == &CPU[1]) {
+		if (FAST || (Lean && c == &CPU[1])) {
 			// (Its place kept, as the Exit stub does.)
 			c->jit_again = c->jit_back;
 			c->jit_again_pc = c->PC;
