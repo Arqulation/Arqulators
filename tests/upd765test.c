@@ -625,6 +625,21 @@ int main(void) {
 	open();
 	others();
 
+	// A read's execution shows in the status a little after the command, and well before the first byte
+	open();
+	static const uint8_t readOne[] = { 0x46, 0, 0, 0, 0xC1, 2, 0xC1, 0x2A, 0xFF };
+	for (unsigned i = 0; i < sizeof(readOne); i++) {
+		wait();
+		upd765Write(&f, &d, readOne[i]);
+	}
+	upd765Run(&f, &d, 52000);
+	check("not at once", upd765Status(&f), 0x50);
+	upd765Run(&f, &d, 48000);
+	check("but before the first byte", upd765Status(&f), 0x70);
+	uint8_t const wanted = wait();
+	upd765Read(&f);
+	check("the first byte, and between it and the next", wanted << 8 | upd765Status(&f), 0xF070);
+
 	// A spoilt state, its head far behind the disk: what ends there takes no time, and the other drive's seek goes on
 	// at its own pace
 	open();
