@@ -71,7 +71,7 @@ Balanced should match it, Fast should stay close to it.
 3. Other emulators and FPGA cores are not evidence. They show where to look, and two of them disagreeing
    is a reason to go to the manual or a test. FPGA cores (MiSTer and others) may be read for their
    behaviour and noted; their code is never copied or translated, whatever its license.
-4. Every disagreement between sources, or between two implementations, is reported to Jake, who
+4. Every disagreement between sources, or between two implementations, is reported to the maintainer, who
    decides. None is settled quietly.
 
 ## Changing shared code
