@@ -4212,7 +4212,16 @@ static unsigned MasterAway;
 
 #ifdef SH2_QUICK
 static bool haltSkip(struct Sh2* c, int32_t until, bool ticks);
+#ifdef __clang__
+// (Its look for variables used before they're set takes gigabytes over that many labels jumped to by address.)
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wuninitialized"
+#pragma clang diagnostic ignored "-Wconditional-uninitialized"
+#endif
 #include "sh2quick.inc"
+#ifdef __clang__
+#pragma clang diagnostic pop
+#endif
 
 // runTurns() with the quick loop, for Fast and Turbo: the plain steps are left to a CPU that's being looked at
 // for a wait loop.
