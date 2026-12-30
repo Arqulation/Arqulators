@@ -12,7 +12,8 @@
 //
 //   V810JIT_NAME(x)         x with the machine's prefix
 //   V810JIT_BUS             the machine's type
-//   V810JIT_ENV             the name of the environment variable that turns it off with 0. With STATS, SMALL and DUMP
+//   V810JIT_ENV             the name of the environment variable that turns it off with 0, and with 2 has it make
+//                           operations where it could make code. With STATS, SMALL and DUMP
 //                           after it: 1 tells what it did, 1 gives it little code memory, a folder gets each block's code
 //   V810JIT_CPU(m)          its struct V810*
 //   V810JIT_SLOT(m)         its struct Jit*, as a place to keep it: NULL without one
@@ -310,7 +311,7 @@ static void removeBlock(struct Jit* j, struct Block* b) {
 	}
 	for (struct Link* l = b->incoming; l; l = l->next) {
 		l->to = NULL;
-		backendLink(l->site, l->stub);
+		linkTo(j, l->site, l->stub);
 	}
 	b->incoming = NULL;
 	for (unsigned n = 0; n < b->outs; n++) {
@@ -324,7 +325,7 @@ static void removeBlock(struct Jit* j, struct Block* b) {
 				*at = l->next;
 			}
 			l->to = NULL;
-			backendLink(l->site, l->stub);
+			linkTo(j, l->site, l->stub);
 		}
 	}
 	if (inRam(b->pc) && !b->careful) {
@@ -603,7 +604,7 @@ static struct Block* compile(struct Jit* j, uint32_t key, bool careful) {
 #endif
 	}
 	b->bytes = malloc(b->seen - pc);
-	b->out = calloc(links + 2, sizeof *b->out);
+	b->out = calloc((links + 2) * EITHER(j, 1, 2), sizeof *b->out); // (operations have a block's instructions twice)
 	if (!b->bytes || !b->out) {
 		free(b->bytes);
 		free(b->out);
@@ -614,7 +615,7 @@ static struct Block* compile(struct Jit* j, uint32_t key, bool careful) {
 	for (unsigned tries = 0; ; tries++) {
 		const uint8_t* const hot = j->hot;
 		const uint8_t* const cold = j->cold;
-		if (j->hotEnd - hot >= HOT_ROOM && j->coldEnd - cold >= COLD_ROOM && backendCompile(j, b, in, count, most)) {
+		if (j->hotEnd - hot >= HOT_ROOM && j->coldEnd - cold >= COLD_ROOM && EITHER(j, backendCompile(j, b, in, count, most), opsCompile(j, b, in, count, most))) {
 			b->size = (uint32_t) ((j->hot - hot) + (j->cold - cold));
 			break;
 		}
@@ -798,19 +799,19 @@ static uint64_t jitHelpStep(V810JIT_BUS* f, uint32_t pc, uint32_t next) {
 	struct V810* const c = V810JIT_CPU(f);
 	c->clock += j->h.info & 0xFFFF;
 	c->pc = pc;
-	c->psw = (c->psw & ~15u) | backendPsw(j->h.flags);
+	c->psw = (c->psw & ~15u) | pswOf(j, j->h.flags);
 	c->loaded = false;
 	c->stored = 0;
 #ifdef V810_OWN_BUS
 	V810JIT_SET_BEFORE(f, j->h.after);
 #endif
 	V810JIT_STEP(f);
-	j->h.flags = backendFlags(c->psw);
+	j->h.flags = flagsOf(j, c->psw);
 	uint64_t const leave = settle(j);
 	if (leave) {
 		return leave;
 	}
-	return c->pc != next ? j->h.room -= j->h.info & 0xFFFF, UINT64_C(1) << 32 : 0;
+	return c->pc != next || oddFlags(j, c->psw) ? j->h.room -= j->h.info & 0xFFFF, UINT64_C(1) << 32 : 0;
 }
 
 // Has every block that ends in a loop's branch compiled again: one may lead into the loop, and others start inside it,
@@ -828,7 +829,7 @@ static void compileLoopAgain(struct Jit* j, uint32_t at, bool idle) {
 static uint64_t jitHelpAgain(V810JIT_BUS* f, uint32_t from) {
 	struct Jit* const j = V810JIT_SLOT(f);
 	struct V810* const c = V810JIT_CPU(f);
-	c->psw = (c->psw & ~15u) | backendPsw(j->h.flags);
+	c->psw = (c->psw & ~15u) | pswOf(j, j->h.flags);
 	c->loaded = false;
 	c->stored = 0;
 #ifdef V810_OWN_BUS
@@ -919,7 +920,7 @@ bool V810JIT_NAME(Run)(V810JIT_BUS* f) {
 	if (c->adtre != j->trap) {
 		moveTrap(j, c->adtre);
 	}
-	if (c->halted || c->dead || (c->psw & V810_AE && pc == c->adtre) || !V810JIT_SOURCE(f, pc) || V810JIT_WANTED(f)) {
+	if (c->halted || c->dead || (c->psw & V810_AE && pc == c->adtre) || !V810JIT_SOURCE(f, pc) || V810JIT_WANTED(f) || oddFlags(j, c->psw)) {
 		j->refused[c->halted ? 0 : c->psw & V810_AE ? 6 : !V810JIT_SOURCE(f, pc) ? 7 : 2]++;
 		return false;
 	}
@@ -958,14 +959,14 @@ bool V810JIT_NAME(Run)(V810JIT_BUS* f) {
 		j->killed = false;
 		j->h.limit = V810JIT_LIMIT(f);
 		j->h.room = V810JIT_LIMIT(f) - c->clock;
-		j->h.flags = backendFlags(c->psw);
+		j->h.flags = flagsOf(j, c->psw);
 		j->h.link = j->h.raw = 0;
 		j->entries++;
 		j->enter(j->map, code);
 		c->clock = (int32_t) ((uint32_t) j->h.limit - (uint32_t) j->h.room);
 		if (!j->h.raw) {
 			c->pc = j->h.pc;
-			c->psw = (c->psw & ~15u) | backendPsw(j->h.flags);
+			c->psw = (c->psw & ~15u) | pswOf(j, j->h.flags);
 #ifdef V810_OWN_BUS
 			V810JIT_SET_BEFORE(f, j->h.after);
 #else
@@ -998,7 +999,7 @@ bool V810JIT_NAME(Run)(V810JIT_BUS* f) {
 			way->to = to;
 			way->next = to->incoming;
 			to->incoming = way;
-			backendLink(way->site, to->entry);
+			linkTo(j, way->site, to->entry);
 		}
 		code = to->entry;
 		if (c->clock >= V810JIT_LIMIT(f)) {
@@ -1024,7 +1025,7 @@ bool V810JIT_NAME(Run)(V810JIT_BUS* f) {
 		if (twin) {
 			b->twin = twin;
 			twin->twin = b;
-			backendLink(b->late, twin->entry);
+			linkTo(j, b->late, twin->entry);
 			return true; // to go into it
 		}
 	}
@@ -1051,7 +1052,16 @@ bool V810JIT_NAME(Init)(V810JIT_BUS* f) {
 	for (unsigned n = 0; n < 64; n++) {
 		j->idle[n] = j->notIdle[n] = 1;
 	}
+#if V810JIT_OPS
+	bool ready = false;
+#if V810JIT_NATIVE
+	ready = j->lookup && !(set && *set == '2') && backendInit(j);
+#endif
+	j->ops = !ready;
+	if (!j->lookup || (!ready && !opsInit(j))) {
+#else
 	if (!j->lookup || !backendInit(j)) {
+#endif
 		free(j->lookup);
 		free(j);
 		return false;
@@ -1087,13 +1097,25 @@ void V810JIT_NAME(Free)(V810JIT_BUS* f) {
 		fprintf(stderr, "\n");
 	}
 	flush(j);
-	backendFree(j);
+#if V810JIT_NATIVE
+	if (!j->ops) {
+		backendFree(j);
+	}
+#endif
+	if (j->ops) {
+		free(j->code);
+	}
 	free(j->links);
 	free(j->lookup);
 	free(j);
 	V810JIT_SLOT(f) = NULL;
 }
 
+#if V810JIT_NATIVE
 #include "v810jit-a64.inc"
+#endif
+#if V810JIT_OPS
+#include "v810ops.inc"
+#endif
 
 #endif

@@ -147,6 +147,7 @@ struct Jit {
 	} loops[1024];             // outside the RAM, by every 16 bytes of them
 #endif
 	bool killed;
+	bool ops;            // its blocks are operations (v810ops.inc)
 	void (*enter)(void* map, void* code);
 	bool stats;
 	uint64_t compiled, carefuls, revived, kills, reclaims, flushes, entries, stepped, exits[4], refused[8], ends[64], skips, helped[V810JIT_KINDS * 2];
@@ -192,10 +193,47 @@ static uint64_t jitHelpJumped(V810JIT_BUS* f, uint32_t a, uint32_t none);
 #endif
 #endif
 
-// Backend
+// Backends: code of the host's own (v810jit-a64.inc), and operations (v810ops.inc)
+#if V810JIT_NATIVE
 static bool backendInit(struct Jit* j);
 static void backendFree(struct Jit* j);
 static bool backendCompile(struct Jit* j, struct Block* b, const struct Inst* in, unsigned count, unsigned worst);
 static void backendLink(uint8_t* site, const void* to);
 static uint32_t backendFlags(uint32_t psw);  // to the host's
 static uint32_t backendPsw(uint32_t flags);  // and back
+#endif
+#if V810JIT_OPS
+static bool opsInit(struct Jit* j);
+static bool opsCompile(struct Jit* j, struct Block* b, const struct Inst* in, unsigned count, unsigned worst);
+static void opsLink(uint8_t* site, const void* to);
+#endif
+
+#if V810JIT_NATIVE && V810JIT_OPS
+#define EITHER(j, native, ops_) ((j)->ops ? (ops_) : (native))
+#elif V810JIT_OPS
+#define EITHER(j, native, ops_) (ops_)
+#else
+#define EITHER(j, native, ops_) (native)
+#endif
+
+static inline void linkTo(const struct Jit* j, uint8_t* site, const void* to) {
+	(void) j;
+	EITHER(j, backendLink(site, to), opsLink(site, to));
+}
+
+static inline uint32_t flagsOf(const struct Jit* j, uint32_t psw) {
+	(void) j;
+	return EITHER(j, backendFlags(psw), psw & 15);
+}
+
+static inline uint32_t pswOf(const struct Jit* j, uint32_t flags) {
+	(void) j;
+	return EITHER(j, backendPsw(flags), flags);
+}
+
+// Operations can't have Z and S both set, which only a program that puts them there itself does
+static inline bool oddFlags(const struct Jit* j, uint32_t psw) {
+	(void) j;
+	(void) psw;
+	return EITHER(j, false, (psw & (V810_Z | V810_S)) == (V810_Z | V810_S));
+}
