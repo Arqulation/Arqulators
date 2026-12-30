@@ -197,7 +197,7 @@ int main(int argc, char** argv) {
 		bool const same = !memcmp(light + first * 256, dark + first * 256, (192 - first) * 256 * sizeof(*light));
 		if (same == (through != 0)) { printf("opacity: the picture %s\n", through ? "is hidden" : "shows"); failures++; }
 	}
-	// The PC keyboard: held by libretro's codes; its 32-bit picture the same as the 16-bit one
+	// The PC keyboard: held by libretro's codes; its 32-bit picture the 16-bit one's, to a step of rounding
 	static const struct OskPage* const pc[] = { &oskPcKeyboard, &oskPcNumbers };
 	oskUse(NULL, 0); oskUse(pc, 2); toggle();
 	held(OSK_LEFT_PRESS | OSK_ERASE);
@@ -208,9 +208,25 @@ int main(int argc, char** argv) {
 	if (oskDraw32(wide, 322, 321, 241) != top || top < 80 || top > 200) { printf("the panel's top: %u\n", top); failures++; }
 	for (unsigned i = 0; i < 322 * 241; i++) {
 		bool const inside = i / 322 >= top && i % 322 < 321;
-		if ((wide[i] >> 24 == 0xFF) != inside || (wide[i] >> 19 & 31) != narrow[i] >> 11 || (wide[i] >> 10 & 63) != (narrow[i] >> 5 & 63)) { printf("pixel %u: %x %x\n", i, wide[i], narrow[i]); failures++; break; }
+		if ((wide[i] >> 24 == 0xFF) != inside || abs((int) (wide[i] >> 19 & 31) - (narrow[i] >> 11)) > 1 || abs((int) (wide[i] >> 10 & 63) - (narrow[i] >> 5 & 63)) > 1) { printf("pixel %u: %x %x\n", i, wide[i], narrow[i]); failures++; break; }
 	}
 	if (argc > 1) { held(0); picture(argv[1], "pc", 320, 240); picture(argv[1], "pc", 640, 480); held(OSK_NEXT); held(0); picture(argv[1], "pcnum", 320, 240); picture(argv[1], "pc2", 256, 224); }
+	// 480 by 272: of double width for narrow pixels, not where they are square; a finger finds the key it is on in both
+	static uint16_t panel[480 * 272];
+	oskUse(NULL, 0); oskUse(pc, 2); toggle();
+	for (unsigned square = 0; square < 2; square++) {
+		oskSquarePixels(square != 0);
+		memset(panel, 0, sizeof(panel));
+		unsigned const from = oskDraw(panel, 480, 480, 272);
+		bool doubled = true;
+		for (unsigned i = from * 480; i < 480 * 272; i += 2) doubled = doubled && panel[i] == panel[i + 1];
+		if (doubled == (square != 0)) { printf("square pixels %u: letters %s\n", square, doubled ? "of double width" : "not doubled"); failures++; }
+		finger(0, 470, (int) from + 14, 480, 272); padDown(0);
+		if (!oskHeld(OSK_PC, RETROK_DELETE)) { printf("square pixels %u, a finger at the right edge: %s\n", square, down); failures++; }
+		fingers[0][0] = 0; padDown(0);
+		if (argc > 1) picture(argv[1], square ? "pcsquare" : "pcnarrow", 480, 272);
+	}
+	oskSquarePixels(false);
 	// Shift held shows its labels, as a keyboard with those alone looks; the other Shift its own, and one without any the plain
 	static const struct OskKey layers[] = { KEY("SHIFT\n\1", 0, 0, 4), KEY("SYM\n\2", 0, 4, 4), KEY("1\n!", 0, 8, 2), KEY("6\n\3\n&", 0, 10, 2), KEY("A\n\nDEL", 0, 12, 4), KEY("B", 0, 16, 2) },
 		said[3][6] = { { KEY("SHIFT", 0, 0, 4), KEY("SYM", 0, 4, 4), KEY("1", 0, 8, 2), KEY("6", 0, 10, 2), KEY("A", 0, 12, 4), KEY("B", 0, 16, 2) },

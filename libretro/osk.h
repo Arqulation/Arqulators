@@ -87,6 +87,10 @@ void oskForEachDown(void (*press)(const struct OskKey*));
 bool oskHeld(uint8_t target, uint32_t code);
 // How much of the picture the keys hide, in percent: 75 unless set, 100 for keys nothing shows through.
 void oskOpacity(unsigned percent);
+// Whether the picture's pixels are square whatever its size, as on a phone or a toy with a panel of its own.
+// Unless set, a picture 480 or more wide but under 400 high is taken for an old computer's, whose pixels are
+// narrow, and gets keys and letters of double width.
+void oskSquarePixels(bool square);
 // Draws the keypad over the bottom of a frame (RGB565, or XRGB8888 with its top byte 0xFF; its rows stride
 // pixels apart) and returns the first row it covers, height when it's closed. The picture shows through, so
 // the frame has to be drawn anew each time; a core whose picture is on the GPU sets oskOpacity(100), when every
