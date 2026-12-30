@@ -39,14 +39,16 @@ static struct {
 // Where each stick is pushed, -1 to 1 each way.
 static float sticks[2][2];
 // The finger or mouse button pointing at the picture, and where, in the renderer's pixels; a tap
-// counts as held until heldUntil, so the core sees it however quickly it lifts.
+// counts as held until heldUntil, so the core sees it however quickly it lifts. A second finger, for typing with
+// two on a core's keyboard, points the same way.
 enum { TAP_MS = 50 };
 static struct {
 	SDL_FingerID id;
 	bool down, mouse;
 	float x, y;
 	Uint32 heldUntil;
-} pointer;
+} pointers[2];
+#define pointer pointers[0]
 
 enum Shape { ROUND, PILL, CROSS, STICK };
 
@@ -218,15 +220,15 @@ static bool overPicture(float x, float y) {
 	return x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;
 }
 
-bool touchPointer(int* x, int* y) {
-	if (secondPointer(x, y)) {
+bool touchPointer(int which, int* x, int* y) {
+	if (which == 0 && secondPointer(x, y)) {
 		return true;
 	}
 	SDL_Rect const r = app.pictureRect;
-	if ((!pointer.down && SDL_TICKS_PASSED(SDL_GetTicks(), pointer.heldUntil)) || !overGame() || r.w <= 0 || r.h <= 0) {
+	if ((!pointers[which].down && SDL_TICKS_PASSED(SDL_GetTicks(), pointers[which].heldUntil)) || !overGame() || r.w <= 0 || r.h <= 0) {
 		return false;
 	}
-	float const px = (pointer.x - r.x) / r.w * 2 - 1, py = (pointer.y - r.y) / r.h * 2 - 1;
+	float const px = (pointers[which].x - r.x) / r.w * 2 - 1, py = (pointers[which].y - r.y) / r.h * 2 - 1;
 	*x = (int) (SDL_max(-1.0f, SDL_min(1.0f, px)) * 0x7FFF);
 	*y = (int) (SDL_max(-1.0f, SDL_min(1.0f, py)) * 0x7FFF);
 	return true;
@@ -280,7 +282,7 @@ bool touchEvent(const SDL_Event* event) {
 	}
 	if (!overGame()) {
 		release();
-		pointer.down = false;
+		pointers[0].down = pointers[1].down = false;
 		return false;
 	}
 	int width, height;
@@ -301,13 +303,16 @@ bool touchEvent(const SDL_Event* event) {
 		}
 		return true;
 	}
-	if (pointer.down && !pointer.mouse && event->tfinger.fingerId == pointer.id) {
-		pointer.x = x;
-		pointer.y = y;
-		pointer.down = event->type != SDL_FINGERUP;
-		return true;
+	for (int i = 0; i < 2; ++i) {
+		if (pointers[i].down && !pointers[i].mouse && event->tfinger.fingerId == pointers[i].id) {
+			pointers[i].x = x;
+			pointers[i].y = y;
+			pointers[i].down = event->type != SDL_FINGERUP;
+			return true;
+		}
 	}
-	if (event->type == SDL_FINGERDOWN && !pointer.down && overPicture(x, y)) {
+	int const spare = !pointers[0].down ? 0 : !pointers[1].down ? 1 : -1;
+	if (event->type == SDL_FINGERDOWN && spare >= 0 && overPicture(x, y)) {
 		bool on[HELD] = { false };
 		bool onStick = false;
 		for (int c = 0; joystick && c < CONTROLS; ++c) {
@@ -320,12 +325,12 @@ bool touchEvent(const SDL_Event* event) {
 			onControl |= on[b];
 		}
 		if (!onControl) {
-			pointer.id = event->tfinger.fingerId;
-			pointer.down = true;
-			pointer.mouse = false;
-			pointer.x = x;
-			pointer.y = y;
-			pointer.heldUntil = SDL_GetTicks() + TAP_MS;
+			pointers[spare].id = event->tfinger.fingerId;
+			pointers[spare].down = true;
+			pointers[spare].mouse = false;
+			pointers[spare].x = x;
+			pointers[spare].y = y;
+			pointers[spare].heldUntil = SDL_GetTicks() + TAP_MS;
 			return true;
 		}
 	}

@@ -1190,6 +1190,7 @@ enum {
 	SET_DIM,
 	SET_TOUCH,
 	SET_SWAP_FACE_BUTTONS,
+	SET_TYPE_WITH_BUTTONS,
 	SET_QUIT_TWICE,
 	SET_QUIT_HOLD,
 };
@@ -1308,6 +1309,9 @@ static void changeSetting(int which, int delta) {
 	case SET_SWAP_FACE_BUTTONS:
 		settings.swapFaceButtons = !settings.swapFaceButtons;
 		break;
+	case SET_TYPE_WITH_BUTTONS:
+		settings.typeWithButtons = !settings.typeWithButtons;
+		break;
 	case SET_QUIT_TWICE:
 		settings.quitTwice = !settings.quitTwice;
 		break;
@@ -1352,6 +1356,7 @@ static void changeSetting(int which, int delta) {
 static void videoMenu(void) {
 	char text[32];
 	addHeader("Display");
+#ifndef __ANDROID__
 	if (!settings.fullscreen) {
 		snprintf(text, sizeof(text), "%dx", settings.scale);
 		addValue("Window Size", text, changeSetting, SET_SCALE);
@@ -1359,6 +1364,7 @@ static void videoMenu(void) {
 	}
 	addValue("Full Screen", onOff(settings.fullscreen), changeSetting, SET_FULLSCREEN);
 	helpFor("Fills the display. On a handheld it's on from the start.");
+#endif
 	addValue("VSync", onOff(settings.vsync), changeSetting, SET_VSYNC);
 	helpFor("Shows each frame as the display refreshes, so the picture doesn't tear.");
 #ifdef APP_GFX
@@ -1515,7 +1521,7 @@ static const char* hotkeyHelp(int action, bool controller, bool alone) {
 	case ACT_REWIND:
 		return HOTKEY_HELP("Goes back in time while held.");
 	case ACT_QUIT:
-		return HOTKEY_HELP("Quits " APP_NAME ", writing the game's save first. Quit Twice and Quit Hold on the Controls page set how.");
+		return HOTKEY_HELP("Quits " APP_NAME ", writing the game's save first. Double-Press to Quit and Hold to Quit on the Controls page set how.");
 	case ACT_FPS:
 		return HOTKEY_HELP("Shows or hides the frame rate.");
 	case ACT_KEYBOARD:
@@ -1721,12 +1727,14 @@ static void controlsMenu(void) {
 #endif
 	addValue("Swap A/B and X/Y", onOff(settings.swapFaceButtons), changeSetting, SET_SWAP_FACE_BUTTONS);
 	helpFor(APP_HELP_SWAP);
-	addValue("Quit Twice", onOff(settings.quitTwice), changeSetting, SET_QUIT_TWICE);
+	addValue("Two-Thumb Typing", settings.typeWithButtons ? "Buttons" : "Sticks", changeSetting, SET_TYPE_WITH_BUTTONS);
+	helpFor("Typing a name or code. Sticks: each stick has half the keys, and L2 and R2 type; the D-pad and A still work. Buttons, for a controller without sticks: the D-pad and A, B, X and Y each have half, and L and R type.");
+	addValue("Double-Press to Quit", onOff(settings.quitTwice), changeSetting, SET_QUIT_TWICE);
 	helpFor("The Quit hotkey quits on a second press within three seconds; the first only asks for it.");
 	char hold[16];
 	snprintf(hold, sizeof(hold), settings.quitHold == 1 ? "%d Second" : "%d Seconds", settings.quitHold);
-	addValue("Quit Hold", settings.quitHold ? hold : "Off", changeSetting, SET_QUIT_HOLD);
-	helpFor("How long a controller's Quit hotkey is held to quit, on the second press with Quit Twice. A shorter press goes to the game.");
+	addValue("Hold to Quit", settings.quitHold ? hold : "Off", changeSetting, SET_QUIT_HOLD);
+	helpFor("How long a controller's Quit hotkey is held to quit, on the second press with Double-Press to Quit. A shorter press goes to the game.");
 	addItem("Reset Controls and Hotkeys", resetControls, 0);
 	helpFor("Puts every button, key and hotkey back as it first was.");
 	items[itemCount - 1].confirm = true;

@@ -253,7 +253,7 @@ static int64_t monotonicNs(void) {
 
 static void tell(const char* what, unsigned frames) {
 	if (net.name[0] && net.environment) {
-		char text[128];
+		char text[192];
 		snprintf(text, sizeof text, "%s: %s", net.name, what);
 		struct retro_message const message = { text, frames };
 		net.environment(RETRO_ENVIRONMENT_SET_MESSAGE, (void*) &message);

@@ -8,6 +8,11 @@
 // --- What it keeps ---
 
 enum { NONE = 0xFF, REPEAT_DELAY = 15, REPEAT_RATE = 4 };
+// The sticks': a little sooner, as a thumb rolls from key to key
+enum { STICK_DELAY = 11, STICK_RATE = 4 };
+enum { WAYS = OSK_UP | OSK_DOWN | OSK_LEFT | OSK_RIGHT };
+// A row this long is typed on with two thumbs
+enum { TWO_HANDED = 6 };
 
 static const struct OskPage* pages[OSK_PAGES_MOST];
 static unsigned pageCount;
@@ -15,17 +20,27 @@ static unsigned firstKey[OSK_PAGES_MOST + 1];
 
 // Whether it's open, its page, whether pad 1 waits to be let go after closing, the frames to a held
 // direction's next step, the key pressed (from all pages' keys counted in order), the buttons held last
-// frame, the highlighted key on each page and the keys latched
+// frame, the highlighted key on each page and the keys latched; then for the two sticks, left and right:
+// whether their highlights show, each one's key on this page, the key its trigger holds, the frames to its next
+// step and its ways last frame. The highlight A presses is the one moved last.
 static struct {
 	uint8_t open, page, swallow, repeat, pressing;
 	uint16_t held;
 	uint8_t cursor[OSK_PAGES_MOST];
 	uint8_t latched[OSK_KEYS_MOST / 8];
+	uint8_t hands, hand[2], handPressing[2], handRepeat[2], handWays[2];
 } s;
+
+// Not the state's, as each frame's input makes them anew: whether the D-pad and face buttons are two thumbs', the
+// keys two fingers touch, and the size of the last picture drawn on, which says where the keys are
+static bool padThumbs;
+static uint8_t touched[2] = { NONE, NONE };
+static unsigned drawnWidth, drawnHeight;
 
 static void closed(void) {
 	memset(&s, 0, sizeof(s));
-	s.pressing = NONE;
+	s.pressing = s.handPressing[0] = s.handPressing[1] = NONE;
+	touched[0] = touched[1] = NONE;
 }
 
 void oskUse(const struct OskPage* const* given, unsigned count) {
@@ -69,6 +84,46 @@ static const struct OskKey* keyAt(unsigned page, unsigned i) {
 	return &pages[page]->keys[i];
 }
 
+// The page's width in its units, and how many keys its longest row has
+static int pageWidth(unsigned page, unsigned* longest) {
+	int width = 0;
+	unsigned most = 0, inRow = 0;
+	for (unsigned i = 0; i < keysOn(page); i++) {
+		const struct OskKey* const k = keyAt(page, i);
+		width = k->x + k->width > width ? k->x + k->width : width;
+		inRow = i && keyAt(page, i - 1)->row == k->row ? inRow + 1 : 1;
+		most = inRow > most ? inRow : most;
+	}
+	if (longest) {
+		*longest = most;
+	}
+	return width;
+}
+
+// Where a key is across its page, from 0 to ACROSS. A row that starts at the left edge and comes most of the way
+// across has all its keys a little wider, to end at the right edge as the page's widest row does.
+enum { ACROSS = 1 << 14 };
+struct Place {
+	int start, end;
+};
+static struct Place placeOf(unsigned page, unsigned i) {
+	const struct OskKey* const k = keyAt(page, i);
+	int width = pageWidth(page, NULL);
+	unsigned first = i, last = i;
+	while (first && keyAt(page, first - 1)->row == k->row) {
+		first--;
+	}
+	while (last + 1 < keysOn(page) && keyAt(page, last + 1)->row == k->row) {
+		last++;
+	}
+	int const end = keyAt(page, last)->x + keyAt(page, last)->width;
+	if (!keyAt(page, first)->x && 4 * end >= 3 * width) {
+		width = end;
+	}
+	width = width ? width : 1;
+	return (struct Place) { k->x * ACROSS / width, (k->x + k->width) * ACROSS / width };
+}
+
 // The key beside the highlighted one: dx -1 or 1 along its row (round to the other end), dy -1 or 1 the
 // nearest to its middle in the row above or below (round to the bottom or top)
 static unsigned beside(unsigned page, unsigned at, int dx, int dy) {
@@ -85,18 +140,185 @@ static unsigned beside(unsigned page, unsigned at, int dx, int dy) {
 		rows = keyAt(page, i)->row + 1u > rows ? keyAt(page, i)->row + 1u : rows;
 	}
 	unsigned const row = (k->row + rows + (unsigned) dy) % rows;
-	int const middle = 2 * k->x + k->width;
+	struct Place const from = placeOf(page, at);
+	int const middle = from.start + from.end;
 	unsigned best = at;
 	int bestDistance = 1 << 30;
 	for (unsigned i = 0; i < n; i++) {
 		const struct OskKey* const o = keyAt(page, i);
-		int const d = 2 * o->x + o->width - middle;
+		struct Place const to = placeOf(page, i);
+		int const d = to.start + to.end - middle;
 		if (o->row == row && (d < 0 ? -d : d) < bestDistance) {
 			best = i;
 			bestDistance = d < 0 ? -d : d;
 		}
 	}
 	return best;
+}
+
+static bool twoHanded(unsigned page) {
+	unsigned longest;
+	pageWidth(page, &longest);
+	return longest >= TWO_HANDED;
+}
+
+// Whether a hand reaches a key: any of it is on its half (so both reach a space bar across the middle)
+static bool reaches(unsigned page, unsigned side, unsigned i) {
+	struct Place const k = placeOf(page, i);
+	return side ? 2 * k.end > ACROSS : 2 * k.start < ACROSS;
+}
+
+// A hand's nearest key to a place: in a row (or any, -1) by its start and end added
+static unsigned nearest(unsigned page, unsigned side, int row, int middle, unsigned otherwise) {
+	unsigned best = otherwise;
+	int bestDistance = 1 << 30;
+	for (unsigned i = 0; i < keysOn(page); i++) {
+		struct Place const k = placeOf(page, i);
+		int d = k.start + k.end - middle;
+		d = d < 0 ? -d : d;
+		if (keyAt(page, i)->row == row && d < bestDistance && reaches(page, side, i)) {
+			best = i;
+			bestDistance = d;
+		}
+	}
+	return best;
+}
+
+// Both hands to the middle of their halves, in the middle row
+static void handsHome(void) {
+	unsigned const page = s.page;
+	int const row = (keyAt(page, keysOn(page) - 1)->row + 1) / 2;
+	for (unsigned side = 0; side < 2; side++) {
+		s.hand[side] = (uint8_t) nearest(page, side, row, side ? ACROSS * 3 / 2 : ACROSS / 2, 0);
+		s.handPressing[side] = NONE;
+	}
+}
+
+// A hand's step: along its row or to the nearest key in the next, no further than its half
+static unsigned handStep(unsigned page, unsigned side, unsigned at, unsigned ways) {
+	if (ways & (OSK_UP | OSK_DOWN)) {
+		struct Place const k = placeOf(page, at);
+		at = nearest(page, side, keyAt(page, at)->row + ((ways & OSK_UP) ? -1 : 1), k.start + k.end, at);
+	}
+	if (ways & (OSK_LEFT | OSK_RIGHT)) {
+		unsigned const next = (ways & OSK_LEFT) ? at - 1 : at + 1;
+		if (next < keysOn(page) && keyAt(page, next)->row == keyAt(page, at)->row && reaches(page, side, next)) {
+			at = next;
+		}
+	}
+	return at;
+}
+
+static bool isLatched(unsigned key) {
+	return s.latched[key / 8] >> (key % 8) & 1;
+}
+
+static void updateHands(unsigned buttons, unsigned pressed) {
+	unsigned const page = s.page;
+	for (unsigned side = 0; side < 2; side++) {
+		unsigned const ways = buttons >> (side ? OSK_RIGHT_STICK : OSK_LEFT_STICK) & WAYS;
+		unsigned const trigger = side ? OSK_RIGHT_PRESS : OSK_LEFT_PRESS;
+		bool step = false;
+		if (ways & ~(unsigned) s.handWays[side]) {
+			// (A roll to a diagonal steps only the new way)
+			step = true;
+			s.handRepeat[side] = STICK_DELAY;
+		} else if (ways && s.handRepeat[side] && !--s.handRepeat[side]) {
+			step = true;
+			s.handRepeat[side] = STICK_RATE;
+		}
+		unsigned const moving = ways & ~(unsigned) s.handWays[side] ? ways & ~(unsigned) s.handWays[side] : ways;
+		s.handWays[side] = (uint8_t) ways;
+		if (step || (pressed & trigger)) {
+			unsigned const from = s.cursor[page];
+			if (!s.hands && firstKey[page] + from < OSK_KEYS_MOST && isLatched(firstKey[page] + from)) {
+				// (A key the D-pad's highlight holds is its half's thumb's from here, for the same button to let go)
+				struct Place const k = placeOf(page, from);
+				s.hand[k.start + k.end > ACROSS] = (uint8_t) from;
+			}
+			s.hands = 1;
+			if (step) {
+				s.hand[side] = (uint8_t) handStep(page, side, s.hand[side], moving);
+			}
+			s.cursor[page] = s.hand[side];
+		}
+		unsigned const key = firstKey[page] + s.hand[side];
+		if (!(buttons & trigger)) {
+			s.handPressing[side] = NONE;
+		} else if ((pressed & trigger) && key < OSK_KEYS_MOST) {
+			s.handPressing[side] = (uint8_t) key;
+		}
+	}
+}
+
+void oskPadThumbs(bool on) {
+	padThumbs = on;
+}
+
+static unsigned keyTouched(int x, int y);
+
+unsigned oskButtons(retro_input_state_t state, unsigned port, bool toggle) {
+	static const struct {
+		uint8_t id;
+		uint16_t button;
+	} pad[] = {
+		{ RETRO_DEVICE_ID_JOYPAD_UP, OSK_UP }, { RETRO_DEVICE_ID_JOYPAD_DOWN, OSK_DOWN },
+		{ RETRO_DEVICE_ID_JOYPAD_LEFT, OSK_LEFT }, { RETRO_DEVICE_ID_JOYPAD_RIGHT, OSK_RIGHT },
+		{ RETRO_DEVICE_ID_JOYPAD_A, OSK_PRESS }, { RETRO_DEVICE_ID_JOYPAD_B, OSK_PRESS },
+		{ RETRO_DEVICE_ID_JOYPAD_Y, OSK_LATCH }, { RETRO_DEVICE_ID_JOYPAD_X, OSK_ERASE },
+		{ RETRO_DEVICE_ID_JOYPAD_START, OSK_ENTER }, { RETRO_DEVICE_ID_JOYPAD_L, OSK_PREVIOUS },
+		{ RETRO_DEVICE_ID_JOYPAD_R, OSK_NEXT }, { RETRO_DEVICE_ID_JOYPAD_L2, OSK_LEFT_PRESS },
+		{ RETRO_DEVICE_ID_JOYPAD_R2, OSK_RIGHT_PRESS },
+	};
+	// Two thumbs without sticks: the right one's ways by where the buttons are, X at the top
+	static const struct {
+		uint8_t id;
+		uint32_t button;
+	} thumbs[] = {
+		{ RETRO_DEVICE_ID_JOYPAD_UP, OSK_UP << OSK_LEFT_STICK }, { RETRO_DEVICE_ID_JOYPAD_DOWN, OSK_DOWN << OSK_LEFT_STICK },
+		{ RETRO_DEVICE_ID_JOYPAD_LEFT, OSK_LEFT << OSK_LEFT_STICK }, { RETRO_DEVICE_ID_JOYPAD_RIGHT, OSK_RIGHT << OSK_LEFT_STICK },
+		{ RETRO_DEVICE_ID_JOYPAD_X, OSK_UP << OSK_RIGHT_STICK }, { RETRO_DEVICE_ID_JOYPAD_B, OSK_DOWN << OSK_RIGHT_STICK },
+		{ RETRO_DEVICE_ID_JOYPAD_Y, OSK_LEFT << OSK_RIGHT_STICK }, { RETRO_DEVICE_ID_JOYPAD_A, OSK_RIGHT << OSK_RIGHT_STICK },
+		{ RETRO_DEVICE_ID_JOYPAD_L, OSK_LEFT_PRESS }, { RETRO_DEVICE_ID_JOYPAD_R, OSK_RIGHT_PRESS },
+		{ RETRO_DEVICE_ID_JOYPAD_L2, OSK_ERASE }, { RETRO_DEVICE_ID_JOYPAD_R2, OSK_LATCH },
+	};
+	unsigned held = toggle ? OSK_TOGGLE | OSK_HOLDING : 0u;
+	touched[0] = touched[1] = NONE;
+	if (!oskTakesPad()) {
+		return held;
+	}
+	for (unsigned finger = 0; s.open && finger < 2; finger++) {
+		if (state(port, RETRO_DEVICE_POINTER, finger, RETRO_DEVICE_ID_POINTER_PRESSED)) {
+			touched[finger] = (uint8_t) keyTouched(state(port, RETRO_DEVICE_POINTER, finger, RETRO_DEVICE_ID_POINTER_X),
+				state(port, RETRO_DEVICE_POINTER, finger, RETRO_DEVICE_ID_POINTER_Y));
+		}
+	}
+	bool const two = padThumbs && s.open && twoHanded(s.page);
+	for (unsigned i = 0; two && i < sizeof(thumbs) / sizeof(*thumbs); i++) {
+		held |= state(port, RETRO_DEVICE_JOYPAD, 0, thumbs[i].id) ? thumbs[i].button : 0u;
+	}
+	if (padThumbs && s.open) {
+		// (L and R type, so Start turns the pages where there are any)
+		held |= state(port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_START) ? (pageCount > 1 ? OSK_NEXT : OSK_ENTER) : 0u;
+	}
+	for (unsigned i = 0; !two && i < sizeof(pad) / sizeof(*pad); i++) {
+		if (padThumbs && s.open && pad[i].id == RETRO_DEVICE_ID_JOYPAD_START) {
+			continue;
+		}
+		held |= state(port, RETRO_DEVICE_JOYPAD, 0, pad[i].id) ? pad[i].button : 0u;
+	}
+	for (unsigned stick = 0; stick < 2; stick++) {
+		unsigned const index = stick ? RETRO_DEVICE_INDEX_ANALOG_RIGHT : RETRO_DEVICE_INDEX_ANALOG_LEFT;
+		int const x = state(port, RETRO_DEVICE_ANALOG, index, RETRO_DEVICE_ID_ANALOG_X);
+		int const y = state(port, RETRO_DEVICE_ANALOG, index, RETRO_DEVICE_ID_ANALOG_Y);
+		int const ax = x < 0 ? -x : x, ay = y < 0 ? -y : y;
+		// Past 45%; a diagonal only near one, so a push along a row stays on it
+		unsigned ways = 0;
+		if (ax > 14746 && 5 * ax > 3 * ay) ways |= x < 0 ? OSK_LEFT : OSK_RIGHT;
+		if (ay > 14746 && 5 * ay > 3 * ax) ways |= y < 0 ? OSK_UP : OSK_DOWN;
+		held |= ways << (stick ? OSK_RIGHT_STICK : OSK_LEFT_STICK);
+	}
+	return held;
 }
 
 void oskUpdate(unsigned buttons) {
@@ -110,25 +332,41 @@ void oskUpdate(unsigned buttons) {
 			s.open = 1;
 			s.swallow = 0;
 			s.pressing = NONE;
+			s.hands = 0;
+			handsHome();
 		}
 		return;
 	}
 	if (pressed & OSK_TOGGLE) {
 		// Closed: latched keys let go, and pad 1 the game's again once its buttons are let go
 		s.open = 0;
-		s.pressing = NONE;
+		s.pressing = s.handPressing[0] = s.handPressing[1] = NONE;
 		memset(s.latched, 0, sizeof(s.latched));
 		s.swallow = 1;
 		return;
 	}
 	if (pressed & (OSK_PREVIOUS | OSK_NEXT)) {
 		s.page = (uint8_t) ((s.page + pageCount + ((pressed & OSK_NEXT) ? 1u : pageCount - 1u)) % pageCount);
+		handsHome();
+	}
+	if (twoHanded(s.page)) {
+		updateHands(buttons, pressed & 0xFFFF);
+	} else {
+		// A keypad: one highlight, whatever moves or presses it
+		s.hands = 0;
+		buttons |= (buttons >> OSK_LEFT_STICK | buttons >> OSK_RIGHT_STICK) & WAYS;
+		buttons |= (buttons & (OSK_LEFT_PRESS | OSK_RIGHT_PRESS)) ? OSK_PRESS : 0u;
 	}
 	unsigned const page = s.page;
 	unsigned at = s.cursor[page];
-	unsigned const ways = buttons & (OSK_UP | OSK_DOWN | OSK_LEFT | OSK_RIGHT);
+	unsigned const ways = buttons & WAYS;
 	bool step = false;
-	if (pressed & ways) {
+	// (The ways held last frame, the D-pad's and a keypad's sticks', are kept as the left hand's)
+	unsigned const last = twoHanded(page) ? ways & ~pressed : s.handWays[0];
+	if (!twoHanded(page)) {
+		s.handWays[0] = (uint8_t) ways;
+	}
+	if (ways & ~last) {
 		step = true;
 		s.repeat = REPEAT_DELAY;
 	} else if (ways && s.repeat && !--s.repeat) {
@@ -136,6 +374,7 @@ void oskUpdate(unsigned buttons) {
 		s.repeat = REPEAT_RATE;
 	}
 	if (step) {
+		s.hands = 0;
 		if (ways & (OSK_UP | OSK_DOWN)) {
 			at = beside(page, at, 0, (ways & OSK_UP) ? -1 : 1);
 		}
@@ -151,8 +390,64 @@ void oskUpdate(unsigned buttons) {
 		s.pressing = (uint8_t) key;
 	}
 	if ((pressed & OSK_LATCH) && key < OSK_KEYS_MOST) {
-		s.latched[key / 8] ^= (uint8_t) (1u << (key % 8));
+		// With two thumbs, a held key under either is let go first: one on Shift, the other having typed since
+		unsigned latch = key;
+		for (unsigned side = 0; s.hands && side < 2 && !isLatched(key); side++) {
+			unsigned const under = firstKey[page] + s.hand[side];
+			if (under < OSK_KEYS_MOST && isLatched(under)) {
+				latch = under;
+			}
+		}
+		s.latched[latch / 8] ^= (uint8_t) (1u << (latch % 8));
 	}
+}
+
+// What a key's label says in a layer (0 plain, 1 or 2 with that Shift held); one without its own says the plain one
+enum { LABEL_SIZE = 16 };
+static void labelIn(char out[LABEL_SIZE], const char* label, unsigned layer) {
+	const char* part = label;
+	for (unsigned i = 0; i < layer && part; i++) {
+		part = strchr(part, '\n');
+		part = part ? part + 1 : NULL;
+	}
+	// (A Shift's mark is none)
+	if (!part || !*part || *part == '\n' || *part == '\1' || *part == '\2') {
+		part = label;
+	}
+	size_t n = strcspn(part, "\n");
+	n = n < LABEL_SIZE - 1 ? n : LABEL_SIZE - 1;
+	memcpy(out, part, n);
+	out[n] = 0;
+}
+
+// The number of the open page's key with a label, or NONE
+static unsigned keyLabelled(const char* label) {
+	char plain[LABEL_SIZE];
+	for (unsigned i = 0; label && i < keysOn(s.page); i++) {
+		labelIn(plain, keyAt(s.page, i)->label, 0);
+		if (!strcmp(plain, label)) {
+			return firstKey[s.page] + i;
+		}
+	}
+	return NONE;
+}
+
+static bool isDown(unsigned key) {
+	return key == s.pressing || key == touched[0] || key == touched[1] || key == s.handPressing[0] || key == s.handPressing[1] ||
+		((s.held & OSK_ERASE) && key == keyLabelled(pages[s.page]->erase)) ||
+		((s.held & OSK_ENTER) && key == keyLabelled(pages[s.page]->enter));
+}
+
+// The layer the open page's labels are in: that of the first Shift held
+static unsigned layerHeld(void) {
+	for (unsigned i = 0; i < keysOn(s.page); i++) {
+		const char* const mark = strchr(keyAt(s.page, i)->label, '\n');
+		unsigned const key = firstKey[s.page] + i;
+		if (mark && (mark[1] == '\1' || mark[1] == '\2') && key < OSK_KEYS_MOST && (isLatched(key) || isDown(key))) {
+			return (unsigned) mark[1];
+		}
+	}
+	return 0;
 }
 
 static const struct OskKey* keyNumbered(unsigned key) {
@@ -170,43 +465,69 @@ void oskForEachDown(void (*press)(const struct OskKey*)) {
 	}
 	unsigned const total = firstKey[pageCount];
 	for (unsigned key = 0; key < total; key++) {
-		if ((s.latched[key / 8] >> (key % 8) & 1) || key == s.pressing) {
+		if (isLatched(key) || isDown(key)) {
 			press(keyNumbered(key));
 		}
 	}
 }
 
-static const uint8_t magic[4] = { 'O', 'S', 'K', 1 };
+// (Asked key by key, as a core that reads the player's keyboard does)
+bool oskHeld(uint8_t target, uint32_t code) {
+	for (unsigned page = 0; s.open && page < pageCount; page++) {
+		for (unsigned i = 0; i < keysOn(page); i++) {
+			const struct OskKey* const k = keyAt(page, i);
+			unsigned const key = firstKey[page] + i;
+			if (k->target == target && k->code == code && (isLatched(key) || isDown(key))) {
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
+// The state's first bytes; version 1's had no sticks
+static const uint8_t magic[4] = { 'O', 'S', 'K', 2 };
 
 void oskSave(uint8_t* out) {
-	_Static_assert(sizeof(magic) + 5 + 2 + OSK_PAGES_MOST + OSK_KEYS_MOST / 8 <= OSK_STATE_SIZE, "the keypad's state fits");
+	_Static_assert(sizeof(magic) + 5 + 2 + OSK_PAGES_MOST + OSK_KEYS_MOST / 8 + 5 <= OSK_STATE_SIZE, "the keypad's state fits");
 	memset(out, 0, OSK_STATE_SIZE);
 	memcpy(out, magic, sizeof(magic));
 	uint8_t* p = out + sizeof(magic);
-	*p++ = s.open;
+	*p++ = (uint8_t) (s.open | s.hands << 1);
 	*p++ = s.page;
-	*p++ = s.swallow;
-	*p++ = s.repeat;
+	*p++ = (uint8_t) (s.swallow | s.handWays[0] << 4);
+	*p++ = (uint8_t) (s.repeat | s.handWays[1] << 4);
 	*p++ = s.pressing;
 	*p++ = (uint8_t) s.held;
 	*p++ = (uint8_t) (s.held >> 8);
 	memcpy(p, s.cursor, sizeof(s.cursor));
 	p += sizeof(s.cursor);
 	memcpy(p, s.latched, sizeof(s.latched));
+	p += sizeof(s.latched);
+	*p++ = s.hand[0];
+	*p++ = s.hand[1];
+	*p++ = s.handPressing[0];
+	*p++ = s.handPressing[1];
+	*p++ = (uint8_t) (s.handRepeat[0] | s.handRepeat[1] << 4);
 }
 
 void oskLoad(const uint8_t* in, size_t size) {
 	closed();
-	if (!pageCount || size < OSK_STATE_SIZE || memcmp(in, magic, sizeof(magic))) {
+	if (!pageCount || size < OSK_STATE_SIZE || memcmp(in, magic, sizeof(magic) - 1) || !in[3] || in[3] > magic[3]) {
 		return;
 	}
+	bool const sticks = in[3] >= 2;
 	const uint8_t* p = in + sizeof(magic);
 	// Kept in range, for a crafted state
 	unsigned const total = firstKey[pageCount];
-	s.open = p[0] != 0;
+	s.open = sticks ? p[0] & 1 : p[0] != 0;
+	s.hands = sticks && (p[0] & 2);
 	s.page = (uint8_t) (p[1] < pageCount ? p[1] : 0);
-	s.swallow = p[2] != 0;
-	s.repeat = (uint8_t) (p[3] <= REPEAT_DELAY ? p[3] : REPEAT_DELAY);
+	s.swallow = sticks ? p[2] & 1 : p[2] != 0;
+	s.handWays[0] = sticks ? p[2] >> 4 : 0;
+	unsigned const repeat = sticks ? p[3] & 15u : p[3];
+	s.repeat = (uint8_t) (repeat <= REPEAT_DELAY ? repeat : REPEAT_DELAY);
+	s.handWays[1] = sticks ? p[3] >> 4 : 0;
 	s.pressing = (uint8_t) (p[4] < total ? p[4] : NONE);
 	s.held = (uint16_t) (p[5] | p[6] << 8);
 	p += 7;
@@ -216,6 +537,17 @@ void oskLoad(const uint8_t* in, size_t size) {
 	p += OSK_PAGES_MOST;
 	for (unsigned key = 0; key < total; key++) {
 		s.latched[key / 8] |= (uint8_t) (p[key / 8] & (1u << (key % 8)));
+	}
+	if (s.open) {
+		handsHome();
+	}
+	if (sticks) {
+		p += OSK_KEYS_MOST / 8;
+		for (unsigned side = 0; side < 2; side++) {
+			s.hand[side] = (uint8_t) (p[side] < keysOn(s.page) ? p[side] : 0);
+			s.handPressing[side] = (uint8_t) (p[2 + side] < total ? p[2 + side] : NONE);
+			s.handRepeat[side] = side ? p[4] >> 4 : p[4] & 15;
+		}
 	}
 }
 
@@ -246,7 +578,10 @@ static const uint8_t big[128][5] = {
 	['Y'] = { 0x03, 0x04, 0x78, 0x04, 0x03 }, ['Z'] = { 0x61, 0x51, 0x49, 0x45, 0x43 }, ['['] = { 0x00, 0x7F, 0x41, 0x41, 0x00 },
 	['\\'] = { 0x02, 0x04, 0x08, 0x10, 0x20 }, [']'] = { 0x00, 0x41, 0x41, 0x7F, 0x00 }, ['^'] = { 0x04, 0x02, 0x7F, 0x02, 0x04 },
 	['_'] = { 0x40, 0x40, 0x40, 0x40, 0x40 }, ['|'] = { 0x00, 0x00, 0x7F, 0x00, 0x00 }, ['~'] = { 0x10, 0x20, 0x7F, 0x20, 0x10 },
+	['`'] = { 0x00, 0x01, 0x02, 0x04, 0x00 },
 	['{'] = { 0x08, 0x1C, 0x2A, 0x08, 0x08 }, ['}'] = { 0x08, 0x08, 0x2A, 0x1C, 0x08 },
+	['\3'] = { 0x04, 0x02, 0x01, 0x02, 0x04 }, ['\4'] = { 0x08, 0x04, 0x08, 0x10, 0x08 },
+	['\5'] = { 0x00, 0x08, 0x36, 0x41, 0x00 }, ['\6'] = { 0x00, 0x41, 0x36, 0x08, 0x00 },
 };
 
 // 3 by 5: a row to each 3 bits, the top row highest
@@ -268,7 +603,10 @@ static const uint16_t tiny[128] = {
 	['?'] = T(6, 1, 2, 0, 2), [':'] = T(0, 2, 0, 2, 0), [';'] = T(0, 2, 0, 2, 4), ['\''] = T(2, 2, 0, 0, 0),
 	['"'] = T(5, 5, 0, 0, 0), ['['] = T(6, 4, 4, 4, 6), [']'] = T(3, 1, 1, 1, 3), ['<'] = T(1, 2, 4, 2, 1),
 	['>'] = T(4, 2, 1, 2, 4), ['|'] = T(2, 2, 2, 2, 2), ['#'] = T(2, 7, 2, 7, 2), ['%'] = T(5, 1, 2, 4, 5),
-	['^'] = T(2, 7, 2, 2, 2), ['~'] = T(2, 2, 2, 7, 2), ['{'] = T(1, 3, 7, 3, 1), ['}'] = T(4, 6, 7, 6, 4),
+	['^'] = T(2, 7, 2, 2, 2), ['~'] = T(2, 2, 2, 7, 2), ['`'] = T(4, 2, 0, 0, 0), ['{'] = T(1, 3, 7, 3, 1), ['}'] = T(4, 6, 7, 6, 4),
+	['!'] = T(2, 2, 2, 0, 2), ['$'] = T(3, 6, 2, 3, 6), ['('] = T(1, 2, 2, 2, 1), [')'] = T(4, 2, 2, 2, 4),
+	['@'] = T(2, 5, 7, 4, 3), ['_'] = T(0, 0, 0, 0, 7), ['\\'] = T(4, 4, 2, 1, 1),
+	['\3'] = T(2, 5, 0, 0, 0), ['\4'] = T(0, 1, 7, 4, 0), ['\5'] = T(3, 2, 6, 2, 3), ['\6'] = T(6, 2, 3, 2, 6),
 };
 #undef T
 
@@ -281,25 +619,71 @@ static bool fitsBig(const char* label, int width) {
 	return n * 6 - 1 <= width - 4;
 }
 
-static void text(uint16_t* frame, int stride, int x, int y, const char* label, bool large, uint16_t color) {
-	for (const char* c = label; *c; c++) {
-		unsigned const ch = (unsigned char) *c < 128 ? (unsigned char) *c : '?';
-		if (large) {
-			for (int r = 0; r < 7; r++) {
-				for (int b = 0; b < 5; b++) {
-					if (big[ch][b] >> r & 1) frame[(y + r) * stride + x + b] = color;
-				}
+// A frame's pixels, each of the keyboard's own drawn sx by sy of them: a picture 480 or more wide or 400 or
+// more high has small ones
+struct Canvas {
+	uint16_t* frame;
+	uint32_t* frame32;
+	int stride, sx, sy;
+};
+
+// How much of the picture the keys hide, in percent, and what each of the two layers there (the panel, then
+// a key on it) covers of what is under it, of 256
+static unsigned opacity = 75, layer = 128;
+enum { HIGHLIGHT = 164 };   // of 256: how much a highlight's color covers of its key
+
+void oskOpacity(unsigned percent) {
+	opacity = percent < 100 ? percent : 100;
+	// (The two together hide 1 - (1 - layer)^2)
+	layer = 0;
+	while (layer < 256 && 65536 - (256 - layer) * (256 - layer) < opacity * 65536 / 100) {
+		layer++;
+	}
+}
+
+// Fills over what is there, which shows through but for `layer` of 256
+static void shade(const struct Canvas* c, int x0, int y0, int x1, int y1, uint16_t color, unsigned layer) {
+	uint32_t const r = color >> 11, g = color >> 5 & 63, b = color & 31, rest = 256 - layer;
+	uint32_t const r8 = r << 3 | r >> 2, g8 = g << 2 | g >> 4, b8 = b << 3 | b >> 2;
+	for (int y = y0 * c->sy; y < y1 * c->sy; y++) {
+		for (int x = x0 * c->sx; x < x1 * c->sx; x++) {
+			if (c->frame) {
+				uint16_t* const p = &c->frame[y * c->stride + x];
+				*p = (uint16_t) ((r * layer + (*p >> 11) * rest) >> 8 << 11 | (g * layer + (*p >> 5 & 63) * rest) >> 8 << 5 | (b * layer + (*p & 31) * rest) >> 8);
+			} else {
+				uint32_t* const p = &c->frame32[y * c->stride + x];
+				*p = 0xFF000000 | (r8 * layer + (*p >> 16 & 255) * rest) >> 8 << 16 | (g8 * layer + (*p >> 8 & 255) * rest) >> 8 << 8 | (b8 * layer + (*p & 255) * rest) >> 8;
 			}
-			x += 6;
-		} else {
-			uint16_t const g = tiny[ch] ? tiny[ch] : tiny['?'];
-			for (int r = 0; r < 5; r++) {
-				for (int b = 0; b < 3; b++) {
-					if (g >> (14 - r * 3 - b) & 1) frame[(y + r) * stride + x + b] = color;
-				}
-			}
-			x += 4;
 		}
+	}
+}
+
+static void fill(const struct Canvas* c, int x0, int y0, int x1, int y1, uint16_t color) {
+	uint32_t const r = color >> 11, g = color >> 5 & 63, b = color & 31;
+	uint32_t const wide = 0xFF000000 | (r << 3 | r >> 2) << 16 | (g << 2 | g >> 4) << 8 | (b << 3 | b >> 2);
+	for (int y = y0 * c->sy; y < y1 * c->sy; y++) {
+		for (int x = x0 * c->sx; x < x1 * c->sx; x++) {
+			if (c->frame) {
+				c->frame[y * c->stride + x] = color;
+			} else {
+				c->frame32[y * c->stride + x] = wide;
+			}
+		}
+	}
+}
+
+static void text(const struct Canvas* c, int x, int y, const char* label, bool large, uint16_t color) {
+	for (const char* l = label; *l; l++) {
+		unsigned const ch = (unsigned char) *l < 128 ? (unsigned char) *l : '?';
+		uint16_t const g = tiny[ch] ? tiny[ch] : tiny['?'];
+		for (int r = 0; r < (large ? 7 : 5); r++) {
+			for (int b = 0; b < (large ? 5 : 3); b++) {
+				if (large ? big[ch][b] >> r & 1 : g >> (14 - r * 3 - b) & 1) {
+					fill(c, x + b, y + r, x + b + 1, y + r + 1, color);
+				}
+			}
+		}
+		x += large ? 6 : 4;
 	}
 }
 
@@ -308,87 +692,184 @@ static int textWidth(const char* label, bool large) {
 	return large ? n * 6 - 1 : n * 4 - 1;
 }
 
-// Half and a quarter of a colour's brightness
-static uint16_t half(uint16_t p) {
-	return (uint16_t) ((p >> 1) & 0x7BEF);
+// The left thumb's highlight (and the only one) is yellow, the right's orange, a latched key cyan
+enum { WHITE = 0xFFFF, BLACK = 0x0000, PANEL = 0x0841, FACE = 0x2967, EDGE = 0x5ACB, SOFT = 0xBDF7, YELLOW = 0xFFE0, ORANGE = 0xFD20, CYAN = 0x07FF };
+
+// Where the open page's keys are on a picture, in the keyboard's own pixels (sx by sy of the picture's)
+struct Layout {
+	int sx, sy, width, height, span, rowHeight, left, top;
+};
+enum { TITLE_HEIGHT = 9 };
+
+static bool squarePixels;
+
+void oskSquarePixels(bool square) {
+	squarePixels = square;
 }
 
-enum { WHITE = 0xFFFF, BLACK = 0x0000, GREY = 0x8410, YELLOW = 0xFFE0, CYAN = 0x07FF, GREEN = 0x07E0 };
-
-void oskDraw(uint16_t* frame, unsigned frameStride, unsigned frameWidth, unsigned frameHeight) {
-	if (!s.open || !pageCount) {
-		return;
+static struct Layout layoutOn(unsigned frameWidth, unsigned frameHeight) {
+	// (As many times larger as the picture is than a small one's 256 by 240)
+	struct Layout l = { .sx = (int) (frameWidth + 32) / 256, .sy = (int) (frameHeight + 80) / 240 };
+	l.sx = l.sx ? l.sx : 1;
+	l.sy = l.sy ? l.sy : 1;
+	if (squarePixels) {
+		l.sx = l.sy = l.sx < l.sy ? l.sx : l.sy;
 	}
-	int const stride = (int) frameStride, width = (int) frameWidth, height = (int) frameHeight;
-	unsigned const page = s.page;
-	unsigned const n = keysOn(page);
-	// Half a key's width: as the frame's width allows, at most 22 pixels; the rows 12 high with a big
-	// label in them, else (or when that would cover more than two thirds of the picture) 9
-	int halves = 0, rows = 0;
-	for (unsigned i = 0; i < n; i++) {
-		const struct OskKey* const k = keyAt(page, i);
-		halves = k->x + k->width > halves ? k->x + k->width : halves;
-		rows = k->row + 1 > rows ? k->row + 1 : rows;
-	}
-	int unit = (width - 4) / (halves ? halves : 1);
-	unit = unit > 22 ? 22 : unit;
+	l.width = (int) frameWidth / l.sx;
+	l.height = (int) frameHeight / l.sy;
+	unsigned const page = s.page, n = keysOn(page);
+	// The widest row from edge to edge, but no unit wider than 30 pixels, or 40 on a wide picture's square ones
+	int const units = pageWidth(page, NULL);
+	int const rows = keyAt(page, n - 1)->row + 1;
+	int const widest = squarePixels ? 40 : 30;
+	l.span = l.width - 4 < widest * units ? l.width - 4 : widest * units;
+	// The rows as high as leaves two fifths of the picture clear, from 24 down to 12 for the big letters;
+	// lower than that only when 12 would cover more than two thirds
 	bool anyBig = false;
 	for (unsigned i = 0; i < n; i++) {
-		anyBig = anyBig || fitsBig(keyAt(page, i)->label, keyAt(page, i)->width * unit);
+		char plain[LABEL_SIZE];
+		labelIn(plain, keyAt(page, i)->label, 0);
+		anyBig = anyBig || fitsBig(plain, keyAt(page, i)->width * l.span / (units ? units : 1));
 	}
-	int const titleHeight = 8;
-	int const rowHeight = anyBig && 3 * (titleHeight + rows * 12 + 2) <= 2 * height ? 12 : 9;
-	int const panelHeight = titleHeight + rows * rowHeight + 2;
-	int const left = (width - unit * halves) / 2;
-	int const top = height - panelHeight > 0 ? height - panelHeight : 0;
-	// The game through the panel at half brightness
-	for (int y = top; y < height; y++) {
-		for (int x = 0; x < width; x++) {
-			frame[y * stride + x] = half(frame[y * stride + x]);
+	l.rowHeight = 24;
+	while (l.rowHeight > 12 && 5 * (TITLE_HEIGHT + rows * l.rowHeight + 2) > 3 * l.height) {
+		l.rowHeight--;
+	}
+	if (3 * (TITLE_HEIGHT + rows * l.rowHeight + 2) > 2 * l.height || !anyBig) {
+		l.rowHeight = 9;
+	}
+	int const panelHeight = TITLE_HEIGHT + rows * l.rowHeight + 2;
+	l.left = (l.width - l.span) / 2;
+	l.top = l.height - panelHeight > 0 ? l.height - panelHeight : 0;
+	return l;
+}
+
+// The key a finger is on, at libretro's place for it (-0x7FFF to 0x7FFF each way), or NONE
+static unsigned keyTouched(int x, int y) {
+	if (!drawnWidth || !drawnHeight) {
+		return NONE;
+	}
+	struct Layout const l = layoutOn(drawnWidth, drawnHeight);
+	int const px = (int) ((int64_t) (x + 0x7FFF) * (int) drawnWidth / 0xFFFF) / l.sx - l.left;
+	int const py = (int) ((int64_t) (y + 0x7FFF) * (int) drawnHeight / 0xFFFF) / l.sy - l.top - TITLE_HEIGHT;
+	for (unsigned i = 0; px >= 0 && py >= 0 && i < keysOn(s.page); i++) {
+		const struct OskKey* const k = keyAt(s.page, i);
+		struct Place const at = placeOf(s.page, i);
+		if (py / l.rowHeight == k->row && px >= at.start * l.span / ACROSS && px < at.end * l.span / ACROSS) {
+			return firstKey[s.page] + i;
 		}
 	}
-	// The title, and which of how many pages
+	return NONE;
+}
+
+// A highlight's color over a key's own, as one layer: what color that is, and how much it covers
+static uint16_t tinted(uint16_t color, unsigned* covers) {
+	unsigned const key = *covers * (256 - HIGHLIGHT) / 256, all = key + HIGHLIGHT;
+	unsigned const r = ((FACE >> 11) * key + (color >> 11) * HIGHLIGHT) / all;
+	unsigned const g = ((FACE >> 5 & 63) * key + (color >> 5 & 63) * HIGHLIGHT) / all;
+	unsigned const b = ((FACE & 31) * key + (color & 31) * HIGHLIGHT) / all;
+	*covers = all;
+	return (uint16_t) (r << 11 | g << 5 | b);
+}
+
+static unsigned draw(uint16_t* frame, uint32_t* frame32, unsigned frameStride, unsigned frameWidth, unsigned frameHeight) {
+	drawnWidth = frameWidth;
+	drawnHeight = frameHeight;
+	if (!s.open || !pageCount) {
+		return frameHeight;
+	}
+	struct Layout const l = layoutOn(frameWidth, frameHeight);
+	struct Canvas const c = { frame, frame32, (int) frameStride, l.sx, l.sy };
+	int const width = l.width, height = l.height, rowHeight = l.rowHeight, left = l.left, top = l.top;
+	unsigned const page = s.page;
+	unsigned const n = keysOn(page);
+	// (To the frame's very edges, an odd pixel over included)
+	struct Canvas const whole = { frame, frame32, c.stride, 1, 1 };
+	shade(&whole, 0, top * c.sy, (int) frameWidth, (int) frameHeight, PANEL, layer);
+	// The title, which of how many pages, and what the buttons do, as many as fit
 	char title[40];
-	const char* const name = pages[page]->title;
+	size_t length = strlen(pages[page]->title);
+	length = length < 30 ? length : 30;
+	memcpy(title, pages[page]->title, length);
 	if (pageCount > 1) {
-		size_t const length = strlen(name) < 30 ? strlen(name) : 30;
-		memcpy(title, name, length);
-		title[length] = ' ';
-		title[length + 1] = (char) ('1' + page);
-		title[length + 2] = '/';
-		title[length + 3] = (char) ('0' + pageCount);
-		title[length + 4] = 0;
-	} else {
-		strncpy(title, name, sizeof(title) - 1);
-		title[sizeof(title) - 1] = 0;
+		title[length++] = ' ';
+		title[length++] = (char) ('1' + page);
+		title[length++] = '/';
+		title[length++] = (char) ('0' + pageCount);
 	}
-	int const titleX = left > 2 ? left : 2;
-	if (titleX + textWidth(title, false) <= width) {
-		text(frame, stride, titleX, top + 2, title, false, WHITE);
+	title[length] = 0;
+	int x = left > 2 ? left : 2;
+	if (x + textWidth(title, false) <= width) {
+		text(&c, x, top + 2, title, false, WHITE);
 	}
+	x += textWidth(title, false) + 9;
+	bool const thumbs = twoHanded(page);
+	const char* const enter = pages[page]->enter ? "START:ENTER" : NULL;
+	const char* const buttons[] = {
+		thumbs ? "L2 R2:TYPE" : "A:TYPE", pageCount > 1 ? "L R:PAGE" : NULL, "Y:HOLD", pages[page]->erase ? "X:DELETE" : NULL, enter,
+	};
+	const char* const byThumbs[] = {
+		"L R:TYPE", pageCount > 1 ? "START:PAGE" : enter, "R2:HOLD", pages[page]->erase ? "L2:DELETE" : NULL, NULL,
+	};
+	const char* const* const hints = padThumbs && thumbs ? byThumbs : buttons;
+	for (unsigned i = 0; i < sizeof(buttons) / sizeof(*buttons); i++) {
+		if (hints[i] && x + textWidth(hints[i], false) <= width - 2) {
+			text(&c, x, top + 2, hints[i], false, SOFT);
+			x += textWidth(hints[i], false) + 7;
+		}
+	}
+	unsigned const layerShown = layerHeld();
 	for (unsigned i = 0; i < n; i++) {
 		const struct OskKey* const k = keyAt(page, i);
 		unsigned const key = firstKey[page] + i;
-		bool const latched = key < OSK_KEYS_MOST && (s.latched[key / 8] >> (key % 8) & 1);
-		bool const cursor = i == s.cursor[page];
-		bool const down = key == s.pressing;
-		int const x0 = left + k->x * unit, x1 = left + (k->x + k->width) * unit - 1;
-		int const y0 = top + titleHeight + k->row * rowHeight, y1 = y0 + rowHeight - 1;
+		struct Place const at = placeOf(page, i);
+		int const x0 = left + at.start * l.span / ACROSS, x1 = left + at.end * l.span / ACROSS - 1;
+		int const y0 = top + TITLE_HEIGHT + k->row * rowHeight, y1 = y0 + rowHeight - 1;
 		if (x1 >= width || y1 >= height || x0 < 0) {
 			continue;
 		}
-		uint16_t const face = down ? WHITE : cursor ? (latched ? GREEN : YELLOW) : latched ? CYAN : 0;
-		for (int y = y0; y < y1; y++) {
-			for (int x = x0; x < x1; x++) {
-				uint16_t* const p = &frame[y * stride + x];
-				bool const edge = y == y0 || y == y1 - 1 || x == x0 || x == x1 - 1;
-				*p = edge ? (cursor ? YELLOW : GREY) : face ? face : half(*p);
-			}
+		bool const latched = key < OSK_KEYS_MOST && isLatched(key);
+		uint16_t cursor = 0;
+		if (s.hands) {
+			cursor = i == s.hand[0] ? YELLOW : i == s.hand[1] ? ORANGE : 0;
+		} else if (i == s.cursor[page]) {
+			cursor = YELLOW;
 		}
-		bool const large = rowHeight == 12 && fitsBig(k->label, x1 - x0);
-		int const w = textWidth(k->label, large), h = large ? 7 : 5;
-		if (w <= x1 - x0 - 2) {
-			text(frame, stride, x0 + (x1 - x0 - w) / 2, y0 + (rowHeight - 1 - h) / 2, k->label, large, face ? BLACK : WHITE);
+		uint16_t const face = key < OSK_KEYS_MOST && isDown(key) ? WHITE : latched ? CYAN : cursor ? cursor : FACE;
+		int const thick = cursor && rowHeight >= 12 ? 2 : 1;
+		// (The edge a line on each side, so that nothing lies under the face but the panel)
+		uint16_t const edge = cursor ? cursor : EDGE;
+		fill(&c, x0, y0, x1, y0 + thick, edge);
+		fill(&c, x0, y1 - thick, x1, y1, edge);
+		fill(&c, x0, y0 + thick, x0 + thick, y1 - thick, edge);
+		fill(&c, x1 - thick, y0 + thick, x1, y1 - thick, edge);
+		// (A highlight tints the key within its solid edge; only a press fills it)
+		if (face == WHITE) {
+			fill(&c, x0 + thick, y0 + thick, x1 - thick, y1 - thick, face);
+		} else {
+			unsigned covers = layer;
+			uint16_t const color = face == FACE ? face : tinted(face, &covers);
+			shade(&c, x0 + thick, y0 + thick, x1 - thick, y1 - thick, color, covers);
 		}
+		char label[LABEL_SIZE];
+		labelIn(label, k->label, layerShown);
+		bool const large = rowHeight >= 12 && fitsBig(label, x1 - x0);
+		// (A label too long for its key loses its end)
+		size_t letters = strlen(label);
+		while (!large && letters && (int) letters * 4 - 1 > x1 - x0 - 2) {
+			letters--;
+		}
+		label[letters] = 0;
+		int const w = textWidth(label, large), h = large ? 7 : 5;
+		text(&c, x0 + (x1 - x0 - w) / 2, y0 + (rowHeight - 1 - h) / 2, label, large, face == FACE ? WHITE : BLACK);
 	}
+	return (unsigned) (top * c.sy);
+}
+
+unsigned oskDraw(uint16_t* frame, unsigned stride, unsigned width, unsigned height) {
+	return draw(frame, NULL, stride, width, height);
+}
+
+unsigned oskDraw32(uint32_t* frame, unsigned stride, unsigned width, unsigned height) {
+	return draw(NULL, frame, stride, width, height);
 }

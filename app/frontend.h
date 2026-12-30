@@ -175,7 +175,9 @@ struct Settings {
 	// Swap A/B and X/Y: off, A is the right face button, as on a Game Boy and in RetroArch; on, A is
 	// the bottom one, on every controller.
 	bool swapFaceButtons;
-	// Quit Twice: the Quit hotkey's first press only asks for another. Quit Hold: the seconds (0 to 5) the
+	// The keyboard for typing in the menus: two thumbs on the D-pad and face buttons, for a pad without sticks
+	bool typeWithButtons;
+	// Double-Press to Quit: the Quit hotkey's first press only asks for another. Hold to Quit: the seconds (0 to 5) the
 	// controller's quitting press is held, so a quick press of its buttons reaches the game.
 	bool quitTwice;
 	int quitHold;
@@ -357,6 +359,7 @@ bool discAdd(const char* path);
 void discInsert(unsigned index);
 void recreateRenderer(void);
 void applyWindowSize(void);
+void toggleFullscreen(void);
 // The game's picture drawn into to with the filter: Sharp Smooth scales it by whole numbers first.
 void drawPicture(SDL_Rect to);
 // The picture's size as it's seen, turned as the core asks (app.turns).
@@ -484,7 +487,7 @@ bool touchEvent(const SDL_Event* event);
 // The pointer the core reads: a finger on the game's picture that didn't come down on a control, or
 // the mouse's left button there, -0x7FFF to 0x7FFF across the picture each way. False while nothing
 // points.
-bool touchPointer(int* x, int* y);
+bool touchPointer(int which, int* x, int* y);
 
 // second.c: a core's second screen on a second display (app-hooks.h's secondScreen). Whether it's
 // wanted (the setting, the hook, two displays) and open; drawn after each frame; where the main

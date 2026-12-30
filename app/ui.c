@@ -34,6 +34,10 @@ enum {
 	MESSAGE_MS = 3000,
 	// Holding a direction on a controller repeats it after this long, then this often.
 	REPEAT_DELAY_MS = 400,
+	// The on-screen keyboard's: a stick's highlight, and a key or delete held
+	HAND_DELAY_MS = 220,
+	HAND_REPEAT_MS = 75,
+	TYPE_REPEAT_MS = 90,
 	REPEAT_MS = 90,
 	// Held on, it repeats faster until this long, then once a frame, and then two and four rows at a
 	// time.
@@ -84,13 +88,26 @@ static struct {
 	void (*done)(const char* text);
 	int row, column;
 	bool shift;
+	// The sticks' highlights, left and right, each on its half of the keys, once a stick is used and until
+	// the D-pad is; row and column are the one moved last. The ways each stick is held and when it repeats.
+	bool hands;
+	struct {
+		int row, column, dx, dy;
+		Uint32 next;
+	} hand[2];
+	// The button held that types or deletes again and again, or 0, and when it next does
+	int repeating;
+	Uint32 repeatNext;
 } entry;
+enum { TYPE_A = 1, TYPE_LEFT, TYPE_RIGHT, TYPE_DELETE, TYPE_SPACE };
 static const char* const keyRows[2][4] = {
 	{ "1234567890-=", "qwertyuiop[]", "asdfghjkl;'/", "zxcvbnm,.:@_" },
 	{ "!\"#$%^&*()+~", "QWERTYUIOP{}", "ASDFGHJKL|\\?", "ZXCVBNM<>`$ " },
 };
 // The keyboard's last row: these, each a few keys wide.
 static const char* const keySpecials[] = { "Shift", "Space", "Delete", "Done" };
+// The controller's buttons that do the same from anywhere.
+static const char* const keySpecialButtons[2][4] = { { "L", "Y", "X", "Start" }, { "", "R2", "L2", "Start" } };
 
 // Waiting for a key or button to bind (a controller's alternate with alt). A stick binds once it has
 // been near its middle since then, so a stick still pushed from moving through the menu doesn't.
@@ -509,6 +526,18 @@ void openEntry(const char* title, const char* hint, const char* text, bool hidde
 	entry.done = done;
 	entry.row = entry.column = 0;
 	entry.shift = false;
+	entry.hands = settings.typeWithButtons;
+	memset(entry.hand, 0, sizeof(entry.hand));
+	// In the middle of each half: S and K
+	entry.hand[0].row = entry.hand[1].row = 2;
+	entry.hand[0].column = 2;
+	entry.hand[1].column = 8;
+	entry.repeating = 0;
+	held.dx = held.dy = 0;
+#ifdef __ANDROID__
+	// With a controller these keys are typed on, so the phone's own don't come up over them.
+	SDL_SetHint(SDL_HINT_ENABLE_SCREEN_KEYBOARD, touchOnly() ? "1" : "0");
+#endif
 	SDL_StartTextInput();
 }
 
@@ -727,6 +756,11 @@ static void activate(int delta) {
 	item->function(item->argument, delta);
 }
 
+static void entryDelete(void);
+static void entrySpace(void);
+static void entryPress(int button);
+static void entryRelease(int button);
+
 // The on-screen keyboard: 4 rows of 12 keys, then Shift, Space, Delete and Done.
 static void entryType(void) {
 	if (entry.row < 4) {
@@ -743,14 +777,10 @@ static void entryType(void) {
 		entry.shift = !entry.shift;
 		break;
 	case 1:
-		if (strlen(entry.text) + 1 < sizeof(entry.text)) {
-			strcat(entry.text, " ");
-		}
+		entrySpace();
 		break;
 	case 2:
-		if (entry.text[0]) {
-			entry.text[strlen(entry.text) - 1] = '\0';
-		}
+		entryDelete();
 		break;
 	default:
 		closeEntry(true);
@@ -759,8 +789,140 @@ static void entryType(void) {
 }
 
 static void entryMove(int dx, int dy) {
+	entry.hands = false;
 	entry.row = wrap(entry.row, dy, 5);
-	entry.column = wrap(entry.column, dx, 12);
+	// (Along the last row a key at a time, each three columns wide)
+	entry.column = entry.row == 4 && dx ? wrap(entry.column / 3, dx, 4) * 3 + 1 : wrap(entry.column, dx, 12);
+}
+
+static void entryDelete(void) {
+	size_t length = strlen(entry.text);
+	// (A whole character, of however many bytes)
+	while (length && (entry.text[--length] & 0xC0) == 0x80) {
+	}
+	entry.text[length] = '\0';
+}
+
+static void entrySpace(void) {
+	size_t const length = strlen(entry.text);
+	if (length + 1 < sizeof(entry.text)) {
+		memcpy(entry.text + length, " ", 2);
+	}
+}
+
+// A stick's highlight, side 0 the left's and 1 the right's, a key on, no further than its half.
+static void handMove(int side, int dx, int dy) {
+	int const first = side ? 6 : 0;
+	int const column = entry.hand[side].column, row = SDL_clamp(entry.hand[side].row + dy, 0, 4);
+	int const next = row == 4 && dx ? (column / 3 + dx) * 3 + 1 : column + dx;
+	entry.hands = true;
+	entry.row = entry.hand[side].row = row;
+	entry.column = entry.hand[side].column = SDL_clamp(next, first, first + 5);
+}
+
+// A stick moved: value along the x or y axis.
+static void handStick(int side, bool vertical, int value) {
+	int const v = value > 16000 ? 1 : value < -16000 ? -1 : 0;
+	int const dx = vertical ? 0 : v, dy = vertical ? v : 0;
+	int* const now = vertical ? &entry.hand[side].dy : &entry.hand[side].dx;
+	if (v && v != *now) {
+		handMove(side, dx, dy);
+		entry.hand[side].next = SDL_GetTicks() + HAND_DELAY_MS;
+	}
+	*now = v;
+}
+
+// With Two-Thumb Typing on Buttons, a controller's button b pressed or let go: the D-pad and the face buttons, by
+// where they are, move a highlight each, L and R type theirs, Start is Done and Select cancels. Whether it was one of them.
+static bool thumbButton(int b, bool down) {
+	static const struct {
+		int button, side, dx, dy;
+	} ways[] = {
+		{ SDL_CONTROLLER_BUTTON_DPAD_UP, 0, 0, -1 }, { SDL_CONTROLLER_BUTTON_DPAD_DOWN, 0, 0, 1 },
+		{ SDL_CONTROLLER_BUTTON_DPAD_LEFT, 0, -1, 0 }, { SDL_CONTROLLER_BUTTON_DPAD_RIGHT, 0, 1, 0 },
+		{ SDL_CONTROLLER_BUTTON_Y, 1, 0, -1 }, { SDL_CONTROLLER_BUTTON_A, 1, 0, 1 },
+		{ SDL_CONTROLLER_BUTTON_X, 1, -1, 0 }, { SDL_CONTROLLER_BUTTON_B, 1, 1, 0 },
+	};
+	for (int i = 0; i < 8; ++i) {
+		if (ways[i].button != b) {
+			continue;
+		}
+		int const side = ways[i].side;
+		entry.hand[side].dx = down ? ways[i].dx : 0;
+		entry.hand[side].dy = down ? ways[i].dy : 0;
+		if (down) {
+			handMove(side, ways[i].dx, ways[i].dy);
+			entry.hand[side].next = SDL_GetTicks() + HAND_DELAY_MS;
+		}
+		return true;
+	}
+	switch (b) {
+	case SDL_CONTROLLER_BUTTON_LEFTSHOULDER:
+	case SDL_CONTROLLER_BUTTON_RIGHTSHOULDER:
+		(down ? entryPress : entryRelease)(b == SDL_CONTROLLER_BUTTON_LEFTSHOULDER ? TYPE_LEFT : TYPE_RIGHT);
+		return true;
+	case SDL_CONTROLLER_BUTTON_START:
+	case SDL_CONTROLLER_BUTTON_BACK:
+		if (down) {
+			closeEntry(b == SDL_CONTROLLER_BUTTON_START);
+		}
+		return true;
+	default:
+		return false;
+	}
+}
+
+// Types with a button: the key under a highlight, a delete or a space.
+static void entryButton(int button) {
+	switch (button) {
+	case TYPE_LEFT:
+	case TYPE_RIGHT:
+		entry.hands = true;
+		entry.row = entry.hand[button - TYPE_LEFT].row;
+		entry.column = entry.hand[button - TYPE_LEFT].column;
+		entryType();
+		break;
+	case TYPE_DELETE:
+		entryDelete();
+		break;
+	case TYPE_SPACE:
+		entrySpace();
+		break;
+	default:
+		entryType();
+		break;
+	}
+}
+
+static void entryPress(int button) {
+	int const row = button == TYPE_LEFT || button == TYPE_RIGHT ? entry.hand[button - TYPE_LEFT].row : entry.row;
+	int const column = button == TYPE_LEFT || button == TYPE_RIGHT ? entry.hand[button - TYPE_LEFT].column : entry.column;
+	// (Shift and Done don't repeat)
+	bool const once = button != TYPE_DELETE && button != TYPE_SPACE && row == 4 && (column / 3 == 0 || column / 3 == 3);
+	entry.repeating = once ? 0 : button;
+	entry.repeatNext = SDL_GetTicks() + REPEAT_DELAY_MS;
+	entryButton(button);
+}
+
+static void entryRelease(int button) {
+	if (entry.repeating == button) {
+		entry.repeating = 0;
+	}
+}
+
+// What's held on the keyboard goes on: a stick moves its highlight, a button types.
+static void entryRepeat(void) {
+	Uint32 const now = SDL_GetTicks();
+	for (int side = 0; side < 2; ++side) {
+		if ((entry.hand[side].dx || entry.hand[side].dy) && SDL_TICKS_PASSED(now, entry.hand[side].next)) {
+			handMove(side, entry.hand[side].dx, entry.hand[side].dy);
+			entry.hand[side].next = now + HAND_REPEAT_MS;
+		}
+	}
+	if (entry.repeating && SDL_TICKS_PASSED(now, entry.repeatNext)) {
+		entryButton(entry.repeating);
+		entry.repeatNext = now + TYPE_REPEAT_MS;
+	}
 }
 
 // The on-screen keyboard's keys, as drawn last, for the mouse.
@@ -845,9 +1007,7 @@ static void hintDo(enum HintAction action, int way) {
 		entryType();
 		break;
 	case HINT_DELETE:
-		if (entry.text[0]) {
-			entry.text[strlen(entry.text) - 1] = '\0';
-		}
+		entryDelete();
 		break;
 	case HINT_CANCEL:
 		closeEntry(false);
@@ -891,6 +1051,7 @@ static void click(SDL_Point p, Uint8 button, bool tap) {
 		for (int r = 0; r < 5; ++r) {
 			for (int c = 0; c < 12; ++c) {
 				if (SDL_PointInRect(&p, &keyRects[r][c])) {
+					entry.hands = false;
 					entry.row = r;
 					entry.column = c;
 					entryType();
@@ -1041,8 +1202,7 @@ bool uiEvent(const SDL_Event* event) {
 		default: {
 			SDL_Keycode const key = event->key.keysym.sym;
 			if (code == settings.hotkeys[ACT_FULLSCREEN]) {
-				settings.fullscreen = !settings.fullscreen;
-				applyWindowSize();
+				toggleFullscreen();
 			} else if (depth == 1 && (code == SDL_SCANCODE_Q || code == SDL_SCANCODE_E)) {
 				moveTab(code == SDL_SCANCODE_Q ? -1 : 1);
 			} else if (inBrowser() && key < 128 && isalnum((int) key)) {
@@ -1054,13 +1214,16 @@ bool uiEvent(const SDL_Event* event) {
 		return true;
 	}
 	case SDL_CONTROLLERBUTTONDOWN: {
+		if (entry.open && settings.typeWithButtons && thumbButton(event->cbutton.button, true)) {
+			return true;
+		}
 		// The Quit hotkey quits, and the Menu hotkey closes the menus. With the Hotkey on None, a button
 		// the menus use themselves stays theirs, so an action bound to it alone can't take them over.
 		int const b = event->cbutton.button;
 		bool const menusOwn = padHotkeyNone() && (b == menuButton(BUTTON_A) || b == menuButton(BUTTON_B) ||
 		                                          (b >= SDL_CONTROLLER_BUTTON_DPAD_UP && b <= SDL_CONTROLLER_BUTTON_DPAD_RIGHT) ||
 		                                          b == SDL_CONTROLLER_BUTTON_LEFTSHOULDER || b == SDL_CONTROLLER_BUTTON_RIGHTSHOULDER ||
-		                                          (entry.open && (b == SDL_CONTROLLER_BUTTON_X || b == SDL_CONTROLLER_BUTTON_START)));
+		                                          (entry.open && (b == SDL_CONTROLLER_BUTTON_X || b == SDL_CONTROLLER_BUTTON_Y || b == SDL_CONTROLLER_BUTTON_START)));
 		if (!menusOwn && padHotkeyPressed(event->cbutton.which, event->cbutton.button, ACT_QUIT)) {
 			requestQuit(true);
 			return true;
@@ -1071,6 +1234,10 @@ bool uiEvent(const SDL_Event* event) {
 		}
 		// A chooses and B goes back, as in RetroArch's menu, whatever the game's buttons are set to.
 		if (event->cbutton.button == menuButton(BUTTON_A)) {
+			if (entry.open) {
+				entryPress(TYPE_A);
+				return true;
+			}
 			confirm();
 			return true;
 		}
@@ -1092,10 +1259,11 @@ bool uiEvent(const SDL_Event* event) {
 			direction(held.dx, held.dy);
 			break;
 		}
-		// On the keyboard, X deletes and Start is Done.
+		// On the keyboard, X deletes, Y is a space, L is Shift and Start is Done.
 		case SDL_CONTROLLER_BUTTON_X:
-			if (entry.open && entry.text[0]) {
-				entry.text[strlen(entry.text) - 1] = '\0';
+		case SDL_CONTROLLER_BUTTON_Y:
+			if (entry.open) {
+				entryPress(event->cbutton.button == SDL_CONTROLLER_BUTTON_X ? TYPE_DELETE : TYPE_SPACE);
 			}
 			break;
 		case SDL_CONTROLLER_BUTTON_START:
@@ -1105,6 +1273,10 @@ bool uiEvent(const SDL_Event* event) {
 			break;
 		case SDL_CONTROLLER_BUTTON_LEFTSHOULDER:
 		case SDL_CONTROLLER_BUTTON_RIGHTSHOULDER:
+			if (entry.open) {
+				entry.shift ^= event->cbutton.button == SDL_CONTROLLER_BUTTON_LEFTSHOULDER;
+				break;
+			}
 			shoulder.way = event->cbutton.button == SDL_CONTROLLER_BUTTON_LEFTSHOULDER ? -1 : 1;
 			shoulder.trigger = false;
 			shoulder.since = SDL_GetTicks();
@@ -1117,6 +1289,11 @@ bool uiEvent(const SDL_Event* event) {
 		return true;
 	}
 	case SDL_CONTROLLERBUTTONUP:
+		if (entry.open && settings.typeWithButtons && thumbButton(event->cbutton.button, false)) {
+			return true;
+		}
+		entryRelease(event->cbutton.button == menuButton(BUTTON_A) ? TYPE_A : event->cbutton.button == SDL_CONTROLLER_BUTTON_X ? TYPE_DELETE :
+		             event->cbutton.button == SDL_CONTROLLER_BUTTON_Y ? TYPE_SPACE : -1);
 		if (event->cbutton.button >= SDL_CONTROLLER_BUTTON_DPAD_UP && event->cbutton.button <= SDL_CONTROLLER_BUTTON_DPAD_RIGHT) {
 			held.dx = held.dy = 0;
 		}
@@ -1132,7 +1309,9 @@ bool uiEvent(const SDL_Event* event) {
 			static bool pulled[2];
 			int const side = event->caxis.axis == SDL_CONTROLLER_AXIS_TRIGGERRIGHT;
 			bool const now = event->caxis.value > 16384;
-			if (now && !pulled[side] && !entry.open) {
+			if (entry.open && now != pulled[side]) {
+				(now ? entryPress : entryRelease)(settings.typeWithButtons ? (side ? TYPE_SPACE : TYPE_DELETE) : side ? TYPE_RIGHT : TYPE_LEFT);
+			} else if (now && !pulled[side]) {
 				if (inBrowser()) {
 					shoulder.way = side ? 1 : -1;
 					shoulder.trigger = true;
@@ -1146,6 +1325,12 @@ bool uiEvent(const SDL_Event* event) {
 				shoulder.way = 0;
 			}
 			pulled[side] = now;
+			return true;
+		}
+		// On the keyboard each stick has its half.
+		if (entry.open) {
+			bool const right = event->caxis.axis == SDL_CONTROLLER_AXIS_RIGHTX || event->caxis.axis == SDL_CONTROLLER_AXIS_RIGHTY;
+			handStick(right, event->caxis.axis == SDL_CONTROLLER_AXIS_LEFTY || event->caxis.axis == SDL_CONTROLLER_AXIS_RIGHTY, event->caxis.value);
 			return true;
 		}
 		// The left stick moves as the D-pad does; uiDraw repeats it while it's held.
@@ -1524,16 +1709,16 @@ static void drawMessages(int width, int height, int u) {
 // The on-screen keyboard: the text typed, as stars for a password, with a blinking caret, what goes
 // there, then the keys. The last row's four keys are three wide.
 static void drawEntry(int width, int height, int u) {
-	int const fieldH = u * 2, keySize = u * 4 / 5, hintSize = u * 9 / 10, hintLine = u * 11 / 10;
+	int const fieldH = u * 2, keySize = u * 11 / 10, specialSize = u * 9 / 10, hintSize = u * 9 / 10, hintLine = u * 11 / 10;
 	SDL_Rect const panel = { 0, 0, width, height };
 	int const top = drawPanel(panel, u, entry.title);
-	// The field and keys, as wide as 28 units, in the middle of the room between header and footer;
+	// The field and keys, as wide as 44 units, in the middle of the room between header and footer;
 	// what goes there in up to two lines under the field.
-	int const inner = SDL_min(width - 2 * u, u * 28), left = (width - inner) / 2;
+	int const inner = SDL_min(width - u, u * 44), left = (width - inner) / 2;
 	int const hintLines = entry.hint[0] ? SDL_min(2, helpLinesFor(entry.hint, inner - u / 3, hintSize)) : 0;
 	int const hintH = hintLines ? hintLines * hintLine + u * 2 / 5 : 0;
-	// Keys 1.75 units high, or less to fit between the field and the footer.
-	int const keyH = SDL_max(keySize + u / 4, SDL_min(u * 7 / 4, (footerTop(panel, u) - top - u / 2 - fieldH - hintH - u / 2) / 5));
+	// Keys 2.75 units high, or less to fit between the field and the footer.
+	int const keyH = SDL_max(keySize + u / 4, SDL_min(u * 11 / 4, (footerTop(panel, u) - top - u / 2 - fieldH - hintH - u / 2) / 5));
 	// Played by touch, the phone's own keyboard comes up instead of these keys, so the field sits at
 	// the top, above it.
 	bool const keys = !touchOnly();
@@ -1566,39 +1751,54 @@ static void drawEntry(int width, int height, int u) {
 		y += hintH;
 	}
 	// Each key's rectangle is kept for the mouse, the last row's for each of the columns it spans.
-	int const keyW = inner / 12, gap = SDL_max(2, u / 8);
+	int const gap = SDL_max(2, u / 8);
 	memset(keyRects, 0, sizeof(keyRects));
 	for (int r = 0; r < 5 && keys; ++r) {
 		for (int c = 0; c < 12; ++c) {
 			SDL_Rect* rect = &keyRects[r][c];
 			int const span = r < 4 ? 1 : 3, at = r < 4 ? c : c / 3 * 3;
-			*rect = (SDL_Rect) { left + at * keyW, y + r * keyH, span * keyW - gap, keyH - gap };
+			*rect = (SDL_Rect) { left + at * (inner + gap) / 12, y + r * keyH, (at + span) * (inner + gap) / 12 - at * (inner + gap) / 12 - gap, keyH - gap };
 			if (r == 4 && c % 3) {
 				continue;
 			}
-			bool const on = entry.row == r && (r < 4 ? entry.column == c : entry.column / 3 == c / 3);
+			bool on = false;
+			for (int side = 0; side < (entry.hands ? 2 : 1); ++side) {
+				int const row = entry.hands ? entry.hand[side].row : entry.row, column = entry.hands ? entry.hand[side].column : entry.column;
+				on |= row == r && (r < 4 ? column == c : column / 3 == c / 3);
+			}
 			bool const shiftOn = r == 4 && c / 3 == 0 && entry.shift;
-			fillRounded(*rect, u / 4, on ? pillFill : shiftOn ? keyHeld : keyFill);
-			char label[16];
+			fillRounded(*rect, u / 4, on ? pillFill : shiftOn ? keyHeld : (SDL_Color) { keyFill.r, keyFill.g, keyFill.b, 190 });
+			int const size = r < 4 ? keySize : specialSize;
+			char label[24];
 			if (r < 4) {
 				snprintf(label, sizeof(label), "%c", keyRows[entry.shift][r][c]);
+			} else if (lastInputPad && !lastInputTouch && keySpecialButtons[settings.typeWithButtons][c / 3][0]) {
+				// The button that does it from anywhere, small in its corner
+				int const small = specialSize * 3 / 4;
+				textDraw(FACE_BODY, small, rect->x + u / 3, rect->y + (rect->h - small) / 2, on ? onPill : accent, keySpecialButtons[settings.typeWithButtons][c / 3]);
+				snprintf(label, sizeof(label), "%s", keySpecials[c / 3]);
 			} else {
 				snprintf(label, sizeof(label), "%s", keySpecials[c / 3]);
 			}
 			enum FaceId const face = on ? FACE_STRONG : FACE_BODY;
-			int const lw = textWidth(face, keySize, label);
-			textDraw(face, keySize, rect->x + (rect->w - lw) / 2, rect->y + (rect->h - keySize) / 2, on ? onPill : text, label);
+			int const lw = textWidth(face, size, label);
+			textDraw(face, size, rect->x + (rect->w - lw) / 2, rect->y + (rect->h - size) / 2, on ? onPill : text, label);
 		}
 	}
 	int x = panel.x + u + u / 2;
 	y = drawFooter(panel, u);
 	static const struct Hint keyboardHints[] = {
 		{ "A", true, "Enter", "Type", "Done", HINT_TYPE, HINT_DONE },
-		{ "X", true, "Bksp", "Delete", "Delete", HINT_DELETE, HINT_DELETE },
+		{ "L2 / R2", false, "Bksp", "Type (sticks)", "Delete", HINT_TYPE, HINT_DELETE },
 		{ "B", true, "Esc", "Cancel", "Cancel", HINT_CANCEL, HINT_CANCEL },
 		{ "Start", false, "Ctrl+V", "Done", "Paste", HINT_DONE, HINT_PASTE },
 	};
-	drawHints(x, y, u, keyboardHints, 4);
+	static const struct Hint thumbHints[] = {
+		{ "L / R", false, "Enter", "Type", "Done", HINT_TYPE, HINT_DONE },
+		{ "Select", false, "Esc", "Cancel", "Cancel", HINT_CANCEL, HINT_CANCEL },
+		{ "Start", false, "Ctrl+V", "Done", "Paste", HINT_DONE, HINT_PASTE },
+	};
+	drawHints(x, y, u, settings.typeWithButtons ? thumbHints : keyboardHints, settings.typeWithButtons ? 3 : 4);
 }
 
 // Asks for the key or button to bind, over the menu.
@@ -1959,6 +2159,9 @@ void uiDraw(void) {
 			direction(held.dx, held.dy);
 		}
 		held.next = now + (Uint32) interval;
+	}
+	if (entry.open) {
+		entryRepeat();
 	}
 	// A flick's run, slowing smoothly over about a third of a second, stopping at either end.
 	if (fling.speed != 0 && app.menuOpen && depth) {
