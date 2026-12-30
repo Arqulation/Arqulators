@@ -13,6 +13,17 @@
 #include "libretro.h"
 #include "midi.h"
 
+// The core the app is for: in an emulator's own app the app itself. The app for every emulator
+// (unified/cores.h) has the one loaded.
+#ifdef APP_UNIFIED
+#include "unified/cores.h"
+#else
+#define CORE_ID APP_ID
+#define CORE_NAME APP_NAME
+#define CORE_KEY(name) APP_ID name
+#define CORE_NETPLAY true
+#endif
+
 #include <SDL.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -210,7 +221,9 @@ extern bool optionsChanged, optionsTold;   // (told: the core has heard of it in
 
 extern const char* actionNames[ACTIONS];
 // The buttons' and stick keys' names, NULL for those the core doesn't use (app.cmake).
+#ifndef APP_UNIFIED
 extern const char* const buttonNames[KEYS];
+#endif
 
 // Directories, made at start.
 extern char configDirectory[PATH_SIZE];
@@ -223,7 +236,7 @@ extern char consoleDirectories[CONSOLES][PATH_SIZE];
 // Every console folder with games in it, for Load Game's shortcuts and Save Manager: a console's own
 // setting if it has one, else each folder in the Games folder named for it (megadrive and genesis
 // both, say), in the order app.cmake names them.
-enum { CONSOLE_FOLDERS_MAX = 32 };
+enum { CONSOLE_FOLDERS_MAX = CONSOLES > 16 ? CONSOLES * 2 : 32 };
 extern char consoleFolderPaths[CONSOLE_FOLDERS_MAX][PATH_SIZE];
 extern int consoleFolderConsoles[CONSOLE_FOLDERS_MAX];
 extern int consoleFolderCount;
@@ -306,6 +319,8 @@ struct App {
 extern struct App app;
 
 bool loadGame(const char* path);
+// Everything written and closed, to quit or start again.
+void appStop(void);
 // The most files loaded together.
 enum { TOGETHER = 4 };
 // The core's loads of files that go together (libretro's subsystems), NULL when it has none;

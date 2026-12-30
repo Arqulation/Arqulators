@@ -1016,7 +1016,7 @@ static void pickerMenu(void) {
 // The options that act once chosen, then go back to Off: chosen only from their list, so a press
 // left or right doesn't load or send a save.
 static bool actsOnce(const struct Option* o) {
-	static const char* const keys[] = { APP_ID "_back_up_save", APP_ID "_load_save", APP_ID "_send_save" };
+	const char* const keys[] = { CORE_KEY("_back_up_save"), CORE_KEY("_load_save"), CORE_KEY("_send_save") };
 	for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); ++i) {
 		if (!strcmp(o->key, keys[i])) {
 			return true;
@@ -1487,7 +1487,11 @@ static void resetControls(int argument, int delta) {
 }
 
 // The buttons as listed (app.cmake).
+#ifndef APP_UNIFIED
 static const int buttonOrder[BUTTONS] = { APP_BUTTON_ORDER };
+#else
+#define buttonOrder (coreNow->buttonOrder)
+#endif
 
 // Fast-Forward and Rewind work while held. alone: a controller's, with the Hotkey on None.
 #define ALONE_HELP " Select, then press a button to bind it; left or right clears it."
@@ -2220,13 +2224,13 @@ static void netAction(int which, int delta) {
 // Link Mode and Shared Controls, as Core's Link page shows them, and that page, which the host's
 // session follows.
 static void addNetplayLink(void) {
-	struct Option* const mode = optionFind(APP_ID "_link_mode");
+	struct Option* const mode = optionFind(CORE_KEY("_link_mode"));
 	if (!mode) {
 		return;
 	}
 	addHeader("Link");
 	addOption((int) (mode - options));
-	struct Option* const shared = optionFind(APP_ID "_shared_controls");
+	struct Option* const shared = optionFind(CORE_KEY("_shared_controls"));
 	if (shared) {
 		addOption((int) (shared - options));
 	}
@@ -2392,7 +2396,7 @@ static void netplayMenu(void) {
 	}
 	// A joining device's own choice for when the session ends.
 	for (int i = 0; i < optionCount; ++i) {
-		if (!strcmp(options[i].key, APP_ID "_keep_progress")) {
+		if (!strcmp(options[i].key, CORE_KEY("_keep_progress"))) {
 			addOption(i);
 		}
 	}
@@ -2535,6 +2539,9 @@ static void generalTab(void) {
 	addItem("Load Game...", openBrowser, 0);
 	helpFor("Finds a game in your folders; zip and 7z archives open too.");
 	addTogether();
+#ifdef APP_UNIFIED
+	addCores();
+#endif
 	addHeader("Settings");
 	addSettingsPages();
 	addItem("Reset All Settings", resetConfig, 0);
@@ -2614,7 +2621,7 @@ static void gameTab(void) {
 
 // Extras: netplay and RetroAchievements.
 static void extrasTab(void) {
-	if (!noStates() && !loadedTogether()) {
+	if (CORE_NETPLAY && !noStates() && !loadedTogether()) {
 		addItem("Netplay...", openNetplay, 0);
 		helpFor("Playing with other devices over the network: hosting, joining, and the link.");
 	}

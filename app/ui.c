@@ -1924,8 +1924,10 @@ static void drawMenu(int width, int height, int u) {
 	if (!version[0]) {
 		struct retro_system_info info = { 0 };
 		retro_get_system_info(&info);
-		snprintf(version, sizeof(version), APP_NAME " %s%s%s%s", info.library_version ? info.library_version : "", APP_COMMIT[0] ? " (" : "",
-			APP_COMMIT, APP_COMMIT[0] ? ")" : "");
+		// (a core downloaded was built from a commit of its own)
+		bool const commit = APP_COMMIT[0] && !strcmp(CORE_NAME, APP_NAME);
+		snprintf(version, sizeof(version), "%s %s%s%s%s", CORE_NAME, info.library_version ? info.library_version : "", commit ? " (" : "",
+			commit ? APP_COMMIT : "", commit ? ")" : "");
 	}
 	int const versionSize = u * 3 / 4, versionX = panel.x + panel.w - u - u / 2 - textWidth(FACE_BODY, versionSize, version);
 	int const hintsEnd = hintCount ? hintRects[hintCount - 1].x + hintRects[hintCount - 1].w : panel.x;

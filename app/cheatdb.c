@@ -101,6 +101,11 @@ static const char* const* folders;
 
 // A file or folder beside the app's cheats folder.
 static void dataPath(char* out, size_t size, const char* name) {
+#ifdef APP_UNIFIED
+	// One for every core
+	snprintf(out, size, "%s/%s", configDirectory, name);
+	return;
+#endif
 	snprintf(out, size, "%s", cheatDirectory);
 	char* const slash = strrchr(out, '/');
 	size_t const length = slash ? (size_t) (slash - out) : strlen(out);

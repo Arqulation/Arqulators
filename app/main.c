@@ -158,14 +158,23 @@ static void makeDirectories(const char* path) {
 }
 
 // arq_gba's folder under the XDG base directory xdg names, or under fallback in the home folder.
-static void dataDirectory(char* out, const char* xdg, const char* fallback, const char* leaf) {
+static void folderOf(const char* id, char* out, const char* xdg, const char* fallback, const char* leaf) {
 	const char* base = getenv(xdg);
 	if (base && *base) {
-		snprintf(out, PATH_SIZE, "%s/" APP_ID "%s", base, leaf);
+		snprintf(out, PATH_SIZE, "%s/%s%s", base, id, leaf);
 	} else {
-		snprintf(out, PATH_SIZE, "%s/%s/" APP_ID "%s", getenv("HOME") ? getenv("HOME") : ".", fallback, leaf);
+		snprintf(out, PATH_SIZE, "%s/%s/%s%s", getenv("HOME") ? getenv("HOME") : ".", fallback, id, leaf);
 	}
 	makeDirectories(out);
+}
+
+static void dataDirectory(char* out, const char* xdg, const char* fallback, const char* leaf) {
+	folderOf(APP_ID, out, xdg, fallback, leaf);
+}
+
+// The core's: where its own app has the same, so its games' saves are there in both.
+static void coreDirectory(char* out, const char* xdg, const char* fallback, const char* leaf) {
+	folderOf(CORE_ID, out, xdg, fallback, leaf);
 }
 
 static bool isFolder(const char* path) {
@@ -1724,6 +1733,12 @@ static bool gameStarted(const char* path, const char* name, void* data, size_t s
 // Loads a game, or the first game in an archive, with its save, cheats and achievements, and its
 // state when Auto Save State is on.
 bool loadGame(const char* path) {
+#ifdef APP_UNIFIED
+	// Another core's game starts the app again with that core; one not downloaded is offered.
+	if (!coreForGame(path)) {
+		return false;
+	}
+#endif
 	unloadGame();
 	char named[PATH_SIZE * 2];
 	size_t size = 0;
@@ -1737,7 +1752,7 @@ bool loadGame(const char* path) {
 	if (info.need_fullpath) {
 		snprintf(named, sizeof(named), "%s", path);
 		if (path_is_compressed_file(path) && !info.block_extract) {
-			osd("%s can't open games in archives", APP_NAME);
+			osd("%s can't open games in archives", CORE_NAME);
 			return false;
 		}
 	} else {
@@ -2640,6 +2655,10 @@ int main(int argc, char** argv) {
 	setenv("XDG_CONFIG_HOME", shared, 1);
 	setenv("XDG_DATA_HOME", shared, 1);
 #endif
+#ifdef APP_UNIFIED
+	// The core for the game given, or named by --core.
+	coreStart(argc, argv);
+#endif
 	// The settings, then the arguments over them.
 	settingsDefaults();
 	if (appHooks.settingsDefaults) {
@@ -2648,7 +2667,7 @@ int main(int argc, char** argv) {
 	// The folders the app had as armgba, before it was arq_gba.
 	arqMigrateApp(APP_ID);
 	dataDirectory(configDirectory, "XDG_CONFIG_HOME", ".config", "");
-	dataDirectory(ownSystemDirectory, "XDG_CONFIG_HOME", ".config", "/system");
+	coreDirectory(ownSystemDirectory, "XDG_CONFIG_HOME", ".config", "/system");
 #ifdef __ANDROID__
 	// Beside the app's private files folder: Android's cache folder for it.
 	const char* const internal = SDL_AndroidGetInternalStoragePath();
@@ -2661,12 +2680,12 @@ int main(int argc, char** argv) {
 #else
 	dataDirectory(cacheDirectory, "XDG_CACHE_HOME", ".cache", "");
 #endif
-	dataDirectory(ownSaveDirectory, "XDG_DATA_HOME", ".local/share", "/saves");
-	dataDirectory(remoteDirectory, "XDG_DATA_HOME", ".local/share", "/Remote");
-	dataDirectory(ownStateDirectory, "XDG_DATA_HOME", ".local/share", "/states");
-	dataDirectory(ownShotDirectory, "XDG_DATA_HOME", ".local/share", "/screenshots");
+	coreDirectory(ownSaveDirectory, "XDG_DATA_HOME", ".local/share", "/saves");
+	coreDirectory(remoteDirectory, "XDG_DATA_HOME", ".local/share", "/Remote");
+	coreDirectory(ownStateDirectory, "XDG_DATA_HOME", ".local/share", "/states");
+	coreDirectory(ownShotDirectory, "XDG_DATA_HOME", ".local/share", "/screenshots");
 	snprintf(saveDirectory, PATH_SIZE, "%s", ownSaveDirectory);
-	dataDirectory(cheatDirectory, "XDG_DATA_HOME", ".local/share", "/cheats");
+	coreDirectory(cheatDirectory, "XDG_DATA_HOME", ".local/share", "/cheats");
 	settingsRead();
 	chooseFolders();
 	netInit();
@@ -2698,6 +2717,10 @@ int main(int argc, char** argv) {
 			noCartridge = true;
 		} else if (!strcmp(argv[i], "--port") && i + 1 < argc) {
 			settings.netPort = atoi(argv[++i]);
+#ifdef APP_UNIFIED
+		} else if (!strcmp(argv[i], "--core") && i + 1 < argc) {
+			++i;
+#endif
 		} else if (!strcmp(argv[i], "--controllers")) {
 			listControllers = true;
 		} else if (!strcmp(argv[i], "--help") || !strcmp(argv[i], "-h")) {
@@ -2835,6 +2858,9 @@ int main(int argc, char** argv) {
 		}
 		cheevosIdle();
 		netScanIdle();
+#ifdef APP_UNIFIED
+		coreIdle();
+#endif
 		// Paused, in the menus or without a game: only the picture. Netplay runs on behind the menus.
 		bool const idle = !app.loaded || ((app.paused || app.menuOpen) && !netRunning());
 		midiHold(idle || app.rewinding);
@@ -2956,9 +2982,14 @@ int main(int argc, char** argv) {
 			(framesDrawn - benchmarkFirst) / seconds);
 		fclose(benchmark);
 	}
-	// Quitting: the game's save, the settings and the options are written.
-	unloadGame();
 	if (benchmark) settings.vsync = vsyncBeforeBenchmark;
+	appStop();
+	return 0;
+}
+
+// Quitting: the game's save, the settings and the options are written.
+void appStop(void) {
+	unloadGame();
 	settingsWrite();
 	optionsWrite();
 	if (audio) {
@@ -2967,5 +2998,4 @@ int main(int argc, char** argv) {
 	midiClose();
 	drawStop();
 	SDL_Quit();
-	return 0;
 }

@@ -85,7 +85,7 @@ bool writeFile(const char* path, const void* data, size_t size) {
 }
 
 bool safeSaves(void) {
-	struct Option* const option = optionFind(APP_ID "_safe_saves");
+	struct Option* const option = optionFind(CORE_KEY("_safe_saves"));
 	return !option || strcmp(option->value, "disabled");
 }
 
