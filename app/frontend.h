@@ -264,6 +264,10 @@ struct App {
 	int gameWidth, gameHeight;
 	enum retro_pixel_format format;  // the displayed picture's format (hardware readback is XRGB8888)
 	struct retro_game_geometry geometry;
+	// Quarter turns counterclockwise the core asks for its picture (an upright arcade screen's, a handheld
+	// held upright). gameWidth and gameHeight are before them, the geometry's aspect ratio after them, as in
+	// RetroArch.
+	unsigned turns;
 	// Where the game's picture was last drawn, in the renderer's pixels.
 	SDL_Rect pictureRect;
 	// The core's frame rate and sound rate (its av info): frames run at that rate, and the sound
@@ -355,6 +359,8 @@ void recreateRenderer(void);
 void applyWindowSize(void);
 // The game's picture drawn into to with the filter: Sharp Smooth scales it by whole numbers first.
 void drawPicture(SDL_Rect to);
+// The picture's size as it's seen, turned as the core asks (app.turns).
+void seenSize(int* width, int* height);
 void refreshShownOptions(void);
 void chooseFolders(void);
 void chooseGameFolders(void);

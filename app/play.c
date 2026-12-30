@@ -438,7 +438,7 @@ void runAheadFrame(void) {
 	app.avEnable = av;
 }
 
-// The picture as 8-bit RGB, from the core's RGB565 or XRGB8888.
+// The picture as 8-bit RGB, from the core's RGB565 or XRGB8888, turned as it's seen.
 static uint8_t* pictureRgb(void) {
 	if (!pictureRead()) return NULL;
 	int const w = app.gameWidth, h = app.gameHeight;
@@ -449,7 +449,8 @@ static uint8_t* pictureRgb(void) {
 	for (int y = 0; y < h; ++y) {
 		const uint8_t* row = app.picture + y * app.picturePitch;
 		for (int x = 0; x < w; ++x) {
-			uint8_t* out = &rgb[(y * w + x) * 3];
+			int const at = app.turns == 1 ? (w - 1 - x) * h + y : app.turns == 2 ? (h - 1 - y) * w + w - 1 - x : app.turns == 3 ? x * h + h - 1 - y : y * w + x;
+			uint8_t* out = &rgb[at * 3];
 			if (app.format == RETRO_PIXEL_FORMAT_XRGB8888) {
 				uint32_t const c = ((const uint32_t*) row)[x];
 				out[0] = c >> 16;
@@ -493,7 +494,8 @@ static bool writePng(const char* path) {
 	if (!pictureRead() || !app.gameWidth) {
 		return false;
 	}
-	int const w = app.gameWidth, h = app.gameHeight;
+	int w, h;
+	seenSize(&w, &h);
 	uint8_t* rgb = pictureRgb();
 	// Each row with filter type 0 before it.
 	size_t const raw = (size_t) (w * 3 + 1) * h;
@@ -706,11 +708,12 @@ bool recordToggle(void) {
 	recordHeight = app.gameHeight;
 	recordFormat = app.format;
 	static char video[FILE_SIZE * 4], command[FILE_SIZE * 5];
+	static const char* const turned[4] = { "", "-vf transpose=cclock ", "-vf hflip,vflip ", "-vf transpose=clock " };
 	shellWord(video, sizeof(video), videoPath);
 	snprintf(command, sizeof(command),
 	         "ffmpeg -loglevel error -y -f rawvideo -pixel_format %s -video_size %dx%d -framerate 59.7275 -i - "
-	         "-c:v libx264 -preset veryfast -crf 18 -pix_fmt yuv420p %s",
-	         recordFormat == RETRO_PIXEL_FORMAT_XRGB8888 ? "bgra" : "rgb565le", recordWidth, recordHeight, video);
+	         "%s-c:v libx264 -preset veryfast -crf 18 -pix_fmt yuv420p %s",
+	         recordFormat == RETRO_PIXEL_FORMAT_XRGB8888 ? "bgra" : "rgb565le", recordWidth, recordHeight, turned[app.turns], video);
 	videoPipe = popen(command, "w");
 	soundFile = fopen(soundPath, "wb");
 	if (!videoPipe || !soundFile) {

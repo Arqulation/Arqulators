@@ -584,6 +584,9 @@ static bool environment(unsigned command, void* data) {
 		setSoftwareFormat(format);
 		return true;
 	}
+	case RETRO_ENVIRONMENT_SET_ROTATION:
+		app.turns = *(const unsigned*) data & 3;
+		return true;
 	case RETRO_ENVIRONMENT_SET_GEOMETRY:
 		app.geometry = *(const struct retro_game_geometry*) data;
 		return true;
@@ -1609,6 +1612,7 @@ void unloadGame(void) {
 	app.noCartridge = false;
 	free((void*) app.gameData);
 	app.gameData = NULL;
+	app.turns = 0;
 	loadedWith = NULL;
 	for (int i = 0; i < TOGETHER; ++i) {
 		free(loadedData[i]);
@@ -1775,6 +1779,7 @@ bool loadGame(const char* path) {
 		free(data);
 		retro_deinit();
 		gameSettingsEnd();
+		app.turns = 0;
 		osd("That game didn't load");
 		return false;
 	}
@@ -1911,11 +1916,31 @@ bool loadTogether(const struct retro_subsystem_info* with, char paths[][PATH_SIZ
 static SDL_Texture* sharpTexture;
 static int sharpWidth, sharpHeight;
 
+// The picture's size as it's seen, turned as the core asks.
+void seenSize(int* width, int* height) {
+	*width = app.turns & 1 ? app.gameHeight : app.gameWidth;
+	*height = app.turns & 1 ? app.gameWidth : app.gameHeight;
+}
+
+// A texture of the picture, turned, into to.
+static void copyTurned(SDL_Texture* texture, SDL_Rect to) {
+	if (!app.turns) {
+		SDL_RenderCopy(app.renderer, texture, NULL, &to);
+		return;
+	}
+	// SDL turns it about its middle, clockwise: the rectangle it has before that.
+	float const w = app.turns & 1 ? to.h : to.w, h = app.turns & 1 ? to.w : to.h;
+	SDL_FRect const before = { to.x + (to.w - w) / 2, to.y + (to.h - h) / 2, w, h };
+	SDL_RenderCopyExF(app.renderer, texture, NULL, &before, -90.0 * app.turns, NULL, SDL_FLIP_NONE);
+}
+
 void drawPicture(SDL_Rect to) {
-	int const times = SDL_max(1, SDL_min(to.w / app.gameWidth, to.h / app.gameHeight));
+	int seenW, seenH;
+	seenSize(&seenW, &seenH);
+	int const times = SDL_max(1, SDL_min(to.w / seenW, to.h / seenH));
 	int const w = app.gameWidth * times, h = app.gameHeight * times;
-	if (settings.filter != FILTER_SHARP_SMOOTH || (to.w == w && to.h == h)) {
-		SDL_RenderCopy(app.renderer, app.game, NULL, &to);
+	if (settings.filter != FILTER_SHARP_SMOOTH || (to.w == seenW * times && to.h == seenH * times)) {
+		copyTurned(app.game, to);
 		return;
 	}
 	if (!sharpTexture || sharpWidth != w || sharpHeight != h) {
@@ -1930,12 +1955,12 @@ void drawPicture(SDL_Rect to) {
 	}
 	SDL_Texture* const target = SDL_GetRenderTarget(app.renderer);
 	if (!sharpTexture || SDL_SetRenderTarget(app.renderer, sharpTexture) != 0) {
-		SDL_RenderCopy(app.renderer, app.game, NULL, &to);
+		copyTurned(app.game, to);
 		return;
 	}
 	SDL_RenderCopy(app.renderer, app.game, NULL, NULL);
 	SDL_SetRenderTarget(app.renderer, target);
-	SDL_RenderCopy(app.renderer, sharpTexture, NULL, &to);
+	copyTurned(sharpTexture, to);
 }
 
 #ifdef APP_GFX
@@ -1985,16 +2010,22 @@ static void present(void) {
 		SDL_Rect to = { 0, 0, width, height };
 		// The console's shape, as large as fits; in whole multiples with Integer Scaling.
 		if (!settings.stretch) {
-			float const aspect = app.geometry.aspect_ratio > 0 ? app.geometry.aspect_ratio : (float) app.gameWidth / app.gameHeight;
+			int seenW, seenH;
+			seenSize(&seenW, &seenH);
+			float aspect = app.geometry.aspect_ratio > 0 ? app.geometry.aspect_ratio : (float) seenW / seenH;
+			// Some cores give the shape before the turn: wide, where the turned picture is tall.
+			if (app.turns & 1 && (aspect > 1) != (seenW > seenH)) {
+				aspect = 1 / aspect;
+			}
 			to.h = (int) (width / aspect);
 			if (to.h > height) {
 				to.h = height;
 				to.w = (int) (height * aspect);
 			}
 			if (settings.integerScale) {
-				int const factor = SDL_max(1, SDL_min(to.w / app.gameWidth, to.h / app.gameHeight));
-				to.w = app.gameWidth * factor;
-				to.h = app.gameHeight * factor;
+				int const factor = SDL_max(1, SDL_min(to.w / seenW, to.h / seenH));
+				to.w = seenW * factor;
+				to.h = seenH * factor;
 			}
 		}
 		to.x = (width - to.w) / 2;
@@ -2005,7 +2036,7 @@ static void present(void) {
 #ifdef APP_GFX
 		if (gpu) {
 			if (!appHooks.pictureDrawGfx || !appHooks.pictureDrawGfx(to)) {
-				drawGfxPictureDraw(to, settings.filter);
+				drawGfxPictureDraw(to, settings.filter, app.turns);
 			}
 		} else
 #endif

@@ -1643,8 +1643,10 @@ static void drawThumbnail(int left, int right, int top, int bottom, int u) {
 		}
 		free(rgb);
 	}
-	int const aw = thumbnail ? thumbnailWidth : app.gameWidth ? app.gameWidth : 240;
-	int const ah = thumbnail ? thumbnailHeight : app.gameHeight ? app.gameHeight : 160;
+	int seenW, seenH;
+	seenSize(&seenW, &seenH);
+	int const aw = thumbnail ? thumbnailWidth : seenW ? seenW : 240;
+	int const ah = thumbnail ? thumbnailHeight : seenH ? seenH : 160;
 	int h = bottom - top, w = h * aw / ah;
 	if (w > (right - left) / 2) {
 		w = (right - left) / 2;
