@@ -2294,8 +2294,8 @@ void runFrames(void) {
 // Whether the action being done came from a controller's hotkey, for what its messages name.
 static bool actionFromPad;
 
-// The Quit hotkey pressed: whether this press quits. With Quit Twice, a first press only asks for
-// another within three seconds, held for Quit Hold on a controller.
+// The Quit hotkey pressed: whether this press quits. With Double-Press to Quit, a first press only asks for
+// another within three seconds, held for Hold to Quit on a controller.
 static bool quitPressed(bool controller, bool hold) {
 	static Uint32 asked;
 	Uint32 const now = SDL_GetTicks();

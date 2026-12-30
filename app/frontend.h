@@ -177,7 +177,7 @@ struct Settings {
 	bool swapFaceButtons;
 	// The keyboard for typing in the menus: two thumbs on the D-pad and face buttons, for a pad without sticks
 	bool typeWithButtons;
-	// Quit Twice: the Quit hotkey's first press only asks for another. Quit Hold: the seconds (0 to 5) the
+	// Double-Press to Quit: the Quit hotkey's first press only asks for another. Hold to Quit: the seconds (0 to 5) the
 	// controller's quitting press is held, so a quick press of its buttons reaches the game.
 	bool quitTwice;
 	int quitHold;
