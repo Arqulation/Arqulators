@@ -639,6 +639,9 @@ static void seek(struct Upd765* f, const struct Upd765Drives* d, bool recalibrat
 	}
 	drive->st0 = (uint8_t) (ST0_SEEK_END | (f->command[1] & 3));
 	drive->target = recalibrate ? 0 : f->command[2];
+	if (!recalibrate) {
+		f->result[3] = drive->target;   // (for a READ ID that reads none)
+	}
 	drive->steps = recalibrate ? 77 : (uint8_t) (drive->target > drive->present ? drive->target - drive->present : drive->present - drive->target);
 	if (recalibrate) {
 		drive->present = 77;
@@ -692,6 +695,11 @@ static void execute(struct Upd765* f, const struct Upd765Drives* d) {
 	default: break;
 	}
 	f->st1 = f->st2 = 0;
+	if (code == 0x0A) {
+		// It names no sector, so when it reads no ID it tells the last one told, with the cylinder of any seek done since. Not of
+		// a seek the drive wasn't ready for: some CPC loaders seek and read IDs until one has the cylinder they want, to wait for it
+		memcpy(f->command + ID_C, f->result + 3, 4);
+	}
 	transfer(f, d, modes[code]);
 	if (absent(f, d) || !ready(f, d, n)) {
 		finish(f, ST0_ABNORMAL | ST0_NOT_READY);

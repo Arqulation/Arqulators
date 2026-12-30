@@ -574,6 +574,7 @@ int main(void) {
 	COMMAND(0x08);
 	COMMAND(0x4A, 0);
 	check("an unformatted track", result[0] << 8 | result[1], 0x4001);
+	check("its cylinder is the seek's", result[3], 20);
 
 	// The motor off for a moment, and for longer
 	upd765Motor(&f, false);
@@ -587,6 +588,15 @@ int main(void) {
 	}
 	COMMAND(0x04, 0);
 	check("no longer", result[0] & 0x20, 0);
+	// A seek it can't do leaves READ ID with the cylinder last told, not the one asked for
+	uint8_t const lastId = result[3];
+	COMMAND(0x0F, 0, 33);
+	COMMAND(0x03, 0xD1, 0x02);
+	COMMAND(0x08);
+	check("a seek without the drive", result[0], 0x68);
+	COMMAND(0x4A, 0);
+	check("an ID without the drive", result[0], 0x48);
+	check("the last cylinder told", result[3], lastId);
 
 	// However the time is cut up, and from a state, the same
 	uint8_t first[512];
