@@ -121,6 +121,19 @@ static bool coreFastForward;
 enum { SAVES = 8 };
 static uint8_t* writtenSave[SAVES];
 static size_t writtenSize[SAVES];
+// Saves being written while the game runs, from copies: a card can take from a tenth of a second to many
+// seconds to confirm one. The main thread leaves these alone from the thread's start until behindDone.
+static struct BehindSave {
+	char path[FILE_SIZE];
+	void* data;
+	size_t size;
+	int slot;
+	bool written;
+} behind[SAVES];
+static int behindCount;
+static bool behindSafe;
+static SDL_Thread* behindThread;
+static SDL_atomic_t behindDone;
 // The devices the core takes in each port (libretro's controller info), NULL when it names none.
 static const struct retro_controller_info* controllerInfo;
 // The files loaded together (a subsystem of the core's), each one's name for its saves and its data;
@@ -1429,18 +1442,38 @@ static void readSave(unsigned id, int slot, const char* name, const char* extens
 	rememberSave(slot, memory, size);
 }
 
-// The game's save memory to its file, when it has changed since last read or written.
-static void writeSave(unsigned id, int slot, const char* name, const char* extension) {
+// The game's save memory and its file's path, when it has changed since last read or written.
+static uint8_t* changedSave(unsigned id, int slot, const char* name, const char* extension, char path[FILE_SIZE], size_t* size) {
 	uint8_t* memory = retro_get_memory_data(id);
-	size_t size = retro_get_memory_size(id);
-	if (!memory || !size || (writtenSave[slot] && writtenSize[slot] == size && !memcmp(writtenSave[slot], memory, size))) {
-		return;
+	*size = retro_get_memory_size(id);
+	if (!memory || !*size || (writtenSave[slot] && writtenSize[slot] == *size && !memcmp(writtenSave[slot], memory, *size))) {
+		return NULL;
 	}
+	snprintf(path, FILE_SIZE, "%s/%s.%s", app.hostsSave ? remoteDirectory : saveDirectory, name, extension);
+	return memory;
+}
+
+static void writeSave(unsigned id, int slot, const char* name, const char* extension) {
 	char path[FILE_SIZE];
-	snprintf(path, sizeof(path), "%s/%s.%s", app.hostsSave ? remoteDirectory : saveDirectory, name, extension);
-	if (writeFile(path, memory, size)) {
+	size_t size;
+	const uint8_t* const memory = changedSave(id, slot, name, extension, path, &size);
+	if (memory && writeFile(path, memory, size)) {
 		rememberSave(slot, memory, size);
 	}
+}
+
+// Its copy for writeBehind, taken to be written: finishSaves puts that right if it wasn't.
+static void copySave(unsigned id, int slot, const char* name, const char* extension) {
+	struct BehindSave* const b = &behind[behindCount];
+	const uint8_t* const memory = changedSave(id, slot, name, extension, b->path, &b->size);
+	if (!memory || !(b->data = malloc(b->size))) {
+		return;
+	}
+	memcpy(b->data, memory, b->size);
+	b->slot = slot;
+	b->written = false;
+	rememberSave(slot, memory, b->size);
+	++behindCount;
 }
 
 // The cartridge's save and its clock's; for files loaded together, each file's memories by its own
@@ -1460,7 +1493,53 @@ static void eachSave(void (*each)(unsigned id, int slot, const char* name, const
 	}
 }
 
+// Waits for the saves being written. One that couldn't be is written again the next time.
+static void finishSaves(void) {
+	if (behindThread) {
+		SDL_WaitThread(behindThread, NULL);
+		behindThread = NULL;
+	}
+	for (int i = 0; i < behindCount; ++i) {
+		if (!behind[i].written) {
+			osd(APP_NAME " can't write %.120s", behind[i].path);
+			writtenSize[behind[i].slot] = 0;
+		}
+		free(behind[i].data);
+	}
+	behindCount = 0;
+}
+
+static int writeBehind(void* unused) {
+	(void) unused;
+	for (int i = 0; i < behindCount; ++i) {
+		behind[i].written = writeFileAs(behind[i].path, behind[i].data, behind[i].size, behindSafe);
+	}
+	SDL_AtomicSet(&behindDone, 1);
+	return 0;
+}
+
+// Writes the saves that have changed while the game runs on. With the last ones still being written, what
+// has changed since waits for the next time.
+static void writeSavesBehind(void) {
+	if (!app.loaded || app.noCartridge || (behindThread && !SDL_AtomicGet(&behindDone))) {
+		return;
+	}
+	finishSaves();
+	eachSave(copySave);
+	if (!behindCount) {
+		return;
+	}
+	behindSafe = safeSaves();
+	SDL_AtomicSet(&behindDone, 0);
+	behindThread = SDL_CreateThread(writeBehind, "saves", NULL);
+	if (!behindThread) {
+		writeBehind(NULL);
+		finishSaves();
+	}
+}
+
 void writeSaves(void) {
+	finishSaves();
 	if (app.loaded && !app.noCartridge) {
 		eachSave(writeSave);
 	}
@@ -2851,7 +2930,7 @@ int main(int argc, char** argv) {
 		}
 		present();
 		if (++frame % 300 == 0) {
-			writeSaves();
+			writeSavesBehind();
 		}
 		if (benchmark) {
 			Uint64 end = SDL_GetPerformanceCounter();

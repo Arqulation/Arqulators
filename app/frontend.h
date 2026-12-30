@@ -343,6 +343,7 @@ void drawPicture(SDL_Rect to);
 void refreshShownOptions(void);
 void chooseFolders(void);
 void chooseGameFolders(void);
+// The game's saves that have changed, in their files when it returns.
 void writeSaves(void);
 // The loaded game's save file, game.srm, or its clock's, game.rtc.
 void savePath(char out[FILE_SIZE], const char* extension);
@@ -426,6 +427,9 @@ uint32_t padBit(int binding);
 void* readFile(const char* path, size_t* size);
 void* readGame(const char* path, size_t* size);
 bool writeFile(const char* path, const void* data, size_t size);
+// The same without a message, for any thread: safe is safeSaves(), asked on the main one.
+bool writeFileAs(const char* path, const void* data, size_t size, bool safe);
+bool safeSaves(void);
 // Whether a button or trigger pressed on a controller, with its Hotkey held, is action's; both are
 // then kept from the game until let go.
 bool padHotkeyPressed(SDL_JoystickID which, int binding, int action);

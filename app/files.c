@@ -77,8 +77,19 @@ static void syncFolder(const char* path) {
 // The new file goes beside the old one first, flushed to the card, and then takes its place in one
 // step; unless the core has a Safe Saves option (<id>_safe_saves) and it's off.
 bool writeFile(const char* path, const void* data, size_t size) {
+	bool const written = writeFileAs(path, data, size, safeSaves());
+	if (!written) {
+		osd(APP_NAME " can't write %.120s", path);
+	}
+	return written;
+}
+
+bool safeSaves(void) {
 	struct Option* const option = optionFind(APP_ID "_safe_saves");
-	bool const safe = !option || strcmp(option->value, "disabled");
+	return !option || strcmp(option->value, "disabled");
+}
+
+bool writeFileAs(const char* path, const void* data, size_t size, bool safe) {
 	char temporary[FILE_SIZE + 8];
 	bool const fits = snprintf(temporary, sizeof(temporary), "%s.tmp", path) < (int) sizeof(temporary);
 	FILE* f = !safe || fits ? fopen(safe ? temporary : path, "wb") : NULL;
@@ -93,9 +104,6 @@ bool writeFile(const char* path, const void* data, size_t size) {
 		if (fits) {
 			remove(temporary);
 		}
-	}
-	if (!written) {
-		osd(APP_NAME " can't write %.120s", path);
 	}
 	return written;
 }
