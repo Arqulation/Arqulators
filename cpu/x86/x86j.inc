@@ -28,13 +28,22 @@
 // The Pentium's clocks depend on what its pipes are doing (x86t.inc). So a block is for what they do where it starts, and all that follows is
 // known when it is compiled; what they do at each of its ends is written down there.
 
-#if (defined(__x86_64__) || defined(__aarch64__) || (defined(__arm__) && defined(__ARM_ARCH) && __ARM_ARCH >= 7)) && defined(__linux__)
+// Where there is no generator for the host, or X86J_OPS says that no code can be made there, blocks are rows of operations that C runs (x86j-ops.h):
+// slower than code, but still several times as fast as the interpreter.
+
 #define X86J_HERE 1
+#if !defined(X86J_OPS) && !((defined(__x86_64__) || defined(__aarch64__) || (defined(__arm__) && defined(__ARM_ARCH) && __ARM_ARCH >= 7)) && defined(__linux__))
+#define X86J_OPS
+#endif
 #include <stdlib.h>
 #include <string.h>
-#include <sys/mman.h>
 #include <stddef.h>
-#if defined(__aarch64__)
+#ifndef X86J_OPS
+#include <sys/mman.h>
+#endif
+#ifdef X86J_OPS
+struct Emitter { uint8_t *start, *p, *end; };
+#elif defined(__aarch64__)
 #include "a64/emit.h"
 #elif defined(__arm__)
 #include "a32/emit.h"
@@ -45,7 +54,11 @@
 enum {
 	X86J_CODE = 32 << 20, X86J_BLOCKS = 1 << 16, X86J_HASH = 1 << 15, X86J_LOOKUP = 1 << 14, X86J_MOST = 32, X86J_VIEWS = 1 << 10, X86J_PIPES = 1 << 12,
 	X86J_COST = 160,                 // the clocks a block may take, but for its last instruction
-	X86J_ROOM = 48 << 10,            // of code memory, more than any block takes
+#ifdef X86J_OPS
+	X86J_ROOM = 192 << 10,           // of code memory, more than any block takes
+#else
+	X86J_ROOM = 48 << 10,
+#endif
 	X86J_AFTER = 6,                  // times a place is come to before it is compiled
 	X86J_UNSTABLE = 24,              // times an instruction is rewritten before it is left to the interpreter
 };
@@ -159,7 +172,9 @@ static struct {
 } j_;
 static inline bool x86jPentium_(void) { return (j_.cpu & 3) >= X86_PENTIUM; }
 
-#if defined(__aarch64__)
+#if defined(X86J_OPS)
+#include "x86j-ops.h"
+#elif defined(__aarch64__)
 #include "x86j-a64.h"
 #elif defined(__arm__)
 #include "x86j-a32.h"
@@ -3407,8 +3422,13 @@ static int32_t x86jCompile_(uint32_t ip, uint32_t start) {
 static bool x86jStart_(void) {
 	size_t const frame = (sizeof(struct X86jFrame) + 4095) & ~(size_t) 4095;
 	x86j_.pages = X86J_RAM_SIZE >> 12;
+#ifdef X86J_OPS
+	x86j_.code = malloc(X86J_CODE);
+	if (!x86j_.code) {
+#else
 	x86j_.code = mmap(NULL, X86J_CODE, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
 	if (x86j_.code == MAP_FAILED) {
+#endif
 		x86j_.code = NULL;
 		return false;
 	}
@@ -3459,7 +3479,11 @@ static __attribute__((unused)) void x86jEnd(void) {
 	free(x86j_.baked);
 	free(x86j_.rewritten);
 	if (x86j_.code) {
+#ifdef X86J_OPS
+		free(x86j_.code);
+#else
 		munmap(x86j_.code, X86J_CODE);
+#endif
 	}
 	memset(&x86j_, 0, sizeof(x86j_));
 	x86jFrame_ = NULL;
@@ -3609,9 +3633,13 @@ static int x86jBlocks_(void) {
 		if (b->view < X86J_VIEWS && x86j_.views[b->view].mode & J_IN_REAL) {
 			f->far[b->ip & (X86J_LOOKUP - 1)] = (struct X86jEntry) { b->ip | x86j_.views[b->view].base << 12, x86j_.views[b->view].world, (uintptr_t) b->checked };
 		}
+#ifdef X86J_OPS
+		why = jRun_(b->entry);
+#else
 		enum X86jReason (*enter)(void*);
 		memcpy(&enter, &x86j_.enter, sizeof(enter));
 		why = enter(b->entry);
+#endif
 		x86.pipe = x86j_.pipes[x86j_.part ? x86j_.part - 1 : f->pipe];
 		x86j_.part = 0;
 		if (x86j_.views[x86j_.view].mode & J_IN_REAL) {
@@ -3689,15 +3717,3 @@ static __attribute__((unused)) void x86jRun(void) {
 		x86j_.fresh = after || x86.ip - ip > X86E_LENGTH || x86.ip == ip || x86.base[X86_CS] != base;
 	}
 }
-#else
-#define X86J_HERE 0
-static inline bool x86jHasCode(uint32_t page) { (void) page; return 0; }
-static inline void x86jWritten(uint32_t at, uint32_t n) { (void) at; (void) n; }
-static inline void x86jForget(void) { }
-static inline void x86jForgetWrites(void) { }
-static inline void x86jEnd(void) { }
-static inline void x86jRemap(uint32_t at, uint32_t n) { (void) at; (void) n; }
-static inline bool x86jReady(void) { return false; }
-static inline uint8_t* x86jPages(void) { return NULL; }
-static __attribute__((unused)) void x86jRun(void) { x86eRun(); }
-#endif
