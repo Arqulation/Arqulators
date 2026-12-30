@@ -311,6 +311,10 @@ unsigned oskButtons(retro_input_state_t state, unsigned port, bool toggle) {
 	return held;
 }
 
+static bool isLatched(unsigned key) {
+	return s.latched[key / 8] >> (key % 8) & 1;
+}
+
 void oskUpdate(unsigned buttons) {
 	unsigned const pressed = buttons & ~(unsigned) s.held;
 	s.held = (uint16_t) buttons;
@@ -380,7 +384,15 @@ void oskUpdate(unsigned buttons) {
 		s.pressing = (uint8_t) key;
 	}
 	if ((pressed & OSK_LATCH) && key < OSK_KEYS_MOST) {
-		s.latched[key / 8] ^= (uint8_t) (1u << (key % 8));
+		// With two thumbs, a held key under either is let go first: one on Shift, the other having typed since
+		unsigned latch = key;
+		for (unsigned side = 0; s.hands && side < 2 && !isLatched(key); side++) {
+			unsigned const under = firstKey[page] + s.hand[side];
+			if (under < OSK_KEYS_MOST && isLatched(under)) {
+				latch = under;
+			}
+		}
+		s.latched[latch / 8] ^= (uint8_t) (1u << (latch % 8));
 	}
 }
 
@@ -415,7 +427,7 @@ void oskForEachDown(void (*press)(const struct OskKey*)) {
 	}
 	unsigned const total = firstKey[pageCount];
 	for (unsigned key = 0; key < total; key++) {
-		if ((s.latched[key / 8] >> (key % 8) & 1) || isDown(key)) {
+		if (isLatched(key) || isDown(key)) {
 			press(keyNumbered(key));
 		}
 	}
@@ -427,7 +439,7 @@ bool oskHeld(uint8_t target, uint32_t code) {
 		for (unsigned i = 0; i < keysOn(page); i++) {
 			const struct OskKey* const k = keyAt(page, i);
 			unsigned const key = firstKey[page] + i;
-			if (k->target == target && k->code == code && ((s.latched[key / 8] >> (key % 8) & 1) || isDown(key))) {
+			if (k->target == target && k->code == code && (isLatched(key) || isDown(key))) {
 				return true;
 			}
 		}
@@ -749,7 +761,7 @@ static unsigned draw(uint16_t* frame, uint32_t* frame32, unsigned frameStride, u
 		if (x1 >= width || y1 >= height || x0 < 0) {
 			continue;
 		}
-		bool const latched = key < OSK_KEYS_MOST && (s.latched[key / 8] >> (key % 8) & 1);
+		bool const latched = key < OSK_KEYS_MOST && isLatched(key);
 		uint16_t cursor = 0;
 		if (s.hands) {
 			cursor = i == s.hand[0] ? YELLOW : i == s.hand[1] ? ORANGE : 0;
