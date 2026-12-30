@@ -13,6 +13,8 @@
 //   M6502_NMI_HELD      (optional) 1 for a machine whose NMI line stays down until it's answered, where
 //                       one that comes late in another interrupt waits its turn; 0, the default, for a
 //                       short pulse (the Atari's), which is then lost
+//   M6502_ANE           (optional) what A's outputs add in ANE when RDY doesn't hold its last cycle;
+//                       $EE, the default, as when it does. It varies from chip to chip
 // and gets M6502_NAME(Step), which runs one instruction or interrupt, M6502_NAME(Reset), and
 // M6502_NAME(Loaded)(c) to call after a save state is put back into c (a crafted one checked, a saved
 // one unchanged).
@@ -26,6 +28,9 @@
 #endif
 #ifndef M6502_NMI_HELD
 #define M6502_NMI_HELD 0
+#endif
+#ifndef M6502_ANE
+#define M6502_ANE 0xEE
 #endif
 
 #define RD(a) M6502_NAME(Read)(m, c, (uint16_t) (a))
@@ -628,7 +633,14 @@ static void M6502_NAME(Step)(M6502_BUS* m, struct M6502* c) {
 		break;
 	}
 	// ANE and LXA: A's own outputs fight the bus; $EE is what most chips settle on
-	case 0x8B: A_IMM; c->a = (c->a | 0xEE) & c->x & RD(ea); SETNZ(c->a); break;
+	case 0x8B: {
+		A_IMM;
+		c->held = false;
+		uint8_t const v = RD(ea);
+		c->a = (c->a | (c->held ? 0xEE : M6502_ANE)) & c->x & v;
+		SETNZ(c->a);
+		break;
+	}
 	case 0xAB: A_IMM; c->a = c->x = (c->a | 0xEE) & RD(ea); SETNZ(c->a); break;
 	case 0xCB: {
 		A_IMM;
