@@ -207,6 +207,9 @@ static struct {
 	char protocol[96];
 	char name[64];
 	bool on, connected, exact;
+	bool differs; // the other player's link is another kind, and it's been said
+	bool met;     // Exact at even intervals: the other has answered since joining
+	unsigned asked; // half seconds the start has gone unanswered
 	uint64_t lookahead, pollTicks, grantTicks;
 	struct ArqCableEvent inbox[INBOX];
 	unsigned inHead, inTail;
@@ -338,6 +341,10 @@ static void stepStart(void) {
 static void stepPacket(const uint8_t* b, size_t size) {
 	if (size == 2 && b[0] == PACKET_START) {
 		if (!arqLinkSessionHosting()) {
+			if (step.ready && b[1] == step.start) {
+				stepSayStart(b[1]); // said again before the answer got there
+				return;
+			}
 			stepReset();
 			step.start = b[1];
 			stepSayStart(b[1]);
@@ -604,12 +611,28 @@ static void heardLeader(uint64_t at) {
 	net.granted = at > net.granted ? at : net.granted;
 }
 
+// A packet only another kind of link sends: RetroArch joins players whose versions or timings differ, with
+// just a warning of its own
+static void linksDiffer(void) {
+	if (!net.differs) {
+		net.differs = true;
+		tell("the other player's version or link timing differs, so the link won't work", 480);
+	}
+}
+
 static void netPacket(const uint8_t* b, size_t size, uint16_t from) {
 	if (!net.connected || !arqLinkSessionPartner(from)) {
 		return;
 	}
 	if (net.exact && step.interval) {
+		if (b[0] == PACKET_EVENT || b[0] == PACKET_GRANT) {
+			linksDiffer();
+		}
 		stepPacket(b, size);
+		return;
+	}
+	if (b[0] == PACKET_START || b[0] == PACKET_STEP || (b[0] == PACKET_GRANT && !net.exact)) {
+		linksDiffer();
 		return;
 	}
 	if (size == GRANT_BYTES && b[0] == PACKET_GRANT) {
@@ -640,6 +663,22 @@ static void netPacket(const uint8_t* b, size_t size, uint16_t from) {
 	net.inbox[net.inHead++ % INBOX] = (struct ArqCableEvent) { arrive, b[1], b[2], b[3] };
 }
 
+// Exact at even intervals: the start again until it's answered, as RetroArch drops what's sent while it's
+// still letting a player in. Someone who never answers has another kind of link.
+static void netHalfSecond(void) {
+	if (!net.connected || !net.exact || !step.interval) {
+		return;
+	}
+	if (step.ready) {
+		net.met = true;
+	} else {
+		stepSayStart(arqLinkSessionHosting() ? step.start : 0);
+		if (!net.met && ++net.asked == 6) {
+			linksDiffer();
+		}
+	}
+}
+
 static void netStarted(void) {
 	net.connected = false;
 	netReset();
@@ -655,9 +694,11 @@ static void netCableChanged(void) {
 		return;
 	}
 	net.connected = on;
+	net.differs = net.met = false;
+	net.asked = 0;
 	netReset();
-	if (on && net.exact && step.interval && arqLinkSessionHosting()) {
-		stepStart();
+	if (on && net.exact && step.interval) {
+		stepStart(); // the host's is lost if RetroArch is still letting the other in, who then asks for it
 	}
 	if (on) {
 		tell(arqLinkSessionHosting() ? "a player joined" : "joined to the host's console", arqLinkSessionHosting() ? 180 : 240);
@@ -689,7 +730,7 @@ const struct ArqCable* arqCableSeparate(retro_environment_t environment, bool on
 		if (on) {
 			snprintf(net.protocol, sizeof net.protocol, "%s %s", protocol, exact ? "exact" : "standard");
 			net.session = (struct ArqLinkSession) { .protocol = net.protocol, .players = 1, .started = netStarted,
-				.cableChanged = netCableChanged, .packet = netPacket };
+				.cableChanged = netCableChanged, .halfSecond = netHalfSecond, .packet = netPacket };
 			here.separate = (struct ArqCable) { NULL, separateLookahead, separateSend, separateReceive, separateProgress,
 				exact && step.interval ? stepAgain : NULL };
 			arqLinkSessionSetKind(1);
