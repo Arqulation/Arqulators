@@ -11,6 +11,7 @@
 
 enum { GATE = 1, SYNC = 2, RING = 4, TEST = 8, TRIANGLE = 16, SAW = 32, PULSE = 64, NOISE = 128 };
 enum { ATTACK, DECAY, RELEASE };
+enum { SID_BLOCK = 256 };  // cycles run at once
 enum { GATED = 4, BUSY = 8 };  // how long a gate's change takes to have all its effects; and at most anything in the envelope
 enum { NOISE_ALL = 0x7FFFFF, NOISE_OUT = 0x144A25 };  // the noise register, and its bits that go to the waveform's lines
 // How long the test bit has to be held for the noise register's bits to leak to 1: 10 seconds on the 8580
@@ -393,6 +394,25 @@ static inline void oscillate(struct SidVoice* v, enum SidModel model) {
 	}
 }
 
+// A cycle of the filter
+static inline void filter(struct Sid* s, int32_t filtered) {
+	s->low -= (int32_t) ((int64_t) s->cutoff * s->band >> 20);
+	s->band -= (int32_t) ((int64_t) s->cutoff * s->high >> 20);
+	s->high = (int32_t) ((int64_t) s->band * s->damping >> 10) - s->low - filtered * 256;
+	// (The integrators can't go past the chip's supply)
+	enum { MOST = 1 << 25 };
+	s->low = s->low > MOST ? MOST : s->low < -MOST ? -MOST : s->low;
+	s->band = s->band > MOST ? MOST : s->band < -MOST ? -MOST : s->band;
+	s->high = s->high > MOST ? MOST : s->high < -MOST ? -MOST : s->high;
+}
+
+// What comes out of the chip with that much going past the filter
+static inline int32_t volume(const struct Sid* s, int32_t direct) {
+	unsigned const mode = s->reg[0x18];
+	int32_t const out = direct - (((mode & 0x10 ? s->low : 0) + (mode & 0x20 ? s->band : 0) + (mode & 0x40 ? s->high : 0)) >> 8);
+	return out * (int32_t) (mode & 15);
+}
+
 // All three voices, the filter and the volume: the output, about 16 bits of it
 static inline int32_t cycle(struct Sid* s) {
 	for (int i = 0; i < 3; i++) {
@@ -421,17 +441,129 @@ static inline int32_t cycle(struct Sid* s) {
 			direct += level;
 		}
 	}
-	s->low -= (int32_t) ((int64_t) s->cutoff * s->band >> 20);
-	s->band -= (int32_t) ((int64_t) s->cutoff * s->high >> 20);
-	s->high = (int32_t) ((int64_t) s->band * s->damping >> 10) - s->low - filtered * 256;
-	// (The integrators can't go past the chip's supply)
-	enum { MOST = 1 << 25 };
-	s->low = s->low > MOST ? MOST : s->low < -MOST ? -MOST : s->low;
-	s->band = s->band > MOST ? MOST : s->band < -MOST ? -MOST : s->band;
-	s->high = s->high > MOST ? MOST : s->high < -MOST ? -MOST : s->high;
-	int32_t const out = direct - (((mode & 0x10 ? s->low : 0) + (mode & 0x20 ? s->band : 0) + (mode & 0x40 ? s->high : 0)) >> 8);
-	return out * (int32_t) (mode & 15);
+	filter(s, filtered);
+	return volume(s, direct);
 }
+
+#ifndef SID_WHOLE  // (defined to check that they are the same)
+// Voices that aren't tied to each other by sync or ring modulation can run one after the other, each for a while
+static bool apart(const struct Sid* s) {
+	bool tied = false;
+	for (int i = 0; i < 3; i++) {
+		unsigned const control = s->voice[i].control;
+		tied |= control & SYNC || (control & RING && control & TRIANGLE);
+	}
+	return !tied;
+}
+
+// Runs an envelope for up to n cycles, for as long as its level stays: how many that were. *moved: the cycle after those is done too, and
+// changed it.
+static unsigned envelopeRun(struct SidVoice* v, unsigned n, bool* moved) {
+	uint8_t const level = v->level;
+	unsigned done = 0, since = 0;
+	struct SidVoice was = *v;
+	*moved = false;
+	while (done < n) {
+		unsigned const nibble = v->times == ATTACK ? v->attack >> 4 : v->times == DECAY ? v->attack & 15 : v->sustain & 15;
+		if (!v->busy) {
+			// Nothing happens until the cycle in which the counter gets to its step, or starts over
+			unsigned const last = v->rate < rates[nibble] ? rates[nibble] - 1u : 0x7FFFu, left = n - done;
+			unsigned const quiet = last - v->rate < left ? last - v->rate : left;
+			v->rate = (uint16_t) (v->rate + quiet);
+			done += quiet, since += quiet;
+			if (done == n) {
+				break;
+			}
+		}
+		envelope(v);
+		if (v->level != level) {
+			*moved = true;
+			break;
+		}
+		done++, since++;
+		// (Fast ones are never quiet, but at 0 or at the level that's held each step is like the one before: then all of those can go)
+		if (!v->rate) {
+			if (since == rates[nibble] && v->busy == was.busy && v->step == was.step && v->move == was.move && v->slow == was.slow &&
+				v->gated == was.gated && v->fall == was.fall && v->times == was.times && v->up == was.up && v->stage == was.stage &&
+				v->idle == was.idle && v->slowness == was.slowness && !was.rate) {
+				done += (n - done) / since * since;
+			}
+			was = *v, since = 0;
+		}
+	}
+	return done;
+}
+
+// One voice's oscillator and waveform for n cycles at one level of its envelope, as cycle has them, added to out: gives the last level.
+// (Its waveforms are given, so that there's a loop for each with nothing to choose)
+static inline __attribute__((always_inline)) int32_t stretch(struct Sid* s, struct SidVoice* voice, int32_t gain, int32_t* out, unsigned n, unsigned chosen) {
+	struct SidVoice v = *voice;
+	enum SidModel const model = (enum SidModel) s->model;
+	int32_t const zero = model == SID_6581 ? 0x380 : 0x800, rest = model == SID_6581 ? 0x800 * 255 : 0;
+	int32_t level = 0;
+	if (v.control >> 4 != chosen) {
+		__builtin_unreachable();
+	}
+	for (unsigned i = 0; i < n; i++) {
+		oscillate(&v, model);
+		level = ((waveLevel[model][waveform(s, &v, 0)] - zero) * gain + rest) >> 7;
+		out[i] += level;
+	}
+	*voice = v;
+	return level;
+}
+
+// One voice for so many cycles, added to out
+static void voiceRun(struct Sid* s, struct SidVoice* v, int32_t* out, unsigned n) {
+	enum { SETTLED = 2, FADED = 0x40000 };
+	unsigned begun = 0;  // (a cycle whose envelope has run)
+	while (n) {
+		int32_t const gain = envelopeLevel[s->model][v->level];
+		bool moved;
+		unsigned const same = begun + envelopeRun(v, n - begun, &moved);
+		begun = moved;
+		// (An oscillator that stands still gives the same again and again, once what's a cycle behind has come)
+		unsigned const chosen = v->control >> 4;
+		bool const still = !v->frequency && !(v->control & TEST) && !v->shift && (chosen ? !(chosen & (chosen - 1)) : v->still >= FADED);
+		unsigned const moves = still && same > SETTLED ? SETTLED : same;
+		int32_t level;
+		switch (chosen) {
+		case 0: level = stretch(s, v, gain, out, moves, 0); break;
+		case 1: level = stretch(s, v, gain, out, moves, 1); break;
+		case 2: level = stretch(s, v, gain, out, moves, 2); break;
+		case 4: level = stretch(s, v, gain, out, moves, 4); break;
+		case 8: level = stretch(s, v, gain, out, moves, 8); break;
+		default: level = stretch(s, v, gain, out, moves, chosen); break;
+		}
+		for (unsigned i = moves; i < same; i++) {
+			out[i] += level;
+		}
+		out += same, n -= same;
+	}
+}
+
+// So many cycles at once, of voices that are apart: what comes out in each
+static void cyclesRun(struct Sid* s, int32_t* out, unsigned n) {
+	int32_t filtered[SID_BLOCK] = { 0 }, unheard[SID_BLOCK] = { 0 };
+	unsigned const route = s->reg[0x17], mode = s->reg[0x18];
+	memset(out, 0, n * sizeof(*out));
+	for (int i = 0; i < 3; i++) {
+		bool const muted = s->muted >> i & 1;
+		voiceRun(s, &s->voice[i], muted ? unheard : route >> i & 1 ? filtered : i != 2 || !(mode & 0x80) ? out : unheard, n);
+	}
+	// (Nothing comes out of an empty filter)
+	if (route & 7 & ~s->muted || s->low || s->band || s->high) {
+		for (unsigned i = 0; i < n; i++) {
+			filter(s, filtered[i]);
+			out[i] = volume(s, out[i]);
+		}
+	} else {
+		for (unsigned i = 0; i < n; i++) {
+			out[i] *= (int32_t) (mode & 15);
+		}
+	}
+}
+#endif
 
 // Half of the filter to the samples, which is the same from either end: flat to 17 kHz and 70 dB down from 29 kHz
 static const int16_t taps[SID_TAPS / 2] = {
@@ -440,15 +572,18 @@ static const int16_t taps[SID_TAPS / 2] = {
 };
 
 static int16_t sample(struct Sid* s) {
+	int32_t line[SID_TAPS];
+	memcpy(line, s->past + s->next, (SID_TAPS - s->next) * sizeof(*line));
+	memcpy(line + SID_TAPS - s->next, s->past, s->next * sizeof(*line));
 	int64_t sum = 0;
 	for (unsigned i = 0; i < SID_TAPS / 2; i++) {
-		sum += (int64_t) taps[i] * (s->past[(s->next + i) % SID_TAPS] + s->past[(s->next + SID_TAPS - 1 - i) % SID_TAPS]);
+		sum += (int64_t) taps[i] * (line[i] + line[SID_TAPS - 1 - i]);
 	}
 	// The voices at their loudest, all three at full volume, are some 180,000 either way, four times over
 	int32_t v = (int32_t) (sum >> 20);
 	// The capacitor at the output: about 3 Hz
 	int64_t const steady = s->steady;
-	s->steady += (((int64_t) v << 16) - steady) >> 11;
+	s->steady += ((int64_t) v * 65536 - steady) >> 11;
 	v -= (int32_t) (steady >> 16);
 	return (int16_t) (v > INT16_MAX ? INT16_MAX : v < INT16_MIN ? INT16_MIN : v);
 }
@@ -461,20 +596,33 @@ size_t sidRun(struct Sid* s, uint32_t cycles, int16_t* out, size_t most) {
 		s->busAge = 0x1D01;
 		s->bus = 0;
 	}
-	while (cycles--) {
-		s->sum += cycle(s);
-		if (++s->cycles < 4) {
-			continue;
+	while (cycles) {
+		int32_t block[SID_BLOCK];
+		unsigned const n = cycles < SID_BLOCK ? cycles : SID_BLOCK;
+		cycles -= n;
+#ifndef SID_WHOLE
+		if (apart(s)) {
+			cyclesRun(s, block, n);
+		} else
+#endif
+		for (unsigned i = 0; i < n; i++) {
+			block[i] = cycle(s);
 		}
-		s->past[s->next] = s->sum;
-		s->next = (uint8_t) ((s->next + 1) % SID_TAPS);
-		s->sum = 0;
-		s->cycles = 0;
-		if (++s->taps == SID_SAMPLE_CYCLES / 4) {
-			s->taps = 0;
-			int16_t const v = sample(s);
-			if (made < most) {
-				out[made++] = v;
+		for (unsigned i = 0; i < n; i++) {
+			s->sum += block[i];
+			if (++s->cycles < 4) {
+				continue;
+			}
+			s->past[s->next] = s->sum;
+			s->next = (uint8_t) ((s->next + 1) % SID_TAPS);
+			s->sum = 0;
+			s->cycles = 0;
+			if (++s->taps == SID_SAMPLE_CYCLES / 4) {
+				s->taps = 0;
+				int16_t const v = sample(s);
+				if (made < most) {
+					out[made++] = v;
+				}
 			}
 		}
 	}

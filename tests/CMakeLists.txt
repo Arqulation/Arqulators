@@ -460,6 +460,12 @@ set_target_properties(ciatest PROPERTIES C_STANDARD 11)
 target_link_libraries(ciatest arqulators-cia)
 add_test(NAME cia COMMAND ciatest)
 
+# The SID with its voices run one after the other, beside itself a cycle at a time (sidwhole.c)
+add_executable(sidtest sidtest.c sidwhole.c)
+set_target_properties(sidtest PROPERTIES C_STANDARD 11)
+target_link_libraries(sidtest arqulators-sid)
+add_test(NAME sid COMMAND sidtest 40)
+
 # The V9990 (vdp/v9990) by its manuals: its modes, sprites, cursors, commands, interrupts, and crafted states
 add_executable(v9990test v9990test.c)
 target_link_libraries(v9990test arqulators-v9990)
