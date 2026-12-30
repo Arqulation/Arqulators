@@ -38,7 +38,7 @@ enum X86jDoes {
 };
 
 // What each does. (`o` is the operation, which when it is done with others isn't the one that is run)
-#define JW(r) (w[r])
+#define JW(r) (w[r])                       // (the frame's own)
 #define JD_GOES(o) do { op = (o) + (o)->to; J_GO(); } while (0)
 #define JD_RARE(x) __builtin_expect(!!(x), 0)
 #define JD_FRAME(at) ((uint8_t*) f + (at))
@@ -176,21 +176,25 @@ enum X86jDoes {
 #define JDO_REFUNDS(o) left += __builtin_clz((JW((o)->a) ^ (uint32_t) ((int32_t) JW((o)->a) >> 31)) | 4) - 1
 #define JDO_CALL(o) do { \
 	f->left = left; \
-	f->a = JW(J_A); \
-	f->b = JW(J_B); \
-	f->c = JW(J_R); \
-	f->s = JW(J_S); \
 	refused = jHelpers_[(o)->a](); \
 	left = f->left; \
 } while (0)
 #define JDO_REFUSED(o) if (JD_RARE(refused)) JD_GOES(o)
 #define JDO_CHARGE(o) left -= (int32_t) (o)->imm; if (JD_RARE(left < 0)) JD_GOES(o)
-#define JDO_JUMP(o) op = (const struct X86jDo*) (const void*) ((const uint8_t*) (o) + (int32_t) (o)->imm); J_GO()
+// (Where a jump goes is mostly a block's first, which counts its clocks: that is done at once. A dropped block's is a jump by then)
+#define JD_ARRIVE() do { \
+	if (op->run == labels[JD_CHARGE]) { \
+		JDO_CHARGE(op); \
+		op++; \
+	} \
+	J_GO(); \
+} while (0)
+#define JDO_JUMP(o) op = (const struct X86jDo*) (const void*) ((const uint8_t*) (o) + (int32_t) (o)->imm); JD_ARRIVE()
 #define JD_LOOK(o, TABLE) do { \
 	struct X86jEntry const* const e_ = &TABLE[JW(J_T0) & (X86J_LOOKUP - 1)]; \
 	if (e_->ip == JW(J_T0) && e_->view == (o)->imm) { \
 		op = (const struct X86jDo*) (const void*) (uintptr_t) e_->code; \
-		J_GO(); \
+		JD_ARRIVE(); \
 	} \
 } while (0)
 #define JDO_LOOK(o) JD_LOOK(o, lookup)
@@ -198,40 +202,102 @@ enum X86jDoes {
 #define JDO_LEAVE(o) why = (enum X86jReason) (o)->imm; goto leave
 #define JDO_DATA(o)
 
+// In a row most of what one makes is only for the next, and always in the same register: these know it, so it needn't be looked up or read again.
+// F: the row's first that makes an address, in J_T0 (or a limit in J_T1); T: goes on with what is there; P: takes what the one before made.
+// What they count on is seen to when a block is made: JN_
+#define JDO_FADDI(o) JW(J_T0) = JW((o)->b) + (o)->imm
+#define JDO_TADDI(o) JW(J_T0) = JW(J_T0) + (o)->imm
+#define JDO_FADDSH(o) JW(J_T0) = JW((o)->b) + (JW((o)->c) << (o)->n)
+#define JDO_FMOVI(o) JW(J_T0) = (o)->imm
+#define JDO_FZERO2(o) JW(J_T0) = (uint16_t) JW((o)->b)
+#define JDO_TZERO2(o) JW(J_T0) = (uint16_t) JW(J_T0)
+#define JDO_FLOADF(o) memcpy(&JW(J_T1), JD_FRAME((o)->imm), 4)
+#define JDO_FB_HI(o) if (JW((o)->a) > JW(J_T1)) JD_GOES(o)
+#define JDO_TB_HI(o) if (JW(J_T0) > JW(J_T1)) JD_GOES(o)
+#define JDO_TBI_HI(o) if (JW(J_T0) > (o)->imm) JD_GOES(o)
+#define JDO_FADDF(o) do { uint32_t v_; memcpy(&v_, JD_FRAME((o)->imm), 4); JW(J_T0) = JW((o)->b) + v_; } while (0)
+#define JDO_TADDF(o) do { uint32_t v_; memcpy(&v_, JD_FRAME((o)->imm), 4); JW(J_T0) = JW(J_T0) + v_; } while (0)
+#define JD_TRANSLATED(o, r) do { \
+	uint32_t const at_ = JW(r), * const known_ = tlb[at_ >> 12 & (X86_DATA_PAGES - 1)]; \
+	if (JD_RARE((known_[0] ^ (at_ + (o)->b)) >> 12 | ((o)->imm & ~known_[1]))) JD_GOES(o); \
+	JW(J_T0) = (known_[1] & 0xfffff000) | (at_ & 0xfff); \
+} while (0)
+#define JDO_TTRANSLATE(o) JD_TRANSLATED(o, J_T0)
+#define JD_TCHECK(o, MAP, N) if (JD_RARE(MAP[((uint64_t) JW(J_T0) + (N) - 1) >> 12])) JD_GOES(o)
+#define JDO_TCHECKR1(o) JD_TCHECK(o, readable, 1)
+#define JDO_TCHECKR2(o) JD_TCHECK(o, readable, 2)
+#define JDO_TCHECKR4(o) JD_TCHECK(o, readable, 4)
+#define JDO_TCHECKW1(o) JD_TCHECK(o, writable, 1)
+#define JDO_TCHECKW2(o) JD_TCHECK(o, writable, 2)
+#define JDO_TCHECKW4(o) JD_TCHECK(o, writable, 4)
+#define JDO_TRAWL1(o) JD_READ(JW((o)->a), JW(J_T0), uint8_t)
+#define JDO_TRAWL2(o) JD_READ(JW((o)->a), JW(J_T0), uint16_t)
+#define JDO_TRAWL4(o) JD_READ(JW((o)->a), JW(J_T0), uint32_t)
+#define JDO_TRAWS1(o) JD_WRITE(JW(J_T0), JW((o)->a), uint8_t)
+#define JDO_TRAWS2(o) JD_WRITE(JW(J_T0), JW((o)->a), uint16_t)
+#define JDO_TRAWS4(o) JD_WRITE(JW(J_T0), JW((o)->a), uint32_t)
+#define J_KNOWING(X) \
+	X(FADDI, ADDI, A0) X(TADDI, ADDI, A0 | B0) X(FADDSH, ADDSH, A0) X(FMOVI, MOVI, A0) X(FZERO2, ZERO2, A0) X(TZERO2, ZERO2, A0 | B0) X(FLOADF, LOADF, A1) \
+	X(FB_HI, B_HI, B1) X(TB_HI, B_HI, A0 | B1) X(TBI_HI, BI_HI, A0) X(FADDF, ADDF, A0) X(TADDF, ADDF, A0 | B0) X(TTRANSLATE, TRANSLATE, A0) \
+	X(TCHECKR1, CHECKR1, A0) X(TCHECKR2, CHECKR2, A0) X(TCHECKR4, CHECKR4, A0) X(TCHECKW1, CHECKW1, A0) X(TCHECKW2, CHECKW2, A0) X(TCHECKW4, CHECKW4, A0) \
+	X(TRAWL1, RAWL1, B0) X(TRAWL2, RAWL2, B0) X(TRAWL4, RAWL4, B0) X(TRAWS1, RAWS1, B0) X(TRAWS2, RAWS2, B0) X(TRAWS4, RAWS4, B0)
+enum { A0 = 1, B0 = 2, A1 = 4, B1 = 8 };         // its a, or its b, is J_T0 or J_T1
+enum {
+#define X(N) JN_##N = 0,
+	J_DOES(X)
+#undef X
+#define X(N, OF, NEEDS) JD_##N = JD_##OF, JN_##N = NEEDS,
+	J_KNOWING(X)
+#undef X
+};
+
 // Those done as one, of which the longest is taken. (None has a block's first, or goes on after one that never does.) All ways an
 // address is made, with what is then done there
 #define J_ACCESSES(X, ...) \
-	X(__VA_ARGS__ CHECKR1, RAWL1, LOW1) X(__VA_ARGS__ CHECKR2, RAWL2, LOW2) X(__VA_ARGS__ CHECKR1, RAWL1) X(__VA_ARGS__ CHECKR2, RAWL2) X(__VA_ARGS__ CHECKR4, RAWL4) \
-	X(__VA_ARGS__ CHECKW2, RAWS2, ADDI, LOW2) X(__VA_ARGS__ CHECKW4, RAWS4, ADDI) X(__VA_ARGS__ CHECKW1, RAWS1) X(__VA_ARGS__ CHECKW2, RAWS2) X(__VA_ARGS__ CHECKW4, RAWS4) \
-	X(__VA_ARGS__ CHECKW1, RAWL1) X(__VA_ARGS__ CHECKW2, RAWL2) X(__VA_ARGS__ CHECKW4, RAWL4)
+	X(__VA_ARGS__ TCHECKR1, TRAWL1, LOW1) X(__VA_ARGS__ TCHECKR2, TRAWL2, LOW2) X(__VA_ARGS__ TCHECKR1, TRAWL1) X(__VA_ARGS__ TCHECKR2, TRAWL2) X(__VA_ARGS__ TCHECKR4, TRAWL4) \
+	X(__VA_ARGS__ TCHECKW2, TRAWS2, ADDI, LOW2) X(__VA_ARGS__ TCHECKW4, TRAWS4, ADDI) X(__VA_ARGS__ TCHECKW1, TRAWS1) X(__VA_ARGS__ TCHECKW2, TRAWS2) X(__VA_ARGS__ TCHECKW4, TRAWS4) \
+	X(__VA_ARGS__ TCHECKW1, TRAWL1) X(__VA_ARGS__ TCHECKW2, TRAWL2) X(__VA_ARGS__ TCHECKW4, TRAWL4)
+#define J_PLAIN_ACCESSES(X) \
+	X(CHECKR1, RAWL1, LOW1) X(CHECKR2, RAWL2, LOW2) X(CHECKR1, RAWL1) X(CHECKR2, RAWL2) X(CHECKR4, RAWL4) \
+	X(CHECKW2, RAWS2, ADDI, LOW2) X(CHECKW4, RAWS4, ADDI) X(CHECKW1, RAWS1) X(CHECKW2, RAWS2) X(CHECKW4, RAWS4) \
+	X(CHECKW1, RAWL1) X(CHECKW2, RAWL2) X(CHECKW4, RAWL4)
 #define J_ENDINGS(X, C) \
 	X(STOREI4, BI_##C, REFUND, JUMP) X(STOREI4, BI_##C, JUMP) X(BI_##C, REFUND, JUMP) X(BI_##C, JUMP) \
 	X(STOREI4, B_##C, REFUND, JUMP) X(STOREI4, B_##C, JUMP) X(B_##C, REFUND, JUMP) X(B_##C, JUMP)
 #define J_ROWS(X) \
-	J_ACCESSES(X, ADDI, ZERO2, BI_HI, ADDF,) \
-	J_ACCESSES(X, ZERO2, LOADF, B_HI, ADDF,) \
-	J_ACCESSES(X, ZERO2, BI_HI, ADDF,) \
-	J_ACCESSES(X, ADDI, ZERO2, ADDF,) \
-	J_ACCESSES(X, MOVI, BI_HI, ADDF,) \
-	J_ACCESSES(X, LOADF, B_HI, ADDF,) \
-	J_ACCESSES(X, ADDSH, ADDI, TRANSLATE,) \
-	J_ACCESSES(X, BI_HI, ADDF,) \
-	J_ACCESSES(X, ZERO2, ADDF,) \
-	J_ACCESSES(X, MOVI, ADDF,) \
-	J_ACCESSES(X, ADDSH, ADDI,) \
-	J_ACCESSES(X, ADDI, TRANSLATE,) \
-	J_ACCESSES(X, ADDSH, TRANSLATE,) \
-	J_ACCESSES(X, MOVI, TRANSLATE,) \
-	J_ACCESSES(X, ADDF,) \
-	J_ACCESSES(X, ADDI,) \
-	J_ACCESSES(X, ADDSH,) \
-	J_ACCESSES(X, MOVI,) \
+	J_ACCESSES(X, FADDI, TZERO2, TBI_HI, TADDF,) \
+	J_ACCESSES(X, FZERO2, FLOADF, TB_HI, TADDF,) \
+	J_ACCESSES(X, FZERO2, TBI_HI, TADDF,) \
+	J_ACCESSES(X, FADDI, TZERO2, TADDF,) \
+	J_ACCESSES(X, FMOVI, TBI_HI, TADDF,) \
+	J_ACCESSES(X, FLOADF, FB_HI, FADDF,) \
+	J_ACCESSES(X, FADDSH, TADDI, TTRANSLATE,) \
+	J_ACCESSES(X, BI_HI, FADDF,) \
+	J_ACCESSES(X, FZERO2, TADDF,) \
+	J_ACCESSES(X, FMOVI, TADDF,) \
+	J_ACCESSES(X, FADDSH, TADDI,) \
+	J_ACCESSES(X, FADDI, TTRANSLATE,) \
+	J_ACCESSES(X, FADDSH, TTRANSLATE,) \
+	J_ACCESSES(X, FMOVI, TTRANSLATE,) \
+	J_ACCESSES(X, FADDF,) \
+	J_ACCESSES(X, FADDI,) \
+	J_ACCESSES(X, FADDSH,) \
+	J_ACCESSES(X, FMOVI,) \
 	J_ACCESSES(X, TRANSLATE,) \
-	J_ACCESSES(X,) \
+	J_PLAIN_ACCESSES(X) \
 	J_CONDITIONS_OF(X) \
 	X(STOREF, STOREI4, STOREI4, CALL, REFUSED) X(STOREF, STOREI4, CALL, REFUSED) X(STOREI4, CALL, REFUSED) X(CALL, REFUSED) \
 	X(ADDI, MOV, STOREI4, JUMP) X(MOV, STOREI4, JUMP) X(STOREI4, JUMP) X(MOV, ADDI, MOV) X(ADDI, MOV) X(MOV, STOREI4) \
 	X(ZERO2, ADDI, LOW2) X(ADDI, LOW2) X(ZERO2, LOW2) X(MOVI, LOW2) X(MOVI, LOW1) X(ZERO1, LOW1) X(LOADF, ANDI) X(MOV, MOV) X(ADDI, ZERO2) \
+	X(MOV, MOV, MOV) X(MOVI, MOV, MOV) X(MOV, MOV, EXTRACT, MOV) X(MOV, MOV, EXTRACT) X(MOV, MOV, STOREI4, JUMP) X(MOV, MOV, STOREI4) X(EXTRACT, MOV) \
+	X(MOV, MOV, STOREI4, BI_EQ, REFUND, JUMP) X(MOV, MOV, STOREI4, BI_NE, REFUND, JUMP) X(MOV, STOREI4, BI_EQ, REFUND, JUMP) X(MOV, STOREI4, BI_NE, REFUND, JUMP) \
+	X(MOV, ADDI, MOV, STOREI4, BI_EQ, REFUND, JUMP) X(MOV, ADDI, MOV, STOREI4, BI_NE, REFUND, JUMP) X(ANDI, STOREI4, BI_EQ, REFUND, JUMP) X(ANDI, STOREI4, BI_NE, REFUND, JUMP) \
+	X(MOVI, STOREI4, BI_EQ, REFUND, JUMP) X(MOVI, STOREI4, BI_NE, REFUND, JUMP) \
+	X(MOV, AT4, ADD, ANDI) X(MOV, AT4, ADD) X(AT4, ADD, ANDI) X(AT4, ADD) X(MOV, AT4) X(ADD, ANDI) X(MOV, ADDI) X(MOV, MOVI) X(MOV, LOW1) X(MOV, SHLI) X(MOV, SHRI) \
+	X(SHLI, MOV) X(ADDI, ADDI) X(ADDI, MOVI) X(MOVI, MOV) X(ADDI, RAWS4) X(MOV, CHECKR4, RAWL4) X(MOV, CHECKR1, RAWL1) X(MOV, MOVI, CHECKR4, RAWL4) \
+	X(STOREF, STOREI4, STOREF, CALL, REFUSED, JUMP) X(STOREF, STOREI4, STOREF, CALL, REFUSED) X(STOREF, CALL, REFUSED, JUMP) X(STOREF, CALL, REFUSED) X(CALL, REFUSED, JUMP) \
+	X(STOREF, STOREF) X(STOREF, STOREI4) X(STOREI4, STOREI4) X(STOREI4, LEAVE) X(REFUND, STOREI4) X(LOADF, LOADF) X(LOADF, LOW1) X(LOADF, BI_NE, CHANGE_OR) X(LOADF, BI_NE) \
+	X(ZERO2, ADDI, ZERO2) X(ADDI, ZERO2, LOW2) X(ADDI, LOW2, LOW2) X(LOW2, ZERO2) X(ZERO2, ZERO2) X(ZERO1, ANDI) X(LOW1, JUMP) \
 	X(OR, ZERO2) X(AND, LOW2) X(OR, LOW2) X(XOR, LOW2) X(ADD, ZERO2, LOW2) X(SUB, ZERO2, LOW2) X(ADD, ZERO1, LOW1) X(SUB, ZERO1, LOW1) X(AND, LOW1) X(OR, LOW1)
 #define J_CONDITIONS_OF(X) \
 	J_ENDINGS(X, EQ) J_ENDINGS(X, NE) J_ENDINGS(X, LO) J_ENDINGS(X, HS) J_ENDINGS(X, LS) J_ENDINGS(X, HI) J_ENDINGS(X, LT) J_ENDINGS(X, GE) J_ENDINGS(X, LE) J_ENDINGS(X, GT)
@@ -264,6 +330,14 @@ enum { J_LONGEST = 8 };
 #define JR_KINDS_6(a, ...) JD_##a, JR_KINDS_5(__VA_ARGS__)
 #define JR_KINDS_7(a, ...) JD_##a, JR_KINDS_6(__VA_ARGS__)
 #define JR_KINDS_8(a, ...) JD_##a, JR_KINDS_7(__VA_ARGS__)
+#define JR_NEEDS(...) JR_PASTE(JR_NEEDS_, JR_COUNT(__VA_ARGS__))(__VA_ARGS__)
+#define JR_NEEDS_2(a, b) JN_##a, JN_##b
+#define JR_NEEDS_3(a, ...) JN_##a, JR_NEEDS_2(__VA_ARGS__)
+#define JR_NEEDS_4(a, ...) JN_##a, JR_NEEDS_3(__VA_ARGS__)
+#define JR_NEEDS_5(a, ...) JN_##a, JR_NEEDS_4(__VA_ARGS__)
+#define JR_NEEDS_6(a, ...) JN_##a, JR_NEEDS_5(__VA_ARGS__)
+#define JR_NEEDS_7(a, ...) JN_##a, JR_NEEDS_6(__VA_ARGS__)
+#define JR_NEEDS_8(a, ...) JN_##a, JR_NEEDS_7(__VA_ARGS__)
 enum {
 	JD_ROWS_ = JD_KINDS - 1,
 #define X(...) JR_PASTE(JD_, JR_NAME(__VA_ARGS__)),
@@ -299,17 +373,11 @@ static J_RUNNER enum X86jReason jRun_(const uint8_t* entry) {
 	uint8_t const *const readable = f->readable, *const writable = f->writable;
 	uint32_t const (*const tlb)[2] = (uint32_t const (*)[2]) f->tlb;
 	struct X86jEntry const* const lookup = f->lookup;
-	uint32_t w[J_S + 1];
+	uint32_t* const w = f->r;
 	const struct X86jDo* op = (const struct X86jDo*) (const void*) entry;
 	int32_t left = f->left;
 	bool refused = false;
 	enum X86jReason why;
-	memcpy(w, f->r, sizeof(f->r));
-	w[J_T0] = w[J_T1] = w[J_T2] = 0;
-	w[J_A] = f->a;
-	w[J_B] = f->b;
-	w[J_R] = f->c;
-	w[J_S] = f->s;
 #define J_GO() goto *op->run
 	J_GO();
 #define X(N) do_##N: { JDO_##N(op); op++; J_GO(); }
@@ -319,11 +387,6 @@ static J_RUNNER enum X86jReason jRun_(const uint8_t* entry) {
 	J_ROWS(X)
 #undef X
 leave:
-	memcpy(f->r, w, sizeof(f->r));
-	f->a = w[J_A];
-	f->b = w[J_B];
-	f->c = w[J_R];
-	f->s = w[J_S];
 	f->left = left;
 	return why;
 }
@@ -349,8 +412,19 @@ static uint8_t* jSite_(struct X86jDo* o) { return (uint8_t*) o; }
 static void jFramed_(enum X86jDoes kind, unsigned at, uint32_t value) { jPut_(kind, 0, 0, 0, 0, value)->to = (int16_t) at; }
 static inline unsigned jWidth_(unsigned n) { return n >> 1; }
 
-static void jLoadFrame(int d, unsigned at) { jPut_(JD_LOADF, d, 0, 0, 0, at); }
-static void jStoreFrame(unsigned at, int s) { jPut_(JD_STOREF, s, 0, 0, 0, at); }
+// (A register's own place in the frame is where it is)
+_Static_assert(offsetof(struct X86jFrame, r) == 0 && offsetof(struct X86jFrame, t) == 4 * J_T0 && offsetof(struct X86jFrame, a) == 4 * J_A && offsetof(struct X86jFrame, b) == 4 * J_B
+	&& offsetof(struct X86jFrame, c) == 4 * J_R && offsetof(struct X86jFrame, s) == 4 * J_S, "the frame has the registers in their order");
+static void jLoadFrame(int d, unsigned at) {
+	if (at != 4 * (unsigned) d) {
+		jPut_(JD_LOADF, d, 0, 0, 0, at);
+	}
+}
+static void jStoreFrame(unsigned at, int s) {
+	if (at != 4 * (unsigned) s) {
+		jPut_(JD_STOREF, s, 0, 0, 0, at);
+	}
+}
 static void jStoreI(unsigned at, unsigned n, uint32_t value) { jFramed_(n == 4 ? JD_STOREI4 : JD_STOREI2, at, value); }
 static void jChangeFrame(enum X86jOp op, unsigned at, uint32_t value) {
 	jFramed_(op == J_ADD || op == J_SUB ? JD_CHANGE_ADD : op == J_AND ? JD_CHANGE_AND : op == J_OR ? JD_CHANGE_OR : JD_CHANGE_XOR, at, op == J_SUB ? -value : value);
@@ -433,10 +507,18 @@ static void jDivert(uint8_t* at, const void* to) {
 	((struct X86jDo*) (void*) at)->run = jLabels_[JD_JUMP];
 	jPatch(at, to);
 }
+static bool jFits_(const struct X86jDo* o, const uint8_t* needs, unsigned count) {
+	for (; count--; o++, needs++) {
+		if ((*needs & A0 && o->a != J_T0) || (*needs & B0 && o->b != J_T0) || (*needs & A1 && o->a != J_T1) || (*needs & B1 && o->b != J_T1)) {
+			return false;
+		}
+	}
+	return true;
+}
 // A block is done: what is often done together is from now on
 static void jFlush(void* from, void* to) {
-	static struct { uint8_t count, of[J_LONGEST]; } const rows[] = {
-#define X(...) { JR_COUNT(__VA_ARGS__), { JR_KINDS(__VA_ARGS__) } },
+	static struct { uint8_t count, of[J_LONGEST], needs[J_LONGEST]; } const rows[] = {
+#define X(...) { JR_COUNT(__VA_ARGS__), { JR_KINDS(__VA_ARGS__) }, { JR_NEEDS(__VA_ARGS__) } },
 		J_ROWS(X)
 #undef X
 	};
@@ -458,7 +540,7 @@ static void jFlush(void* from, void* to) {
 	for (size_t n = 0; n < count; n++) {
 		unsigned longest = 1;
 		for (unsigned r = first[jKinds_[n]]; r; r = next[r - 1]) {
-			if (rows[r - 1].count > longest && rows[r - 1].count <= count - n && !memcmp(rows[r - 1].of, jKinds_ + n, rows[r - 1].count)) {
+			if (rows[r - 1].count > longest && rows[r - 1].count <= count - n && !memcmp(rows[r - 1].of, jKinds_ + n, rows[r - 1].count) && jFits_(o + n, rows[r - 1].needs, rows[r - 1].count)) {
 				longest = rows[r - 1].count;
 				o[n].run = jLabels_[JD_KINDS + r - 1];
 			}

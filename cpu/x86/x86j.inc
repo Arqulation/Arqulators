@@ -75,6 +75,9 @@ enum { J_STEP_NONE, J_STEP_UP, J_STEP_DOWN, J_STEP_DYNAMIC = 15 };
 struct X86jEntry { uint32_t ip, view; uint64_t code; };   // (16 bytes everywhere)
 // What compiled code reads and writes, at the start of the code memory so that it is near
 struct X86jFrame {
+#ifdef X86J_OPS
+	uint32_t r[8], t[3], a, b, c, s;          // (all registers as J_T0 and the others number them: the operations work on them here)
+#endif
 	uint8_t *ram, *readable, *writable;       // and a byte for each page there could be: 0, it can just be read or written
 	struct X86jEntry *lookup, *far;           // by ip and view, and in real mode by ip, segment and world
 	uint32_t (*tlb)[2];
@@ -83,8 +86,10 @@ struct X86jFrame {
 	uint32_t moved;                           // a segment that was loaded isn't of the kind the view has
 	uint32_t to;                              // where a call goes, meanwhile
 	uint32_t site;                            // the jump that a link is wanted for, from the start of the code
+#ifndef X86J_OPS
 	uint32_t r[8];
 	uint32_t a, b, c, s;
+#endif
 	uint32_t kind;                            // the flags', and above it a step's: INC and DEC leave the carry as it was
 	int32_t left;
 	uint32_t ip, view, flags;
