@@ -105,7 +105,7 @@ struct X86 {
 	// From the 80386 on
 	uint32_t cr2, cr3;
 	uint32_t dr[8];       // (4 and 5 are 6 and 7)
-	uint32_t tlb[64][2];  // pages lately used: the linear one, with 1 when there is one, and its entry in the tables
+	uint32_t tlb[128][2]; // pages lately used: the linear one, with 1 when there is one, and its entry in the tables. 64 of data, then 64 of code
 	struct X87 fpu;       // the 80486's
 	// From the Pentium on
 	uint32_t cr4;
@@ -114,6 +114,6 @@ struct X86 {
 	uint64_t began;       // when the time stamp counter was 0
 	uint64_t pipe;        // what its two pipes are doing: struct X86tPipe
 };
-_Static_assert(sizeof(struct X86) == 116 + 24 + 8 + 4 + 8 + 8 + 16 + 40 + 512 + sizeof(struct X87) + 40, "struct X86 has no padding");
+_Static_assert(sizeof(struct X86) == 116 + 24 + 8 + 4 + 8 + 8 + 16 + 40 + 1024 + sizeof(struct X87) + 40, "struct X86 has no padding");
 
 #endif

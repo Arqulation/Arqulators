@@ -141,6 +141,7 @@ struct X86jInst {
 	uint16_t cost;                            // the most clocks it takes, its prefixes' with them
 	uint8_t less, more;                       // and how many fewer when it doesn't jump, and when it does
 	uint8_t sib;
+	uint16_t far;                             // protected mode's jump between segments: the selector
 };
 struct X86jCold { enum { J_COLD_READ, J_COLD_WRITE, J_COLD_MODIFY, J_COLD_MAP, J_COLD_BAIL, J_COLD_MOVED } what; uint8_t *site, *back; int d, address, data; uint32_t how; int inst; struct X86jFlags flags; };
 struct X86jLink { uint8_t* site; uint32_t ip, pipe; bool away; };
@@ -441,13 +442,27 @@ static uint32_t x86jSegmentKind_(uint32_t base, uint32_t limit, uint8_t rights, 
 	unsigned const kind = rights & X86_DOWN || limit < 3 ? J_NOWHERE : limit == 0xffffffff && !base && !real ? J_FLAT : limit == 0xffff ? J_REAL : J_LIMITED;
 	return kind | (rights & 3u) << 2;
 }
+
+// Whether the page tables let it be, without a trace if they don't
+static bool x86jCould_(uint32_t at, bool write, bool user) {
+	uint32_t const above = (x86.cr3 & 0xfffff000) | (at >> 22) << 2;
+	if (!x86jPlain_(above, 4)) {
+		return false;
+	}
+	uint32_t const table = x86ePhysicalLoad_(above, 4), place = (table & 0xfffff000) | (at >> 12 & 0x3ff) << 2;
+	if (!(table & 1) || !x86jPlain_(place, 4) || x86jBaked_(above, 4) || x86jBaked_(place, 4)) {
+		return false;
+	}
+	uint32_t const entry = x86ePhysicalLoad_(place, 4), want = (user ? 4 : 0) | (write && (user || x86.cr0 & X86_WP) ? 2 : 0);
+	return entry & 1 && (table & entry & want) == want;
+}
 // Protected mode's DS, ES, FS or GS is loaded, if nothing is in the way. The code may not be right for the new one: `moved` then
 static bool x86jSegment_(void) {
 	struct X86jFrame* const f = x86jFrame_;
 	uint32_t const s = f->at, selector = f->data & 0xffff;
 	bool const local = selector & 4;
 	uint32_t at = (local ? x86.ldt : x86.gdt) + (selector & 0xfff8);
-	if (x86.cr0 & X86_PE && !(selector & 0xfffc)) {
+	if (x86.cr0 & X86_PE && !(selector & 0xfffc) && s != X86_CS) {
 		x86pNoSegment_(s, selector);
 		f->selector[s] = selector;
 		f->moved = true;
@@ -458,18 +473,27 @@ static bool x86jSegment_(void) {
 	}
 	uint32_t place = at;
 	if (x86.care & X86_PAGED) {
-		// (Its page is known, or the interpreter makes it so)
 		uint32_t const* const known = x86.tlb[at >> 12 & 63];
-		if (known[0] != ((at & 0xfffff000) | 1)) {
+		if (known[0] != ((at & 0xfffff000) | 1) && !x86jCould_(at, false, false)) {
 			return true;
 		}
-		place = (known[1] & 0xfffff000) | (at & 0xfff);
+		place = x86eMap_(at, false, false);
 	}
 	if (!x86jPlain_(place, 8)) {
 		return true;
 	}
 	struct X86eDescriptor const d = x86eDescriptor_(at);
 	unsigned const level = x86pLevel_(d.access);
+	if (s == X86_CS) {
+		// (A jump within the segment there is: any other is the interpreter's)
+		if (!(d.access & X86P_SEGMENT) || !x86pIsCode_(d.access) || (x86pIsOpen_(d.access) ? level > x86.cpl : level != x86.cpl || (selector & 3) > x86.cpl) ||
+				!(d.access & X86P_PRESENT) || !(d.access & X86P_ACCESSED) || !(selector & 0xfffc) ||
+				d.base != x86.base[s] || d.limit != x86.limit[s] || x86eRights_(&d) != x86.rights[s]) {
+			return true;
+		}
+		f->selector[s] = x86.s[s] = (uint16_t) ((selector & 0xfffc) | x86.cpl);
+		return false;
+	}
 	if (!x86pIsReadable_(d.access) || (!x86pIsOpen_(d.access) && (level < x86.cpl || level < (selector & 3))) || !(d.access & X86P_PRESENT) || !(d.access & X86P_ACCESSED)) {
 		return true;
 	}
@@ -489,31 +513,14 @@ static bool x86jSegment_(void) {
 	return false;
 }
 
-// Whether the page tables let it be, without a trace if they don't
-static bool x86jCould_(uint32_t at, bool write, bool user) {
-	uint32_t const above = (x86.cr3 & 0xfffff000) | (at >> 22) << 2;
-	if (!x86jPlain_(above, 4)) {
-		return false;
-	}
-	uint32_t const table = x86ePhysicalLoad_(above, 4), place = (table & 0xfffff000) | (at >> 12 & 0x3ff) << 2;
-	if (!(table & 1) || !x86jPlain_(place, 4) || x86jBaked_(above, 4) || x86jBaked_(place, 4)) {
-		return false;
-	}
-	uint32_t const entry = x86ePhysicalLoad_(place, 4), want = (user ? 4 : 0) | (write && (user || x86.cr0 & X86_WP) ? 2 : 0);
-	return entry & 1 && (table & entry & want) == want;
-}
-// The page of an operand is looked up, and known from then on. Not one that would take the place of the code's own: the interpreter then finds
-// that again for the next instruction
+// The page of an operand is looked up, and known from then on
 static bool x86jMap_(void) {
 	struct X86jFrame* const f = x86jFrame_;
-	uint32_t const at = f->at, code = f->data;
+	uint32_t const at = f->at;
 	unsigned const n = f->how & 7;
 	bool const write = f->how & J_STRICT, user = x86.cpl == 3;
 	uint32_t const end = at + n - 1;
 	bool const two = (at ^ end) >> 12;
-	if (((at ^ code) >> 12 && !((at ^ code) >> 12 & 63)) || (two && (end ^ code) >> 12 && !((end ^ code) >> 12 & 63))) {
-		return true;
-	}
 	if (!x86jCould_(at, write, user) || (two && !x86jCould_(end, write, user))) {
 		return true;
 	}
@@ -533,7 +540,6 @@ static bool x86jPlace_(uint32_t at, unsigned n, bool write, uint32_t* place) {
 		uint32_t const want = 1 | (x86.cpl == 3 ? 4 : 0) | (write ? 0x40 | (x86.cpl == 3 || x86.cr0 & X86_WP ? 2 : 0) : 0);
 		if (known[0] >> 12 != at >> 12 || want & ~known[1]) {
 			f->at = at;
-			f->data = f->ip;
 			f->how = 1 | (write ? J_STRICT : 0);
 			if (x86jMap_()) {
 				return false;
@@ -1572,6 +1578,16 @@ static enum X86jShape x86jRead1_(struct X86jInst* i, uint32_t ip, uint32_t at) {
 			x86jLoadsFor_(i);
 			break;
 		case 0x9a: case 0xea:
+			if (op == 0xea && !(j_.mode & J_IN_REAL)) {
+				i->imm = x86jNext_(&r, size);
+				i->far = (uint16_t) x86jNext_(&r, 2);
+				if (i->imm > j_.limit) {
+					return J_ENDS;
+				}
+				x86jClocks_(i, 29, 19);
+				shape = J_JUMPS;
+				break;
+			}
 			i->imm = x86jNext_(&r, 4);
 			if (!(j_.mode & J_IN_REAL) || size != 2 || (i->imm & 0xffff) > j_.limit) {
 				return J_ENDS;
@@ -2319,10 +2335,10 @@ static void x86jEmit1_(const struct X86jInst* i) {
 		if (op == 0x9a) {
 			x86jPushFar_();
 		}
-		jMovI(J_T2, i->imm >> 16);
+		jMovI(J_T2, j_.mode & J_IN_REAL ? i->imm >> 16 : i->far);
 		x86jSelect_(X86_CS, J_T2);
 		x86jDone_();
-		x86jLink_(i->imm & 0xffff);
+		x86jLink_(j_.mode & J_IN_REAL ? i->imm & 0xffff : i->imm);
 		break;
 	case 0xca: case 0xcb:
 		x86jLoad_(J_T0, x86jStackPair_(0, 4), 4, true);
@@ -2897,9 +2913,6 @@ static void x86jColds_(void) {
 				jStoreFrame(offsetof(struct X86jFrame, at), c->address);
 			}
 			jStoreI(offsetof(struct X86jFrame, how), 4, c->how);
-			if (c->what == J_COLD_MAP) {
-				jStoreI(offsetof(struct X86jFrame, data), 4, j_.page);
-			}
 			if (c->what == J_COLD_WRITE) {
 				jStoreFrame(offsetof(struct X86jFrame, data), c->data);
 			}
@@ -3121,7 +3134,7 @@ static bool x86jWhere_(uint32_t ip, uint32_t* at) {
 		if (!x86jCould_(*at, false, x86.cpl == 3)) {
 			return false;
 		}
-		*at = x86eMap_(*at, false, x86.cpl == 3);
+		*at = x86eMapCode_(*at);
 	}
 	return true;
 }
