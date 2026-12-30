@@ -146,7 +146,7 @@ TLCS_INLINE_ void tlcsStoreR_(unsigned size, unsigned id, u32 data) {
 }
 
 // Not ares's (arqPCKT's docs/OPEN.md, entries 41-43, 45-48, 50 and 51): where Toshiba's manual is plain
-// and ares differs, the core follows Toshiba, as the V30MZ follows NEC (Jake confirmed it on 2026-12-16);
+// and ares differs, the core follows Toshiba, as the V30MZ follows NEC (the maintainer confirmed it on 2026-12-16);
 // each place is marked "Not ares's". TLCS_ARES gives ares's instead, for checks against it.
 #ifdef TLCS_ARES
 #define TLCS_NOT_ARES_(toshiba, ares) (ares)
