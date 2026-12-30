@@ -19,7 +19,7 @@ static void check(const char* what, unsigned got, unsigned wanted) {
 
 static void set(struct Mc6845* c, unsigned r, uint8_t value) {
 	mc6845Address(c, (uint8_t) r);
-	mc6845Write(c, value);
+	mc6845WriteFields(c, value);
 }
 
 static void toVsync(struct Mc6845* c) {
