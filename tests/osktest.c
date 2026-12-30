@@ -211,6 +211,30 @@ int main(int argc, char** argv) {
 		if ((wide[i] >> 24 == 0xFF) != inside || (wide[i] >> 19 & 31) != narrow[i] >> 11 || (wide[i] >> 10 & 63) != (narrow[i] >> 5 & 63)) { printf("pixel %u: %x %x\n", i, wide[i], narrow[i]); failures++; break; }
 	}
 	if (argc > 1) { held(0); picture(argv[1], "pc", 320, 240); picture(argv[1], "pc", 640, 480); held(OSK_NEXT); held(0); picture(argv[1], "pcnum", 320, 240); picture(argv[1], "pc2", 256, 224); }
+	// Shift held shows its labels, as a keyboard with those alone looks; the other Shift its own, and one without any the plain
+	static const struct OskKey layers[] = { KEY("SHIFT\n\1", 0, 0, 4), KEY("SYM\n\2", 0, 4, 4), KEY("1\n!", 0, 8, 2), KEY("6\n\3\n&", 0, 10, 2), KEY("A\n\nDEL", 0, 12, 4), KEY("B", 0, 16, 2) },
+		said[3][6] = { { KEY("SHIFT", 0, 0, 4), KEY("SYM", 0, 4, 4), KEY("1", 0, 8, 2), KEY("6", 0, 10, 2), KEY("A", 0, 12, 4), KEY("B", 0, 16, 2) },
+			{ KEY("SHIFT", 0, 0, 4), KEY("SYM", 0, 4, 4), KEY("!", 0, 8, 2), KEY("\3", 0, 10, 2), KEY("A", 0, 12, 4), KEY("B", 0, 16, 2) },
+			{ KEY("SHIFT", 0, 0, 4), KEY("SYM", 0, 4, 4), KEY("1", 0, 8, 2), KEY("&", 0, 10, 2), KEY("DEL", 0, 12, 4), KEY("B", 0, 16, 2) } };
+	for (unsigned layer = 0; layer < 3; layer++) {
+		struct OskPage const pages[2] = { { "KEYS", layers, 6, "1", NULL }, { "KEYS", said[layer], 6, "1", NULL } };
+		for (unsigned i = 0; i < 2; i++) {
+			const struct OskPage* const use[] = { &pages[i] };
+			oskUse(NULL, 0); oskUse(use, 1); toggle();
+			for (int step = 0; step < 6; step++) { held(OSK_LEFT << OSK_LEFT_STICK); held(0); }
+			for (unsigned step = 1; step < layer; step++) { held(OSK_RIGHT << OSK_LEFT_STICK); held(0); }
+			if (layer) { held(OSK_LATCH); held(0); }
+			memset(i ? dark : light, 0, sizeof(light));
+			oskDraw(i ? dark : light, 256, 256, 192);
+			if (!i) want("deletes by the plain label", held(OSK_ERASE), layer == 1 ? "SHIFT\n\1 1\n! " : layer ? "SYM\n\2 1\n! " : "1\n! ");
+			held(0);
+		}
+		if (memcmp(light, dark, sizeof(light))) { printf("the labels of Shift %u\n", layer); failures++; }
+	}
+	oskUse(NULL, 0); oskUse(pc, 2); toggle();
+	for (int step = 0; step < 9; step++) { held(step < 6 ? OSK_LEFT << OSK_LEFT_STICK : 0); held(0); }
+	held(OSK_DOWN << OSK_LEFT_STICK); held(0); held(OSK_LATCH); held(0);
+	if (argc > 1) { picture(argv[1], "pcshift", 320, 240); picture(argv[1], "pcshift", 640, 480); picture(argv[1], "pcshift", 160, 192); }
 	printf(failures ? "%d wrong\n" : "the on-screen keyboard: right\n", failures);
 	return failures != 0;
 }

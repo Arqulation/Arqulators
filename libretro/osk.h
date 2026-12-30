@@ -25,7 +25,10 @@
 
 // A key: its label (capitals, digits and signs; ^ ~ { } are the arrows up, down, left and right), its row, where it
 // is across the row and how wide, in half keys (or any unit the page keeps to), and what it presses: a target
-// (which keyboard or keypad) and its code there, both the core's own
+// (which keyboard or keypad) and its code there, both the core's own.
+// A label can say something else while a Shift is held: "1\n!" is 1, and ! with Shift; a second Shift's (Symbol
+// Shift, say) comes after another \n, and "A\n\nDEL" has only that one. The Shifts themselves are the keys marked
+// "SHIFT\n\1" and "SYM\n\2". \3 \4 \5 \6 are the signs whose own characters are arrows here: caret, tilde, { and }.
 struct OskKey {
 	const char* label;
 	uint8_t row, x, width;
