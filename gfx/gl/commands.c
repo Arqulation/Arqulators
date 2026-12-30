@@ -1044,6 +1044,7 @@ void gglBeginPass(GfxDevice* device, const struct GfxPass* pass) {
 	if (pass->fetch && d->gl.FramebufferFetchBarrierEXT) {
 		d->gl.FramebufferFetchBarrierEXT();
 	}
+	d->plainDrawn = false;
 	d->gl.Enable(GL_SCISSOR_TEST);
 	if (d->base.caps.depthZeroToOne) {
 		d->gl.ClipControl(GL_LOWER_LEFT, GL_ZERO_TO_ONE);
@@ -1161,6 +1162,8 @@ void gglClearRect(GfxDevice* device, int target, int x, int y, int width, int he
 		} else {
 			d->gl.ClearBufferfv(GL_COLOR, target, value);
 		}
+		// Written without fetching, as a plain draw does (fetchOrder).
+		d->plainDrawn = true;
 	}
 	scissorIn(d, d->scissor[0], d->scissor[1], d->scissor[2], d->scissor[3]);
 	d->appliedValid = false;
@@ -1576,12 +1579,30 @@ static void afterStores(struct GglDev* d) {
 	}
 }
 
+// Mesa's freedreno lets a draw that fetches start before a draw ahead of it that doesn't has written the
+// target, and it then reads old pixels, different ones each run (seen on an Adreno 650 and 740). So the
+// barrier goes before the first draw that fetches after one that doesn't.
+static void fetchOrder(struct GglDev* d) {
+	if (!d->fetchBarriers || !d->pass.fetch) {
+		return;
+	}
+	bool fetches = false;
+	for (int b = 0; !d->state.noFetch && b < GFX_BINDINGS_MAX; ++b) {
+		fetches |= d->program->bindings[b] == GFX_BIND_TARGET;
+	}
+	if (fetches && d->plainDrawn) {
+		d->gl.FramebufferFetchBarrierEXT();
+	}
+	d->plainDrawn = !fetches;
+}
+
 void gglDraw(GfxDevice* device, int vertices, int first) {
 	struct GglDev* d = GGL(device);
 	if (!ready(d, false)) {
 		return;
 	}
 	attributes(d, 0);
+	fetchOrder(d);
 	d->gl.DrawArrays(topologies[d->state.topology < 6 ? d->state.topology : 0], first, vertices);
 	afterStores(d);
 }
@@ -1608,6 +1629,7 @@ void gglDrawIndexed(GfxDevice* device, int indices, int first, int vertexOffset)
 	size_t const size = d->wideIndices ? 4 : 2;
 	const void* at = (const void*) (from + (GLintptr) ((size_t) first * size));
 	GLenum const mode = topologies[d->state.topology < 6 ? d->state.topology : 0], type = d->wideIndices ? GL_UNSIGNED_INT : GL_UNSIGNED_SHORT;
+	fetchOrder(d);
 	if (base) {
 		d->gl.DrawElementsBaseVertex(mode, indices, type, at, vertexOffset);
 	} else {

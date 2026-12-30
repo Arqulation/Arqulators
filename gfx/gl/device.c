@@ -204,6 +204,9 @@ GfxDevice* gfxGlCreate(const struct GfxGlOptions* options, char* error, size_t e
 	if (!gglHas(d, "GL_EXT_shader_framebuffer_fetch_non_coherent") || (renderer && !strncmp(renderer, "V3D", 3))) {
 		d->gl.FramebufferFetchBarrierEXT = NULL;
 	}
+	// Mesa's freedreno needs it inside such a pass too (fetchOrder), but for the Adreno 613, which drew the same
+	// each run without it and took about 4% longer with it at three times the size.
+	d->fetchBarriers = d->gl.FramebufferFetchBarrierEXT && renderer && !strncmp(renderer, "FD", 2) && strcmp(renderer, "FD613");
 	d->base.caps.gl = true;
 	// GLES 3.0 and GL 3.0 both have GL_DEPTH32F_STENCIL8.
 	d->base.caps.depth32fStencil = true;

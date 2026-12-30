@@ -508,6 +508,9 @@ struct GglDev {
 	// leaves them alone (GfxState.noTargets).
 	unsigned passOff;
 
+	// On Mesa's freedreno, whether the pass's last draw or color clear didn't fetch (fetchOrder).
+	bool fetchBarriers, plainDrawn;
+
 	// What the next draws use.
 	struct GglProg* program;
 	struct GfxState state;
