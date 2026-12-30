@@ -43,13 +43,16 @@ _Static_assert(sizeof(union Op) == 16, "operations are 16 bytes");
 #define CONDITIONS(X) X(NZ, z) X(Z, !z) X(NC, !carry) X(C, carry)
 // Where an access is: a register pair, an address, FF00 plus C, or worked out before it
 #define PLACES(X) X(PAIR, PAIR(op->b)) X(FIXED, op->imm) X(HIGH_C, 0xFF00u | cpu->c) X(AT, at)
+// Operations a check usually follows: each has a second form that makes that check itself, still there
+// after it.
+#define CHECKED(X) X(READ_INC) X(READ_DEC) X(WRITE_INC) X(WRITE_DEC) X(WRITE_HRAM) X(PUSH) X(PUSH_AF) X(POP) X(POP_AF) X(BIT_T)
 #define OTHERS(X) \
-	X(MISS) X(WAIT) X(CHECK) X(HEAD) X(CAREFUL) X(LINK) X(JUMP) X(DISPATCH) X(LEAVE) X(MARK) X(IDLE) \
+	X(MISS) X(WAIT) X(CHECK) X(HEAD) X(CAREFUL) X(LINK) X(JUMP) X(JUMP_CHECK) X(DISPATCH) X(LEAVE) X(MARK) X(IDLE) \
 	X(MOVE) X(SET) X(SET_PAIR) X(SET_SP) X(SP_PAIR) X(SET_T) X(FROM_T) \
-	X(READ_INC) X(READ_DEC) X(WRITE_INC) X(WRITE_DEC) X(READ_HRAM) X(WRITE_HRAM) X(READ_IO) X(WRITE_IO) X(READ_STAT) X(READ_LY) X(SP_LOW) X(SP_HIGH) \
-	X(PUSH) X(PUSH_AF) X(PUSH_IMM) X(POP) X(POP_AF) X(RET) X(RETI) X(GO_HL) \
+	X(READ_HRAM) X(READ_IO) X(WRITE_IO) X(READ_STAT) X(READ_LY) X(SP_LOW) X(SP_HIGH) \
+	X(PUSH_IMM) X(RET) X(RETI) X(GO_HL) \
 	X(INC) X(DEC) X(INC_T) X(DEC_T) X(INC_PAIR) X(DEC_PAIR) X(INC_SP) X(DEC_SP) X(STEP_BUG) \
-	X(CLEAR_Z) X(BIT) X(BIT_T) X(RES) X(RES_T) X(SET_BIT) X(SET_BIT_T) \
+	X(CLEAR_Z) X(BIT) X(RES) X(RES_T) X(SET_BIT) X(SET_BIT_T) \
 	X(ADD_HL) X(ADD_HL_SP) X(ADD_SP) X(HL_SP) X(DAA) X(CPL) X(SCF) X(CCF) X(DI) X(EI) \
 	X(PATCH_T) X(PATCH_PAIR) X(PATCH_SP) X(PATCH_AT) X(PATCH_HIGH) X(FORM_WORD) X(FORM)
 
@@ -63,12 +66,16 @@ enum {
 #define X(N, passes) OP_SKIP_##N,
 	CONDITIONS(X)
 #undef X
-#define X(N, passes) OP_BRANCH_##N,
+	// (as it is, and to a check)
+#define X(N, passes) OP_BRANCH_##N, OP_BRANCH_##N##_CHECK,
 	CONDITIONS(X)
 #undef X
 	// To a register and to t; from a register and from t
-#define X(N, where) OP_READ_##N, OP_READ_##N##_T, OP_WRITE_##N, OP_WRITE_##N##_T,
+#define X(N, where) OP_READ_##N, OP_READ_##N##_CHECK, OP_READ_##N##_T, OP_READ_##N##_T_CHECK, OP_WRITE_##N, OP_WRITE_##N##_CHECK, OP_WRITE_##N##_T, OP_WRITE_##N##_T_CHECK,
 	PLACES(X)
+#undef X
+#define X(N) OP_##N, OP_##N##_CHECK,
+	CHECKED(X)
 #undef X
 #define X(N) OP_##N,
 	OTHERS(X)
@@ -164,11 +171,14 @@ static RUNNER int opsRun(struct GB* gb, const union Op* op, const void* const** 
 #define X(N, passes) &&SKIP_##N,
 		CONDITIONS(X)
 #undef X
-#define X(N, passes) &&BRANCH_##N,
+#define X(N, passes) &&BRANCH_##N, &&BRANCH_##N##_CHECK,
 		CONDITIONS(X)
 #undef X
-#define X(N, where) &&READ_##N, &&READ_##N##_T, &&WRITE_##N, &&WRITE_##N##_T,
+#define X(N, where) &&READ_##N, &&READ_##N##_CHECK, &&READ_##N##_T, &&READ_##N##_T_CHECK, &&WRITE_##N, &&WRITE_##N##_CHECK, &&WRITE_##N##_T, &&WRITE_##N##_T_CHECK,
 		PLACES(X)
+#undef X
+#define X(N) &&DO_##N, &&DO_##N##_CHECK,
+		CHECKED(X)
 #undef X
 #define X(N) &&DO_##N,
 		OTHERS(X)
@@ -194,6 +204,10 @@ static RUNNER int opsRun(struct GB* gb, const union Op* op, const void* const** 
 #define FILL() do { cyc = (int32_t) (gb->now - gb->jitLimit); FLAGS_IN(); } while (0)
 #define GO() goto *op->run
 #define NEXT() do { ++op; GO(); } while (0)
+	// Whether the last instruction a check covers starts before the time to stop at
+#define CHECK() do { if (RARE(cyc + (int32_t) op->cyc >= 0)) { op = RELATIVE(op, op->rel); GO(); } } while (0)
+#define NEXT_CHECK() do { ++op; CHECK(); NEXT(); } while (0)
+#define BOTH(LABEL, WHAT) LABEL: WHAT; NEXT(); LABEL##_CHECK: WHAT; NEXT_CHECK();
 #define PAIR(high) ((uint32_t) r[high] << 8 | r[(high) + 1])
 #define PAIR_TO(high, value) do { uint32_t const to = value; r[high] = (uint8_t) (to >> 8); r[(high) + 1] = (uint8_t) to; } while (0)
 	FLAGS_IN();
@@ -236,7 +250,8 @@ static RUNNER int opsRun(struct GB* gb, const union Op* op, const void* const** 
 	// instruction's own dots count either way.
 #define X(N, passes) \
 	SKIP_##N: cyc += op->cyc; if (passes) { NEXT(); } op = RELATIVE(op, op->rel); GO(); \
-	BRANCH_##N: cyc += op->cyc; if (passes) { cyc += op->b; op = RELATIVE(op, op->rel); GO(); } NEXT();
+	BRANCH_##N: cyc += op->cyc; if (passes) { cyc += op->b; op = RELATIVE(op, op->rel); GO(); } NEXT(); \
+	BRANCH_##N##_CHECK: cyc += op->cyc; if (passes) { cyc += op->b; op = RELATIVE(op, op->rel); CHECK(); } NEXT();
 	CONDITIONS(X)
 #undef X
 
@@ -269,41 +284,30 @@ static RUNNER int opsRun(struct GB* gb, const union Op* op, const void* const** 
 		} \
 	} while (0)
 #define X(N, where) \
-	READ_##N: READ(r[op->a], where, gbJitSlowRead); NEXT(); \
-	READ_##N##_T: READ(t, where, gbJitSlowRead); NEXT(); \
-	WRITE_##N: WRITE(where, r[op->a]); NEXT(); \
-	WRITE_##N##_T: WRITE(where, t); NEXT();
+	BOTH(READ_##N, READ(r[op->a], where, gbJitSlowRead)) \
+	BOTH(READ_##N##_T, READ(t, where, gbJitSlowRead)) \
+	BOTH(WRITE_##N, WRITE(where, r[op->a])) \
+	BOTH(WRITE_##N##_T, WRITE(where, t))
 	PLACES(X)
 #undef X
 	// b: on the original Game Boy, for the OAM bug
-DO_READ_INC:
-	READ(cpu->a, PAIR(REG(h)), op->b ? gbJitSlowReadStep : gbJitSlowRead);
-	PAIR_TO(REG(h), PAIR(REG(h)) + 1);
-	NEXT();
-DO_READ_DEC:
-	READ(cpu->a, PAIR(REG(h)), op->b ? gbJitSlowReadStep : gbJitSlowRead);
-	PAIR_TO(REG(h), PAIR(REG(h)) - 1);
-	NEXT();
-DO_WRITE_INC:
-	WRITE(PAIR(REG(h)), cpu->a);
-	PAIR_TO(REG(h), PAIR(REG(h)) + 1);
-	NEXT();
-DO_WRITE_DEC:
-	WRITE(PAIR(REG(h)), cpu->a);
-	PAIR_TO(REG(h), PAIR(REG(h)) - 1);
-	NEXT();
+	BOTH(DO_READ_INC, READ(cpu->a, PAIR(REG(h)), op->b ? gbJitSlowReadStep : gbJitSlowRead); PAIR_TO(REG(h), PAIR(REG(h)) + 1))
+	BOTH(DO_READ_DEC, READ(cpu->a, PAIR(REG(h)), op->b ? gbJitSlowReadStep : gbJitSlowRead); PAIR_TO(REG(h), PAIR(REG(h)) - 1))
+	BOTH(DO_WRITE_INC, WRITE(PAIR(REG(h)), cpu->a); PAIR_TO(REG(h), PAIR(REG(h)) + 1))
+	BOTH(DO_WRITE_DEC, WRITE(PAIR(REG(h)), cpu->a); PAIR_TO(REG(h), PAIR(REG(h)) - 1))
 DO_READ_HRAM:
 	cpu->a = gb->hram[op->imm];
 	NEXT();
-DO_WRITE_HRAM:
-	cyc += op->cyc;
-	if (RARE(gb->jitCode[GB_SIZE_WRAM + op->imm])) {
-		gb->jitByte = cpu->a;
-		cyc = slowAccess(gb, op, gbJitSlowWrite, 0xFF80 + op->imm, cyc);
-	} else {
-		gb->hram[op->imm] = cpu->a;
-	}
-	NEXT();
+#define WRITE_HIGH() do { \
+		cyc += op->cyc; \
+		if (RARE(gb->jitCode[GB_SIZE_WRAM + op->imm])) { \
+			gb->jitByte = cpu->a; \
+			cyc = slowAccess(gb, op, gbJitSlowWrite, 0xFF80 + op->imm, cyc); \
+		} else { \
+			gb->hram[op->imm] = cpu->a; \
+		} \
+	} while (0)
+	BOTH(DO_WRITE_HRAM, WRITE_HIGH())
 DO_READ_LY:
 	if (ppuStill(gb, cyc + op->cyc)) {
 		cyc += op->cyc;
@@ -362,29 +366,13 @@ DO_WRITE_IO:
 			OUT = gb->jitWord; \
 		} \
 	} while (0)
-DO_PUSH:
-	PUSH(PAIR(op->a));
-	NEXT();
-DO_PUSH_AF:
-	PUSH((uint32_t) cpu->a << 8 | FLAGS());
-	NEXT();
+	BOTH(DO_PUSH, PUSH(PAIR(op->a)))
+	BOTH(DO_PUSH_AF, PUSH((uint32_t) cpu->a << 8 | FLAGS()))
 DO_PUSH_IMM:
 	PUSH(op->imm);
 	NEXT();
-DO_POP: {
-	uint32_t popped;
-	POP(popped);
-	PAIR_TO(op->a, popped);
-	NEXT();
-}
-DO_POP_AF: {
-	uint32_t popped;
-	POP(popped);
-	cpu->a = (uint8_t) (popped >> 8);
-	cpu->f = popped & 0xF0;
-	FLAGS_IN();
-	NEXT();
-}
+	BOTH(DO_POP, POP(word); PAIR_TO(op->a, word))
+	BOTH(DO_POP_AF, POP(word); cpu->a = (uint8_t) (word >> 8); cpu->f = word & 0xF0; FLAGS_IN())
 	// imm: the dots after the pop
 DO_RET:
 	POP(pc);
@@ -431,12 +419,13 @@ DO_JUMP:
 	cyc += op->cyc;
 	op = RELATIVE(op, op->rel);
 	GO();
-	// Whether the last instruction it covers starts before the time to stop at
+DO_JUMP_CHECK:
+	cyc += op->cyc;
+	op = RELATIVE(op, op->rel);
+	CHECK();
+	NEXT();
 DO_CHECK:
-	if (RARE(cyc + (int32_t) op->cyc >= 0)) {
-		op = RELATIVE(op, op->rel);
-		GO();
-	}
+	CHECK();
 	NEXT();
 DO_LEAVE:
 	cyc += op->cyc;
@@ -455,8 +444,9 @@ DO_MARK:
 	NEXT();
 DO_IDLE:
 	cyc += idleSkip(gb, op, cyc);
-	op += 1 + op->a;
-	GO();
+	// (the first instruction's check is after its slots)
+	op += op->a;
+	NEXT_CHECK();
 DO_LINK: {
 	struct Link* const link = op[1].pointer;
 	gb->exitPc = keyPc(link->targetKey);
@@ -555,9 +545,7 @@ DO_CLEAR_Z:
 DO_BIT:
 	TESTED(r[op->a]);
 	NEXT();
-DO_BIT_T:
-	TESTED(t);
-	NEXT();
+	BOTH(DO_BIT_T, TESTED(t))
 DO_RES:
 	r[op->a] &= (uint8_t) ~op->b;
 	NEXT();
@@ -680,6 +668,9 @@ struct Compiler {
 	struct Block* block;
 	uint8_t* p;
 	uint8_t* end;
+	// The operation just emitted, if it has a form that makes the check after it, and that form
+	union Op* unchecked;
+	int checkedKind;
 	// Written instead of memory past the end; the block is then compiled again elsewhere.
 	union Op spare;
 	struct Inst* insts;
@@ -713,6 +704,8 @@ static union Op* slot(struct Compiler* c) {
 static union Op* emit(struct Compiler* c, int kind, int a, int b, uint32_t imm) {
 	union Op* const op = slot(c);
 	op->run = opsTable[kind];
+	c->unchecked = kind >= OP_READ_PAIR && kind <= OP_BIT_T ? op : NULL;
+	c->checkedKind = kind + 1;
 	op->a = (uint8_t) a;
 	op->b = (uint8_t) b;
 	op->imm = imm;
@@ -778,7 +771,7 @@ static uint32_t operandAt(const struct Compiler* c, const struct Inst* in, int b
 
 static void emitPrefixed(struct Compiler* c, uint8_t cb, bool memory) {
 	int const bit = cb >> 3 & 7;
-	static const uint8_t kinds[3][2] = { { OP_BIT, OP_BIT_T }, { OP_RES, OP_RES_T }, { OP_SET_BIT, OP_SET_BIT_T } };
+	static const uint16_t kinds[3][2] = { { OP_BIT, OP_BIT_T }, { OP_RES, OP_RES_T }, { OP_SET_BIT, OP_SET_BIT_T } };
 	int const reg = registers[cb & 7];
 	if (cb < 0x40) {
 		emit(c, OP_RLC + bit * (OP_RRC - OP_RLC) + memory, reg, 0, 0);
@@ -802,7 +795,7 @@ static void condJump(struct Compiler* c, const struct Inst* in, uint16_t target)
 	uint32_t const key = gbJitLinkKey(c->jit, c->block, target);
 	if (key != ~0u && !goesRound(c, target)) {
 		linkHere(c, key);
-		emitTimed(c, OP_BRANCH_NZ + (in->op >> 3 & 3), 0, c->M, 0);
+		emitTimed(c, OP_BRANCH_NZ + (in->op >> 3 & 3) * (OP_BRANCH_Z - OP_BRANCH_NZ), 1 + (in->op >> 3 & 3), c->M, 0);
 		directBranch(c, (uint16_t) (in->address + in->length));
 		return;
 	}
@@ -1162,6 +1155,9 @@ static void emitInst(struct Compiler* c, int index) {
 		c->block->entries[index] = c->p;
 	}
 	if (c->careful || c->checkpoint[index]) {
+		if (c->unchecked) {
+			c->unchecked->run = opsTable[c->checkedKind];
+		}
 		union Op* const check = emit(c, OP_CHECK, 0, 0, 0);
 		check->cyc = (uint16_t) (c->pending + (c->careful ? 0 : ahead(c, index)));
 		c->stubs[c->stubCount++] = (struct Stub) { .check = check, .pending = c->pending, .index = index, .resume = c->p };
@@ -1277,10 +1273,13 @@ static bool compileInStretch(struct Jit* jit, struct Block* block, struct Inst* 
 	return true;
 }
 
+// (a jump's a: 0, or 1 and its condition)
 static void backendPatchJump(uint8_t* site, const void* target) {
 	union Op* const op = (union Op*) (void*) site;
 	codeMemWrite();
 	op->rel = distance(op, target);
+	int const kind = op->a ? OP_BRANCH_NZ + (op->a - 1) * (OP_BRANCH_Z - OP_BRANCH_NZ) : OP_JUMP;
+	op->run = opsTable[kind + (((const union Op*) target)->run == opsTable[OP_CHECK])];
 	codeMemRun();
 }
 
