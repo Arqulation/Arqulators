@@ -10,8 +10,8 @@
 //   X86J_LINES                       the address lines let through, as a mask
 //   X86J_STORE(at, n, data, left, rest)   if it's there: a write to a device with so many clocks left before it, of which more than `rest` have to be
 //                                   left after it. The clocks it took, which are spent later with the block's; 0 when it isn't done and has to be as others
-//   X86J_QUICK(at, n, left, rest)    if it's there: where in the host's memory such a write goes when that is all there is to it, or NULL, for
-//                                   those a program does most. It takes X86J_QUICK_CLOCKS
+//   X86J_QUICK(at, n, data, left, rest)   if it's there: does such a write when it is one of those a program does most and nothing is in its way,
+//                                   and says whether it did. It takes X86J_QUICK_CLOCKS
 //   X86J_LEFT()                      the clocks that can pass with nothing happening that the CPU could see, less than 1 << 30
 //   X86J_SLACK                       more clocks than any access of four bytes takes besides the instruction's own
 //   X86J_PORT(port, write)           whether a port does nothing to the processor but its interrupt line
@@ -405,9 +405,7 @@ static bool x86jWrite_(void) {
 #ifdef X86J_QUICK
 	struct X86jFrame* const f = x86jFrame_;
 	int32_t const rest = (int32_t) (f->how >> 4);
-	uint8_t* const to = X86J_QUICK(f->at, f->how & 7, f->left + rest, rest);
-	if (to) {
-		x86jPut_(to, f->data, f->how & 7);
+	if (X86J_QUICK(f->at, f->how & 7, f->data, f->left + rest, rest)) {
 		f->left -= X86J_QUICK_CLOCKS;
 		return false;
 	}
