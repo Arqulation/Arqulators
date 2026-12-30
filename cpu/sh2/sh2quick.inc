@@ -16,6 +16,12 @@
  * The rarer instructions, exceptions and a halted CPU go through sh2StepCpu(). Wait loops are looked for and
  * skipped at the very steps runTurns() does it, as a frame can come out differently by when one is found. */
 
+// Whether A, with or without its cache-through bit, is the RAM. The RAM repeats through all of area 3 unless the
+// machine says otherwise (sh2config.h).
+#ifndef SH2_QUICK_RAM
+#define SH2_QUICK_RAM(A) (((A) & 0xDE000000) == 0x06000000)
+#endif
+
 // A write to the high work RAM (MemWrite, ExtBusWrite, BSC_BusWrite and the machine's part), not to the page
 // that goes through the cache. ts and ma: the CPU's timestamp and MA_until; what ma becomes is given back.
 static INLINE int32_t quickRamWrite(struct Sh2* const c, const int32_t ts, int32_t ma, const uint32_t A, const uint32_t V, const unsigned size)
@@ -150,7 +156,7 @@ static INLINE void quickIn(const struct Sh2* c, uint32_t* pc, uint32_t* sr, int3
 #define QUICK_READ(A, outval, size, call) \
 	{ \
 		const uint32_t A_ = (A); \
-		if (LIKELY((A_ >> 25) == cached) && LIKELY(!SH2_RAM_CACHED(A_)) && LIKELY(!(A_ & ((size) - 1)))) { \
+		if (LIKELY((A_ >> 25) == cached) && LIKELY(SH2_QUICK_RAM(A_)) && LIKELY(!SH2_RAM_CACHED(A_)) && LIKELY(!(A_ & ((size) - 1)))) { \
 			const uint32_t off_ = A_ & SH2_JIT_RAM_MASK; \
 			ma = MAX(ma, ts + 1); \
 			outval = (size) == 1 ? ne16_rbo_be8(SH2_JIT_RAM, off_) : (size) == 2 ? ne16_rbo_be16(SH2_JIT_RAM, off_) : ne16_rbo_be32(SH2_JIT_RAM, off_); \
@@ -173,7 +179,7 @@ static INLINE void quickIn(const struct Sh2* c, uint32_t* pc, uint32_t* sr, int3
 #define QUICK_WRITE(A, V, size, call) \
 	{ \
 		const uint32_t A_ = (A), V_ = (V) & typeMask(size); \
-		if (LIKELY((A_ & 0xDE000000) == 0x06000000) && LIKELY(!SH2_RAM_CACHED(A_)) && LIKELY(!(A_ & ((size) - 1)))) { \
+		if (LIKELY(SH2_QUICK_RAM(A_)) && LIKELY(!SH2_RAM_CACHED(A_)) && LIKELY(!(A_ & ((size) - 1)))) { \
 			ma = quickRamWrite(c, ts, ma, A_, V_, size); \
 			if (UNLIKELY(SH7095_mem_timestamp >= busEnd) || UNLIKELY(c->DMA_PenaltyKludgeAmount)) \
 				lim = INT32_MIN; \
