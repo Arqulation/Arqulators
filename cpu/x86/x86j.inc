@@ -53,7 +53,7 @@ enum {
 enum { J_T0 = 8, J_T1, J_T2, J_A, J_B, J_R, J_S };
 enum X86jOp { J_ADD, J_SUB, J_AND, J_OR, J_XOR, J_SHL, J_SHR, J_SAR, J_ROR };
 enum X86jCond { J_EQ, J_NE, J_LO, J_HS, J_LS, J_HI, J_LT, J_GE, J_LE, J_GT };                    // (each pair is one and its opposite)
-enum { J_CALL_READ, J_CALL_WRITE, J_CALL_MODIFY, J_CALL_SETTLE, J_CALL_MAP, J_CALL_PORT, J_CALL_SEGMENT, J_CALL_MATH, J_CALL_FLOAT, J_CALL_FLAGS, J_CALL_INTERRUPT, J_CALL_STRING, J_CALL_VECTOR, J_CALL_MANY, J_CALLS };
+enum { J_CALL_READ, J_CALL_WRITE, J_CALL_MODIFY, J_CALL_SETTLE, J_CALL_MAP, J_CALL_PORT, J_CALL_SEGMENT, J_CALL_MATH, J_CALL_FLOAT, J_CALL_FLAGS, J_CALL_INTERRUPT, J_CALL_STRING, J_CALL_VECTOR, J_CALL_MANY, J_CALL_SEEK, J_CALLS };
 enum X86jReason { J_LINK = 1, J_LINK_AWAY, J_MOVED, J_LOOK, J_BAIL, J_SHORT };   // (MOVED: a segment isn't what the block was made for)
 // Where flags come from: HELD ones are in Frame.flags
 enum X86jKind { J_HELD, J_ADDED, J_CARRIED, J_SUBBED, J_BORROWED, J_LOGIC, J_SHLED, J_SHRED, J_SARED, J_TIMES, J_MULTIPLIED, J_SHLDED, J_SHRDED, J_DYNAMIC = 15 };
@@ -135,7 +135,7 @@ struct X86jInst {
 	uint32_t ip, at, imm, disp;
 	uint16_t op;                              // 0x100 more for those after 0Fh
 	uint8_t length, prefixes, others, size, n;   // (others: the prefixes that aren't for a size)
-	bool repeats;
+	bool repeats, differs;            // a string instruction again and again; for as long as what it compares differs
 	uint8_t mode, reg, rm, segment, scale;
 	int8_t base, index, over;
 	uint8_t immAt, immSize, dispAt, dispSize;
@@ -958,6 +958,68 @@ static bool x86jString_(void) {
 	return false;
 }
 
+// CMPS and SCAS, repeated: a page at a time, and nothing is changed before it is known where it ends. How many there can be from a place on:
+static uint32_t x86jRun_(uint32_t base, uint32_t offset, uint32_t last, unsigned n, bool down) {
+	uint32_t const place = (base + offset) & 0xfff;
+	if (offset > last || last - offset < n - 1 || place + n > 0x1000) {
+		return 0;
+	}
+	uint32_t const inside = down ? offset / n : (last - offset - (n - 1)) / n, near = down ? place / n : (0x1000 - n - place) / n;
+	return (inside < near ? inside : near) + 1;
+}
+static bool x86jSeek_(void) {
+	struct X86jFrame* const f = x86jFrame_;
+	uint32_t const how = f->how, reach = how & 16 ? 0xffff : 0xffffffff, count = f->r[X86_CX] & reach;
+	unsigned const n = how & 7, segment = how >> 5 & 7;
+	bool const two = how & 8, differs = how & 256, down = f->flags & X86_DF, pentium = x86ePentium_();
+	if (!count) {
+		f->left += pentium ? 1 + differs : x86eLater_() ? 2 : 0;
+		return false;
+	}
+	uint32_t const each = pentium ? 4 : x86eLater_() ? (two ? 7 : 5) : two ? 9 : 8, by = down ? -n : n, lastTo = f->last[X86_ES][0] < reach ? f->last[X86_ES][0] : reach,
+		lastFrom = f->last[segment][0] < reach ? f->last[segment][0] : reach;
+	uint32_t done = 0, a = f->r[X86_AX] & x86pMask_(n), b = 0;
+	bool ended = false;
+	while (done < count && !ended) {
+		uint32_t const di = (f->r[X86_DI] + done * by) & reach, si = (f->r[X86_SI] + done * by) & reach;
+		uint32_t run = x86jRun_(f->base[X86_ES], di, lastTo, n, down), from = 0, to;
+		if (two) {
+			uint32_t const other = x86jRun_(f->base[segment], si, lastFrom, n, down);
+			run = other < run ? other : run;
+		}
+		run = count - done < run ? count - done : run;
+		if (!run || (int64_t) (done + 1) * each > f->left || (two && !x86jPlace_(f->base[segment] + si, n, false, &from)) || !x86jPlace_(f->base[X86_ES] + di, n, false, &to)) {
+			return true;
+		}
+		uint32_t const back = down ? (run - 1) * n : 0, size = run * n;
+		if ((two && !x86jPlain_(from - back, size)) || !x86jPlain_(to - back, size)) {
+			return true;
+		}
+		for (uint32_t k = 0; k < run && !ended; k++, done++) {
+			b = 0;
+			memcpy(&b, X86J_RAM + (to + k * by), n);
+			if (two) {
+				a = 0;
+				memcpy(&a, X86J_RAM + (from + k * by), n);
+			}
+			ended = (a == b) == differs;
+		}
+	}
+	if ((int64_t) done * each > f->left) {
+		return true;
+	}
+	x86.flags = f->flags;
+	x86pSub_(a, b, 0, n);
+	f->flags = x86.flags;
+	if (two) {
+		f->r[X86_SI] = (f->r[X86_SI] & ~reach) | ((f->r[X86_SI] + done * by) & reach);
+	}
+	f->r[X86_DI] = (f->r[X86_DI] & ~reach) | ((f->r[X86_DI] + done * by) & reach);
+	f->r[X86_CX] = (f->r[X86_CX] & ~reach) | (count - done);
+	f->left -= (int32_t) (done * each);
+	return false;
+}
+
 static struct X86jCold* x86jLater_(int what, uint8_t* site) {
 	struct X86jCold* const c = &j_.cold[j_.colds++];
 	*c = (struct X86jCold) { .what = what, .site = site, .inst = (int) j_.now, .flags = j_.flags };
@@ -1464,11 +1526,12 @@ static enum X86jShape x86jRead1_(struct X86jInst* i, uint32_t ip, uint32_t at) {
 			i->over = (int8_t) (X86_FS + (op & 1));
 		} else if ((op & 0xfe) == 0xf2) {
 			i->repeats = true;
+			i->differs = op == 0xf2;
 		} else {
 			break;
 		}
 	}
-	if (i->repeats && (op & 0xfe) != 0xa4 && (op & 0xfe) != 0xaa) {
+	if (i->repeats && (op & 0xfe) != 0xa4 && (op & 0xfe) != 0xaa && (op & 0xf6) != 0xa6) {
 		return J_ENDS;
 	}
 	unsigned const size = i->size;
@@ -1782,6 +1845,14 @@ static enum X86jShape x86jRead1_(struct X86jInst* i, uint32_t ip, uint32_t at) {
 			}
 			break;
 		}
+		case 0xa6: case 0xa7: case 0xae: case 0xaf:
+			i->segment = i->over >= 0 ? (uint8_t) i->over : X86_DS;
+			if (!i->repeats || (op < 0xa8 && !x86jCan_(i->segment, X86_READABLE)) || !x86jCan_(X86_ES, X86_READABLE)) {
+				return J_ENDS;
+			}
+			shape = J_STOPS;
+			x86jClocks_(i, 5, 7);
+			break;
 		case 0xcc: case 0xcd:
 			i->imm = op & 1 ? x86jNext_(&r, 1) : 3;
 			if (!(j_.mode & J_IN_REAL) || x86jVirtual_(j_.mode)) {
@@ -2626,6 +2697,20 @@ static void x86jEmit1_(const struct X86jInst* i) {
 			x86jPass_(X86_SI, i);
 		}
 		break;
+	case 0xa6: case 0xa7: case 0xae: case 0xaf: {
+		static uint8_t const used[] = { X86_CX, X86_DI, X86_SI, X86_AX };
+		x86jSettleNow_();
+		for (unsigned k = 0; k < 4; k++) {
+			jStoreFrame(offsetof(struct X86jFrame, r) + 4 * used[k], used[k]);
+		}
+		jStoreI(offsetof(struct X86jFrame, how), 4, n | (op < 0xa8 ? 8 : 0) | (i->narrow ? 16 : 0) | (uint32_t) i->segment << 5 | (i->differs ? 256 : 0));
+		jCall(J_CALL_SEEK);
+		for (unsigned k = 0; k < (op < 0xa8 ? 3 : 2); k++) {
+			jLoadFrame(used[k], offsetof(struct X86jFrame, r) + 4 * used[k]);
+		}
+		x86jBailIf_(jRefused());
+		break;
+	}
 	case 0xcc: case 0xcd:
 		x86jSettleNow_();
 		jStoreFrame(offsetof(struct X86jFrame, at), x86jStack_(-6u, 1));
@@ -2987,6 +3072,7 @@ static int x86jOwnTime_(const struct X86jInst* i) {
 	case 0x9d: return real ? 4 : 14;
 	case 0xa4: case 0xa5: return i->repeats ? 13 : 4;
 	case 0xaa: case 0xab: return i->repeats ? 9 : 3;
+	case 0xa6: case 0xa7: case 0xae: case 0xaf: return 8 + i->differs;
 	case 0xcc: return 16;
 	case 0xcd: return 17;
 	case 0xcf: return 7;
@@ -3347,7 +3433,7 @@ static bool x86jStart_(void) {
 	x86jFrame_->writable[1 << 20] = 1;
 	x86j_.lines = 0;
 	j_.e = (struct Emitter) { x86j_.code, x86j_.code + frame, x86j_.end };
-	static bool (*const helpers[])(void) = { x86jRead_, x86jWrite_, x86jModify_, x86jSettle_, x86jMap_, x86jPort_, x86jSegment_, x86jMath_, x86jFloat_, x86jFlags_, x86jInterrupt_, x86jString_, x86jVector_, x86jMany_ };
+	static bool (*const helpers[])(void) = { x86jRead_, x86jWrite_, x86jModify_, x86jSettle_, x86jMap_, x86jPort_, x86jSegment_, x86jMath_, x86jFloat_, x86jFlags_, x86jInterrupt_, x86jString_, x86jVector_, x86jMany_, x86jSeek_ };
 	void* at[J_CALLS];
 	memcpy(at, helpers, sizeof(at));
 	jStubs(at);
