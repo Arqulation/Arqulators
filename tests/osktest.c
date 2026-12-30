@@ -1,0 +1,151 @@
+/* Copyright (c) 2026 Magnominus
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later */
+
+// The on-screen keyboard's two thumbs, one highlight, delete and enter keys and states, old ones too. With a
+// folder given, pictures of it there.
+#include "osk.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define KEY(label, row, x, w) { label, row, x, w, 0, 0 }
+static const struct OskKey keys[] = {
+	KEY("ESC", 0, 0, 2), KEY("1", 0, 2, 2), KEY("2", 0, 4, 2), KEY("3", 0, 6, 2), KEY("4", 0, 8, 2), KEY("5", 0, 10, 2),
+	KEY("6", 0, 12, 2), KEY("7", 0, 14, 2), KEY("8", 0, 16, 2), KEY("9", 0, 18, 2), KEY("0", 0, 20, 2), KEY("-", 0, 22, 2),
+	KEY("BS", 0, 24, 3),
+	KEY("TAB", 1, 0, 3), KEY("Q", 1, 3, 2), KEY("W", 1, 5, 2), KEY("E", 1, 7, 2), KEY("R", 1, 9, 2), KEY("T", 1, 11, 2),
+	KEY("Y", 1, 13, 2), KEY("U", 1, 15, 2), KEY("I", 1, 17, 2), KEY("O", 1, 19, 2), KEY("P", 1, 21, 2), KEY("RETURN", 1, 23, 4),
+	KEY("CTRL", 2, 0, 4), KEY("A", 2, 4, 2), KEY("S", 2, 6, 2), KEY("D", 2, 8, 2), KEY("F", 2, 10, 2), KEY("G", 2, 12, 2),
+	KEY("H", 2, 14, 2), KEY("J", 2, 16, 2), KEY("K", 2, 18, 2), KEY("L", 2, 20, 2), KEY(";", 2, 22, 2), KEY("'", 2, 24, 2),
+	KEY("SHIFT", 3, 0, 5), KEY("Z", 3, 5, 2), KEY("X", 3, 7, 2), KEY("C", 3, 9, 2), KEY("V", 3, 11, 2), KEY("B", 3, 13, 2),
+	KEY("N", 3, 15, 2), KEY("M", 3, 17, 2), KEY(",", 3, 19, 2), KEY(".", 3, 21, 2), KEY("/", 3, 23, 2),
+	KEY("SPACE", 4, 7, 13),
+};
+static const struct OskKey padKeys[] = {
+	KEY("1", 0, 0, 2), KEY("2", 0, 2, 2), KEY("3", 0, 4, 2), KEY("4", 1, 0, 2), KEY("5", 1, 2, 2), KEY("6", 1, 4, 2),
+	KEY("7", 2, 0, 2), KEY("8", 2, 2, 2), KEY("9", 2, 4, 2), KEY("*", 3, 0, 2), KEY("0", 3, 2, 2), KEY("#", 3, 4, 2),
+};
+static const struct OskPage board = { "KEYBOARD", keys, sizeof(keys) / sizeof(*keys), "BS", "RETURN" };
+static const struct OskPage pad = { "KEYPAD", padKeys, sizeof(padKeys) / sizeof(*padKeys), NULL, NULL };
+static const struct OskPage* const both[] = { &board, &pad };
+
+static char down[1024];
+static void press(const struct OskKey* k) { strcat(strcat(down, k->label), " "); }
+static const char* held(unsigned buttons) {
+	oskUpdate(buttons);
+	down[0] = 0;
+	oskForEachDown(press);
+	return down;
+}
+
+static int failures;
+static void want(const char* what, const char* got, const char* wanted) {
+	if (strcmp(got, wanted)) {
+		printf("%s: \"%s\", not \"%s\"\n", what, got, wanted);
+		failures++;
+	}
+}
+
+static void toggle(void) { oskUpdate(0); oskUpdate(OSK_TOGGLE); oskUpdate(0); }
+
+static void picture(const char* folder, const char* name, unsigned w, unsigned h) {
+	uint16_t* const frame = malloc(w * h * 2);
+	for (unsigned i = 0; i < w * h; i++) frame[i] = (uint16_t) ((i / w / 8 + i % w / 8) % 2 ? 0x3A7F : 0x4C1F);
+	oskDraw(frame, w, w, h);
+	char path[512];
+	snprintf(path, sizeof(path), "%s/%s-%ux%u.ppm", folder, name, w, h);
+	FILE* const f = fopen(path, "wb");
+	if (f) {
+		fprintf(f, "P6 %u %u 255\n", w, h);
+		for (unsigned i = 0; i < w * h; i++) {
+			uint16_t const p = frame[i];
+			unsigned char const rgb[3] = { (unsigned char) (p >> 11 << 3), (unsigned char) ((p >> 5 & 63) << 2), (unsigned char) ((p & 31) << 3) };
+			fwrite(rgb, 1, 3, f);
+		}
+		fclose(f);
+	}
+	free(frame);
+}
+
+int main(int argc, char** argv) {
+	unsigned const LR = OSK_RIGHT << OSK_LEFT_STICK, RL = OSK_LEFT << OSK_RIGHT_STICK, RU = OSK_UP << OSK_RIGHT_STICK;
+	uint8_t state[OSK_STATE_SIZE], again[OSK_STATE_SIZE];
+	oskUse(both, 2);
+	toggle();
+	// Each trigger types its own thumb's key, both at once too
+	want("left home", held(OSK_LEFT_PRESS), "S ");
+	want("let go", held(0), "");
+	want("right home", held(OSK_RIGHT_PRESS), "K ");
+	want("both", held(OSK_RIGHT_PRESS | OSK_LEFT_PRESS), "S K ");
+	held(0);
+	// A step each; the left thumb stops at its half's edge
+	held(LR); held(0);
+	want("left step", held(OSK_LEFT_PRESS), "D ");
+	held(0);
+	held(RU); held(0);
+	want("right up", held(OSK_RIGHT_PRESS), "I ");
+	held(0);
+	for (int i = 0; i < 200; i++) held(LR);
+	want("left's edge", held(LR | OSK_LEFT_PRESS), "G ");
+	held(0);
+	for (int i = 0; i < 200; i++) held(RL);
+	want("right's edge", held(RL | OSK_RIGHT_PRESS), "Y ");
+	held(0);
+	// A key held stays the same while its stick moves on
+	held(OSK_LEFT_PRESS); held(OSK_LEFT_PRESS | OSK_LEFT << OSK_LEFT_STICK);
+	want("held while moving", held(OSK_LEFT_PRESS), "G ");
+	held(0);
+	// The state keeps it all, and reads back as saved
+	held(OSK_RIGHT_PRESS | LR);
+	oskSave(state); held(0); oskLoad(state, sizeof(state)); oskSave(again);
+	if (memcmp(state, again, sizeof(state))) { printf("the state changed\n"); failures++; }
+	want("after a load", held(OSK_RIGHT_PRESS | LR), "Y ");
+	held(0);
+	if (argc > 1) { picture(argv[1], "thumbs", 256, 192); picture(argv[1], "thumbs", 320, 240); picture(argv[1], "thumbs", 512, 212); picture(argv[1], "thumbs", 640, 480); picture(argv[1], "thumbs", 640, 200); picture(argv[1], "thumbs", 160, 192); }
+	// X and Start, and a latch
+	want("delete", held(OSK_ERASE), "BS "); held(0);
+	want("enter", held(OSK_ENTER), "RETURN "); held(0);
+	// The D-pad goes on from the thumb moved last, and rounds the row
+	held(OSK_DOWN); held(0);
+	want("d-pad", held(OSK_PRESS), "G "); held(0);
+	held(OSK_LATCH); held(OSK_UP); held(0);
+	want("latched and pressed", held(OSK_PRESS), "T G "); held(0);
+	if (argc > 1) picture(argv[1], "one", 256, 192);
+	// A keypad: either stick, either trigger, one highlight
+	held(OSK_NEXT); held(0); held(OSK_LATCH);
+	want("page 2", held(OSK_RIGHT_PRESS), "G 1 "); held(0);
+	held(OSK_LATCH); held(LR); held(0); held(RL << 1 | OSK_DOWN << OSK_RIGHT_STICK); held(0);
+	if (argc > 1) picture(argv[1], "keypad", 160, 192), picture(argv[1], "keypad", 320, 240);
+	// Version 1's state: open, page 1, on its key 5, one latched
+	oskUse(NULL, 0); oskUse(both, 2);
+	uint8_t old[OSK_STATE_SIZE] = { 'O', 'S', 'K', 1, 1, 0, 0, 0, 0xFF, 0, 0, 5 };
+	old[19] = 2;
+	oskLoad(old, sizeof(old));
+	want("an old state", held(OSK_PRESS), "1 5 "); held(0);
+	// Any bytes load without harm
+	srand(1);
+	for (int i = 0; i < 200000; i++) {
+		for (unsigned b = 4; b < sizeof(state); b++) state[b] = (uint8_t) rand();
+		memcpy(state, (uint8_t[4]) { 'O', 'S', 'K', (uint8_t) (1 + i % 2) }, 4);
+		oskLoad(state, sizeof(state));
+		for (int f = 0; f < 4; f++) held((unsigned) rand() ^ (unsigned) rand() << 12);
+	}
+	// The PC keyboard: held by libretro's codes; its 32-bit picture the same as the 16-bit one
+	static const struct OskPage* const pc[] = { &oskPcKeyboard, &oskPcNumbers };
+	oskUse(NULL, 0); oskUse(pc, 2); toggle();
+	held(OSK_LEFT_PRESS | OSK_ERASE);
+	if (!oskHeld(OSK_PC, RETROK_s) || !oskHeld(OSK_PC, RETROK_BACKSPACE) || oskHeld(OSK_PC, RETROK_d)) { printf("the PC keyboard: %s\n", down); failures++; }
+	static uint16_t narrow[322 * 241];
+	static uint32_t wide[322 * 241];
+	unsigned const top = oskDraw(narrow, 322, 321, 241);
+	if (oskDraw32(wide, 322, 321, 241) != top || top < 80 || top > 200) { printf("the panel's top: %u\n", top); failures++; }
+	for (unsigned i = 0; i < 322 * 241; i++) {
+		bool const inside = i / 322 >= top && i % 322 < 321;
+		if ((wide[i] >> 24 == 0xFF) != inside || (wide[i] >> 19 & 31) != narrow[i] >> 11 || (wide[i] >> 10 & 63) != (narrow[i] >> 5 & 63)) { printf("pixel %u: %x %x\n", i, wide[i], narrow[i]); failures++; break; }
+	}
+	if (argc > 1) { held(0); picture(argv[1], "pc", 320, 240); picture(argv[1], "pc", 640, 480); held(OSK_NEXT); held(0); picture(argv[1], "pcnum", 320, 240); picture(argv[1], "pc2", 256, 224); }
+	printf(failures ? "%d wrong\n" : "the on-screen keyboard: right\n", failures);
+	return failures != 0;
+}

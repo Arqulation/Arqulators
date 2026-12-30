@@ -517,3 +517,10 @@ add_test(NAME v9938 COMMAND v9938test 1)
 add_executable(v9990test v9990test.c)
 target_link_libraries(v9990test arqulators-v9990)
 add_test(NAME v9990 COMMAND v9990test 1)
+
+# The on-screen keyboard: two thumbs, one highlight, its states and older ones (tests/osktest.c).
+add_executable(osktest osktest.c)
+set_target_properties(osktest PROPERTIES C_STANDARD 11)
+target_compile_options(osktest PRIVATE -Wall -Wextra)
+target_link_libraries(osktest arqulators-libretro)
+add_test(NAME osk COMMAND osktest)
