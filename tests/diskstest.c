@@ -11,6 +11,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <zlib.h>
 
 static int failures;
 #define CHECK(x) do { if (!(x)) { failures++; printf("line %d: %s\n", __LINE__, #x); } } while (0)
@@ -70,6 +71,49 @@ static bool start(const char* file) {
 	struct retro_game_info const game = { .path = path };
 	struct DisksGame const how = { .extensions = "dsk|di1", .cylinders = 82, .heads = 2, .insert = insert, .blank = image, .blankSize = sizeof(image), .folders = true };
 	return disksOpen(environment, NULL, &game, &how);
+}
+
+// An archive of three disks, stored as they are
+static void putArchive(const char* file, const char* const names[3]) {
+	static uint8_t zip[3 * (sizeof(image) + 200)];
+	uint8_t ends[600];
+	size_t at = 0, end = 0;
+	for (int i = 0; i < 3; i++) {
+		size_t const length = strlen(names[i]);
+		uint32_t const crc = (uint32_t) crc32(0, image, sizeof(image)), size = sizeof(image), start = (uint32_t) at;
+		uint8_t h[26] = { 20, 0, 0, 0, 0, 0, 0, 0, 0x21, 0 };
+		for (int b = 0; b < 4; b++) {
+			h[10 + b] = (uint8_t) (crc >> b * 8);
+			h[14 + b] = h[18 + b] = (uint8_t) (size >> b * 8);
+		}
+		h[22] = (uint8_t) length;
+		memcpy(zip + at, "PK\3\4", 4), memcpy(zip + at + 4, h, 26), memcpy(zip + at + 30, names[i], length);
+		at += 30 + length;
+		memcpy(zip + at, image, sizeof(image));
+		at += sizeof(image);
+		memset(ends + end, 0, 46);
+		memcpy(ends + end, "PK\1\2\24", 5), memcpy(ends + end + 6, h, 26);
+		for (int b = 0; b < 4; b++) {
+			ends[end + 42 + b] = (uint8_t) (start >> b * 8);
+		}
+		memcpy(ends + end + 46, names[i], length);
+		end += 46 + length;
+	}
+	uint8_t tail[22] = { 'P', 'K', 5, 6, 0, 0, 0, 0, 3, 0, 3, 0 };
+	for (int b = 0; b < 4; b++) {
+		tail[12 + b] = (uint8_t) (end >> b * 8);
+		tail[16 + b] = (uint8_t) (at >> b * 8);
+	}
+	memcpy(zip + at, ends, end), memcpy(zip + at + end, tail, sizeof(tail));
+	put(file, zip, at + end + sizeof(tail));
+}
+
+static int asked, startsAt, startsToo = 9;
+
+static unsigned starts(struct ArqDisk* disk, const char* name) {
+	CHECK(disk && strlen(name) == 1);
+	int const at = asked++;
+	return at == startsAt ? 2 : at == startsToo;
 }
 
 static uint8_t firstCell(void) {
@@ -264,6 +308,45 @@ int main(int argc, char** argv) {
 	for (int i = 0; i < 3; i++) {
 		drop(files[i]);
 	}
+	// An archive starts with the first that can, the next goes in the drive after, and the choices stay in order
+	static const char* const inside[] = { "b.dsk", "a.dsk", "c.dsk" };
+	putArchive("z.zip", inside);
+	struct DisksGame able = { .extensions = "dsk", .cylinders = 82, .heads = 2, .insert = insert, .more = 1, .insertMore = insertMore, .starts = starts, .blank = image, .blankSize = sizeof(image) };
+	static const unsigned puts[][3] = { { 0, 0, 1 }, { 1, 1, 2 }, { 2, 2, 0 }, { 9, 0, 1 } };
+	name(path, "z.zip");
+	for (int i = 0; i < 4; i++) {
+		asked = 0, startsAt = (int) puts[i][0];
+		CHECK(disksOpen(environment, NULL, &other, &able) && disksCount() == 3 && control.get_num_images() == 4);
+		CHECK(in && in == disksGet(puts[i][1]) && more[1] == disksGet(puts[i][2]) && control.get_image_index() == puts[i][1]);
+		CHECK(control.get_image_label(0, label, sizeof(label)) && !strcmp(label, "a"));
+		// Its second goes in the first drive: its third goes where that was, and all's as before when the first is back
+		CHECK(control.set_eject_state(true) && control.set_image_index(puts[i][2]) && control.set_eject_state(false));
+		CHECK(in == disksGet(puts[i][2]) && more[1] == disksGet(3 - puts[i][1] - puts[i][2]));
+		CHECK(control.set_eject_state(true) && control.set_image_index(puts[i][1]) && control.set_eject_state(false));
+		CHECK(in == disksGet(puts[i][1]) && more[1] == disksGet(puts[i][2]));
+		disksClose();
+	}
+	// Of two, the one that's more likely
+	name(path, "z.zip");
+	asked = 0, startsAt = 2, startsToo = 0;
+	CHECK(disksOpen(environment, NULL, &other, &able) && in == disksGet(2) && more[1] == disksGet(0));
+	disksClose();
+	startsToo = 9;
+	// One the frontend picked goes before that, and a machine that doesn't say starts with the first
+	asked = 0, startsAt = 1;
+	name(path, "z.zip#c.dsk");
+	CHECK(disksOpen(environment, NULL, &other, &able) && in == disksGet(2) && more[1] == disksGet(1) && !asked);
+	disksClose();
+	able.starts = NULL;
+	name(path, "z.zip");
+	CHECK(disksOpen(environment, NULL, &other, &able) && in == disksGet(0) && more[1] == disksGet(1));
+	// Taking away one before it leaves it the one that starts
+	disksClose();
+	able.starts = starts;
+	asked = 0;
+	CHECK(disksOpen(environment, NULL, &other, &able) && control.replace_image_index(0, NULL) && in == disksGet(0) && more[1] == disksGet(1));
+	disksClose();
+	drop("z.zip"), drop("z.disks");
 	// A playlist's CD is left to the core
 	put("list.m3u", "game.cue\nq.dsk\n", 15);
 	put("q.dsk", image, sizeof(image));

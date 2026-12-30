@@ -71,7 +71,7 @@ static bool start(const char* file) {
 	char path[4096];
 	name(path, file);
 	struct retro_game_info const game = { .path = path };
-	struct TapesGame const how = { "tap|tzx|cmt", NULL, insert, insertBlank };
+	struct TapesGame const how = { "tap|tzx|cmt", NULL, insert, insertBlank, 0 };
 	memset(&control, 0, sizeof(control));
 	return tapesOpen(environment, &game, &how);
 }
@@ -166,6 +166,44 @@ static void records(void) {
 	free(full);
 }
 
+// And one of samples, for a machine that asks for it
+static void samples(void) {
+	uint8_t game[44] = { 0x40, 0x1F };   // 8000 a second
+	put("s.tap", game, sizeof(game));
+	drop("s.saved.tap");
+	static struct TapesGame const without = { "tap", NULL, insert, insertBlank, 0 }, with = { "tap", NULL, insert, insertBlank, 16000 };
+	char path[4096];
+	name(path, "s.tap");
+	struct retro_game_info const info = { .path = path };
+	CHECK(tapesOpen(environment, &info, &without) && in && in->samples && !tapesRecordSize());
+	CHECK(tapesOpen(environment, &info, &with) && tapesRecordSize() && insertAt(1) && recorder && !recorded && arqRecordHz(recorder) == 16000 && arqRecordEmpty(recorder));
+	size_t const size = tapesRecordSize();
+	uint8_t* const state = malloc(size);
+	uint32_t const most = arqRecordMost(recorder);
+	for (uint32_t i = 100; i < 1000; i++) {
+		arqRecordLevel(recorder, i, i % 3 == 0);
+	}
+	CHECK(arqRecordSamples(recorder) == 1000 && !arqRecordSample(recorder, 99) && arqRecordSample(recorder, 102) && !arqRecordSample(recorder, 103) && !arqRecordSample(recorder, 1002));
+	tapesRecordSave(state);
+	uint8_t const at = tapesSave();
+	arqRecordLevel(recorder, 102, false);
+	arqRecordLevel(recorder, 103, true);
+	arqRecordLevel(recorder, most, true);
+	CHECK(arqRecordSamples(recorder) == 1000 && !arqRecordSample(recorder, 102) && arqRecordSample(recorder, 103) && arqRecordSample(recorder, 105));
+	tapesClose();
+	CHECK(tapesOpen(environment, &info, &with) && insertAt(1) && recorded && recorded->samples && recorded->hz == 16000 && arqTapeSamples(recorded) == 1000 &&
+		!arqTapeSample(recorded, 102) && arqTapeSample(recorded, 103) && arqRecordSamples(recorder) == 1000);
+	CHECK(tapesRecordLoad(state) && tapesLoad(at) && arqRecordSample(recorder, 102) && !arqRecordSample(recorder, 103));
+	arqRecordLevel(recorder, most - 1, true);
+	CHECK(recorder->size == recorder->room && arqRecordSample(recorder, most - 1) && !arqRecordSample(recorder, most - 2));
+	state[4 + 34] = 1;   // more samples than bytes
+	CHECK(!tapesRecordLoad(state) && arqRecordSample(recorder, most - 1));
+	tapesClose();
+	drop("s.saved.tap");
+	drop("s.tap");
+	free(state);
+}
+
 int main(int argc, char** argv) {
 	folder = argc > 1 ? argv[1] : ".";
 	sets("G - Side A.tap", "G - Side B.tap", "G - Side C.tap", 3);
@@ -209,6 +247,7 @@ int main(int argc, char** argv) {
 	drop("two.tap");
 	drop("set.m3u");
 	records();
+	samples();
 	printf("%d failed\n", failures);
 	return failures != 0;
 }

@@ -11,6 +11,7 @@
 // Binding N's texture goes to unit N and its uniform block to binding point N. The push constants are a
 // uniform block, written to the stream when a draw needs them, and go to GGL_PUSH_BINDING.
 
+#include "gfx-egl.h"
 #include "gl.h"
 
 #include <stdio.h>
@@ -20,6 +21,7 @@
 // ---- Programs
 
 static GLuint linked(struct GglDev* d, struct GglProg* p, const uint32_t* specs);
+static GLuint jobTake(struct GglDev* d, struct GglLinked* l, bool wanted);
 
 static void parseLayout(struct GglProg* p, const char* layout) {
 	for (const char* c = layout; c && *c;) {
@@ -83,12 +85,22 @@ GfxProgram* gglCreateProgram(GfxDevice* device, const struct GfxProgramInfo* inf
 }
 
 void gglProgramFree(struct GglDev* d, struct GglProg* p) {
-	for (int i = 0; i < p->linkedCount; ++i) {
+	// From the last, because the compile thread goes from the first: the ones it hasn't begun are dropped
+	// before it gets to them, and only the one it's on is waited for.
+	for (int i = p->linkedCount - 1; i >= 0; --i) {
+		if (p->linked[i].job) {
+			p->linked[i].name = jobTake(d, &p->linked[i], false);
+		}
 		if (d->usedProgram == p->linked[i].name) {
 			d->gl.UseProgram(0);
 			d->usedProgram = 0;
 		}
 		d->gl.DeleteProgram(p->linked[i].name);
+		d->renewals -= p->linked[i].renew;
+	}
+	if (d->renewing == p) {
+		d->gl.DeleteProgram(d->renewed);
+		d->renewing = NULL, d->renewed = 0;
 	}
 	if (d->program == p) {
 		d->program = NULL;
@@ -165,12 +177,10 @@ static void errorsOnly(char* log) {
 	*out = 0;
 }
 
-// Compiles one of the program's shaders for the context. The source is the #version line every stage
-// of the program shares (GLSL ES only links stages of one version, so each gets the newest), then the
-// defines, then the shader's body. It's checked right away, or when check is false (compiling in the
-// background) any error is left for the link to report.
-static GLuint compile(struct GglDev* d, struct GglProg* p, GLenum kind, const struct ArqulatorsGlsl* g, const char* version, const char* defines,
-                      bool check) {
+// The four parts of a stage's source for the context: the #version line every stage of the program shares
+// (GLSL ES only links stages of one version, so each gets the newest), the defines, then the shader's body.
+static void partsOf(struct GglDev* d, GLenum kind, const struct ArqulatorsGlsl* g, const char* version, const char* defines, const GLchar* parts[4],
+                    GLint lengths[4]) {
 	const char* source = sourceOf(d, g);
 	const char* body = strchr(source, '\n');
 	body = body ? body + 1 : source;
@@ -178,8 +188,17 @@ static GLuint compile(struct GglDev* d, struct GglProg* p, GLenum kind, const st
 	// left out.
 	static const char adjust[] = "gl_Position.z = 2.0 * gl_Position.z - gl_Position.w;";
 	const char* at = kind == GL_VERTEX_SHADER && d->base.caps.depthZeroToOne ? strstr(body, adjust) : NULL;
-	const GLchar* parts[4] = { version, defines, body, at ? at + sizeof adjust - 1 : "" };
-	GLint const lengths[4] = { -1, -1, at ? (GLint) (at - body) : -1, -1 };
+	parts[0] = version, parts[1] = defines, parts[2] = body, parts[3] = at ? at + sizeof adjust - 1 : "";
+	lengths[0] = lengths[1] = lengths[3] = -1, lengths[2] = at ? (GLint) (at - body) : -1;
+}
+
+// Compiles one of the program's shaders for the context. It's checked right away, or when check is false
+// (compiling in the background) any error is left for the link to report.
+static GLuint compile(struct GglDev* d, struct GglProg* p, GLenum kind, const struct ArqulatorsGlsl* g, const char* version, const char* defines,
+                      bool check) {
+	const GLchar* parts[4];
+	GLint lengths[4];
+	partsOf(d, kind, g, version, defines, parts, lengths);
 	GLuint const shader = d->gl.CreateShader(kind);
 	d->gl.ShaderSource(shader, 4, parts, lengths);
 	d->gl.CompileShader(shader);
@@ -198,6 +217,18 @@ static GLuint compile(struct GglDev* d, struct GglProg* p, GLenum kind, const st
 	return shader;
 }
 
+// Lets go of the shaders a program was linked from, once the link is done. They're deleted already, but while
+// they're attached the driver keeps their sources and what it compiled those to, for as long as the program
+// is there.
+static void detach(struct GglDev* d, GLuint program) {
+	GLuint shaders[2];
+	GLsizei count = 0;
+	d->gl.GetAttachedShaders(program, 2, &count, shaders);
+	for (int i = 0; i < count; ++i) {
+		d->gl.DetachShader(program, shaders[i]);
+	}
+}
+
 // ---- Programs kept between runs. Each linked program's binary, as the driver gives it back, goes in a
 // file named by a hash of the GPU, the driver and the program's sources, its constants' defines included.
 
@@ -212,30 +243,44 @@ static void cachePath(struct GglDev* d, uint64_t key, char* path, size_t size) {
 	snprintf(path, size, "%s/gl-program-%016llx.bin", d->cacheDirectory, (unsigned long long) key);
 }
 
-// Loads the program from the cache, linked as it was. Returns false if there's none or the driver won't
-// take it.
-static bool cacheLoad(struct GglDev* d, GLuint program, uint64_t key) {
+// Gives the driver the program's binary from the cache. Returns false if there's none.
+static bool cacheRead(struct GglDev* d, GLuint program, uint64_t key) {
 	char path[4200];
 	cachePath(d, key, path, sizeof path);
 	FILE* f = fopen(path, "rb");
 	if (!f) {
 		return false;
 	}
+	bool read = false;
 	uint32_t format = 0;
 	long size = 0;
 	void* binary = NULL;
 	if (fread(&format, sizeof format, 1, f) == 1 && !fseek(f, 0, SEEK_END) && (size = ftell(f) - (long) sizeof format) > 0 &&
 	    !fseek(f, (long) sizeof format, SEEK_SET) && (binary = malloc((size_t) size)) && fread(binary, 1, (size_t) size, f) == (size_t) size) {
 		d->gl.ProgramBinary(program, format, binary, (GLsizei) size);
+		read = true;
 	}
 	free(binary);
 	fclose(f);
+	return read;
+}
+
+// Loads the program from the cache, linked as it was. Returns false if there's none or the driver won't
+// take it.
+static bool cacheLoad(struct GglDev* d, GLuint program, uint64_t key) {
+	if (!cacheRead(d, program, key)) {
+		return false;
+	}
 	GLint ok = 0;
 	d->gl.GetProgramiv(program, GL_LINK_STATUS, &ok);
 	return ok;
 }
 
-static void cacheSave(struct GglDev* d, GLuint program, uint64_t key) {
+// Saves the linked program, and returns it as made again from what was saved. One that comes from its binary
+// takes a fraction of the memory, since a driver may keep all it made of the sources (on Adreno, an emulator with
+// 500 programs peaked at 1,000 MB, and at 470 like this). If the driver gives no binary, or won't take its own
+// back, or again isn't set, it's the program as linked.
+static GLuint cacheSave(struct GglDev* d, GLuint program, uint64_t key, bool again) {
 	GLint size = 0;
 	d->gl.GetProgramiv(program, GL_PROGRAM_BINARY_LENGTH, &size);
 	void* binary = size > 0 ? malloc((size_t) size) : NULL;
@@ -255,7 +300,16 @@ static void cacheSave(struct GglDev* d, GLuint program, uint64_t key) {
 			remove(temporary);
 		}
 	}
+	if (got > 0 && again) {
+		GLuint const copy = d->gl.CreateProgram();
+		GLint ok = 0;
+		d->gl.ProgramBinary(copy, format, binary, got);
+		d->gl.GetProgramiv(copy, GL_LINK_STATUS, &ok);
+		d->gl.DeleteProgram(ok ? program : copy);
+		program = ok ? copy : program;
+	}
 	free(binary);
+	return program;
 }
 
 // Finds the program's linked program for these specialization constants, if it's been started.
@@ -364,8 +418,8 @@ static void flipSet(struct GglDev* d, struct GglLinked* l) {
 }
 
 // Makes a linked program usable, waiting for it if it's being linked in the background. It's saved to
-// the cache and its bindings are set. If it failed, it's deleted and name is set to 0.
-static void finish(struct GglDev* d, struct GglProg* p, struct GglLinked* l) {
+// the cache if save is set, and its bindings are set. If it failed, it's deleted and name is set to 0.
+static void finish(struct GglDev* d, struct GglProg* p, struct GglLinked* l, bool save) {
 	l->pending = false;
 	GLint ok = 0;
 	d->gl.GetProgramiv(l->name, GL_LINK_STATUS, &ok);
@@ -378,11 +432,226 @@ static void finish(struct GglDev* d, struct GglProg* p, struct GglLinked* l) {
 		l->name = 0;
 		return;
 	}
-	if (d->binaries) {
-		cacheSave(d, l->name, l->key);
+	if (d->binaries && save) {
+		// Made again here, the driver would compile it again before its first draw, and the frame would wait. One
+		// that can do that in the background gets it from gglRenew.
+		l->name = cacheSave(d, l->name, l->key, !d->parallel);
+		l->renew = d->parallel;
+		d->renewals += l->renew;
 	}
+	detach(d, l->name);
 	bindings(d, p, l->name);
 	flipFound(d, l);
+}
+
+// Makes the programs that were linked from their sources again from the binaries saved, one at a time (see
+// cacheSave for why). The first is drawn with until the driver says the other is ready. Outside passes only.
+void gglRenew(struct GglDev* d) {
+	if (d->renewed) {
+		GLint done = 0, ok = 0;
+		d->gl.GetProgramiv(d->renewed, GL_COMPLETION_STATUS_KHR, &done);
+		if (!done) {
+			return;
+		}
+		struct GglLinked* l = &d->renewing->linked[d->renewingAt];
+		d->gl.GetProgramiv(d->renewed, GL_LINK_STATUS, &ok);
+		if (ok) {
+			GLuint const first = l->name;
+			l->name = d->renewed;
+			bindings(d, d->renewing, l->name);
+			flipFound(d, l);
+			d->gl.DeleteProgram(first);
+		} else {
+			d->gl.DeleteProgram(d->renewed);
+		}
+		d->renewing = NULL, d->renewed = 0;
+	}
+	for (struct GglProg* p = d->renewals ? d->programs : NULL; p; p = p->next) {
+		for (int i = 0; i < p->linkedCount; ++i) {
+			struct GglLinked* l = &p->linked[i];
+			if (!l->renew) {
+				continue;
+			}
+			l->renew = false, --d->renewals;
+			GLuint const program = d->gl.CreateProgram();
+			if (cacheRead(d, program, l->key)) {
+				d->renewing = p, d->renewingAt = i, d->renewed = program;
+			} else {
+				d->gl.DeleteProgram(program);
+			}
+			return;
+		}
+	}
+}
+
+// ---- The compile thread
+
+// Links a job's program on the calling thread's context.
+static GLuint jobLink(struct GglDev* d, const struct GglJob* job) {
+	GLuint const program = d->gl.CreateProgram();
+	for (int i = 0; i < job->count; ++i) {
+		GLuint const shader = d->gl.CreateShader(job->kinds[i]);
+		d->gl.ShaderSource(shader, 1, (const GLchar* const*) &job->texts[i], NULL);
+		d->gl.CompileShader(shader);
+		d->gl.AttachShader(program, shader);
+		d->gl.DeleteShader(shader);
+	}
+	if (d->binaries) {
+		d->gl.ProgramParameteri(program, GL_PROGRAM_BINARY_RETRIEVABLE_HINT, 1);
+	}
+	d->gl.LinkProgram(program);
+	return program;
+}
+
+static void* work(void* user) {
+	struct GglDev* d = user;
+	struct GglWorker* w = &d->worker;
+	gfxEglUse(w->egl);
+	pthread_mutex_lock(&w->lock);
+	while (!w->stop) {
+		struct GglJob* job = w->jobs;
+		if (!job) {
+			pthread_cond_wait(&w->changed, &w->lock);
+			continue;
+		}
+		w->jobs = job->next;
+		pthread_mutex_unlock(&w->lock);
+		GLuint program = jobLink(d, job);
+		GLint ok = 0;
+		d->gl.GetProgramiv(program, GL_LINK_STATUS, &ok);
+		if (!ok) {
+			d->gl.DeleteProgram(program);
+		} else {
+			if (d->binaries) {
+				// Saved here, since the game may end before it draws with it.
+				program = cacheSave(d, program, job->key, true);
+			}
+			detach(d, program);
+		}
+		// Other contexts see the program once this one has finished with it.
+		d->gl.Finish();
+		pthread_mutex_lock(&w->lock);
+		job->name = ok ? program : 0;
+		__atomic_store_n(&job->done, true, __ATOMIC_RELEASE);
+		pthread_cond_broadcast(&w->changed);
+	}
+	pthread_mutex_unlock(&w->lock);
+	gfxEglRelease(w->egl);
+	return NULL;
+}
+
+static void jobFree(struct GglJob* job) {
+	free(job->texts[0]);
+	free(job->texts[1]);
+	free(job);
+}
+
+// Asks the compile thread for a program, starting the thread first if need be. Returns NULL if it can't.
+static struct GglJob* jobStart(struct GglDev* d, struct GglProg* p, const GLenum* kinds, int count, const char* version, const char* defines,
+                               uint64_t key) {
+	struct GglWorker* w = &d->worker;
+	if (!w->started && !w->broken) {
+		char error[256];
+		w->egl = gfxEglCreateShared(NULL, error, sizeof error);
+		if (w->egl) {
+			pthread_mutex_init(&w->lock, NULL);
+			pthread_cond_init(&w->changed, NULL);
+			w->started = !pthread_create(&w->thread, NULL, work, d);
+			if (!w->started) {
+				pthread_cond_destroy(&w->changed);
+				pthread_mutex_destroy(&w->lock);
+				gfxEglDestroy(w->egl);
+				w->egl = NULL;
+			}
+		}
+		w->broken = !w->started;
+	}
+	struct GglJob* job = w->broken ? NULL : calloc(1, sizeof *job);
+	if (!job) {
+		return NULL;
+	}
+	job->count = count, job->key = key;
+	for (int i = 0; i < count; ++i) {
+		const GLchar* parts[4];
+		GLint lengths[4];
+		partsOf(d, kinds[i], p->glsl[i], version, defines, parts, lengths);
+		size_t size = 1;
+		for (int j = 0; j < 4; ++j) {
+			lengths[j] = lengths[j] < 0 ? (GLint) strlen(parts[j]) : lengths[j];
+			size += (size_t) lengths[j];
+		}
+		char* text = malloc(size);
+		if (!text) {
+			jobFree(job);
+			return NULL;
+		}
+		job->kinds[i] = kinds[i], job->texts[i] = text;
+		for (int j = 0; j < 4; ++j) {
+			memcpy(text, parts[j], (size_t) lengths[j]);
+			text += lengths[j];
+		}
+		*text = 0;
+	}
+	pthread_mutex_lock(&w->lock);
+	struct GglJob** last = &w->jobs;
+	while (*last) {
+		last = &(*last)->next;
+	}
+	*last = job;
+	pthread_cond_broadcast(&w->changed);
+	pthread_mutex_unlock(&w->lock);
+	return job;
+}
+
+// Ends a linked program's job and returns the program's name. A wanted one not begun yet goes ahead of the
+// others and is waited for, and one the thread couldn't link is linked here, as every later one will be.
+// One that isn't wanted is dropped if it hasn't begun, and then there's no name (0).
+static GLuint jobTake(struct GglDev* d, struct GglLinked* l, bool wanted) {
+	struct GglWorker* w = &d->worker;
+	struct GglJob* job = l->job;
+	bool dropped = false;
+	pthread_mutex_lock(&w->lock);
+	for (struct GglJob** at = &w->jobs; *at; at = &(*at)->next) {
+		if (*at == job) {
+			*at = job->next;
+			if (wanted) {
+				job->next = w->jobs;
+				w->jobs = job;
+			}
+			dropped = !wanted;
+			break;
+		}
+	}
+	while (!dropped && !job->done) {
+		pthread_cond_wait(&w->changed, &w->lock);
+	}
+	pthread_mutex_unlock(&w->lock);
+	GLuint name = job->name;
+	if (!name && wanted) {
+		w->broken = true;
+		name = jobLink(d, job);
+	}
+	w->linked += job->name != 0;
+	jobFree(job);
+	l->job = NULL;
+	return name;
+}
+
+// Ends the compile thread, once every program is freed.
+void gglWorkerFree(struct GglDev* d) {
+	struct GglWorker* w = &d->worker;
+	if (!w->started) {
+		return;
+	}
+	pthread_mutex_lock(&w->lock);
+	w->stop = true;
+	pthread_cond_broadcast(&w->changed);
+	pthread_mutex_unlock(&w->lock);
+	pthread_join(w->thread, NULL);
+	pthread_cond_destroy(&w->changed);
+	pthread_mutex_destroy(&w->lock);
+	gfxEglDestroy(w->egl);
+	w->started = false;
 }
 
 // Starts the program for these specialization constants. It comes from the cache if it's there, or else
@@ -425,8 +694,11 @@ static struct GglLinked* start(struct GglDev* d, struct GglProg* p, const uint32
 	GLuint const program = d->gl.CreateProgram();
 	bool const loaded = d->binaries && cacheLoad(d, program, key);
 	bool const later = !loaded && background && d->parallel;
+	struct GglJob* job = !loaded && background && !d->parallel ? jobStart(d, p, kinds[p->compute], count, version, defines, key) : NULL;
 	if (loaded) {
 		++d->programsLoaded;
+	} else if (job) {
+		d->gl.DeleteProgram(program);
 	} else {
 		for (int i = 0; i < count; ++i) {
 			if (!(shaders[i] = compile(d, p, kinds[p->compute][i], p->glsl[i], version, defines, !later))) {
@@ -451,7 +723,7 @@ static struct GglLinked* start(struct GglDev* d, struct GglProg* p, const uint32
 	struct GglLinked* l = &p->linked[p->linkedCount++];
 	memset(l, 0, sizeof *l);
 	memcpy(l->specs, specs, (size_t) p->specs * sizeof *specs);
-	l->name = program, l->key = key, l->pending = !loaded;
+	l->name = job ? 0 : program, l->key = key, l->pending = !loaded, l->job = job;
 	if (!indexAdd(p)) {
 		gfxFail(&d->base, "out of memory");
 	}
@@ -459,10 +731,17 @@ static struct GglLinked* start(struct GglDev* d, struct GglProg* p, const uint32
 	if (loaded) {
 		bindings(d, p, program);
 		flipFound(d, l);
-	} else if (!later) {
-		finish(d, p, l);
+	} else if (!later && !job) {
+		finish(d, p, l, true);
 	}
 	return l;
+}
+
+// Makes a program the compile thread was asked for usable, waiting for it if need be.
+static void jobFinish(struct GglDev* d, struct GglProg* p, struct GglLinked* l) {
+	// The thread saved what it linked.
+	l->name = jobTake(d, l, true);
+	finish(d, p, l, d->worker.broken);
 }
 
 // Returns the program linked for these specialization constants, linking it the first time or loading it
@@ -472,8 +751,10 @@ static struct GglLinked* linkedEntry(struct GglDev* d, struct GglProg* p, const 
 	if (!l) {
 		l = start(d, p, specs, false);
 	}
-	if (l && l->pending) {
-		finish(d, p, l);
+	if (l && l->job) {
+		jobFinish(d, p, l);
+	} else if (l && l->pending) {
+		finish(d, p, l, true);
 	}
 	return l && l->name ? l : NULL;
 }
@@ -509,13 +790,18 @@ bool gglPrepared(GfxDevice* device, GfxProgram* program, const struct GfxState* 
 	if (!l) {
 		return false;
 	}
-	if (l->pending) {
+	if (l->job) {
+		if (!__atomic_load_n(&l->job->done, __ATOMIC_ACQUIRE)) {
+			return false;
+		}
+		jobFinish(d, p, l);
+	} else if (l->pending) {
 		GLint done = 0;
 		d->gl.GetProgramiv(l->name, GL_COMPLETION_STATUS_KHR, &done);
 		if (!done) {
 			return false;
 		}
-		finish(d, p, l);
+		finish(d, p, l, true);
 	}
 	return l->name != 0;
 }
@@ -758,6 +1044,7 @@ void gglBeginPass(GfxDevice* device, const struct GfxPass* pass) {
 	if (pass->fetch && d->gl.FramebufferFetchBarrierEXT) {
 		d->gl.FramebufferFetchBarrierEXT();
 	}
+	d->plainDrawn = false;
 	d->gl.Enable(GL_SCISSOR_TEST);
 	if (d->base.caps.depthZeroToOne) {
 		d->gl.ClipControl(GL_LOWER_LEFT, GL_ZERO_TO_ONE);
@@ -875,6 +1162,8 @@ void gglClearRect(GfxDevice* device, int target, int x, int y, int width, int he
 		} else {
 			d->gl.ClearBufferfv(GL_COLOR, target, value);
 		}
+		// Written without fetching, as a plain draw does (fetchOrder).
+		d->plainDrawn = true;
 	}
 	scissorIn(d, d->scissor[0], d->scissor[1], d->scissor[2], d->scissor[3]);
 	d->appliedValid = false;
@@ -1238,7 +1527,12 @@ static bool ready(struct GglDev* d, bool compute) {
 				// An integer texture is never filtered, because GL won't sample one that is.
 				struct GfxSampler const s = d->slots[b].sampler;
 				int const filter = gglFormat(t->format).integer ? GFX_NEAREST : s.filter == GFX_LINEAR;
-				unitBind(d, b, t->name, d->samplers[filter][s.wrapU < 3 ? s.wrapU : 0][s.wrapV < 3 ? s.wrapV : 0]);
+				int const u = s.wrapU < 3 ? s.wrapU : 0, v = s.wrapV < 3 ? s.wrapV : 0;
+				GLuint sampler = d->samplers[filter][u][v];
+				if (d->otherSamplers[filter][u][v] && d->unitTexture[b] == t->name && d->unitSampler[b] == sampler) {
+					sampler = d->otherSamplers[filter][u][v];
+				}
+				unitBind(d, b, t->name, sampler);
 			}
 			break;
 		case GFX_BIND_UNIFORM:
@@ -1285,12 +1579,30 @@ static void afterStores(struct GglDev* d) {
 	}
 }
 
+// Mesa's freedreno lets a draw that fetches start before a draw ahead of it that doesn't has written the
+// target, and it then reads old pixels, different ones each run (seen on an Adreno 650 and 740). So the
+// barrier goes before the first draw that fetches after one that doesn't.
+static void fetchOrder(struct GglDev* d) {
+	if (!d->fetchBarriers || !d->pass.fetch) {
+		return;
+	}
+	bool fetches = false;
+	for (int b = 0; !d->state.noFetch && b < GFX_BINDINGS_MAX; ++b) {
+		fetches |= d->program->bindings[b] == GFX_BIND_TARGET;
+	}
+	if (fetches && d->plainDrawn) {
+		d->gl.FramebufferFetchBarrierEXT();
+	}
+	d->plainDrawn = !fetches;
+}
+
 void gglDraw(GfxDevice* device, int vertices, int first) {
 	struct GglDev* d = GGL(device);
 	if (!ready(d, false)) {
 		return;
 	}
 	attributes(d, 0);
+	fetchOrder(d);
 	d->gl.DrawArrays(topologies[d->state.topology < 6 ? d->state.topology : 0], first, vertices);
 	afterStores(d);
 }
@@ -1317,6 +1629,7 @@ void gglDrawIndexed(GfxDevice* device, int indices, int first, int vertexOffset)
 	size_t const size = d->wideIndices ? 4 : 2;
 	const void* at = (const void*) (from + (GLintptr) ((size_t) first * size));
 	GLenum const mode = topologies[d->state.topology < 6 ? d->state.topology : 0], type = d->wideIndices ? GL_UNSIGNED_INT : GL_UNSIGNED_SHORT;
+	fetchOrder(d);
 	if (base) {
 		d->gl.DrawElementsBaseVertex(mode, indices, type, at, vertexOffset);
 	} else {

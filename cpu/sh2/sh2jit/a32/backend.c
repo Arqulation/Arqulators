@@ -89,6 +89,8 @@ static const void* const Helpers[] = {
 	sh2JitMacLSum, sh2JitCount,
 #ifdef SH2_POLL_PORTS
 	sh2JitPoll,
+#endif
+#ifdef SH2_SPINS
 	sh2JitSpin,
 #endif
 	sh2JitFetchWord,
@@ -1128,7 +1130,7 @@ static void emitChainOrExit(struct Ctx* x, uint32_t pc, unsigned what, const str
 	struct Emitter* e = &x->e;
 	stat(x, what);
 	// (A state in memory may carry pending exceptions in Pipe_ID: Turbo's link compares it first.)
-	if (x->noFetch && (lazy || Lean) && SH2_JIT_IN_RAM(pc) && !(pc & 1) && !smcNear(pc - 4, 2)) {
+	if (x->noFetch && (lazy || Lean) && !(pc & 1) && codeKnown(pc - 4, 2)) {
 		const uint16_t w = *(const uint16_t*) hostAt(x, pc - 4);
 		const uint32_t pid = w | (uint32_t) Decode[w] << 24;
 		const uint32_t pif = *(const uint16_t*) hostAt(x, pc - 2);
@@ -1982,14 +1984,17 @@ static void emitPcRel(struct Ctx* x, unsigned op, uint16_t w, uint32_t pc)
 		wbCheck(x, 0);
 	}
 	const uint32_t L = (word ? pc : (pc & ~3u)) + disp;
-	if (op != OP_MOVA_PCREL_REG0 && Lean && pc != ~0u && x->noFetch && (L >> 25) == 3 && !SH2_RAM_CACHED(L) && !smcNear(L, 4) && x->nmarks + 2 <= sizeof(x->marks) / sizeof(x->marks[0])) {
-		// A literal of the work RAM's: its words are marks, so a write over them drops the block.
+	if (op != OP_MOVA_PCREL_REG0 && Lean && pc != ~0u && x->noFetch && literalKnown(L) && x->nmarks + 2 <= sizeof(x->marks) / sizeof(x->marks[0])) {
+		// A literal of the work RAM's (its words are marks, so a write over them drops the block) or the ROM's.
 		x->marks[x->nmarks++] = L;
 		if (word) {
 			imm(x, 0, (uint32_t) (int16_t) wordAt(L));
 		} else {
 			x->marks[x->nmarks++] = L + 2;
 			imm(x, 0, (uint32_t) wordAt(L) << 16 | wordAt(L + 2));
+		}
+		if (codeFixed(L)) {
+			tsStep(x);  // (from the cache)
 		}
 		tsStep(x);
 		st(x, 0, OFF_R(n));
@@ -2289,7 +2294,7 @@ static void emitSlotAndOn(struct Ctx* x, uint32_t constTarget, uint16_t slotWord
 // into memory: the place's block is branched to, and the state written only where it has to be.
 static bool lazyTarget(const struct Ctx* x, uint32_t T)
 {
-	return x->noFetch && T != ~0u && !(T & 1) && SH2_JIT_IN_RAM(T) && SH2_JIT_IN_RAM(T + 2) && !smcNear(T, 2) &&
+	return x->noFetch && T != ~0u && !(T & 1) && codeKnown(T, 2) &&
 	       x->nmarks + 2 <= sizeof(x->marks) / sizeof(x->marks[0]);
 }
 
@@ -2340,6 +2345,9 @@ static void emitPollSkip(struct Ctx* x, const struct Poll* p)
 	if (p->disp) {
 		aAddI(e, 0, 0, (int32_t) p->disp, 1);
 	}
+	movAbs(e, 12, POLL_FTCSR);
+	cmpR(e, 0, 12);
+	uint8_t* const own = bc(e, C_EQ);
 #ifdef SH2_POLL_PORTS
 	lsrI(e, 1, 0, 4);
 	movAbs(e, 12, SH2_POLL_PORTS >> 4);
@@ -2362,6 +2370,22 @@ static void emitPollSkip(struct Ctx* x, const struct Poll* p)
 #ifdef SH2_POLL_PORTS
 	patchHere(e, port);
 #endif
+	if (x->which == 1) {
+		uint8_t* const on = bc(e, C_AL);
+		patchHere(e, own);
+		// The slave waiting for its next signal, none there: the master's slow steps can end (sh2JitSpin).
+		movAbs(e, 1, (uintptr_t) &CPU[1].FRT.FTCSR);
+		aLdrb(e, 0, 1, 0);
+		tstI(e, 0, 0x80, 12);
+		uint8_t* const there = bc(e, C_NE);
+		movAbs(e, 1, (uintptr_t) &CPU[0].jit_close_until);
+		movAbs(e, 0, 0);
+		aStr(e, 0, 1, 0);
+		patchHere(e, there);
+		patchHere(e, on);
+	} else {
+		patchHere(e, own);
+	}
 	cmpR(e, RTS, RLIM);
 	movC(e, C_LT, RTS, RLIM);
 	patchHere(e, area);
@@ -2376,15 +2400,18 @@ static void emitCountRound(struct Ctx* x, uint32_t head, unsigned n)
 	callHelper(x, (const void*) sh2JitCount);
 }
 
-#ifdef SH2_POLL_PORTS
-// Turbo: a wait loop of any shape, at its branch back to head: sh2JitSpin.
-static void emitSpin(struct Ctx* x, uint32_t head)
+#ifdef SH2_SPINS
+// Turbo: a wait loop of any shape, at its branch back to head: sh2JitSpin (slot: the branch's delay slot, or 0).
+static void emitSpin(struct Ctx* x, uint32_t head, uint32_t slot)
 {
 	movAbs(&x->e, 1, head);
+	movAbs(&x->e, 2, slot);
 	st(x, RLIM, OFF(jit_lim));
 	callHelper(x, (const void*) sh2JitSpin);
 }
+#endif
 
+#ifdef SH2_POLL_PORTS
 // A wait loop's round (Fast): sh2JitPoll with its head and the address it read, if one of the ports.
 static void emitPollRound(struct Ctx* x, const struct Poll* p, uint32_t head)
 {
@@ -2516,9 +2543,9 @@ void* backendCompile(struct Sh2* c, unsigned which, void** fast)
 			if (!Lean && !Ic && op == OP_BRA && constTarget == A && w1 == 0x0009) {
 				emitCountRound(&x, A, 16);
 			}
-#ifdef SH2_POLL_PORTS
+#ifdef SH2_SPINS
 			if (Lean && op == OP_BRA && spinLoop(constTarget, A)) {
-				emitSpin(&x, constTarget);
+				emitSpin(&x, constTarget, wordAt(A + 2));
 			}
 #endif
 			// BEGIN_OP_DLYIDIF; UCDelayBranch(target). A target known only at run time that's odd or
@@ -2658,8 +2685,10 @@ void* backendCompile(struct Sh2* c, unsigned which, void** fast)
 						emitPollRound(&x, &poll, constTarget);
 					}
 				}
-				if (Lean && !((op == OP_BF || op == OP_BT) && pollRoundShape(constTarget, A).ok) && spinLoop(constTarget, A)) {
-					emitSpin(&x, constTarget);
+#endif
+#ifdef SH2_SPINS
+				if (Lean && !((op == OP_BF || op == OP_BT) && pollTaken(constTarget, A)) && spinLoop(constTarget, A)) {
+					emitSpin(&x, constTarget, op == OP_BF_S || op == OP_BT_S ? wordAt(A + 2) : 0);
 				}
 #endif
 				unsigned countReg;

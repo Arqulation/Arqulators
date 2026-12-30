@@ -100,6 +100,16 @@ static bool gameFile(const char* name) {
 	return false;
 }
 
+static bool listedGame(const char* name) {
+#ifdef APP_UNIFIED
+	// A system's folder lists what its emulator opens: not a disc's tracks, which are another's cartridges.
+	if (!pickExtensions && !coreLists(browserPath, name)) {
+		return false;
+	}
+#endif
+	return gameFile(name);
+}
+
 static bool cheatFile(const char* name) {
 	const char* dot = strrchr(name, '.');
 	return dot && !strcasecmp(dot, ".cht");
@@ -137,12 +147,15 @@ static int browserCount, browserCapacity;
 // The folder browserEntries lists; emptied to read it again.
 char browserListed[PATH_SIZE];
 
-// Folders first, then by name, case ignored.
+// Folders first, hidden ones after the others, then by name, case ignored.
 static int compareEntries(const void* a, const void* b) {
 	const struct BrowserEntry* const x = a;
 	const struct BrowserEntry* const y = b;
 	if (x->directory != y->directory) {
 		return x->directory ? -1 : 1;
+	}
+	if ((x->name[0] == '.') != (y->name[0] == '.')) {
+		return x->name[0] == '.' ? 1 : -1;
 	}
 	return strcasecmp(x->name, y->name);
 }
@@ -163,7 +176,8 @@ static bool ensureEntries(int count) {
 }
 
 // Reads browserPath's folders and games (or cheat files), sorted, unless it's the folder read last.
-// File systems that don't say what an entry is, and symbolic links, are asked with stat.
+// File systems that don't say what an entry is, and symbolic links, are asked with stat. Hidden folders
+// are listed for cheat files alone: the app's own and RetroArch's are in .local and .config.
 static void readBrowser(void) {
 	if (!strcmp(browserListed, browserPath)) {
 		return;
@@ -184,7 +198,8 @@ static void readBrowser(void) {
 	}
 	struct dirent* e;
 	while ((e = readdir(dir))) {
-		if (e->d_name[0] == '.') {
+		bool const hidden = e->d_name[0] == '.';
+		if (hidden && (browserFor != BROWSE_CHEATS || !strcmp(e->d_name, ".") || !strcmp(e->d_name, ".."))) {
 			continue;
 		}
 #ifdef __ANDROID__
@@ -202,8 +217,11 @@ static void readBrowser(void) {
 			}
 			directory = S_ISDIR(st.st_mode);
 		}
+		if (hidden && !directory) {
+			continue;
+		}
 		// Only folders and the files the list is for.
-		if (!directory && !((browserFor == BROWSE_CHEATS ? cheatFile(e->d_name) : browserFor == BROWSE_DISCS ? discFile(e->d_name) : gameFile(e->d_name)))) {
+		if (!directory && !((browserFor == BROWSE_CHEATS ? cheatFile(e->d_name) : browserFor == BROWSE_DISCS ? discFile(e->d_name) : listedGame(e->d_name)))) {
 			continue;
 		}
 		if (!ensureEntries(browserCount + 1)) {
@@ -219,7 +237,7 @@ static void readBrowser(void) {
 static void browse(int index, int delta);
 static void browseTo(int which, int delta);
 // browseTo's shortcuts past the console folders (consoleFolderPaths' indices)
-enum { SHORTCUT_LAST = CONSOLE_FOLDERS_MAX, SHORTCUT_GAMES };
+enum { SHORTCUT_LAST = CONSOLE_FOLDERS_MAX, SHORTCUT_GAMES, SHORTCUT_CHEATS };
 
 // A folder's name without the folders it's in.
 static const char* folderName(const char* path) {
@@ -368,6 +386,16 @@ void browserMenu(void) {
 			helpFor(gamesDirectory);
 		}
 		addHeader("This Folder");
+	} else if (browserFor == BROWSE_CHEATS) {
+		// To the cheats' own folder, or from it back to the games.
+		bool const cheatsHome = !strcmp(browserPath, cheatDirectory);
+		if (!cheatsHome || gamesDirectory[0]) {
+			addHeader("Shortcuts");
+			addChoice(cheatsHome ? "Games Folder" : "Cheats Folder", folderName(cheatsHome ? gamesDirectory : cheatDirectory), browseTo,
+			          cheatsHome ? SHORTCUT_GAMES : SHORTCUT_CHEATS);
+			helpFor(cheatsHome ? gamesDirectory : cheatDirectory);
+			addHeader("This Folder");
+		}
 	}
 	addItem("..", browse, -1);
 	helpFor(browserPath);
@@ -562,11 +590,11 @@ bool uiPickingGame(void) {
 	return gamePicked && app.menuOpen && depth && stack[depth - 1].build == browserMenu;
 }
 
-// A game list shortcut: a console's folder, the last game's, or the Games folder.
+// A game list shortcut: a console's folder, the last game's, the Games folder or the cheats'.
 static void browseTo(int which, int delta) {
 	if (!delta) {
 		const char* const path = which == SHORTCUT_LAST ? settings.directory : which == SHORTCUT_GAMES ? gamesDirectory
-			: consoleFolderPaths[which];
+			: which == SHORTCUT_CHEATS ? cheatDirectory : consoleFolderPaths[which];
 		snprintf(browserPath, sizeof(browserPath), "%s", path);
 		stack[depth - 1].selected = -1;
 	}
@@ -706,7 +734,7 @@ static void askCheatFill(bool thenOn) {
 	int const digits = cheatFillDigits(cheats[cheatShown].code);
 	// The code's own mark, such as XX, YY or ??
 	char mark[8] = "XX";
-	for (const char* p = cheats[cheatShown].code; *p; ++p) {
+	for (const char* p = cheats[cheatShown].code; p && *p; ++p) {
 		if (strchr("XxYyZz?", *p)) {
 			int n = 0;
 			while (n + 1 < (int) sizeof(mark) && p[n] == *p) {
@@ -724,7 +752,7 @@ static void askCheatFill(bool thenOn) {
 
 static void cheatCodeDone(const char* text) {
 	if (cheatShown < cheatCount) {
-		snprintf(cheats[cheatShown].code, sizeof(cheats[cheatShown].code), "%s", text);
+		cheatSetCode(&cheats[cheatShown], text);
 		cheatListApply();
 		cheatListSave();
 	}
@@ -764,7 +792,7 @@ static void cheatMenu(void) {
 	struct Cheat* c = &cheats[cheatShown];
 	addValue("Enabled", onOff(c->enabled), cheatToggle, cheatShown);
 	helpFor("Whether the cheat is on while you play.");
-	addChoice("Code", c->code, cheatEdit, 0);
+	addChoice("Code", c->code ? c->code : "", cheatEdit, 0);
 	helpFor("The cheat's code; choose it to change it.");
 	if (cheatFillDigits(c->code)) {
 		addChoice("Value", c->fill[0] ? c->fill : "Not Set", cheatEdit, 3);
@@ -807,12 +835,16 @@ static void cheatNew(int argument, int delta) {
 	}
 }
 
-// The game list, for RetroArch cheat files; where it was in the games is kept for when it goes back.
+// The game list, for RetroArch cheat files, first in the cheats' own folder and then where it was left;
+// where it was in the games is kept for when it goes back.
 static void openCheatFiles(int argument, int delta) {
 	(void) argument;
 	if (!delta) {
 		if (browserFor == BROWSE_GAMES) {
 			snprintf(browserGamesPath, sizeof(browserGamesPath), "%s", browserPath);
+		}
+		if (browserFor != BROWSE_CHEATS) {
+			snprintf(browserPath, sizeof(browserPath), "%s", cheatDirectory);
 		}
 		browserFor = BROWSE_CHEATS;
 		browserListed[0] = '\0';
@@ -921,8 +953,9 @@ static void cheatsMenu(void) {
 	addItem("Add Cheat...", cheatNew, 0);
 	helpFor("Name a cheat, then type its code: Action Replay, GameShark, CodeBreaker or Game Genie.");
 	addItem("Load Cheat File...", openCheatFiles, 0);
-	snprintf(fileHelp, sizeof(fileHelp), "Adds the cheats in a RetroArch .cht file. This game's cheats are kept in %s.", cheatDirectory);
+	snprintf(fileHelp, sizeof(fileHelp), "Adds a copy of the cheats in a RetroArch .cht file, from any folder, to this game's own, kept in %s.", cheatDirectory);
 	helpFor(fileHelp);
+	cheatDatabaseRow();
 	if (appHooks.cheatRows) {
 		appHooks.cheatRows();
 	}
@@ -993,7 +1026,7 @@ static void pickerMenu(void) {
 // The options that act once chosen, then go back to Off: chosen only from their list, so a press
 // left or right doesn't load or send a save.
 static bool actsOnce(const struct Option* o) {
-	static const char* const keys[] = { APP_ID "_back_up_save", APP_ID "_load_save", APP_ID "_send_save" };
+	const char* const keys[] = { CORE_KEY("_back_up_save"), CORE_KEY("_load_save"), CORE_KEY("_send_save") };
 	for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); ++i) {
 		if (!strcmp(o->key, keys[i])) {
 			return true;
@@ -1157,6 +1190,7 @@ enum {
 	SET_DIM,
 	SET_TOUCH,
 	SET_SWAP_FACE_BUTTONS,
+	SET_TYPE_WITH_BUTTONS,
 	SET_QUIT_TWICE,
 	SET_QUIT_HOLD,
 };
@@ -1275,6 +1309,9 @@ static void changeSetting(int which, int delta) {
 	case SET_SWAP_FACE_BUTTONS:
 		settings.swapFaceButtons = !settings.swapFaceButtons;
 		break;
+	case SET_TYPE_WITH_BUTTONS:
+		settings.typeWithButtons = !settings.typeWithButtons;
+		break;
 	case SET_QUIT_TWICE:
 		settings.quitTwice = !settings.quitTwice;
 		break;
@@ -1319,6 +1356,7 @@ static void changeSetting(int which, int delta) {
 static void videoMenu(void) {
 	char text[32];
 	addHeader("Display");
+#ifndef __ANDROID__
 	if (!settings.fullscreen) {
 		snprintf(text, sizeof(text), "%dx", settings.scale);
 		addValue("Window Size", text, changeSetting, SET_SCALE);
@@ -1326,6 +1364,7 @@ static void videoMenu(void) {
 	}
 	addValue("Full Screen", onOff(settings.fullscreen), changeSetting, SET_FULLSCREEN);
 	helpFor("Fills the display. On a handheld it's on from the start.");
+#endif
 	addValue("VSync", onOff(settings.vsync), changeSetting, SET_VSYNC);
 	helpFor("Shows each frame as the display refreshes, so the picture doesn't tear.");
 #ifdef APP_GFX
@@ -1464,7 +1503,11 @@ static void resetControls(int argument, int delta) {
 }
 
 // The buttons as listed (app.cmake).
+#ifndef APP_UNIFIED
 static const int buttonOrder[BUTTONS] = { APP_BUTTON_ORDER };
+#else
+#define buttonOrder (coreNow->buttonOrder)
+#endif
 
 // Fast-Forward and Rewind work while held. alone: a controller's, with the Hotkey on None.
 #define ALONE_HELP " Select, then press a button to bind it; left or right clears it."
@@ -1478,7 +1521,7 @@ static const char* hotkeyHelp(int action, bool controller, bool alone) {
 	case ACT_REWIND:
 		return HOTKEY_HELP("Goes back in time while held.");
 	case ACT_QUIT:
-		return HOTKEY_HELP("Quits " APP_NAME ", writing the game's save first. Quit Twice and Quit Hold on the Controls page set how.");
+		return HOTKEY_HELP("Quits " APP_NAME ", writing the game's save first. Double-Press to Quit and Hold to Quit on the Controls page set how.");
 	case ACT_FPS:
 		return HOTKEY_HELP("Shows or hides the frame rate.");
 	case ACT_KEYBOARD:
@@ -1684,12 +1727,14 @@ static void controlsMenu(void) {
 #endif
 	addValue("Swap A/B and X/Y", onOff(settings.swapFaceButtons), changeSetting, SET_SWAP_FACE_BUTTONS);
 	helpFor(APP_HELP_SWAP);
-	addValue("Quit Twice", onOff(settings.quitTwice), changeSetting, SET_QUIT_TWICE);
+	addValue("Two-Thumb Typing", settings.typeWithButtons ? "Buttons" : "Sticks", changeSetting, SET_TYPE_WITH_BUTTONS);
+	helpFor("Typing a name or code. Sticks: each stick has half the keys, and L2 and R2 type; the D-pad and A still work. Buttons, for a controller without sticks: the D-pad and A, B, X and Y each have half, and L and R type.");
+	addValue("Double-Press to Quit", onOff(settings.quitTwice), changeSetting, SET_QUIT_TWICE);
 	helpFor("The Quit hotkey quits on a second press within three seconds; the first only asks for it.");
 	char hold[16];
 	snprintf(hold, sizeof(hold), settings.quitHold == 1 ? "%d Second" : "%d Seconds", settings.quitHold);
-	addValue("Quit Hold", settings.quitHold ? hold : "Off", changeSetting, SET_QUIT_HOLD);
-	helpFor("How long a controller's Quit hotkey is held to quit, on the second press with Quit Twice. A shorter press goes to the game.");
+	addValue("Hold to Quit", settings.quitHold ? hold : "Off", changeSetting, SET_QUIT_HOLD);
+	helpFor("How long a controller's Quit hotkey is held to quit, on the second press with Double-Press to Quit. A shorter press goes to the game.");
 	addItem("Reset Controls and Hotkeys", resetControls, 0);
 	helpFor("Puts every button, key and hotkey back as it first was.");
 	items[itemCount - 1].confirm = true;
@@ -1759,16 +1804,20 @@ static int folderShown;
 static void foldersFill(void) {
 	static char gamesHelp[256], systemHelp[CONSOLES][128];
 	size_t at = (size_t) snprintf(gamesHelp, sizeof(gamesHelp), "ROCKNIX's roms, or a roms folder with ");
-	for (int i = 0; i < CONSOLES; ++i) {
+	// The first few, when they are too many to say
+	int const named = CONSOLES > 12 ? 4 : CONSOLES;
+	for (int i = 0; i < named; ++i) {
 		const char* const between = i == 0 ? "" : i == CONSOLES - 1 ? " or " : ", ";
 		at += (size_t) snprintf(gamesHelp + at, sizeof(gamesHelp) - at, "%s%s", between, consoleKeys[i]);
+	}
+	for (int i = 0; i < CONSOLES; ++i) {
 		snprintf(systemHelp[i], sizeof(systemHelp[i]), "A folder in the Games folder named %s or %s.", consoleKeys[i], consoleNames[i]);
 		folders[FOLDER_SYSTEMS + i].label = consoleNames[i];
 		folders[FOLDER_SYSTEMS + i].setting = settings.consoleFolders[i];
 		folders[FOLDER_SYSTEMS + i].autoHelp = systemHelp[i];
 		folders[FOLDER_SYSTEMS + i].help = "Listed first in Load Game.";
 	}
-	snprintf(gamesHelp + at, sizeof(gamesHelp) - at, " in it.");
+	snprintf(gamesHelp + at, sizeof(gamesHelp) - at, named < CONSOLES ? " or another system's folder in it." : " in it.");
 	folders[FOLDER_GAMES].autoHelp = gamesHelp;
 }
 
@@ -2035,6 +2084,26 @@ static void addCacheItem(void) {
 	items[itemCount - 1].confirm = true;
 }
 
+// With more systems than a page is for, those with no folder have a page of their own.
+static bool folderAway(int which) {
+	return CONSOLES > 16 && !folders[which].setting[0] && !folderPath(which);
+}
+
+static void otherSystemsMenu(void) {
+	for (int i = FOLDER_SYSTEMS; i < FOLDER_BIOS; ++i) {
+		if (folderAway(i)) {
+			addFolder(i);
+		}
+	}
+}
+
+static void openOtherSystems(int argument, int delta) {
+	(void) argument;
+	if (!delta) {
+		pushMenu(otherSystemsMenu, "Other Systems");
+	}
+}
+
 static void foldersMenu(void) {
 	foldersFill();
 	if (!noStates()) {
@@ -2043,8 +2112,18 @@ static void foldersMenu(void) {
 		helpFor("Saves a state when the game closes and loads it when the game starts again.");
 	}
 	addHeader("Game Folders");
-	for (int i = FOLDER_GAMES; i < FOLDER_BIOS; ++i) {
-		addFolder(i);
+	addFolder(FOLDER_GAMES);
+	int others = 0;
+	for (int i = FOLDER_SYSTEMS; i < FOLDER_BIOS; ++i) {
+		if (folderAway(i)) {
+			++others;
+		} else {
+			addFolder(i);
+		}
+	}
+	if (others) {
+		addItem("Other Systems...", openOtherSystems, 0);
+		helpFor("The systems with no folder in the Games folder: where each one's games are, if you have them.");
 	}
 	addHeader("Data Folders");
 	for (int i = FOLDER_BIOS; i < FOLDERS; ++i) {
@@ -2197,13 +2276,13 @@ static void netAction(int which, int delta) {
 // Link Mode and Shared Controls, as Core's Link page shows them, and that page, which the host's
 // session follows.
 static void addNetplayLink(void) {
-	struct Option* const mode = optionFind(APP_ID "_link_mode");
+	struct Option* const mode = optionFind(CORE_KEY("_link_mode"));
 	if (!mode) {
 		return;
 	}
 	addHeader("Link");
 	addOption((int) (mode - options));
-	struct Option* const shared = optionFind(APP_ID "_shared_controls");
+	struct Option* const shared = optionFind(CORE_KEY("_shared_controls"));
 	if (shared) {
 		addOption((int) (shared - options));
 	}
@@ -2328,7 +2407,7 @@ static void netplayMenu(void) {
 			helpFor("Puts your save in your console, which restarts.");
 		}
 		addItem("Disconnect", netAction, 4);
-		helpFor(netInHostsGame() ? "Leaves netplay; the host's game carries on, saved only in " APP_NAME "/Remote."
+		helpFor(netInHostsGame() ? "Leaves netplay; the host's game carries on, saved only in " APP_ID "/Remote."
 		                         : "Leaves netplay; the game carries on here.");
 		if (app.noCartridge) {
 			addSaveManager();
@@ -2369,7 +2448,7 @@ static void netplayMenu(void) {
 	}
 	// A joining device's own choice for when the session ends.
 	for (int i = 0; i < optionCount; ++i) {
-		if (!strcmp(options[i].key, APP_ID "_keep_progress")) {
+		if (!strcmp(options[i].key, CORE_KEY("_keep_progress"))) {
 			addOption(i);
 		}
 	}
@@ -2512,6 +2591,9 @@ static void generalTab(void) {
 	addItem("Load Game...", openBrowser, 0);
 	helpFor("Finds a game in your folders; zip and 7z archives open too.");
 	addTogether();
+#ifdef APP_UNIFIED
+	addCores();
+#endif
 	addHeader("Settings");
 	addSettingsPages();
 	addItem("Reset All Settings", resetConfig, 0);
@@ -2591,7 +2673,7 @@ static void gameTab(void) {
 
 // Extras: netplay and RetroAchievements.
 static void extrasTab(void) {
-	if (!noStates() && !loadedTogether()) {
+	if (CORE_NETPLAY && !noStates() && !loadedTogether()) {
 		addItem("Netplay...", openNetplay, 0);
 		helpFor("Playing with other devices over the network: hosting, joining, and the link.");
 	}

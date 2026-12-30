@@ -1,0 +1,14 @@
+--- a/src/video/wayland/SDL_waylandevents.c
++++ b/src/video/wayland/SDL_waylandevents.c
+@@ -1156,7 +1156,10 @@
+         scancode = SDL_GetScancodeFromTable(SDL_SCANCODE_TABLE_XFREE86_2, key - 8);
+     } else {
+         const xkb_keysym_t *syms;
+-        if (WAYLAND_xkb_keymap_key_get_syms_by_level(input->xkb.keymap, key, input->xkb.current_group, 0, &syms) > 0) {
++        /* Keys held as the keyboard enters come before the first modifiers event, which gives the group:
++         * without one, xkbcommon can wrap the invalid group to one past the key's last. */
++        const uint32_t group = input->xkb.current_group != XKB_GROUP_INVALID ? input->xkb.current_group : 0;
++        if (input->xkb.keymap && WAYLAND_xkb_keymap_key_get_syms_by_level(input->xkb.keymap, key, group, 0, &syms) > 0) {
+             scancode = SDL_GetScancodeFromKeySym(syms[0], key);
+         }
+     }

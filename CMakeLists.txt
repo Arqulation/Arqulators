@@ -37,6 +37,16 @@ target_include_directories(arqulators-h8 PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/cpu/
 set_target_properties(arqulators-h8 PROPERTIES C_STANDARD 11 POSITION_INDEPENDENT_CODE ON)
 target_compile_options(arqulators-h8 PRIVATE -Wall -Wextra)
 
+# Panasonic's MN10200 (cpu/mn10200): mn10200.h has its state, mn10200.inc its instructions.
+add_library(arqulators-mn10200 INTERFACE)
+target_include_directories(arqulators-mn10200 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/cpu/mn10200)
+
+# Analog Devices' ADSP-2105 and 2181 (cpu/adsp21xx).
+add_library(arqulators-adsp21xx STATIC cpu/adsp21xx/adsp21xx.c)
+target_include_directories(arqulators-adsp21xx PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/cpu/adsp21xx)
+set_target_properties(arqulators-adsp21xx PROPERTIES C_STANDARD 11 POSITION_INDEPENDENT_CODE ON)
+target_compile_options(arqulators-adsp21xx PRIVATE -Wall -Wextra)
+
 # The 65C816 (cpu/w65816), the same way: w65816.h has its registers, w65816.inc its instructions.
 add_library(arqulators-w65816 INTERFACE)
 target_include_directories(arqulators-w65816 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/cpu/w65816)
@@ -45,6 +55,11 @@ target_include_directories(arqulators-w65816 INTERFACE ${CMAKE_CURRENT_SOURCE_DI
 # instructions.
 add_library(arqulators-mcs48 INTERFACE)
 target_include_directories(arqulators-mcs48 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/cpu/mcs48)
+
+# NEC's V810 (cpu/v810), the same way: v810.h has its registers, v810.inc its instructions, and v810jit.inc the recompiler
+# that a machine may have too.
+add_library(arqulators-v810 INTERFACE)
+target_include_directories(arqulators-v810 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/cpu/v810)
 
 # The NEC V30MZ (cpu/v30), the same way: v30.h has its registers, v30.inc its instructions.
 add_library(arqulators-v30 INTERFACE)
@@ -82,6 +97,11 @@ target_include_directories(arqulators-opl INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/
 add_library(arqulators-opm INTERFACE)
 target_include_directories(arqulators-opm INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/snd/opm)
 
+# Philips' SAA1099 (snd/saa1099), as in the SAM Coupé.
+add_library(arqulators-saa1099 STATIC EXCLUDE_FROM_ALL snd/saa1099/saa1099.c)
+target_include_directories(arqulators-saa1099 PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/snd/saa1099)
+set_target_properties(arqulators-saa1099 PROPERTIES C_STANDARD 11 POSITION_INDEPENDENT_CODE ON)
+
 # The AY-3-8910 family of PSGs (snd/ay8910), the same way: ay8910.h has its state, ay8910.inc its steps.
 add_library(arqulators-ay8910 INTERFACE)
 target_include_directories(arqulators-ay8910 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/snd/ay8910)
@@ -114,6 +134,28 @@ target_include_directories(arqulators-opna PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/sn
 set_target_properties(arqulators-opna PROPERTIES C_STANDARD 11 POSITION_INDEPENDENT_CODE ON)
 target_compile_options(arqulators-opna PRIVATE -Wall -Wextra)
 target_link_libraries(arqulators-opna PUBLIC arqulators-opn m)
+
+# The YM2610 and YM2610B (snd/opnb), the same way.
+add_library(arqulators-opnb STATIC snd/opnb/opnb.c)
+target_include_directories(arqulators-opnb PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/snd/opnb)
+set_target_properties(arqulators-opnb PROPERTIES C_STANDARD 11 POSITION_INDEPENDENT_CODE ON)
+target_compile_options(arqulators-opnb PRIVATE -Wall -Wextra)
+target_link_libraries(arqulators-opnb PUBLIC arqulators-opn m)
+
+# Zoom's ZSG-2 (snd/zsg2) and Texas Instruments' TMS57002 (snd/tms57002), the same way: Taito's Zoom sound boards.
+add_library(arqulators-zoom STATIC snd/zsg2/zsg2.c snd/tms57002/tms57002.c)
+target_include_directories(arqulators-zoom PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/snd/zsg2 ${CMAKE_CURRENT_SOURCE_DIR}/snd/tms57002)
+set_target_properties(arqulators-zoom PROPERTIES C_STANDARD 11 POSITION_INDEPENDENT_CODE ON)
+target_compile_options(arqulators-zoom PRIVATE -Wall -Wextra)
+
+# Yamaha's YMF271 (snd/ymf271) and YMZ280B (snd/ymz280b) and Konami's 054539 (snd/k054539), the same way.
+foreach(chip ymf271 ymz280b k054539)
+	add_library(arqulators-${chip} STATIC snd/${chip}/${chip}.c)
+	target_include_directories(arqulators-${chip} PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/snd/${chip})
+	set_target_properties(arqulators-${chip} PROPERTIES C_STANDARD 11 POSITION_INDEPENDENT_CODE ON)
+	target_compile_options(arqulators-${chip} PRIVATE -Wall -Wextra -ffp-contract=off)
+	target_link_libraries(arqulators-${chip} PUBLIC m)
+endforeach()
 
 # The OPL4 (snd/opl4), the YMF278B with a YMF262 (OPL3) in it: a library, whose state is the machine's.
 add_library(arqulators-opl4 STATIC snd/opl4/ymf262.c snd/opl4/ymf278b.c)
@@ -190,7 +232,7 @@ target_compile_options(arqulators-sid PRIVATE -O3)
 # Floppy disk images (floppy): .ipf, .adf, .st, .trd, .scl, .d88 and .dsk as the cells a drive's head reads; Western Digital's
 # controllers (wd179x.h), NEC's uPD765 (upd765.h) and Intel's 8271 (i8271.h), which
 # read them.
-add_library(arqulators-floppy STATIC EXCLUDE_FROM_ALL floppy/disk.c floppy/cbm.c floppy/ipf.c floppy/wd179x.c floppy/upd765.c floppy/i8271.c)
+add_library(arqulators-floppy STATIC EXCLUDE_FROM_ALL floppy/disk.c floppy/cbm.c floppy/fdi.c floppy/ipf.c floppy/wd179x.c floppy/upd765.c floppy/i8271.c)
 target_include_directories(arqulators-floppy PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/floppy)
 target_link_libraries(arqulators-floppy PRIVATE arqulators-common)
 set_target_properties(arqulators-floppy PROPERTIES C_STANDARD 11 POSITION_INDEPENDENT_CODE ON)
@@ -213,7 +255,7 @@ set_target_properties(arqulators-cia PROPERTIES C_STANDARD 11 POSITION_INDEPENDE
 # linksession, pair: docs/LINK.md).
 find_package(Threads REQUIRED)
 add_library(arqulators-libretro STATIC libretro/options.c libretro/patch.c libretro/workers.c libretro/stick.c
-	libretro/files.c libretro/osk.c libretro/keys.c libretro/composite.c libretro/migrate.c libretro/linkmode.c
+	libretro/files.c libretro/osk.c libretro/oskpc.c libretro/keys.c libretro/composite.c libretro/migrate.c libretro/linkmode.c
 	libretro/linksession.c libretro/pair.c libretro/xdelta.c)
 target_include_directories(arqulators-libretro PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/libretro)
 target_link_libraries(arqulators-libretro PUBLIC arqulators-common ZLIB::ZLIB Threads::Threads m
@@ -267,10 +309,32 @@ function(arqulators_pair_object objects output)
 		set(target --target=${CMAKE_C_COMPILER_TARGET})
 	endif()
 	target_compile_definitions(${objects} PRIVATE ARQ_PAIR_COPY)
+	# (Apple's linker takes each archive whole by name, and does the renaming itself: there is no objcopy)
+	if(APPLE)
+		# (Apple's compiler makes a global without an initialiser "common", which ld -r leaves global, so the
+		# two copies' would become one)
+		foreach(part ${objects} arqulators-libretro arqulators-archive)
+			target_compile_options(${part} PRIVATE -fno-common)
+		endforeach()
+		foreach(arch ${CMAKE_OSX_ARCHITECTURES})
+			list(APPEND target -arch ${arch})
+		endforeach()
+		if(CMAKE_OSX_SYSROOT) # (iOS: the objects are for the SDK's platform)
+			list(APPEND target -isysroot ${CMAKE_OSX_SYSROOT})
+		endif()
+		if(CMAKE_OSX_DEPLOYMENT_TARGET AND CMAKE_SYSTEM_NAME STREQUAL "iOS")
+			list(APPEND target -miphoneos-version-min=${CMAKE_OSX_DEPLOYMENT_TARGET})
+		endif()
+		set(whole -Wl,-force_load,$<TARGET_FILE:arqulators-libretro> -Wl,-force_load,$<TARGET_FILE:arqulators-archive>)
+		string(REPLACE ";" " " flat "${target}")
+		set(rename -DAPPLE_CC=${CMAKE_C_COMPILER} "-DAPPLE_TARGET=${flat}")
+	else()
+		set(whole -Wl,--whole-archive $<TARGET_FILE:arqulators-libretro> $<TARGET_FILE:arqulators-archive> -Wl,--no-whole-archive)
+		set(rename -DOBJCOPY=${CMAKE_OBJCOPY})
+	endif()
 	add_custom_command(OUTPUT ${object}
-		COMMAND ${CMAKE_C_COMPILER} ${target} -r -nostdlib -o ${object}.whole $<TARGET_OBJECTS:${objects}>
-			-Wl,--whole-archive $<TARGET_FILE:arqulators-libretro> $<TARGET_FILE:arqulators-archive> -Wl,--no-whole-archive
-		COMMAND ${CMAKE_COMMAND} -DNM=${CMAKE_NM} -DOBJCOPY=${CMAKE_OBJCOPY} -DIN=${object}.whole -DOUT=${object}
+		COMMAND ${CMAKE_C_COMPILER} ${target} -r -nostdlib -o ${object}.whole $<TARGET_OBJECTS:${objects}> ${whole}
+		COMMAND ${CMAKE_COMMAND} -DNM=${CMAKE_NM} ${rename} -DIN=${object}.whole -DOUT=${object}
 			-P ${ARQULATORS_PAIR_SCRIPT}
 		DEPENDS ${objects} arqulators-libretro arqulators-archive $<TARGET_OBJECTS:${objects}> ${ARQULATORS_PAIR_SCRIPT}
 		COMMAND_EXPAND_LISTS VERBATIM)
@@ -295,6 +359,13 @@ endif()
 if(NOT TARGET miniz)
 	add_subdirectory(deps/libchdr/deps/miniz-3.1.1 EXCLUDE_FROM_ALL)
 endif()
+
+# A hard disk on an ATA bus, out of a CHD (io/ata): a library, whose state is the machine's.
+add_library(arqulators-ata STATIC EXCLUDE_FROM_ALL io/ata/ata.c)
+target_include_directories(arqulators-ata PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/io/ata)
+target_link_libraries(arqulators-ata PRIVATE chdr-static)
+set_target_properties(arqulators-ata PROPERTIES C_STANDARD 11 POSITION_INDEPENDENT_CODE ON)
+target_compile_options(arqulators-ata PRIVATE -O2 -Wall -Wextra)
 
 # A .zip's members read where they are (disc/inplace.h): the discs in archives below, and the other files
 # a game brings in its zip (arqSNES's MSU-1 tracks).

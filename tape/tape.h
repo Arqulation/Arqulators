@@ -101,7 +101,7 @@ enum ArqTapeEvent arqTapeNext(const struct ArqTape* tape, struct ArqTapeAt* at, 
 // At a FRAMED block's first byte, with so many pulses of its pilot tone before it (at most all of them).
 void arqTapeCue(const struct ArqTape* tape, struct ArqTapeAt* at, uint32_t block, uint32_t pilotPulses);
 // The byte of a FRAMED block that comes next, from its pilot tone on, taken at once: false when that's past its last,
-// in the middle of one or not in such a block.
+// in the middle of one (but for its stop bits, which are the end of it) or not in such a block.
 bool arqTapeByte(const struct ArqTape* tape, struct ArqTapeAt* at, uint8_t* byte);
 // How many samples a tape of them has, and the level of one (0 past its end).
 uint32_t arqTapeSamples(const struct ArqTape* tape);

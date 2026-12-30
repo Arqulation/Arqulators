@@ -36,7 +36,7 @@ layout every core's options follow, in RetroArch and in the app alike.
   `emit/x64a64.h` its operations as x86-64 code, so those recompilers run on x86-64 as they are.
 - `common/crc32.h`: the CRC-32 (zip's, PNG's and the game databases'), header-only; `common/sha256.h`:
   SHA-256, for knowing a dump by its hash (arqGEN, arqSNES), header-only; `common/md5.h`: MD5, for tables
-  keyed by it (arqATR, arqSAT), header-only.
+  keyed by it (arqATR, arqSAT), header-only; `common/funopen64.h`: Android's `funopen64` on macOS and iOS.
 - `gb/`: arqGB, arqGBA's Game Boy and Game Boy Color core, which arqSNES's Super Game Boy runs too
   (`arqulators-gb`).
 - `cpu/arm`: the ARM7TDMI's exact interpreter and decoder, from arqGBA, with the ARM946E-S's ARMv5TE and the
@@ -75,6 +75,11 @@ layout every core's options follow, in RetroArch and in the app alike.
   checked against NEC's manual, the repeats' against FluBBa's WSTimingTest too, the interrupt rules
   against the WSdev wiki, and the flags the manual leaves undefined against FluBBa's WSCpuTest
   (`tests/v30test.c`).
+- `cpu/v810`: NEC's V810, from arqPCE's PC-FX (`arqulators-v810`), written from NEC's manual: `v810.h` has its
+  registers, `v810.inc` its instructions, which the emulator includes with its bus defined as macros, and
+  `v810jit.inc` a recompiler for AArch64, ARMv7 and x86-64 that does the same to the clock, which it includes in one
+  file with its memory's layout defined too. `docs/V810.md` says what an emulator supplies. Checked against the manual
+  in `tests/v810test.c`, and the recompiler against the instructions in `tests/v810jittest.c`.
 - `snd/sn76489`: the SN76489 sound chip, from arqGEN, a port of ares's (`arqulators-sn76489`), for
   arqMOS's CreatiVision (arqGEN's SG-1000 has its own copy until it moves here): as the PSG in Sega's
   VDPs, or as Texas Instruments' own SN76489A (`SN76489_TI`), whose noise register and longest
@@ -86,6 +91,16 @@ layout every core's options follow, in RetroArch and in the app alike.
 - `snd/opna`: Yamaha's YM2608 (`arqulators-opna`) on `snd/opn`'s FM part, for arqZ80's PC-88, from arqCADE: its drums, its
   samples and their memory, after ymfm's, beside which `tests/opnalockstep.cpp` runs it. A library; the PSG's registers are
   passed on to the emulator, which has one (`snd/ay8910`).
+- `snd/opnb`: Yamaha's YM2610 and YM2610B (`arqulators-opnb`) on `snd/opn`'s FM part, from arqCADE: its seven channels of samples and
+  its timers. The PSG is the emulator's to run (`snd/ay8910`).
+- `cpu/mn10200`, `snd/zsg2` and `snd/tms57002`: Panasonic's MN10200 (`arqulators-mn10200`), and Zoom's ZSG-2 and Texas Instruments'
+  TMS57002 (`arqulators-zoom`), the parts of Taito's Zoom sound boards, for arqPSX, adapted from MAME's.
+- `cpu/adsp21xx`: Analog Devices' ADSP-2105 and 2181 signal processors (`arqulators-adsp21xx`), from arqCADE, with the 2181's interrupts,
+  ports, overlays and instructions added by its manual, for arqPSX. The board does the serial ports, the timer and the byte memory's DMA.
+- `snd/ymf271` and `snd/ymz280b`: Yamaha's YMF271 (`arqulators-ymf271`), FM voices and samples, and YMZ280B (`arqulators-ymz280b`), eight
+  channels of samples, from arqCADE, after MAME's. The machine hands them the time and gets their samples.
+- `snd/k054539`: Konami's 054539 (`arqulators-k054539`), eight voices of samples with an echo, from arqCADE, after MAME's. The machine hands
+  it the time and gets its samples.
 - `snd/opll`: Yamaha's OPLL (`arqulators-opll`), for arqGEN's Master System and arqNES's VRC7 and karaoke
   boards: as the YM2413, or with six voices and its own instruments as the VRC7's (`OPLL_VOICES`,
   `OPLL_ROM`). `opll.h` has its state and `opll.inc` its steps, which the emulator includes with the
@@ -172,10 +187,12 @@ layout every core's options follow, in RetroArch and in the app alike.
 - `vdp/tms9918`: the TMS9918A and TMS9929A video chips, from arqGEN's SG-1000, a port of ares's
   (`arqulators-tms9918`), for arqMOS's CreatiVision: drawn a dot at a time into the emulator's picture,
   with 262 lines a frame or the TMS9929A's 313.
+- `io/ata`: a hard disk on an ATA bus, out of a CHD (`arqulators-ata`), from arqCADE, after MAME's, for arqPSX's Sony ZN boards. What a
+  machine writes to it is kept beside the file, not in it.
 - `io/z80`: the Z80's CTC and DMA (`arqulators-z80io`), from arqCADE, which has them after MAME's: the DMA moves a
   block at once for its arcade boards, or a byte at a time, with searches and interrupts, for arqZ80's Sharp X1 turbo.
 - `vdp/mc6845`: the 6845 CRT controller and its makes (`arqulators-mc6845`), for arqZ80's Amstrad CPC: its
-  counters a character at a time, inlined. No interlace, skew or light pen yet.
+  counters a character at a time, inlined, and interlace as each make does it. No skew or light pen yet.
 - `disc/`: compact discs, for arqGEN, arqPSX and arqSAT (`arqulators-disc`). `disc.h` reads .cue/.bin (with
   WAV, Ogg Vorbis, FLAC or MP3 tracks, and REM LOOP points), .ccd/.img (and .sub), .iso, .mds, .ecm, .chd and
   a PlayStation .pbp, .m3u lists of them, their tables of contents and their subchannel, each track's layout
@@ -289,6 +306,13 @@ Each night an emulator's `nightly.yml` calls `.github/workflows/nightly.yml` her
 cores (`package/cores/build.sh`) and app, if main has changed, and puts them on the emulator's
 `nightly` pre-release, replacing the last night's.
 
+On a pull request, an emulator's `check.yml` calls `.github/workflows/check.yml` here: the added lines
+are tidy (`package/check/format.sh <base-commit>`, run by hand in the emulator's folder), the cores
+build as the nightly's do, the tests pass, and each core loads on x86-64 and 64-bit ARM
+(`package/check/load.py <core.so> <core.info>`). `package/check/add.sh <emulator folder>...` writes the
+`check.yml` of each that has a v1.0 release, and commits nothing. `test-format.sh`, `test-load.sh` and
+`test-add.sh` beside them test the three scripts.
+
 A Vulkan renderer takes `cmake/vulkan.cmake`, which needs nothing else of Arqulators (so not zlib):
 
 ```cmake
@@ -307,8 +331,8 @@ when `ARQULATORS_SPIRV_TOOL` names one.
 
 Licensed under the GNU General Public License, version 2 or (at your option) any later version (`LICENSE`),
 with the parts of `gb/` that follow SameBoy under its Expat license too (`LICENSES/SameBoy.txt`) and
-`cpu/m68k`, `cpu/v30`, `cpu/w65816`, `snd/opn`, `snd/sn76489` and `vdp/tms9918`, ported from ares, under ares's ISC license too (`LICENSES/ISC-ares.txt`), `snd/opll`, made from emu2413 (MIT, `LICENSES/MIT-emu2413.txt`) and ares (ISC), `snd/opm`, `snd/opl4` and `snd/opna`, ported from
-ymfm (BSD-3-Clause, `LICENSES/BSD-3-Clause-ymfm.txt`), and `cpu/h8`, `cpu/m37702`, `snd/c352`, `snd/msm6295`, `snd/qsound` and `io/z80`, ported from MAME, under
+`cpu/m68k`, `cpu/v30`, `cpu/w65816`, `snd/opn`, `snd/sn76489` and `vdp/tms9918`, ported from ares, under ares's ISC license too (`LICENSES/ISC-ares.txt`), `snd/opll`, made from emu2413 (MIT, `LICENSES/MIT-emu2413.txt`) and ares (ISC), `snd/opm`, `snd/opl4`, `snd/opna` and `snd/opnb` (by way of Geolith, BSD-3-Clause, `LICENSES/BSD-3-Clause-Geolith.txt`), ported from
+ymfm (BSD-3-Clause, `LICENSES/BSD-3-Clause-ymfm.txt`), and `cpu/h8`, `cpu/m37702`, `cpu/mn10200`, `cpu/adsp21xx`, `snd/c352`, `snd/tms57002`, `snd/ymf271`, `snd/ymz280b`, `snd/k054539`, `snd/zsg2`, `snd/msm6295`, `snd/qsound`, `io/ata` and `io/z80`, ported from MAME, under
 their BSD-3-Clause license too (`LICENSES/BSD-3-Clause-MAME.txt`), except
 `libretro/vulkan/libretro_vulkan.h` (MIT, its own header), `app/stb_truetype.h`
 (public domain or MIT), `app/gfx/sgsr.frag` (BSD-3-Clause, from Qualcomm's Snapdragon Game Super Resolution:

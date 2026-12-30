@@ -107,6 +107,25 @@ const char* gfxError(GfxDevice* d) {
 	return d->error;
 }
 
+bool gfxLost(GfxDevice* d) {
+	return d->lost;
+}
+
+void gfxLoseAt(GfxDevice* d, int n) {
+	d->loseAt = n;
+}
+
+bool gfxLoseNow(GfxDevice* d) {
+	return d->loseAt > 0 && !--d->loseAt;
+}
+
+void gfxLose(GfxDevice* d, const char* why, int result) {
+	if (!d->lost) {
+		d->lost = true;
+		gfxFail(d, "%s (%d): it's lost", why, result);
+	}
+}
+
 static void put(GfxDevice* d, const char* message) {
 	if (d->log) {
 		d->log(d->user, message);

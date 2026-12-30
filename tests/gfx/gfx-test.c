@@ -25,6 +25,7 @@
 #include "color.vert.h"
 #include "fetch.frag.h"
 #include "fill.comp.h"
+#include "hang.comp.h"
 #include "small.comp.h"
 #include "half.comp.h"
 #include "wide.comp.h"
@@ -385,6 +386,90 @@ static void testResolve(GfxDevice* d, struct Programs* p, GfxReadback* r) {
 	      px ? pixel(px, W, 16, 8) : 0, px ? pixel(px, W, 48, 8) : 0, px ? pixel(px, W, 48, 56) : 0);
 	gfxDestroyTexture(d, ms);
 	gfxDestroyTexture(d, t);
+}
+
+// Draws a triangle whose long edge slants across the target.
+static void slanted(GfxDevice* d, uint32_t rgba) {
+	GfxRef vertices;
+	struct Vertex* v = gfxStream(d, 3 * sizeof *v, 4, &vertices);
+	v[0] = (struct Vertex) { -1.0f, -1.0f, { 0 } }, v[1] = (struct Vertex) { 0.83f, -1.0f, { 0 } }, v[2] = (struct Vertex) { -1.0f, 0.91f, { 0 } };
+	for (int i = 0; i < 3; i++) color(v[i].rgba, rgba);
+	gfxBindVertices(d, vertices);
+	gfxDraw(d, 3, 0);
+}
+
+// Copies a multisampled target's samples, color and depth. A slanted edge leaves pixels with some samples
+// red and some blue. The target is copied, drawn over, and copied back. White then goes where the depth lets
+// it, over the edge's blue samples only, so each pixel resolves to what drawing it all at once gives.
+static void testCopySamples(GfxDevice* d, struct Programs* p, GfxReadback* r) {
+	int const samples = gfxCaps(d)->maxSamples >= 4 ? 4 : gfxCaps(d)->maxSamples;
+	if (samples < 2 || !gfxCaps(d)->copySamples) {
+		return;
+	}
+	struct GfxTextureInfo color = { W, H, GFX_FORMAT_RGBA8, GFX_TEXTURE_TARGET, samples }, deep = color;
+	deep.format = GFX_FORMAT_DEPTH_STENCIL;
+	GfxTexture *ms = gfxCreateTexture(d, &color), *msKept = gfxCreateTexture(d, &color);
+	GfxTexture *z = gfxCreateTexture(d, &deep), *zKept = gfxCreateTexture(d, &deep), *t = target(d, W, H, GFX_FORMAT_RGBA8);
+	CHECK(ms && msKept && z && zKept && t, "no multisampled targets: %s", gfxError(d));
+	static uint8_t direct[W * H * 4];
+	int mixed = 0;
+	for (int copied = 0; copied < 2; copied++) {
+		struct GfxPass pass = cleared(ms, 0, 0, 1, 1);
+		pass.depth = (struct GfxTarget) { z, GFX_CLEAR, false, { 1.0f, 0.0f } };
+		gfxBeginPass(d, &pass);
+		struct GfxState s = colorState();
+		s.depthTest = s.depthWrite = true, s.depthCompare = GFX_LESS;
+		gfxUse(d, p->color, &s);
+		depthOf(d, 0.25f);
+		slanted(d, 0xff0000ffu);
+		gfxEndPass(d);
+		if (copied) {
+			gfxCopyTexture(d, msKept, 0, 0, ms, 0, 0, W, H);
+			gfxCopyTexture(d, zKept, 0, 0, z, 0, 0, W, H);
+			pass = cleared(ms, 0, 1, 0, 1);
+			pass.depth = (struct GfxTarget) { z, GFX_CLEAR, false, { 1.0f, 0.0f } };
+			gfxBeginPass(d, &pass);
+			gfxEndPass(d);
+			// In two parts, for the rectangles
+			for (int i = 0; i < 2; i++) {
+				gfxCopyTexture(d, ms, i * W / 2, 0, msKept, i * W / 2, 0, W / 2, H);
+				gfxCopyTexture(d, z, 0, i * H / 2, zKept, 0, i * H / 2, W, H / 2);
+			}
+		}
+		pass = (struct GfxPass) { .colors = { { ms, GFX_LOAD, false, { 0 } } }, .depth = { z, GFX_LOAD, false, { 0 } } };
+		gfxBeginPass(d, &pass);
+		gfxUse(d, p->color, &s);
+		depthOf(d, 0.5f);
+		quad(d, -1, -1, 1, 1, 0xffffffffu, false);
+		gfxEndPass(d);
+		gfxResolveTexture(d, t, ms, 0, 0, W, H);
+		const uint8_t* px = readAll(d, r, t, W, H);
+		CHECK(px, "nothing read: %s", gfxError(d));
+		if (!px) break;
+		if (copied) {
+			int wrong = 0;
+			for (int i = 0; i < W * H * 4; i++) wrong += px[i] != direct[i];
+			CHECK(!wrong, "samples copied: %d bytes differ", wrong);
+		} else {
+			memcpy(direct, px, sizeof direct);
+			for (int i = 0; i < W * H; i++) mixed += px[i * 4 + 1] != 0 && px[i * 4 + 1] != 255;
+			CHECK(mixed > 8, "only %d pixels have mixed samples", mixed);
+		}
+	}
+	// Into part of a new one, and from a new one: what isn't copied over is zero, and what is stays
+	GfxTexture *part = gfxCreateTexture(d, &color), *none = gfxCreateTexture(d, &color);
+	CHECK(part && none, "no multisampled targets: %s", gfxError(d));
+	gfxCopyTexture(d, part, 0, 0, ms, 0, 0, W / 2, H);
+	gfxCopyTexture(d, part, 0, 0, none, 0, 0, W / 2, H / 2);
+	gfxResolveTexture(d, t, part, 0, 0, W, H);
+	const uint8_t* px = readAll(d, r, t, W, H);
+	int wrong = 0;
+	for (int y = 0; px && y < H; y++) {
+		for (int x = 0; x < W; x++) wrong += pixel(px, W, x, y) != (x < W / 2 && y >= H / 2 ? pixel(direct, W, x, y) : 0);
+	}
+	CHECK(px && !wrong, "parts of new textures copied: %d pixels differ", wrong);
+	gfxDestroyTexture(d, part), gfxDestroyTexture(d, none);
+	gfxDestroyTexture(d, ms), gfxDestroyTexture(d, msKept), gfxDestroyTexture(d, z), gfxDestroyTexture(d, zKept), gfxDestroyTexture(d, t);
 }
 
 // A pass's area limits what it clears and draws, and the rest of the target is kept. The target is cleared
@@ -1123,6 +1208,30 @@ static void testCopies(GfxDevice* d, struct Programs* p, GfxReadback* r) {
 			CHECK(!memcmp(px + (y * 8 + x) * 4, &texels[(y / 2) * 4 + x / 2], 4), "blit at %d,%d", x, y);
 		}
 	}
+	// From a BGRA8 texture that's only sampled: the same colors with Vulkan. GL would swap red and blue, so it
+	// fails and leaves the target as it was.
+	GfxTexture* bgra = gfxCreateTexture(d, &(struct GfxTextureInfo) { 4, 4, GFX_FORMAT_BGRA8, GFX_TEXTURE_SAMPLED, 1 });
+	uint32_t swapped[16];
+	for (int i = 0; i < 16; ++i) {
+		const uint8_t* c = (const uint8_t*) &texels[15 - i];
+		uint8_t const s[4] = { c[2], c[1], c[0], c[3] };
+		memcpy(&swapped[i], s, 4);
+	}
+	gfxUploadTexture(d, bgra, 0, 0, 4, 4, swapped, 0);
+	bool const gl = gfxCaps(d)->gl;
+	int const before = messages;
+	gfxBlitTexture(d, big, (const int[4]) { 0, 0, 8, 8 }, bgra, (const int[4]) { 0, 0, 4, 4 }, GFX_NEAREST);
+	CHECK(messages == before + gl, "%d messages from a blit from BGRA8", messages - before);
+	messages = before;
+	px = readAll(d, r, big, 8, 8);
+	CHECK(px, "no readback");
+	for (int y = 0; y < 8; ++y) {
+		for (int x = 0; x < 8; ++x) {
+			int const i = (y / 2) * 4 + x / 2;
+			CHECK(!memcmp(px + (y * 8 + x) * 4, &texels[gl ? i : 15 - i], 4), "blit from BGRA8 at %d,%d", x, y);
+		}
+	}
+	gfxDestroyTexture(d, bgra);
 	gfxDestroyTexture(d, a);
 	gfxDestroyTexture(d, b);
 	gfxDestroyTexture(d, big);
@@ -1316,7 +1425,10 @@ static void testDynamic(GfxDevice* d, struct Programs* p, GfxReadback* r) {
 		CHECK(pixel(px, W, at[i][0], at[i][1]) == want[i], "at %d,%d: %08x, not %08x", at[i][0], at[i][1], pixel(px, W, at[i][0], at[i][1]), want[i]);
 	}
 	struct GfxCaps const* caps = gfxCaps(d);
-	int const made = gfxVkPipelines(d) - before, expected = caps->dynamicState ? caps->dynamicBlend ? 1 : 3 : 6;
+	// The Pi's GPU has its depth test, write and compare in the pipeline even so (staticDepth in vk/device.c): the
+	// two states that test depth are pipelines of their own there.
+	int const depthOnes = caps->dynamicState && strstr(caps->renderer, "V3D") ? 2 : 0;
+	int const made = gfxVkPipelines(d) - before, expected = (caps->dynamicState ? caps->dynamicBlend ? 1 : 3 : 6) + depthOnes;
 	CHECK(made == expected, "%d pipelines for the six states, not %d", made, expected);
 	gfxDestroyTexture(d, z);
 	gfxDestroyTexture(d, t);
@@ -1344,7 +1456,7 @@ static void testMemory(GfxDevice* d, struct Programs* p, GfxReadback* r) {
 		gfxFlush(d);
 	}
 	struct GfxMemoryUse const big = gfxMemoryUse(d);
-	for (int i = 0; i < 3 * 125; ++i) {
+	for (int i = 0; i < 4 * 125; ++i) {
 		CHECK(gfxStream(d, 1024, 0, &ref), "no stream: %s", gfxError(d));
 		gfxFlush(d);
 	}
@@ -1376,7 +1488,7 @@ static void run(const char* name, bool noDynamicRendering, bool noPushDescriptor
 	if (programs(d, &p) && r) {
 		void (*const tests[])(GfxDevice*, struct Programs*, GfxReadback*) = {
 			testNoVertices, testClear, testTriangles, testDepth, testBlend, testTextures, testPairs, testUploadInPass, testSpecs, testCompute, testComputedPoints, testSmallStorage, testSmallMath, testAtomics64, testGather, testClearRect, testCopies,
-			testFrames, testPrepare, testDynamic, testMemory, testTimers, testResolve, testFetch, testFetchTargets, testArea, testPassResolve,
+			testFrames, testPrepare, testDynamic, testMemory, testTimers, testResolve, testCopySamples, testFetch, testFetchTargets, testArea, testPassResolve,
 			testVertexReads,
 		};
 		for (size_t i = 0; i < sizeof tests / sizeof *tests; ++i) {
@@ -1396,6 +1508,149 @@ static void run(const char* name, bool noDynamicRendering, bool noPushDescriptor
 		fprintf(stderr, "[%s] %d validation errors\n", config, errors);
 		++failures;
 	}
+}
+
+// ---- A lost GPU
+
+static int lossMessages;
+// Whether this is gfx-test --hang
+static bool hanging;
+
+static void lossLogged(void* user, const char* message) {
+	(void) user;
+	// (the loss itself is what these tests are for)
+	if (strstr(message, "it's lost")) {
+		++lossMessages;
+		return;
+	}
+	logged(NULL, message);
+}
+
+// Six frames with a stream, a draw, a timer and a readback each on a device that's lost at its nth submit or
+// wait. Until then the pictures are right. After it nothing comes back, every call is still safe, and the
+// device can be destroyed. Returns whether it was lost at all.
+static bool lossAt(GfxDevice* d, int n) {
+	struct Programs p;
+	GfxReadback* r = gfxCreateReadback(d, W * H * 4);
+	GfxTimer* timer = gfxCreateTimer(d);
+	GfxTexture* t = target(d, W, H, GFX_FORMAT_RGBA8);
+	struct GfxState const s = colorState();
+	if (!programs(d, &p) || !r || !t) {
+		fprintf(stderr, "[%s] loss at %d: nothing made: %s\n", config, n, gfxError(d));
+		++failures;
+		return false;
+	}
+	lossMessages = 0;
+	gfxLoseAt(d, n);
+	for (int frame = 0; frame < 6; ++frame) {
+		bool const before = gfxLost(d);
+		if (timer) {
+			gfxTimerStart(d, timer);
+		}
+		beginCleared(d, t, (float) frame / 8.0f, 0, 0, 1);
+		gfxUse(d, p.color, &s);
+		depthOf(d, 0.0f);
+		quad(d, -1, -1, -0.5f, 1, 0x00ff00ffu, frame & 1);
+		gfxEndPass(d);
+		if (timer) {
+			gfxTimerStop(d, timer);
+		}
+		if (frame & 1) {
+			gfxFlush(d);
+		}
+		// A texture made and dropped goes with its turn, lost or not.
+		GfxTexture* brief = target(d, 16, 16, GFX_FORMAT_RGBA8);
+		static const float blue[4] = { 0, 0, 1, 1 };
+		if (brief) {
+			gfxClearTexture(d, brief, blue);
+			gfxDestroyTexture(d, brief);
+		}
+		const uint8_t* px = readAll(d, r, t, W, H);
+		uint32_t const want = (uint32_t) (frame * 32) << 24 | 0xff;
+		bool const right = px && near(pixel(px, W, 40, 32), want, 1) && pixel(px, W, 4, 32) == 0x00ff00ffu;
+		if (gfxLost(d) ? px != NULL : !right) {
+			fprintf(stderr, "[%s] loss at %d, frame %d: %s\n", config, n, frame, gfxLost(d) ? "a readback from a lost GPU" : "a wrong picture");
+			++failures;
+		}
+		if (before && !gfxLost(d)) {
+			fprintf(stderr, "[%s] loss at %d, frame %d: found again\n", config, n, frame);
+			++failures;
+		}
+		uint64_t ns;
+		while (timer && gfxTimerTake(d, timer, &ns)) {
+		}
+		gfxFlush(d);
+	}
+	gfxFinish(d);
+	bool const lost = gfxLost(d);
+	if (lossMessages != lost) {
+		fprintf(stderr, "[%s] loss at %d: told %d times\n", config, n, lossMessages);
+		++failures;
+	}
+	// Half the devices are destroyed with everything still in them.
+	if (n & 1) {
+		gfxDestroyTexture(d, t);
+		gfxDestroyReadback(d, r);
+		gfxDestroyTimer(d, timer);
+		gfxDestroyProgram(d, p.color);
+		gfxDestroyProgram(d, p.textured);
+		gfxDestroyProgram(d, p.fill);
+	}
+	return lost;
+}
+
+// gfx-test --hang: a dispatch that never ends, so the driver really resets the GPU, then frames as a game that
+// hasn't noticed yet would draw. Not among the tests, since it takes the GPU from whatever else runs on it.
+static void hang(GfxDevice* d) {
+	struct Programs p;
+	GfxProgram* forever = gfxCreateProgram(d, &(struct GfxProgramInfo) { .compute = GFX_CODE(hang_comp), .bindings = { [0] = GFX_BIND_STORAGE }, .name = "hang" });
+	GfxBuffer* b = gfxCreateBuffer(d, &(struct GfxBufferInfo) { 65536, GFX_BUFFER_STORAGE, GFX_MEMORY_GPU });
+	GfxTexture* t = target(d, W, H, GFX_FORMAT_RGBA8);
+	GfxReadback* r = gfxCreateReadback(d, W * H * 4);
+	CHECK(programs(d, &p) && forever && b && t && r, "nothing made: %s", gfxError(d));
+	struct GfxState const s = colorState();
+	int found = -1, right = 0;
+	for (int frame = 0; frame < 60; ++frame) {
+		if (frame == 5) {
+			gfxUse(d, forever, &(struct GfxState) { 0 });
+			gfxBindBuffer(d, 0, (GfxRef) { b, 0 }, 65536);
+			gfxDispatch(d, 1, 1, 1);
+		}
+		beginCleared(d, t, 0, 0, 1, 1);
+		gfxUse(d, p.color, &s);
+		depthOf(d, 0.0f);
+		// Enough for command buffers and streams to grow
+		for (int i = 0; i < 3000; ++i) {
+			quad(d, -1, -1, 0, 1, 0x00ff00ffu, i & 1);
+		}
+		gfxEndPass(d);
+		const uint8_t* px = readAll(d, r, t, W, H);
+		right += px && pixel(px, W, 4, 32) == 0x00ff00ffu && pixel(px, W, 60, 32) == 0x0000ffffu;
+		if (found < 0 && gfxLost(d)) {
+			found = frame;
+		}
+	}
+	printf("[%s] %s: hung at frame 5, lost at frame %d, %d of 60 pictures right\n", config, gfxCaps(d)->renderer, found, right);
+	fflush(stdout);
+}
+
+// At each submit and wait in turn, until the frames end before the loss. The last device is never lost, and
+// draws as if the others hadn't been.
+static void testLoss(const char* name, bool old) {
+	config = name;
+	int n = 1;
+	for (bool lost = true; lost && n < 200; ++n) {
+		char error[256] = "";
+		GfxDevice* d = gfxVkCreate(&(struct GfxVkOptions) { .application = "gfx-test", .validation = true, .log = lossLogged,
+		                                                    .noDynamicRendering = old, .noPushDescriptors = old, .noDynamicState = old }, error, sizeof error);
+		CHECK(d, "no device: %s", error);
+		lost = lossAt(d, n);
+		int const errors = gfxVkValidationErrors(d);
+		gfxDestroy(d);
+		CHECK(!errors, "loss at %d: %d validation errors", n, errors);
+	}
+	CHECK(n > 12 && n < 200, "only %d submits and waits", n - 2);
+	printf("[%s] lost at each of %d submits and waits\n", config, n - 2);
 }
 
 // ---- The same on GL, in an EGL context of its own with no window (Mesa's surfaceless platform)
@@ -1503,6 +1758,192 @@ static void testGlBottomUp(GfxDevice* d, struct Programs* p, GfxReadback* r) {
 	gfxDestroyProgram(d, coord);
 }
 
+// Fence waits that fail for a while, as one of a replaced context's fences does. One failing isn't a lost GPU,
+// and the picture still comes; all of them failing is.
+static int failing;
+static unsigned (*realWait)(void* fence, unsigned flags, uint64_t ns);
+
+static unsigned failingWait(void* fence, unsigned flags, uint64_t ns) {
+	return failing && failing-- ? 0x911D : realWait(fence, flags, ns);
+}
+
+static void* failingFunction(const char* name) {
+	void* const f = glFunction(name);
+	if (!strcmp(name, "glClientWaitSync")) {
+		realWait = (unsigned (*)(void*, unsigned, uint64_t)) f;
+		return (void*) failingWait;
+	}
+	return f;
+}
+
+static void testGlFailedWait(void) {
+	char error[256] = "";
+	GfxDevice* d = gfxGlCreate(&(struct GfxGlOptions) { .getProcAddress = failingFunction, .log = lossLogged }, error, sizeof error);
+	CHECK(d, "no device: %s", error);
+	GfxTexture* t = target(d, W, H, GFX_FORMAT_RGBA8);
+	GfxReadback* r = gfxCreateReadback(d, W * H * 4);
+	for (int i = 0; i < 4; ++i) {
+		beginCleared(d, t, 0, 1, 0, 1);
+		gfxEndPass(d);
+		gfxReadTexture(d, r, t, 0, 0, W, H);
+		failing = i == 3 ? 1000 : i & 1;
+		const uint8_t* px = gfxReadbackWait(d, r);
+		failing = 0;
+		if (i == 3 ? px || !gfxLost(d) : !px || pixel(px, W, 5, 5) != 0x00ff00ffu || gfxLost(d)) {
+			fprintf(stderr, "[%s] failed waits, round %d: %s, %s\n", config, i, px ? "a picture" : "none", gfxLost(d) ? "lost" : "not lost");
+			++failures;
+		}
+	}
+	gfxDestroyReadback(d, r);
+	gfxDestroyTexture(d, t);
+	gfxDestroy(d);
+}
+
+// The compile thread, on a device made to use it: programs prepared on it become ready, one still being
+// linked is waited for by the dispatch that needs it, a program can go before its links are done, and
+// they're all kept for the next run, the ones never drawn with too.
+static void testGlThread(const char* folder) {
+	enum { MANY = 12 };
+	char error[256] = "";
+	for (int run = 0; run < 2; ++run) {
+		GfxDevice* d = gfxGlCreate(&(struct GfxGlOptions) { .getProcAddress = glFunction, .log = logged, .debug = true, .cacheDirectory = folder, .compileThread = true },
+		                           error, sizeof error);
+		CHECK(d, "no device: %s", error);
+		struct Programs p, gone;
+		CHECK(programs(d, &p) && programs(d, &gone), "no programs");
+		struct GfxState s[MANY] = { 0 }, never = { 0 };
+		never.specs[0] = 1000;
+		int const before = gfxGlProgramsLoaded(d);
+		for (uint32_t i = 0; i < MANY; ++i) {
+			s[i].specs[0] = 100 + i;
+			gfxPrepare(d, p.fill, &s[i], NULL);
+		}
+		CHECK(!gfxPrepared(d, p.fill, &never, NULL), "a program never asked for is ready");
+		// The last one first, so it's likely not begun.
+		GfxBuffer* b = gfxCreateBuffer(d, &(struct GfxBufferInfo) { 64 * 4, GFX_BUFFER_STORAGE, GFX_MEMORY_GPU });
+		GfxReadback* r = gfxCreateReadback(d, 64 * 4);
+		for (int i = MANY - 1; i >= 0; --i) {
+			bool ready = i >= MANY / 2;
+			for (int wait = 0; wait < 1000 && !(ready = ready || gfxPrepared(d, p.fill, &s[i], NULL)); ++wait) {
+				nanosleep(&(struct timespec) { 0, 10 * 1000 * 1000 }, NULL);
+			}
+			CHECK(ready, "program %d isn't ready after ten seconds", i);
+			uint32_t const add = 5;
+			gfxUse(d, p.fill, &s[i]);
+			gfxConstants(d, &add, sizeof add);
+			gfxBindBuffer(d, 0, (GfxRef) { b, 0 }, 64 * 4);
+			gfxDispatch(d, 1, 1, 1);
+			gfxReadBuffer(d, r, (GfxRef) { b, 0 }, 64 * 4);
+			const uint32_t* words = gfxReadbackWait(d, r);
+			CHECK(words && words[3] == 3 * (100 + (uint32_t) i) + 5, "program %d wrote %u", i, words ? words[3] : 0);
+		}
+		int const threaded = gfxGlProgramsThreaded(d), loaded = gfxGlProgramsLoaded(d) - before;
+		// A driver that gives no binaries back links them all again.
+		CHECK(threaded + loaded == MANY && (run || threaded == MANY), "run %d: %d programs from the thread, %d from the cache", run, threaded, loaded);
+		printf("[%s] run %d: %d programs from the compile thread, %d from the cache\n", config, run, threaded, loaded);
+		struct GfxState other = { 0 };
+		for (uint32_t i = 0; i < MANY; ++i) {
+			other.specs[0] = 200 + i;
+			gfxPrepare(d, gone.fill, &other, NULL);
+		}
+		gfxDestroyProgram(d, gone.fill);
+		gfxDestroyProgram(d, gone.color);
+		gfxDestroyProgram(d, gone.textured);
+		// These are still being linked as the device goes.
+		for (uint32_t i = 0; i < MANY; ++i) {
+			other.specs[0] = 300 + i;
+			gfxPrepare(d, p.fill, &other, NULL);
+		}
+		gfxDestroyReadback(d, r);
+		gfxDestroyBuffer(d, b);
+		int const errors = gfxGlErrors(d);
+		CHECK(!errors, "%d GL errors", errors);
+		gfxDestroy(d);
+	}
+}
+
+// Drivers whose program binaries are of no use: one with no formats, one that gives nothing back, and one that
+// won't take its own. What was linked has to stay and draw the same, linked by the caller and by the thread. And
+// as the driver gives them, when each program is made again from its binary while it's in use.
+enum { BINARY_NO_FORMATS, BINARY_EMPTY, BINARY_REFUSED, BINARY_AS_IS, BINARY_KINDS };
+static int binaryKind, binaryCalls, binaryLoads;
+
+static void binaryIntegerv(unsigned name, int* value) {
+	((void (*)(unsigned, int*)) glFunction("glGetIntegerv"))(name, value);
+	// GL_NUM_PROGRAM_BINARY_FORMATS
+	if (name == 0x87FE && binaryKind == BINARY_NO_FORMATS) {
+		*value = 0;
+	}
+}
+
+static void binaryGet(unsigned program, int size, int* length, unsigned* format, void* binary) {
+	__atomic_add_fetch(&binaryCalls, 1, __ATOMIC_RELAXED);
+	((void (*)(unsigned, int, int*, unsigned*, void*)) glFunction("glGetProgramBinary"))(program, size, length, format, binary);
+	if (binaryKind == BINARY_EMPTY) {
+		*length = 0;
+	}
+}
+
+static void binaryLoad(unsigned program, unsigned format, const void* binary, int size) {
+	__atomic_add_fetch(&binaryLoads, 1, __ATOMIC_RELAXED);
+	uint8_t* spoiled = malloc((size_t) size);
+	for (int i = 0; spoiled && i < size; ++i) {
+		spoiled[i] = (uint8_t) (((const uint8_t*) binary)[i] ^ (binaryKind == BINARY_REFUSED ? 0xFF : 0));
+	}
+	((void (*)(unsigned, unsigned, const void*, int)) glFunction("glProgramBinary"))(program, format, spoiled, size);
+	free(spoiled);
+}
+
+static void* binaryFunction(const char* name) {
+	return !strcmp(name, "glGetIntegerv") ? (void*) binaryIntegerv : !strcmp(name, "glGetProgramBinary") ? (void*) binaryGet :
+	       !strcmp(name, "glProgramBinary") ? (void*) binaryLoad : glFunction(name);
+}
+
+static void testGlBinaries(const char* folder) {
+	for (int i = 0; i < 2 * BINARY_KINDS; ++i) {
+		char error[256] = "", own[300];
+		binaryKind = i / 2, binaryCalls = 0, binaryLoads = 0;
+		snprintf(own, sizeof own, "%s/binaries-%d", folder, i);
+		CHECK(!mkdir(own, 0700), "no folder");
+		GfxDevice* d = gfxGlCreate(&(struct GfxGlOptions) { .getProcAddress = binaryFunction, .log = logged, .debug = true, .cacheDirectory = own, .compileThread = i & 1 },
+		                           error, sizeof error);
+		CHECK(d, "no device: %s", error);
+		struct Programs p;
+		GfxReadback* r = gfxCreateReadback(d, W * H * 4);
+		CHECK(programs(d, &p) && r, "no programs: %s", gfxError(d));
+		struct GfxState const s = colorState();
+		gfxPrepare(d, p.color, &s, NULL);
+		testTriangles(d, &p, r);
+		testTextures(d, &p, r);
+		for (int turn = 0; turn < 40; ++turn) {
+			gfxFlush(d);
+		}
+		testTriangles(d, &p, r);
+		testTextures(d, &p, r);
+		int const loads = binaryLoads;
+		// These go while they're being made again, or before.
+		for (uint32_t n = 0; n < 4; ++n) {
+			struct GfxState other = { 0 };
+			other.specs[0] = 400 + n;
+			gfxPrepare(d, p.fill, &other, NULL);
+			while (!gfxPrepared(d, p.fill, &other, NULL)) {
+				nanosleep(&(struct timespec) { .tv_nsec = 1000000 }, NULL);
+			}
+		}
+		gfxFlush(d);
+		gfxDestroyReadback(d, r);
+		gfxDestroyProgram(d, p.color);
+		gfxDestroyProgram(d, p.textured);
+		gfxDestroyProgram(d, p.fill);
+		int const wrong = gfxGlErrors(d);
+		gfxDestroy(d);
+		CHECK(!wrong, "binaries of no use (%d): %d GL errors", i, wrong);
+		CHECK((binaryCalls > 0) == (binaryKind != BINARY_NO_FORMATS), "binaries of no use (%d): asked for %d times", i, binaryCalls);
+		CHECK((loads > 0) == (binaryKind >= BINARY_REFUSED), "binaries of no use (%d): given back %d times", i, loads);
+	}
+	printf("[%s] draws the same without usable program binaries, and with programs made again from theirs\n", config);
+}
+
 static void runGl(const char* name, bool es) {
 	config = name;
 	EGLDisplay const display = eglGetPlatformDisplay(EGL_PLATFORM_SURFACELESS_MESA, EGL_DEFAULT_DISPLAY, NULL);
@@ -1523,12 +1964,17 @@ static void runGl(const char* name, bool es) {
 		bool contextEs;
 		int const version = gfxGlVersion(d, &contextEs);
 		printf("[%s] %s: framebuffer fetch %d\n", config, gfxCaps(d)->renderer, gfxCaps(d)->framebufferFetch);
+		if (hanging) {
+			hang(d);
+			gfxDestroy(d);
+			return;
+		}
 		struct Programs p;
 		GfxReadback* r = gfxCreateReadback(d, W * H * 4);
 		if (programs(d, &p) && r) {
 			void (*const tests[])(GfxDevice*, struct Programs*, GfxReadback*) = {
 				testNoVertices, testClear, testTriangles, testDepth, testBlend, testTextures, testPairs, testUploadInPass, testSpecs, testClearRect,
-				testCopies, testFrames, testMemory, testTimers, testResolve, testFetch, testFetchTargets, testArea, testPassResolve,
+				testCopies, testFrames, testMemory, testTimers, testResolve, testCopySamples, testFetch, testFetchTargets, testArea, testPassResolve,
 			};
 			for (size_t i = 0; i < sizeof tests / sizeof *tests; ++i) {
 				tests[i](d, &p, r);
@@ -1578,6 +2024,22 @@ static void runGl(const char* name, bool es) {
 			gfxDestroyProgram(c, q.textured);
 			gfxDestroyProgram(c, q.fill);
 			gfxDestroy(c);
+		}
+		testGlFailedWait();
+		int n = 1;
+		for (bool lost = true; lost && n < 200; ++n) {
+			GfxDevice* l = gfxGlCreate(&(struct GfxGlOptions) { .getProcAddress = glFunction, .log = lossLogged, .debug = true }, error, sizeof error);
+			CHECK(l, "no device: %s", error);
+			lost = lossAt(l, n);
+			int const wrong = gfxGlErrors(l);
+			gfxDestroy(l);
+			CHECK(!wrong, "loss at %d: %d GL errors", n, wrong);
+		}
+		CHECK(n > 12 && n < 200, "only %d submits and waits", n - 2);
+		printf("[%s] lost at each of %d submits and waits\n", config, n - 2);
+		testGlThread(folder);
+		if (loaded[1]) {
+			testGlBinaries(folder);
 		}
 		char command[256];
 		snprintf(command, sizeof command, "rm -rf %s", folder);
@@ -1648,7 +2110,7 @@ static VkSurfaceKHR headlessSurface(VkInstance instance, void* user) {
 
 // Draws frames into the swapchain's images and presents them, reading each one back before it goes. They
 // are green, which has the same bytes in BGRA as in RGBA. This runs with vsync, then without at another
-// size.
+// size, then on a new surface after the first is lost.
 static void testSwapchain(void) {
 	config = "swapchain";
 	void* library = dlopen("libvulkan.so.1", RTLD_NOW | RTLD_LOCAL);
@@ -1661,8 +2123,11 @@ static void testSwapchain(void) {
 	                           error, sizeof error);
 	CHECK(d, "no device with a surface: %s", error);
 	GfxReadback* r = gfxCreateReadback(d, 80 * 60 * 4);
-	int const sizes[2][2] = { { 64, 48 }, { 80, 60 } };
-	for (int s = 0; s < 2; ++s) {
+	int const sizes[3][2] = { { 64, 48 }, { 80, 60 }, { 80, 60 } };
+	for (int s = 0; s < 3; ++s) {
+		if (s == 2) {
+			gfxVkLoseSurface(d);
+		}
 		CHECK(gfxVkSwapchain(d, sizes[s][0], sizes[s][1], s == 0), "no swapchain: %s", gfxError(d));
 		for (int frame = 0; frame < 6; ++frame) {
 			GfxTexture* image = gfxVkAcquire(d);
@@ -1925,13 +2390,36 @@ static void testFrontend(void) {
 	gfxDestroy(app);
 }
 
-int main(void) {
+int main(int argc, char** argv) {
+	if (argc > 1 && !strcmp(argv[1], "--hang")) {
+		hanging = true;
+		bool const gl = argc > 2 && !strcmp(argv[2], "gl");
+#ifdef GFX_TEST_GL
+		if (gl) {
+			runGl("GLES", true);
+		}
+#endif
+		if (!gl) {
+			char error[256] = "";
+			config = "Vulkan";
+			GfxDevice* d = gfxVkCreate(&(struct GfxVkOptions) { .application = "gfx-test", .log = lossLogged }, error, sizeof error);
+			if (d) {
+				hang(d);
+				gfxDestroy(d);
+			}
+			failures += !d;
+		}
+		printf("destroyed, %d failures\n", failures);
+		return failures ? 1 : 0;
+	}
 	run("everything", false, false, false);
 	run("render passes, descriptor sets, a pipeline for each state", true, true, true);
 	run("dynamic rendering, descriptor sets, dynamic state", false, true, false);
 	run("render passes, push descriptors, dynamic state", true, false, false);
 	run("dynamic rendering, push descriptors, a pipeline for each state", false, false, true);
 	run("render passes, descriptor sets, dynamic state", true, true, false);
+	testLoss("a lost GPU", false);
+	testLoss("a lost GPU, render passes, descriptor sets, a pipeline for each state", true);
 	testCache();
 	testSwapchain();
 	testLibretro(false);

@@ -855,6 +855,201 @@ static void trdDisk(void) {
 	free(f);
 }
 
+// --- .mfm
+
+// The cells of a disk's tracks as they are, the last cylinder's missing, and spoilt ones
+static void mfmDisk(void) {
+	enum { SECTORS = 9, CYLINDERS = 3, HEADS = 2, HEADER = 19, ENTRY = 11, ROOM = 1 << 17 };
+	uint8_t* const image = noise(80 * SECTORS * 512);
+	image[0x0B] = 0;
+	struct ArqDisk* const from = arqDiskOpen(image, 80 * SECTORS * 512);
+	uint8_t* const f = calloc(1, ROOM);
+	memcpy(f, "HXCMFM", 7);
+	f[7] = CYLINDERS;
+	f[9] = HEADS;
+	f[15] = HEADER;
+	size_t size = 1024;
+	// (Each side is another of the disk's cylinders)
+	for (unsigned i = 0; i < CYLINDERS * HEADS; i++) {
+		unsigned const c = i / HEADS;
+		const struct ArqDiskTrack* const t = arqDiskTrack(from, i, 0);
+		uint32_t const bytes = c < 2 ? t->count / 8 : 0;
+		uint8_t* const e = f + HEADER + i * ENTRY;
+		e[0] = (uint8_t) c;
+		e[2] = i % HEADS;
+		for (int k = 0; k < 4; k++) {
+			e[3 + k] = (uint8_t) (bytes >> 8 * k);
+			e[7 + k] = (uint8_t) (size >> 8 * k);
+		}
+		memcpy(f + size, t->cells, bytes);
+		size += bytes;
+	}
+	struct ArqDisk* const d = arqDiskOpen(f, size);
+	check("a .mfm opens", d && arqDiskKind(d) == ARQ_DISK_MFM && arqDiskCylinders(d) == CYLINDERS && arqDiskHeads(d) == HEADS, 1);
+	int bad = 0;
+	for (unsigned i = 0; d && i < 2 * HEADS; i++) {
+		for (unsigned s = 0; s < SECTORS; s++) {
+			struct Found const a = find(arqDiskTrack(d, i / HEADS, i % HEADS), (uint8_t) (s + 1), 512, 1);
+			bad += !a.idGood || !a.dataGood || memcmp(a.bytes, image + (i * SECTORS + s) * 512, 512);
+		}
+	}
+	check("its sectors not read back", bad, 0);
+	check("a track it hasn't is unformatted", d && arqDiskTrack(d, 2, 1)->weak, 1);
+	arqDiskClose(d);
+	for (int r = 0; r < 300; r++) {
+		size_t const cut = r & 1 ? size : 1 + dice() % size;
+		uint8_t* const exact = malloc(cut);
+		memcpy(exact, f, cut);
+		for (int k = 0; k < 3; k++) {
+			size_t const at = 7 + dice() % (HEADER - 7 + CYLINDERS * HEADS * ENTRY);
+			if (at < cut) {
+				exact[at] = (uint8_t) dice();
+			}
+		}
+		struct ArqDisk* const x = arqDiskOpen(exact, cut);
+		for (unsigned c = 0; x && c < arqDiskCylinders(x); c++) {
+			arqDiskTrack(x, c, 0);
+			arqDiskTrack(x, c, 1);
+		}
+		arqDiskClose(x);
+		free(exact);
+	}
+	arqDiskClose(from);
+	free(f);
+	free(image);
+}
+
+// --- .fdi
+
+// A stream packed as Disk2FDI does, the high byte of each number and then the low, each in a tree with all 256
+static uint8_t* packBytes(uint8_t* p, const uint32_t* v, uint32_t count) {
+	for (int shift = 8; shift >= 0; shift -= 8) {
+		*p++ = (uint8_t) shift;
+		*p++ = 0;
+		uint32_t bits = 0;
+		memset(p, 0, 64);
+		// (Before each leaf, a 0 for each branch that starts there)
+		for (unsigned n = 0; n < 256; n++) {
+			unsigned branches = 8;
+			while (branches && n & ((1u << branches) - 1)) {
+				branches--;
+			}
+			bits += branches;
+			p[bits >> 3] |= (uint8_t) (0x80 >> (bits & 7));
+			bits++;
+		}
+		p += (bits + 7) / 8;
+		for (unsigned n = 0; n < 256; n++) {
+			*p++ = (uint8_t) n;
+		}
+		for (uint32_t i = 0; i < count; i++) {
+			*p++ = (uint8_t) (v[i] >> shift);
+		}
+	}
+	return p;
+}
+
+static void put3(uint8_t* p, uint32_t v) {
+	p[0] = (uint8_t) (v >> 16);
+	p[1] = (uint8_t) (v >> 8);
+	p[2] = (uint8_t) v;
+}
+
+// Two tracks and an unformatted one between, as a drive would read them: no two pulses quite where they should be, the
+// speed going up and down, and started half way round, so the index hole is in the middle
+static void fdiDisk(void) {
+	enum { SECTORS = 9, ROOM = 1 << 19 };
+	uint8_t* const image = noise(80 * SECTORS * 512);
+	image[0x0B] = 0;
+	struct ArqDisk* const from = arqDiskOpen(image, 80 * SECTORS * 512);
+	uint8_t* const f = calloc(1, ROOM);
+	memcpy(f, "Formatted Disk Image file", 25);
+	f[0x8C] = 2;
+	f[0x8F] = 2;
+	uint8_t* p = f + 0x200;
+	for (unsigned track = 0; track < 3; track += 2) {
+		const struct ArqDiskTrack* const t = arqDiskTrack(from, track, 0);
+		uint32_t* const times = calloc(2 * t->count, sizeof(*times));
+		uint32_t* const holes = times + t->count;
+		uint32_t count = 0, gone = 0;
+		int32_t moved = 0;
+		for (uint32_t i = 0; i < t->count; i++) {
+			uint32_t const n = (i + t->count / 2) % t->count;
+			gone += 134 + (i / 20000 & 1 ? 4 : 0);
+			if (t->cells[n >> 3] >> (~n & 7) & 1) {
+				int32_t const by = (int32_t) (dice() % 41) - 20;
+				times[count] = (uint32_t) ((int32_t) gone + by - moved);
+				holes[count++] = n < 2500 ? 50 : 50 << 8;
+				moved = by;
+				gone = 0;
+			}
+		}
+		times[0] += gone;
+		uint8_t* const start = p;
+		big(p, count);
+		uint8_t* const end = track ? packBytes(p + 16, times, count) : p + 16 + 4 * count;
+		for (uint32_t i = 0; i < count; i++) {
+			if (!track) {
+				big(p + 16 + 4 * i, times[i]);
+			}
+			end[2 * i] = (uint8_t) (holes[i] >> 8);
+			end[2 * i + 1] = (uint8_t) holes[i];
+		}
+		put3(p + 4, (uint32_t) (end - p - 16) | (track ? 1u << 22 : 0));
+		put3(p + 13, 2 * count);
+		uint32_t const size = (uint32_t) (end + 2 * count - start + 255) / 256;
+		f[0x98 + track * 2] = (uint8_t) (0x80 | size >> 8);
+		f[0x99 + track * 2] = (uint8_t) size;
+		p += size * 256;
+		free(times);
+	}
+	size_t const size = (size_t) (p - f);
+	check("the .fdi has room", size < ROOM, 1);
+	struct ArqDisk* const d = arqDiskOpen(f, size);
+	check("a .fdi opens", d && arqDiskKind(d) == ARQ_DISK_FDI && arqDiskCylinders(d) == 3 && arqDiskHeads(d) == 1, 1);
+	int bad = 0;
+	for (unsigned c = 0; d && c < 3; c += 2) {
+		const struct ArqDiskTrack* const t = arqDiskTrack(d, c, 0);
+		const struct ArqDiskTrack* const was = arqDiskTrack(from, c, 0);
+		check("its cells are as many", t->count, was->count);
+		// (A turn starts after the last pulse before the hole)
+		uint32_t early = 0, same = 0;
+		for (; early < 4 && same < 20000; early++) {
+			for (same = 0; same < 20000 && (t->cells[(same + early) >> 3] >> (~(same + early) & 7) & 1) == (was->cells[same >> 3] >> (~same & 7) & 1); same++) {}
+		}
+		check("from the index hole", same, 20000);
+		for (unsigned s = 0; s < SECTORS; s++) {
+			struct Found const a = find(t, (uint8_t) (s + 1), 512, 1);
+			bad += !a.idGood || !a.dataGood || memcmp(a.bytes, image + (c * SECTORS + s) * 512, 512);
+		}
+	}
+	check("its sectors not read back", bad, 0);
+	check("the one between is unformatted", d && arqDiskTrack(d, 1, 0)->weak, 1);
+	arqDiskClose(d);
+	for (int r = 0; r < 300; r++) {
+		size_t const cut = r & 1 ? size : 1 + dice() % size;
+		uint8_t* const exact = malloc(cut);
+		memcpy(exact, f, cut);
+		for (int k = 0; k < 6; k++) {
+			// (The header, the second track's trees, or anywhere)
+			size_t const at = r % 3 == 0 ? 0x8C + dice() % 24 : r % 3 == 1 ? size - (size_t) f[0x9C] % 64 * 65536 - f[0x9D] * 256u + dice() % 400 : dice() % size;
+			if (at < cut) {
+				exact[at] = (uint8_t) dice();
+			}
+		}
+		struct ArqDisk* const x = arqDiskOpen(exact, cut);
+		for (unsigned c = 0; x && c < arqDiskCylinders(x) && c < 4; c++) {
+			arqDiskTrack(x, c, 0);
+			arqDiskTrack(x, c, 1);
+		}
+		arqDiskClose(x);
+		free(exact);
+	}
+	arqDiskClose(from);
+	free(f);
+	free(image);
+}
+
 static void spoilt(void) {
 	uint8_t* const image = cpcImage();
 	uint8_t* const copy = malloc(CPC_SIZE);
@@ -2266,6 +2461,8 @@ int main(void) {
 	dmkDisk();
 	trdDisk();
 	d88Disk();
+	fdiDisk();
+	mfmDisk();
 	spoilt();
 	printf("%d checks, %d failures\n", checks, failures);
 	return failures != 0;

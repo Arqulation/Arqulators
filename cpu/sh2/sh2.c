@@ -74,6 +74,10 @@ static bool SlaveSyncs;
 // A loop's code may have changed (bit 0 the master's, 1 the slave's): set by bus accesses (the SH-2s'
 // and their DMA's) and at the start of each slice (after events).
 static uint8_t IdleDirty;
+uint8_t* sh2IdleDirtyAt(void)
+{
+	return &IdleDirty;
+}
 static void idleHook(struct Sh2* c);
 static void idleReset(void);
 static bool idleQuietIRL(struct Sh2* c, unsigned level);
@@ -151,6 +155,7 @@ void sh2Init(struct Sh2* c, unsigned which, unsigned dmaEvent, uint8_t (*exIVecF
 			sh2IcArea[h] = (uint16_t) (areas << 10);
 		}
 	}
+	c->cache_used = ~(uint64_t) 0;
 	icClear(c);
 	sh2IcOk[which] = c->ic_ok;
 	sh2IcK[which] = c->ic_k;
@@ -197,6 +202,7 @@ void sh2TruePowerOn(struct Sh2* c)
 	cacheCodeDrop(c);
 	memset(c->Cache, 0, sizeof(c->Cache));
 	memset(c->Cache_LRU, 0, sizeof(c->Cache_LRU));
+	c->cache_used = ~(uint64_t) 0;
 	c->CCRC_Replace_OR[0] = 0;
 	c->CCRC_Replace_OR[1] = 0;
 	c->CCRC_Replace_AND = 0;
@@ -434,6 +440,37 @@ static INLINE uint32_t BSC_BusRead(struct Sh2* c, uint32_t A, unsigned size, boo
 	return ret;
 }
 
+#ifdef SH2_CS0_RAM
+// BSC_BusRead() of a RAM in area 0 (sh2config.h SH2_CS0_RAM), which is 16 bits wide. Not inlined: ExtBusRead stays small.
+static NO_INLINE uint32_t ramBusRead(struct Sh2* c, uint32_t A, unsigned size, bool BurstHax)
+{
+	const void* const m = (const void*) SH7095_FastMap[A >> SH7095_EXT_MAP_GRAN_BITS];
+	int32_t t = SH7095_mem_timestamp;
+	if (!BurstHax) {
+		t += (t == c->BSC.last_mem_time) & (bool) ((c->BSC.last_mem_addr ^ A) & 0x06000000);
+	}
+	uint32_t ret, low;
+	if (size == 4) {
+		const uint32_t hi = ne16_rbo_be16(m, A & ~1u);
+		low = ne16_rbo_be16(m, (A | 2) & ~1u);
+		ret = hi << 16 | low;
+		t += 2 * SH2_CS0_RAM_CYCLES;
+	} else {
+		low = ne16_rbo_be16(m, A & ~1u);
+		ret = size == 2 ? low : (low >> ((~A & 1) << 3)) & 0xFF;
+		t += SH2_CS0_RAM_CYCLES;
+	}
+	SH7095_DB = (SH7095_DB & 0xFFFF0000) | low;
+	SH7095_mem_timestamp = t;
+	if (!BurstHax) {
+		c->BSC.last_mem_addr = A;
+		c->BSC.last_mem_type = 1;
+		c->BSC.last_mem_time = t;
+	}
+	return ret;
+}
+#endif
+
 static NO_INLINE uint32_t ExtBusRead(struct Sh2* c, uint32_t A, unsigned size, bool BurstHax)
 {
 	c->park_ops++;
@@ -445,11 +482,41 @@ static NO_INLINE uint32_t ExtBusRead(struct Sh2* c, uint32_t A, unsigned size, b
 	if (!BurstHax) {
 		c->DMA_PenaltyKludgeAccum += c->DMA_PenaltyKludgeAmount;
 	}
+#ifdef SH2_CS0_RAM
+	if (SH2_CS0_RAM(A)) {
+		return ramBusRead(c, A, size, BurstHax);
+	}
+#endif
 	return BSC_BusRead(c, A, size, BurstHax, NULL);
 }
 
 #ifdef SH2_SYNC_WRITE
 static NO_INLINE void syncSlave(void);
+#endif
+
+static INLINE uint32_t typeMask(unsigned size)
+{
+	return size == 4 ? 0xFFFFFFFF : size == 2 ? 0xFFFF : 0xFF;
+}
+
+#ifdef SH2_DIRECT_WRITE
+// The bus's part of a write to where the machine takes it in one step (sh2config.h SH2_DIRECT_WRITE).
+static INLINE void directBusWrite(struct Sh2* c, uint32_t A, uint32_t V, unsigned size)
+{
+	c->park_ops++;
+	IdleDirty = 3;
+	int32_t t = MAX(SH7095_mem_timestamp, c->timestamp);
+	c->DMA_PenaltyKludgeAccum += c->DMA_PenaltyKludgeAmount;
+	t += (t == c->BSC.last_mem_time) & c->BSC.last_mem_type;
+	const uint32_t shift = ((A & 3) ^ (4 - size)) << 3;
+	SH7095_DB = (SH7095_DB & ~(typeMask(size) << shift)) | V << shift;
+	t = SH2_DIRECT_WRITE_AT(A, V, size, t);
+	SH7095_mem_timestamp = t;
+	c->BSC.last_mem_addr = A & 0x07FFFFFF;
+	c->BSC.last_mem_type = 0;
+	c->BSC.last_mem_time = t;
+	c->write_finish_timestamp = t;
+}
 #endif
 
 static NO_INLINE void ExtBusWrite(struct Sh2* c, uint32_t A, uint32_t V, unsigned size)
@@ -461,6 +528,13 @@ static NO_INLINE void ExtBusWrite(struct Sh2* c, uint32_t A, uint32_t V, unsigne
 		} else if (SlaveSyncs || SH2_SYNC_READ) {
 			syncSlave();
 		}
+	}
+#endif
+#ifdef SH2_DIRECT_WRITE
+	// (Through the cache too: its line is brought up to date by now, and the bus takes the write the same.)
+	if (SH2_DIRECT_WRITE(A | 0x20000000) && !Sync) {
+		directBusWrite(c, A, V, size);
+		return;
 	}
 #endif
 	c->park_ops++;
@@ -1820,6 +1894,7 @@ static INLINE void Cache_WriteAddressArray(struct Sh2* c, uint32_t A, uint32_t V
 	const unsigned way = (c->CCR >> 6) & 0x3;
 	const unsigned ena = (A >> 4) & 0x3F;
 	icClear(c);
+	c->cache_used |= (uint64_t) 1 << ena;
 	c->Cache[ena].Tag[way] = (A & (0x7FFFFu << 10)) | (!(A & 0x4));
 	c->Cache_LRU[ena] = (V >> 4) & 0x3F;
 }
@@ -1850,7 +1925,9 @@ static INLINE void icDrop(struct Sh2* c, unsigned s)
 
 static void icClear(struct Sh2* c)
 {
-	for (unsigned s = 0; s < 64; s++) {
+	// (Lines are only noted in sets with one filled.)
+	for (uint64_t m = c->cache_used; m; m &= m - 1) {
+		const unsigned s = (unsigned) __builtin_ctzll(m);
 		icDrop(c, s);
 		for (unsigned k = 0; k < 4; k++) {
 			c->ic_way[s][k] = 1;
@@ -1911,11 +1988,6 @@ static INLINE uint32_t FetchLine(struct Sh2* c, uint32_t A)
 	return FetchLineLookup(c, A);
 }
 
-static INLINE uint32_t typeMask(unsigned size)
-{
-	return size == 4 ? 0xFFFFFFFF : size == 2 ? 0xFFFF : 0xFF;
-}
-
 // MemRead's regions 2 to 7: the cache's purge, address and data arrays, and the on-chip registers.
 static NO_INLINE uint32_t cacheRegRead(struct Sh2* c, uint32_t A, uint32_t unmasked_A, unsigned size)
 {
@@ -1961,6 +2033,7 @@ static NO_INLINE int cacheFill(struct Sh2* c, uint32_t A, int isInstr)
 	}
 	// Load the cache line.
 	cent->Tag[way_match] = ATM;
+	c->cache_used |= (uint64_t) 1 << ((A >> 4) & 0x3F);
 	c->ic_way[(A >> 4) & 0x3F][way_match] = 1;
 	sh2CacheWrite(c->which, way_match, (A >> 4) & 0x3F, 0xFF);
 	ExitResume(c);
@@ -2142,12 +2215,15 @@ static void SetCCR(struct Sh2* c, uint8_t V)
 		c->jit_drop = 1;
 	}
 	if (V & CCR_CP) {
-		for (unsigned entry = 0; entry < 64; entry++) {
+		// (The other sets are as the last purge left them.)
+		for (uint64_t m = c->cache_used; m; m &= m - 1) {
+			const unsigned entry = (unsigned) __builtin_ctzll(m);
 			c->Cache_LRU[entry] = 0;
 			for (unsigned way = 0; way < 4; way++) {
 				c->Cache[entry].Tag[way] |= 1;  // Set the invalid bit.
 			}
 		}
+		c->cache_used = 0;
 		V &= ~CCR_CP;
 	}
 	c->CCR = V;
@@ -2599,6 +2675,9 @@ static bool stormHandler(const struct Sh2* c, uint32_t A)
 	const uintptr_t m = SH2_FETCH_MAP(c, A);
 	return !(A & 1) && *(const uint16_t*) (m + A) == 0x002B && *(const uint16_t*) (m + A + 2) == 0x0009;
 }
+
+// Whether a register may still be waiting for what was loaded into it (for the quick loop to say no early).
+#define SH2_WB_DUE true
 
 // One step; sel: the op to run (a constant, for the recompiler's per-op handlers), or 0x100 for the
 // one in Pipe_ID (the interpreter; it looks again after a spurious exception, SPEPRecover).
@@ -3060,6 +3139,7 @@ void sh2StateAction(struct Sh2* c, SH2_STATE* sm, bool load)
 	SH2_STATE_BYTES(sm, load, c, offsetof(struct Sh2, which));
 	if (load) {
 		loadedCheck(c);
+		c->cache_used = ~(uint64_t) 0;
 		SetCCR(c, c->CCR);
 		icClear(c);
 		if (c == &CPU[1]) {
@@ -3129,19 +3209,7 @@ static INLINE bool directWrite(struct Sh2* c, uint32_t A, uint32_t V, unsigned s
 	if (SH2_DIRECT_WRITE(A) && !(A & (size - 1)) && !Sync) {
 		V &= typeMask(size);
 		c->MA_until = MAX(MAX(c->MA_until, c->timestamp + 1), c->write_finish_timestamp + 1);
-		c->park_ops++;
-		IdleDirty = 3;
-		int32_t t = MAX(SH7095_mem_timestamp, c->timestamp);
-		c->DMA_PenaltyKludgeAccum += c->DMA_PenaltyKludgeAmount;
-		t += (t == c->BSC.last_mem_time) & c->BSC.last_mem_type;
-		const uint32_t shift = ((A & 3) ^ (4 - size)) << 3;
-		SH7095_DB = (SH7095_DB & ~(typeMask(size) << shift)) | V << shift;
-		t = SH2_DIRECT_WRITE_AT(A, V, size, t);
-		SH7095_mem_timestamp = t;
-		c->BSC.last_mem_addr = A & 0x07FFFFFF;
-		c->BSC.last_mem_type = 0;
-		c->BSC.last_mem_time = t;
-		c->write_finish_timestamp = t;
+		directBusWrite(c, A, V, size);
 		return true;
 	}
 #else
@@ -3969,6 +4037,12 @@ static INLINE bool pollTimed(uint32_t A)
 
 void sh2JitPoll(struct Sh2* c, uint32_t head, uint32_t A)
 {
+#ifdef SH2_POLL_TIMED_WORD
+	if (SH2_MODE == SH2_MODE_TURBO && pollTimed(A)) {
+		sh2JitSpin(c, head, 0);
+		return;
+	}
+#endif
 	const unsigned w = c->which;
 	__typeof__(&PollRound[0]) const P = &PollRound[w];
 	const int32_t at = c->timestamp, other = CPU[w ^ 1].timestamp, D = at - P->at;
@@ -4052,7 +4126,8 @@ void sh2JitPoll(struct Sh2* c, uint32_t head, uint32_t A)
 // slave takes from reading an entry to reading where the list ends. Turbo leaves out most waits for
 // memory, so there the master needs a third of the time, and a turn long enough to hold it all lets the
 // slave take the old entry with the new end, and a parameter for a command. (Compiled code won't do: a
-// block of it can hold it all, whatever the turn.)
+// block of it can hold it all, whatever the turn.) They end early once the slave is back waiting for its
+// next signal (sh2JitSpin, emitPollSkip): it's done with the list then.
 enum { CLOSE_TURN = 64, CLOSE_CYCLES = 2048, CLOSE_TURN_TURBO = 8, CLOSE_SLOW = 3 };
 
 static inline int32_t closeTurn(int32_t turn)
@@ -4135,7 +4210,78 @@ static NO_INLINE int32_t runTurns(const int32_t* next_event_ts, const int32_t tu
 static uint32_t JitLastPC[2];
 static unsigned MasterAway;
 
-#ifdef SH2_POLL_PORTS
+#ifdef SH2_QUICK
+static bool haltSkip(struct Sh2* c, int32_t until, bool ticks);
+#ifdef __clang__
+// (Its look for variables used before they're set takes gigabytes over that many labels jumped to by address.)
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wuninitialized"
+#pragma clang diagnostic ignored "-Wconditional-uninitialized"
+#endif
+#include "sh2quick.inc"
+#ifdef __clang__
+#pragma clang diagnostic pop
+#endif
+
+// runTurns() with the quick loop, for Fast and Turbo: the plain steps are left to a CPU that's being looked at
+// for a wait loop.
+static NO_INLINE int32_t quickTurns(const int32_t* next_event_ts, const int32_t turn)
+{
+	struct Sh2* const m = &CPU[0];
+	struct Sh2* const s = &CPU[1];
+	int32_t eff_ts;
+	IdleDirty = 3;
+	MasterTried = false;
+	do {
+		const bool close = m->timestamp < m->jit_close_until;
+		const int32_t start = m->timestamp;
+		const int32_t until = MIN(*next_event_ts, start + (close ? closeTurn(turn) : turn));
+		do {
+			if (LIKELY(IdleMode[0] != IDLE_DETECT)) {
+				sh2Quick(m, until, next_event_ts);
+				continue;
+			}
+			sh2StepCpu(m);
+			if (UNLIKELY(m->DMA_PenaltyKludgeAccum)) {
+				m->timestamp += m->DMA_PenaltyKludgeAccum;
+				m->DMA_PenaltyKludgeAccum = 0;
+			}
+			if (IdleMode[0] == IDLE_DETECT || (IdleMode[0] && m->PC == Idle[0].head && !MasterTried)) {
+				masterIdle(*next_event_ts);
+			}
+			if (UNLIKELY(!--IdleTick)) {
+				idleTick();
+			}
+		} while (m->timestamp < until && SH7095_mem_timestamp < *next_event_ts);
+		if (UNLIKELY(close) && SH2_MODE == SH2_MODE_TURBO) {
+			m->timestamp += closeCharge(start);
+		}
+		if (LIKELY(IdleMode[1] == IDLE_ON && !(IdleDirty & 2) && m->timestamp < Park.limit)) {
+			Park.target = m->timestamp;
+		} else if (m->timestamp > s->timestamp) {
+			const int32_t bus = SH7095_mem_timestamp;
+			SH7095_mem_timestamp = s->timestamp;
+			if (LIKELY(!IdleMode[1])) {
+				while (s->timestamp < m->timestamp) {
+					sh2Quick(s, m->timestamp, NULL);
+				}
+			} else {
+				parkAfterMaster(false);
+			}
+			SH7095_mem_timestamp = MAX(bus, SH7095_mem_timestamp);
+		}
+		eff_ts = m->timestamp;
+		if (SH7095_mem_timestamp > eff_ts) {
+			eff_ts = SH7095_mem_timestamp;
+		} else {
+			SH7095_mem_timestamp = eff_ts;
+		}
+	} while (LIKELY(eff_ts < *next_event_ts));
+	return eff_ts;
+}
+#endif
+
+#ifdef SH2_SPINS
 void sh2SpinSpan(struct Sh2* c, uint32_t lo, uint32_t hi)
 {
 	if (hi - lo > IDLE_WINDOW && !IdleMode[c->which]) {
@@ -4159,6 +4305,9 @@ void sh2FrameStart(void)
 	MasterAway = 0;
 	IdleTick = 1;
 	CPU[1].jit_again = NULL;
+#ifdef SH2_PARKS
+	sh2SpinLeave();
+#endif
 }
 
 static void jitIdleTick(void)
@@ -4353,6 +4502,11 @@ static inline __attribute__((always_inline)) int32_t jitTurnsMode(const int32_t*
 			}
 			if (LIKELY(!IdleMode[1])) {
 				while (LIKELY(m->timestamp > CPU[1].timestamp)) {
+#ifdef SH2_PARKS
+					if (turbo && sh2SpinStays(&CPU[1], m->timestamp)) {
+						break;
+					}
+#endif
 					if (UNLIKELY(((CPU[1].Pipe_ID >> 24) | 0x80) == 0xFF) && SH2_STORMS && sh2SlaveStorm(m->timestamp)) {
 						break;
 					}
@@ -4391,6 +4545,11 @@ int32_t sh2RunSlice(const int32_t* next_event_ts)
 	Sync = SH2_MODE == SH2_MODE_EXACT;
 	TurnIc = SH2_MODE == SH2_MODE_BALANCED;
 	if (!Sync) {
+#ifdef SH2_QUICK
+		if (!sh2JitOn && !TurnIc) {
+			return quickTurns(next_event_ts, SH2_TURN());
+		}
+#endif
 		return sh2JitOn ? (SH2_MODE == SH2_MODE_TURBO ? jitTurnsTurbo : jitTurns)(next_event_ts, SH2_TURN()) : runTurns(next_event_ts, SH2_TURN());
 	}
 	// Exact (Mednafen's loop with instruction-cache emulation): a master step, then the slave up to

@@ -25,6 +25,13 @@ target_compile_options(migrate-test PRIVATE -Wall -Wextra)
 target_link_libraries(migrate-test arqulators-libretro)
 add_test(NAME migrate COMMAND migrate-test)
 
+# The options a core reads, kept until the frontend changes one (tests/optionstest.c).
+add_executable(optionstest optionstest.c)
+set_target_properties(optionstest PROPERTIES C_STANDARD 11)
+target_compile_options(optionstest PRIVATE -Wall -Wextra)
+target_link_libraries(optionstest arqulators-libretro)
+add_test(NAME options COMMAND optionstest)
+
 # The 68000 (cpu/m68k) run for a million instructions on random memory: its registers at the end and the
 # hash of every read, write and clock on the way. It is built both ways and must give the one result: with
 # its instructions all inlined into one function (which takes the compiler about 1.2 GB at -O1 and more
@@ -77,6 +84,21 @@ set_target_properties(mcs48test PROPERTIES C_STANDARD 11)
 target_compile_options(mcs48test PRIVATE -Wall -Wextra -Wno-unused-function -O1)
 target_link_libraries(mcs48test arqulators-mcs48)
 add_test(NAME mcs48-manual COMMAND mcs48test)
+
+# The V810 against NEC's manual, its bit strings against a plain way and its floating point against wider arithmetic
+# (tests/v810test.c).
+add_executable(v810test v810test.c)
+set_target_properties(v810test PROPERTIES C_STANDARD 11)
+target_compile_options(v810test PRIVATE -Wall -Wextra -Wno-unused-function -O2)
+target_link_libraries(v810test arqulators-v810 m)
+add_test(NAME v810-manual COMMAND v810test)
+
+# The V810's recompiler against its instructions, by random programs in a small machine (tests/v810jittest.c).
+add_executable(v810jittest v810jittest.c)
+set_target_properties(v810jittest PROPERTIES C_STANDARD 11)
+target_compile_options(v810jittest PRIVATE -Wall -Wextra -Wno-unused-function -O2)
+target_link_libraries(v810jittest arqulators-v810)
+add_test(NAME v810-recompiler COMMAND v810jittest)
 
 # The R800 against a turbo R's own times (tests/r800test.c).
 add_executable(r800test r800test.c)
@@ -174,6 +196,14 @@ add_test(NAME opn-ym3438 COMMAND opnfuzz-ym3438 1 1000000)
 set_tests_properties(opn-ym3438 PROPERTIES PASS_REGULAR_EXPRESSION "1000000 0 -32 d729f8a58f789a66")
 target_compile_definitions(opnfuzz-opnb PRIVATE OPN_OPNB=1 OPN_CHANNELS=0x36 OPN_DAC=0)
 add_test(NAME opn-opnb COMMAND opnfuzz-opnb 1 1000000)
+
+# AArch64's operations as x86-64 code (emit/x64a64.h), each held against what AArch64 has it do.
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
+	add_executable(x64a64test x64a64test.c)
+	set_target_properties(x64a64test PROPERTIES C_STANDARD 11 C_EXTENSIONS ON)
+	target_compile_options(x64a64test PRIVATE -Wall -Wextra -O1)
+	add_test(NAME x64a64 COMMAND x64a64test)
+endif()
 set_tests_properties(opn-opnb PROPERTIES PASS_REGULAR_EXPRESSION "1000000 0 0 5bc0d547fe4617ab")
 
 # The OPLL (snd/opll) as a YM2413 and as the VRC7's: against the YM2413 Application Manual's tables and
@@ -272,6 +302,16 @@ target_compile_options(armv3test PRIVATE -Wall -Wextra -Wno-unused-function -O1)
 target_link_libraries(armv3test arqulators-arm)
 add_test(NAME armv3 COMMAND armv3test)
 
+# The same CPU's block loads with the base in the list, as ARMv4T and as ARMv5TE (tests/armblocktest.c).
+foreach(v5te 0 1)
+	add_executable(armblocktest-v5te${v5te} armblocktest.c)
+	set_target_properties(armblocktest-v5te${v5te} PROPERTIES C_STANDARD 11)
+	target_compile_options(armblocktest-v5te${v5te} PRIVATE -Wall -Wextra -Wno-unused-function -O1)
+	target_compile_definitions(armblocktest-v5te${v5te} PRIVATE ARM_V5TE=${v5te})
+	target_link_libraries(armblocktest-v5te${v5te} arqulators-arm)
+	add_test(NAME armblock-v5te${v5te} COMMAND armblocktest-v5te${v5te})
+endforeach()
+
 # The AY-3-8910 (snd/ay8910) and AY-3-8914: Skip, which takes steps in runs, against Step taking them one at
 # a time, for a million runs between random register writes (tests/ayskip.c).
 foreach(form ayskip ayskip-8914)
@@ -297,6 +337,13 @@ target_compile_definitions(sp0256test-wide PRIVATE SP0256_SPB640=0 SP0256_WIDE=1
 set(ARQULATORS_SP0256_012 "" CACHE FILEPATH "The SP0256-012's 2 KiB ROM, for the sp0256 tests")
 add_test(NAME sp0256 COMMAND sp0256test ${ARQULATORS_SP0256_012})
 add_test(NAME sp0256-wide COMMAND sp0256test-wide ${ARQULATORS_SP0256_012})
+
+# The ADSP-2105 and 2181 (cpu/adsp21xx): by hand, and random programs with their waits skipped and run (tests/adsp21test.c).
+add_executable(adsp21test adsp21test.c)
+set_target_properties(adsp21test PROPERTIES C_STANDARD 11)
+target_compile_options(adsp21test PRIVATE -Wall -Wextra -O2)
+target_link_libraries(adsp21test arqulators-adsp21xx)
+add_test(NAME adsp21 COMMAND adsp21test)
 
 # The MSM6295 (snd/msm6295) on a made-up sample ROM (tests/msm6295play.h): by hand, then given random
 # commands for a million samples, in runs and one at a time, what it gave when it was made, which was the
@@ -369,7 +416,8 @@ add_test(NAME cpu-states COMMAND cpustatefuzz 1 300)
 
 # Disc images made to break disc/'s readers (tests/discfuzz.c): too many files in a cue sheet, a track
 # with no file, a .ccd that names its track again and again, lists that name themselves, a CHD whose hunks
-# aren't whole frames, a zip whose Zip64 size is past what an int64_t holds; and a good image of each kind.
+# aren't whole frames, a zip whose Zip64 size is past what an int64_t holds, .pbp tables that place their
+# audio tracks past the image or all at one start; and a good image of each kind.
 add_executable(discfuzz discfuzz.c)
 set_target_properties(discfuzz PROPERTIES C_STANDARD 11)
 target_compile_options(discfuzz PRIVATE -Wall -Wextra -O1)
@@ -441,6 +489,17 @@ add_executable(mc6845test mc6845test.c)
 target_compile_options(mc6845test PRIVATE -Wall -Wextra)
 target_link_libraries(mc6845test arqulators-mc6845)
 add_test(NAME mc6845 COMMAND mc6845test)
+# And interlaced, with the registers the BBC Micro's firmware gives it (tests/mc6845interlacetest.c)
+add_executable(mc6845interlacetest mc6845interlacetest.c)
+target_compile_options(mc6845interlacetest PRIVATE -Wall -Wextra)
+target_compile_definitions(mc6845interlacetest PRIVATE MC6845_INTERLACE=1)
+target_link_libraries(mc6845interlacetest arqulators-mc6845)
+add_test(NAME mc6845-interlace COMMAND mc6845interlacetest)
+add_executable(mc6845fieldstest mc6845interlacetest.c)
+target_compile_options(mc6845fieldstest PRIVATE -Wall -Wextra)
+target_compile_definitions(mc6845fieldstest PRIVATE MC6845_INTERLACE=2)
+target_link_libraries(mc6845fieldstest arqulators-mc6845)
+add_test(NAME mc6845-fields COMMAND mc6845fieldstest)
 
 # The Z80's CTC and DMA (tests/z80iotest.c)
 add_executable(z80iotest z80iotest.c)
@@ -470,3 +529,10 @@ add_test(NAME sid COMMAND sidtest 40)
 add_executable(v9990test v9990test.c)
 target_link_libraries(v9990test arqulators-v9990)
 add_test(NAME v9990 COMMAND v9990test 1)
+
+# The on-screen keyboard: two thumbs, one highlight, its states and older ones (tests/osktest.c).
+add_executable(osktest osktest.c)
+set_target_properties(osktest PROPERTIES C_STANDARD 11)
+target_compile_options(osktest PRIVATE -Wall -Wextra)
+target_link_libraries(osktest arqulators-libretro)
+add_test(NAME osk COMMAND osktest)

@@ -7,8 +7,8 @@
 // Mitsubishi's M37702: a 65816 that never leaves its native mode, with a second accumulator, multiplication,
 // division, bit instructions and eight levels of interrupts; with 512 bytes of RAM, nine ports, eight timers and
 // a converter for eight levels inside. Namco has it on its boards as the C69, C70, C75 and C76, which look after
-// the switches and the sound. Its serial ports send nothing here, and of its timers' ways to count there are the
-// clock and a pin.
+// the switches and the sound. Its serial ports pass their bytes to the board, which says when each has gone and
+// hands it what comes in (the timing is the board's); of its timers' ways to count there are the clock and a pin.
 //
 // From arqCADE, for its Namco boards and arqPSX's. Its steps are in m37702.inc, which each emulator includes in one
 // file of its own, after it defines:
@@ -48,7 +48,7 @@ struct M37702 {        // part of a board's state
 	uint8_t waits;       // 1 for an interrupt, 2 for ever
 	uint8_t held;        // in reset, or halted
 	uint8_t likeMame;    // M37702_LIKE_MAME: its timers end a hair early and go on when they are stopped, and a product is never negative
-	uint8_t spare[2];
+	uint8_t got[2];      // what each serial port last received
 	uint8_t ram[0x200];  // from 80 on
 };
 struct M37702Bus {
@@ -60,6 +60,7 @@ struct M37702Bus {
 	uint8_t (*in)(unsigned port);
 	void (*out)(unsigned port, uint8_t data, uint8_t driven);
 	uint16_t (*level)(unsigned input);
+	void (*send)(unsigned serial, uint8_t data);  // a byte to send; the board calls Sent when it has gone. None: it goes at once
 };
 
 #ifdef M37702_NAME
@@ -74,6 +75,8 @@ static inline void M37702_NAME(Ask)(struct M37702* p, enum M37702Ask what) {
 	p->looks = 1;
 }
 void M37702_NAME(Tick)(struct M37702* p, unsigned timer);  // its pin rises
+void M37702_NAME(Sent)(struct M37702* p, unsigned serial);  // the byte that port sent has gone
+void M37702_NAME(Got)(struct M37702* p, unsigned serial, uint8_t data);  // a byte that port has received
 void M37702_NAME(Frame)(struct M37702* p, int64_t cycles);
 void M37702_NAME(Loaded)(struct M37702* p);
 #endif

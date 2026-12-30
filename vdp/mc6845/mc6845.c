@@ -17,8 +17,20 @@ void mc6845Power(struct Mc6845* c, unsigned type) {
 
 void mc6845Write(struct Mc6845* c, uint8_t value) {
 	// R16 and R17, the light pen's, are only read
+	if (c->type == MC6845_UM6845R) {
+		if (c->address == 5 && !c->regs[5] && value & 31 && c->column == c->regs[0]) {
+			// Lines asked for in a line's last character: "rupture for dummies"
+			c->matched |= MC6845_FRESH | MC6845_PARITY;
+		} else if (c->address == 8 && (value & 3) == 3 && c->regs[9] & 1) {
+			c->frames &= (uint8_t) ~1u;
+		}
+	}
 	if (c->address < 16) {
 		c->regs[c->address] = value & kept[c->address];
+	}
+	if (c->type == MC6845_MC6845 && (c->address == 4 || c->address == 9) && !(c->matched & MC6845_CLOSED) && !c->hsync && !c->adjusting &&
+		c->row == c->regs[4] && mc6845Last(c)) {
+		c->matched |= MC6845_DECIDED;
 	}
 }
 
@@ -57,4 +69,17 @@ void mc6845Loaded(struct Mc6845* c) {
 	c->vsyncCount &= 15;
 	c->start &= 0x3FFF;
 	c->next &= 0x3FFF;
+	if (c->type == MC6845_HD6845S && c->column > 1 && !(c->matched & MC6845_COUNTS)) {
+		// From before Hitachi's decided early in a line how it ends: what it would have by now
+		c->matched |= MC6845_COUNTS | (c->column > 2 ? MC6845_MAY_SYNC : 0);
+		if (!c->adjusting && c->row == c->regs[4] && mc6845Last(c)) {
+			if (c->column == 2) {
+				c->matched |= MC6845_UNSETTLED;
+			} else if ((c->regs[5] + mc6845Field(c)) & 31) {
+				c->adjusting = 1;
+			} else {
+				c->matched |= MC6845_LAST;
+			}
+		}
+	}
 }

@@ -16,6 +16,7 @@
 #include <unistd.h>
 #include "inplace.h"
 #include "unpack.h"
+#include "../common/funopen64.h"
 
 struct Archive {
 	char path[4096];
@@ -123,6 +124,11 @@ struct Archive* archiveOpen(const char* path, enum ArchiveMode mode, const char*
 		}
 		mode = ARCHIVE_RAM;
 	}
+	// Without /dev/shm (Android, macOS) there's no folder in RAM, so RAM is compressed RAM.
+	struct statvfs shm;
+	if (mode == ARCHIVE_RAM && statvfs("/dev/shm", &shm)) {
+		mode = ARCHIVE_RAM_COMPRESSED;
+	}
 	// A .7z's disc is decoded whole into memory first, wherever it then goes
 	uint64_t decode = hasExtension(path, ".7z") ? a->size : 0, spare = 256ull << 20, available = unpackMemoryAvailable();
 	bool ram = mode != ARCHIVE_STORAGE;
@@ -152,7 +158,6 @@ struct Archive* archiveOpen(const char* path, enum ArchiveMode mode, const char*
 	}
 	const char* base = "/dev/shm";
 	if (ram) {
-		struct statvfs shm;
 		uint64_t shmFree = !statvfs("/dev/shm", &shm) ? (uint64_t) shm.f_bavail * shm.f_frsize : 0;
 		if (a->size > shmFree) {
 			snprintf(error, errorSize, "Not enough RAM for this archive's disc (it needs %u MB, %u MB are free). Convert it to CHD, or unpack archives to storage",
@@ -233,8 +238,8 @@ static int readerClose(void* cookie) {
 	return 0;
 }
 
-#ifdef __ANDROID__
-// (Android has fopencookie only from API 32, funopen64 from 24)
+#if defined(__ANDROID__) || defined(__APPLE__)
+// (Android has fopencookie only from API 32, funopen64 from 24; macOS and iOS have only funopen)
 static int readerRead64(void* cookie, char* buf, int n) {
 	return (int) readerRead(cookie, buf, (size_t) n);
 }
@@ -249,7 +254,7 @@ static FILE* readerOpen(struct InPlaceFile* file) {
 	struct Reader* r = calloc(1, sizeof *r);
 	if (!r) return NULL;
 	r->file = file;
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(__APPLE__)
 	FILE* f = funopen64(r, readerRead64, NULL, readerSeek64, readerClose);
 #else
 	cookie_io_functions_t io = { readerRead, NULL, readerSeek, readerClose };

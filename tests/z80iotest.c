@@ -126,6 +126,13 @@ static void timers(void) {
 	CHECK(z80CtcAsks(&c) == 0x5A && rises == 10 && pulses == 10);
 	z80CtcTaken(&c);
 	CHECK(z80CtcAsks(&c) == -1);
+	z80CtcTo(&c, 1761, output);           // one that comes while the last is being served is lost
+	CHECK(z80CtcAsks(&c) == -1 && rises == 11);
+	z80CtcReturned(&c);
+	CHECK(z80CtcAsks(&c) == -1);
+	z80CtcTo(&c, 1921, output);           // and the next isn't
+	CHECK(z80CtcAsks(&c) == 0x5A);
+	z80CtcTaken(&c);
 	z80CtcReturned(&c);
 	z80CtcWrite(&c, 3, 0xD5, 1601);       // a counter of 2 rising edges
 	z80CtcWrite(&c, 3, 2, 1601);

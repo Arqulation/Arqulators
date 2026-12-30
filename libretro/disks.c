@@ -31,6 +31,7 @@ static retro_log_printf_t log_cb;
 static struct DisksGame how;
 static struct Image images[DISKS_MOST];
 static unsigned count, ofGame, inserted;
+static unsigned starter;   // the one of the game's that starts it
 static bool out, turned;
 static struct ArqDisk* beside[DISKS_MORE_MOST];   // what's in the drives after the first
 static unsigned chosen[DISKS_MORE_MOST];         // and what disksBeside asked for
@@ -196,6 +197,14 @@ static uint8_t* folderDisk(const char* path) {
 		return NULL;
 	}
 	memcpy(disk, b, how.blankSize);
+	// MSX-DOS 2 tells disks from each other by a number in the boot sector, so each folder has its own
+	if (!memcmp(disk + 0x20, "VOL_ID", 6)) {
+		uint32_t hash = 2166136261u;
+		for (const char* c = path_basename(path); *c; c++) {
+			hash = (hash ^ (uint8_t) *c) * 16777619u;
+		}
+		put32(disk + 0x27, hash & 0x7F7F7F7F);
+	}
 	qsort(files, found, sizeof(*files), byFileName);
 	unsigned const last = (unsigned) ((how.blankSize - data) / each) + 2;
 	unsigned next = 2;
@@ -440,10 +449,18 @@ static void insertNow(void) {
 	how.insert(first, in ? images[inserted].side : 0);
 	unsigned disks = 0;
 	struct ArqDisk* now[DISKS_MORE_MOST] = { NULL };
-	for (unsigned i = 0; i < count; i++) {
+	struct ArqDisk* after = NULL;   // the game's disk after those
+	for (unsigned n = 0; n < count; n++) {
+		unsigned const i = n < ofGame ? (n + starter) % ofGame : n;
 		if (owns(i) && disks++ && disks <= how.more + 1 && !chosen[disks - 2]) {
 			now[disks - 2] = images[i].disk;
+		} else if (n < ofGame && owns(i) && disks == how.more + 2) {
+			after = images[i].disk;
 		}
+	}
+	// (Where the disk that starts gives way to the one that was beside it, the one after that goes there)
+	for (unsigned d = 0; d < how.more && how.starts && first; d++) {
+		now[d] = now[d] == first ? after : now[d];
 	}
 	for (unsigned d = 0; d < how.more; d++) {
 		now[d] = !chosen[d] ? now[d] : chosen[d] <= count ? images[chosen[d] - 1].disk : NULL;
@@ -640,6 +657,7 @@ static bool replace(unsigned index, const struct retro_game_info* info) {
 		memmove(&images[index], &images[index + 1], (count - index - 1) * sizeof(*images));
 		memset(&images[--count], 0, sizeof(*images));
 		inserted -= inserted > index;
+		starter -= starter > index;
 		insertNow();
 		return true;
 	}
@@ -732,6 +750,14 @@ bool disksOpen(retro_environment_t environment, retro_log_printf_t log, const st
 			const char* const inner = strchr(images[i].path, '#');
 			inserted = inner && !strcmp(inner, hash) ? i : inserted;
 		}
+		unsigned most = 0;
+		for (unsigned i = 0; !hash && how.starts && i < count; i++) {
+			unsigned const good = owns(i) ? how.starts(images[i].disk, images[i].label) : 0;
+			if (good > most) {
+				most = good;
+				inserted = starter = i;
+			}
+		}
 		if (count == 1 || (count == 2 && !owns(1))) {
 			snprintf(first, sizeof(first), "%.*s", hash ? (int) (hash - path) : (int) strlen(path), path);
 			addOthers(first);
@@ -741,12 +767,6 @@ bool disksOpen(retro_environment_t environment, retro_log_printf_t log, const st
 	}
 	if (!count) {
 		return false;
-	}
-	for (unsigned i = 1; how.starts && !hash && !how.starts(images[0].disk) && i < count; i++) {
-		if (owns(i) && how.starts(images[i].disk)) {
-			inserted = i;
-			break;
-		}
 	}
 	ofGame = how.blankAlone ? 0 : count;
 	if (how.blank) {
@@ -801,7 +821,7 @@ void disksForget(void) {
 		}
 	}
 	memset(images, 0, sizeof(images));
-	count = ofGame = inserted = 0;
+	count = ofGame = inserted = starter = 0;
 	out = turned = false;
 	room = 0;
 	keptCrc = 0;

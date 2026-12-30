@@ -327,7 +327,7 @@ static const char* optionValue(const char* key);
 
 // Link Mode: a core without the option has one console, which the players share, as Off.
 static const char* linkValue(void) {
-	return optionFind(APP_ID "_link_mode") ? optionValue(APP_ID "_link_mode") : "off";
+	return optionFind(CORE_KEY("_link_mode")) ? optionValue(CORE_KEY("_link_mode")) : "off";
 }
 
 const char* const netLinkNames[] = { "Together", "Separate", "Off" };
@@ -402,9 +402,9 @@ static const char* baseName(const char* path) {
 // This device's own save settings and save actions, which a host doesn't choose: they don't change
 // how the game runs, only this device's save files.
 static bool ownOption(const char* key) {
-	static const char* const own[] = {
-		APP_ID "_back_up_save", APP_ID "_load_save", APP_ID "_load_into", APP_ID "_send_save", APP_ID "_receive_into", APP_ID "_keep_progress", APP_ID "_player1_saves",
-		APP_ID "_keep_saves", APP_ID "_list_saves", APP_ID "_safe_saves",
+	const char* const own[] = {
+		CORE_KEY("_back_up_save"), CORE_KEY("_load_save"), CORE_KEY("_load_into"), CORE_KEY("_send_save"), CORE_KEY("_receive_into"), CORE_KEY("_keep_progress"), CORE_KEY("_player1_saves"),
+		CORE_KEY("_keep_saves"), CORE_KEY("_list_saves"), CORE_KEY("_safe_saves"),
 	};
 	for (size_t i = 0; i < sizeof(own) / sizeof(*own); ++i) {
 		if (!strcmp(key, own[i])) {
@@ -416,7 +416,7 @@ static bool ownOption(const char* key) {
 
 // Player 2's game is a path on the host; here it is the game of the same name beside this device's.
 static bool localSecondGame(const char* hostValue, const char** value) {
-	struct Option* o = optionFind(APP_ID "_player2_game");
+	struct Option* o = optionFind(CORE_KEY("_player2_game"));
 	*value = hostValue;
 	if (!o || hostValue[0] != '/') {
 		return true;
@@ -442,7 +442,7 @@ static bool linkMode(const char* mode) {
 	if (!strcmp(linkValue(), mode) && !strcmp(linkStarted, mode)) {
 		return false;
 	}
-	setOption(APP_ID "_link_mode", mode);
+	setOption(CORE_KEY("_link_mode"), mode);
 	resetGame();
 	netGameStarted();
 	return true;
@@ -693,11 +693,13 @@ static void takeState(const uint8_t* p, size_t size) {
 		return;
 	}
 	void* state = roll.states[frame % STATES];
+	keepOwnSave();
 	if (uncompress(state, &length, p + header, size - header) != Z_OK || !coreUnserialize(state, roll.stateSize)) {
 		osd("Netplay: the host's state didn't load; its " APP_NAME " may be another build");
 		netStop();
 		return;
 	}
+	takeHostsSave();
 	for (int i = 0; i < STATES; ++i) {
 		roll.stateFrames[i] = -1;
 	}
@@ -903,7 +905,7 @@ int16_t netStick(unsigned port, unsigned index, unsigned id) {
 
 bool netPointer(unsigned port, int* x, int* y) {
 	if (!netTogether) {
-		return touchPointer(x, y);
+		return touchPointer(0, x, y);
 	}
 	if (port >= PEERS || !roll.used[port][roll.running % RING].touching) {
 		return false;
@@ -940,7 +942,7 @@ static uint32_t gameCrc(void) {
 static int playersMost(void) {
 	switch (sessionLink()) {
 	case LINK_TOGETHER:
-		return SDL_max(2, SDL_min(PEERS, atoi(optionValue(APP_ID "_link_players"))));
+		return SDL_max(2, SDL_min(PEERS, atoi(optionValue(CORE_KEY("_link_players")))));
 	case LINK_OFF:
 		return PEERS;
 	default:
@@ -1034,8 +1036,8 @@ bool netHost(const char* link) {
 	resetSync();
 	selfCount = together ? SDL_min(localPlayers(), playersMost()) : 1;
 	// Off: one console the players share, as Shared Controls says, or everyone's buttons at once.
-	if (oneConsole && !strcmp(optionValue(APP_ID "_shared_controls"), "off")) {
-		setOption(APP_ID "_shared_controls", "everyone");
+	if (oneConsole && !strcmp(optionValue(CORE_KEY("_shared_controls")), "off")) {
+		setOption(CORE_KEY("_shared_controls"), "everyone");
 	}
 	if (linkMode(mode) && !app.noCartridge) {
 		osd(separate ? "Restarted for the link cable" : oneConsole ? "Restarted with one console, shared" : "Restarted with every player's console");
@@ -1167,7 +1169,7 @@ void netStop(void) {
 			if (appHooks.playOn) {
 				appHooks.playOn();
 			}
-			osd("Netplay: the session ended; saves now go to " APP_NAME "/Remote");
+			osd("Netplay: the session ended; saves now go to " APP_ID "/Remote");
 		}
 	}
 	for (int i = 0; i < PEERS; ++i) {
@@ -1575,7 +1577,7 @@ static void clientWelcome(const uint8_t* p, size_t size) {
 		if (ownOption(key)) {
 			continue;
 		}
-		if (!strcmp(key, APP_ID "_player2_game") && !localSecondGame(value, &value)) {
+		if (!strcmp(key, CORE_KEY("_player2_game")) && !localSecondGame(value, &value)) {
 			osd("Netplay: you need %s beside your game", baseName(value));
 			netStop();
 			return;
@@ -2749,7 +2751,7 @@ static void raJoinInfo(const uint8_t* p, size_t size) {
 		netStop();
 		return;
 	}
-	bool const linkable = optionFind(APP_ID "_link_mode") != NULL;
+	bool const linkable = optionFind(CORE_KEY("_link_mode")) != NULL;
 	if (!SDL_strcasecmp(version, info.library_version)) {
 		netTogether = true;
 		if (!strcmp(linkValue(), "separate")) {
@@ -2813,7 +2815,9 @@ static void raJoinSync(const uint8_t* p, size_t size) {
 	}
 	size_t const sram = size - RA_SYNC_SIZE;
 	if (netTogether && sram && retro_get_memory_data(RETRO_MEMORY_SAVE_RAM) && retro_get_memory_size(RETRO_MEMORY_SAVE_RAM) == sram) {
+		keepOwnSave();
 		memcpy(retro_get_memory_data(RETRO_MEMORY_SAVE_RAM), p + RA_SYNC_SIZE, sram);
+		takeHostsSave();
 	}
 	for (int port = 0; port < PEERS && netTogether; ++port) {
 		if (raJoin.deviceClients[port]) {
@@ -2988,11 +2992,13 @@ static void raJoinState(const uint8_t* p, size_t size) {
 		raStop("the RetroArch host's state differs from this game's: check the core's version and options are the host's");
 		return;
 	}
+	keepOwnSave();
 	if (!coreUnserialize(state, roll.stateSize)) {
 		free(data);
 		raStop("the RetroArch host's state didn't load");
 		return;
 	}
+	takeHostsSave();
 	for (int i = 0; i < STATES; ++i) {
 		roll.stateFrames[i] = -1;
 	}
@@ -3302,10 +3308,10 @@ static void raAnswer(void) {
 			putBe32(answer + 8, (uint32_t) (raListener >= 0 ? RA_PORT : settings.netPort));
 			putBe32(answer + 12, settings.netPassword[0] != 0);
 			raName(answer + 16, settings.nickname);
-			raName(answer + 16 + RA_NAME, APP_NAME);
+			raName(answer + 16 + RA_NAME, CORE_NAME);
 			raName(answer + 16 + 2 * RA_NAME, info.library_name);
 			raName(answer + 16 + 3 * RA_NAME, raCoreVersion());
-			raName(answer + 16 + 4 * RA_NAME, APP_NAME);
+			raName(answer + 16 + 4 * RA_NAME, CORE_NAME);
 			char game[256];
 			snprintf(game, sizeof(game), "%.255s", baseName(app.gamePath));
 			char* const dot = strrchr(game, '.');
@@ -3644,7 +3650,12 @@ void netFrame(void) {
 // Finding hosts on the local network: a device looking broadcasts a probe to the netplay port each
 // second, and hosts answer with who they are and what they're hosting.
 
+#ifndef APP_UNIFIED
 static const char probeTag[8] = APP_NAME "?", answerTag[8] = APP_NAME "!";
+#else
+// Its own until its netplay is the separate emulators' (unified/cores.c)
+static const char probeTag[8] = "arqUni?", answerTag[8] = "arqUni!";
+#endif
 
 enum {
 	// The tag, version, how, players, most players, port, nickname, game and Shared Controls.
@@ -3714,7 +3725,7 @@ static void answerProbes(void) {
 			put16(answer + 12, (unsigned) settings.netPort);
 			snprintf((char*) answer + 14, 32, "%.31s", settings.nickname);
 			snprintf((char*) answer + 46, 128, "%.127s", app.gameName);
-			const char* const shared = optionValue(APP_ID "_shared_controls");
+			const char* const shared = optionValue(CORE_KEY("_shared_controls"));
 			answer[174] = !strcmp(shared, "everyone") ? 1 : !strcmp(shared, "pass around") ? 2 : 0;
 			sendto(answerer, answer, sizeof(answer), 0, (struct sockaddr*) &from, length);
 		}
@@ -3761,7 +3772,7 @@ static bool raTakeAnswer(const uint8_t* answer, size_t size, const struct sockad
 	raTakeName(frontend, answer + 16 + RA_NAME);
 	raTakeName(core, answer + 16 + 2 * RA_NAME);
 	snprintf(game, sizeof(game), "%.*s", (int) strnlen((const char*) answer + 16 + 5 * RA_NAME, 255), (const char*) answer + 16 + 5 * RA_NAME);
-	if (!strcmp(frontend, APP_NAME) || SDL_strcasecmp(core, info.library_name)) {
+	if (!strcmp(frontend, CORE_NAME) || SDL_strcasecmp(core, info.library_name)) {
 		return true;
 	}
 	char ip[INET_ADDRSTRLEN], address[sizeof(found[0].address)];

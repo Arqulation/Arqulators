@@ -289,6 +289,14 @@ static void highDensity(void) {
 	check("a sector written", count, 256);
 	COMMAND(0x46, 4, 1, 1, 4, 1, 6, 14, 0xFF);
 	check("read back", !memcmp(got + 256, mine, 256) && got[0] == file[FIRST + (3 * SECTORS + 3) * 272 + 16] && got[512] == file[FIRST + (3 * SECTORS + 5) * 272 + 16], 1);
+	// Both sides asked for, and stopped at the second's last sector: the next is on the next cylinder's first side. One side: on the same
+	stop = 256;
+	COMMAND(0xC5, 4, 1, 1, 5, 1, 5, 14, 0xFF);
+	check("both sides, stopped at the second: ST0", result[0], 4);
+	check("both sides, stopped at the second: C, H and R", result[3] << 16 | result[4] << 8 | result[5], 0x20001);
+	COMMAND(0x45, 4, 1, 1, 5, 1, 5, 14, 0xFF);
+	check("one side, stopped at its last: C, H and R", result[3] << 16 | result[4] << 8 | result[5], 0x20101);
+	stop = 0;
 	for (unsigned n = 0; n < SECTORS; n++) {
 		mine[n * 4] = 1, mine[n * 4 + 1] = 0, mine[n * 4 + 2] = (uint8_t) (n + 1), mine[n * 4 + 3] = 1;
 	}
@@ -297,6 +305,18 @@ static void highDensity(void) {
 	COMMAND(0x46, 0, 1, 0, 1, 1, SECTORS, 14, 0xFF);
 	check("and read", count == SECTORS * 256 && got[0] == 0x40 && got[SECTORS * 256 - 1] == 0x40, 1);
 	upd765Density(&f, false);
+	arqDiskClose(d.disk[0]);
+	// A new one, with places for its tracks and nothing there: nothing's found until it's formatted
+	file[0x1B] = 0;
+	memset(file + FIRST, 0, SIZE - FIRST);
+	d.disk[0] = arqDiskOpen(file, SIZE);
+	check("a new disk", d.disk[0] != NULL && arqDiskCylinders(d.disk[0]) == 2, 1);
+	upd765Changed(&f, &d);
+	COMMAND(0x4A, 0);
+	check("nothing on it", result[0] & 0xC0, 0x40);
+	COMMAND(0x4D, 0, 1, 16, 54, 0x40);
+	COMMAND(0x46, 0, 1, 0, 1, 1, 16, 14, 0xFF);
+	check("formatted, and read", count == 16 * 256 && got[0] == 0x40 && got[16 * 256 - 1] == 0x40, 1);
 	d.heads[0] = 1;
 	arqDiskClose(d.disk[0]);
 	d.disk[0] = NULL;
@@ -374,6 +394,19 @@ int main(void) {
 	open();
 	COMMAND(0x04, 0);
 	check("ST3 at track 0", result[0], 0x30);
+	COMMAND(0x04, 2);
+	check("ST3 of drive 2, which is drive 0", result[0], 0x32);
+	d.four = true;
+	COMMAND(0x04, 2);
+	check("ST3 of a drive 2 that isn't there", result[0], 0x02);
+	COMMAND(0x07, 2);
+	COMMAND(0x08);
+	check("recalibrating it", result[0], 0x6A);
+	COMMAND(0x46, 2, 0, 0, 0xC1, 2, 0xC1, 0x2A, 0xFF);
+	check("reading from it", result[0], 0x4A);
+	COMMAND(0x04, 0);
+	check("drive 0 is as it was", result[0], 0x30);
+	d.four = false;
 	COMMAND(0x07, 0);
 	COMMAND(0x08);
 	check("recalibrated", result[0] << 8 | result[1], 0x2000);

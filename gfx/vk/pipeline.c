@@ -5,13 +5,14 @@
 
 // Programs and their pipelines, plus the render passes and framebuffers for a GPU without dynamic
 // rendering. A program gets one pipeline for each state and layout it draws with, looked up by a key
-// made from both, and made ahead of time on a worker thread when gfxPrepare asks.
+// made from both, and made ahead of time on worker threads when gfxPrepare asks.
 
 #include "vk.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 // ---- Keys
 
@@ -124,7 +125,7 @@ static VkRenderPass compatiblePass(struct VkDev* d, const struct GfxLayout* l, u
 	return gvkRenderPass(d, &key);
 }
 
-// Has the driver make a pipeline, possibly on the worker thread. That's safe because nothing it reads
+// Has the driver make a pipeline, possibly on a worker thread. That's safe because nothing it reads
 // from d changes after the device is created, and the driver locks the pipeline cache.
 static VkPipeline make(struct VkDev* d, const struct VkProg* p, const struct GfxState* s, const struct GfxLayout* l, VkRenderPass pass) {
 	VkSpecializationMapEntry entries[GFX_SPECS_MAX];
@@ -235,7 +236,7 @@ static VkPipeline make(struct VkDev* d, const struct VkProg* p, const struct Gfx
 	return pipeline;
 }
 
-// ---- The pipeline table and the worker thread
+// ---- The pipeline table and the worker threads
 
 static struct Pipe** find(struct VkDev* d, const struct PipeKey* key, uint32_t hash) {
 	uint32_t const mask = (uint32_t) d->pipeCapacity - 1;
@@ -277,6 +278,7 @@ static struct Pipe* insert(struct VkDev* d, const struct PipeKey* key, uint32_t 
 static void* work(void* arg) {
 	struct VkDev* d = arg;
 	pthread_mutex_lock(&d->lock);
+	int const worker = d->workersBegun++;
 	for (;;) {
 		while (!d->jobCount && !d->stopping) {
 			pthread_cond_wait(&d->changed, &d->lock);
@@ -286,12 +288,12 @@ static void* work(void* arg) {
 		}
 		struct Pipe* pipe = d->jobs[0];
 		memmove(d->jobs, d->jobs + 1, (size_t) --d->jobCount * sizeof *d->jobs);
-		++d->jobsRunning;
+		d->running[worker] = pipe;
 		pthread_mutex_unlock(&d->lock);
 		VkPipeline const made = make(d, pipe->program, &pipe->state, &pipe->layout, pipe->renderPass);
 		pthread_mutex_lock(&d->lock);
 		pipe->pipeline = made, pipe->status = made ? PIPE_READY : PIPE_FAILED;
-		--d->jobsRunning;
+		d->running[worker] = NULL;
 		pthread_cond_broadcast(&d->changed);
 	}
 	pthread_mutex_unlock(&d->lock);
@@ -310,9 +312,40 @@ bool gvkPipelinesStart(struct VkDev* d) {
 	return true;
 }
 
-// Waits for the worker thread's jobs to finish. Call with the lock held.
-static void drain(struct VkDev* d) {
-	while (d->jobCount || d->jobsRunning) {
+// Checks whether a worker thread is making one of a program's pipelines. Call with the lock held.
+static bool making(const struct VkDev* d, const struct VkProg* p) {
+	for (int i = 0; i < d->workerCount; ++i) {
+		if (d->running[i] && d->running[i]->program == p) {
+			return true;
+		}
+	}
+	return false;
+}
+
+// Starts a worker thread when there is none, and one more when the jobs would wait for the ones there are
+// and the machine has cores to spare. Call with the lock held.
+static void startWorker(struct VkDev* d) {
+	int free = 0;
+	for (int i = 0; i < d->workerCount; ++i) {
+		free += !d->running[i];
+	}
+	int const most = sysconf(_SC_NPROCESSORS_ONLN) >= 4 ? 2 : 1;
+	if (d->workerCount < most && d->jobCount >= free) {
+		d->workerCount += !pthread_create(&d->workers[d->workerCount], NULL, work, d);
+	}
+}
+
+// Drops a program's jobs that no worker thread has begun, and waits for the ones being made. Call with the
+// lock held.
+static void dropJobs(struct VkDev* d, const struct VkProg* p) {
+	int kept = 0;
+	for (int i = 0; i < d->jobCount; ++i) {
+		if (d->jobs[i]->program != p) {
+			d->jobs[kept++] = d->jobs[i];
+		}
+	}
+	d->jobCount = kept;
+	while (making(d, p)) {
 		pthread_cond_wait(&d->changed, &d->lock);
 	}
 }
@@ -323,10 +356,11 @@ void gvkPipelinesFree(struct VkDev* d) {
 	}
 	pthread_mutex_lock(&d->lock);
 	d->stopping = true;
+	d->jobCount = 0;
 	pthread_cond_broadcast(&d->changed);
 	pthread_mutex_unlock(&d->lock);
-	if (d->workerStarted) {
-		pthread_join(d->worker, NULL);
+	for (int i = 0; i < d->workerCount; ++i) {
+		pthread_join(d->workers[i], NULL);
 	}
 	for (int i = 0; i < d->pipeCapacity; ++i) {
 		if (d->pipes[i]) {
@@ -362,7 +396,7 @@ VkPipeline gvkPipeline(struct VkDev* d, struct VkProg* p, const struct GfxState*
 	pthread_mutex_lock(&d->lock);
 	struct Pipe* pipe = *find(d, &key, hash);
 	if (pipe) {
-		// If it was asked for ahead of time and hasn't been started, take it off the worker's queue and
+		// If it was asked for ahead of time and hasn't been started, take it off the workers' queue and
 		// make it here, so a draw waits for its own pipeline and not for every one asked for before it.
 		for (int i = 0; pipe->status == PIPE_PENDING && i < d->jobCount; ++i) {
 			if (d->jobs[i] == pipe) {
@@ -375,7 +409,7 @@ VkPipeline gvkPipeline(struct VkDev* d, struct VkProg* p, const struct GfxState*
 				pthread_cond_broadcast(&d->changed);
 			}
 		}
-		// If the worker thread is making it, wait for it.
+		// If a worker thread is making it, wait for it.
 		while (pipe->status == PIPE_PENDING) {
 			pthread_cond_wait(&d->changed, &d->lock);
 		}
@@ -416,9 +450,7 @@ void gvkPrepare(GfxDevice* device, GfxProgram* program, const struct GfxState* s
 	VkRenderPass const pass = p->compute || d->dynamicRendering ? VK_NULL_HANDLE : compatiblePass(d, layout, p->fetches);
 	pthread_mutex_lock(&d->lock);
 	if (!*find(d, &key, hash)) {
-		if (!d->workerStarted) {
-			d->workerStarted = !pthread_create(&d->worker, NULL, work, d);
-		}
+		startWorker(d);
 		// The queue is bigger once realloc succeeds, whether or not it moved it.
 		if (d->jobCount == d->jobCapacity) {
 			int const capacity = d->jobCapacity ? d->jobCapacity * 2 : 32;
@@ -427,7 +459,7 @@ void gvkPrepare(GfxDevice* device, GfxProgram* program, const struct GfxState* s
 				d->jobs = more, d->jobCapacity = capacity;
 			}
 		}
-		struct Pipe* pipe = d->workerStarted && d->jobCount < d->jobCapacity ? insert(d, &key, hash) : NULL;
+		struct Pipe* pipe = d->workerCount && d->jobCount < d->jobCapacity ? insert(d, &key, hash) : NULL;
 		if (pipe) {
 			pipe->program = p, pipe->state = *state, pipe->layout = *layout, pipe->renderPass = pass;
 			d->jobs[d->jobCount++] = pipe;
@@ -581,9 +613,9 @@ void gvkDestroyProgram(GfxDevice* device, GfxProgram* program) {
 	if (!p) {
 		return;
 	}
-	// Its pipelines are destroyed with it, once any being made ahead of time are done.
+	// Its pipelines are destroyed with it, once any being made ahead of time is done.
 	pthread_mutex_lock(&d->lock);
-	drain(d);
+	dropJobs(d, p);
 	struct Pipe** old = d->pipes;
 	int const capacity = d->pipeCapacity;
 	struct Pipe** kept = calloc((size_t) capacity, sizeof *kept);

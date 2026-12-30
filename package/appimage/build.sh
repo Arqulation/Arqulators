@@ -12,11 +12,14 @@ set -e
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "${1:-$here/../../..}" && pwd)
 out=$root/build-appimage
+# The app for every emulator is this repository's own: pass its folder.
+app=$root
+[ -f "$root/app.cmake" ] || app=$root/unified
 mkdir -p "$out"
-cmake -DDESCRIPTOR="$root/app.cmake" -DOUT="$out/app.sh" -P "$here/../describe.cmake"
+cmake -DDESCRIPTOR="$app/app.cmake" -DOUT="$out/app.sh" -P "$here/../describe.cmake"
 . "$out/app.sh"
 docker build -q --build-arg COMPILER="${COMPILER:-gcc}" -t arqulators-appimage "$here" > /dev/null
-docker run --rm -u "$(id -u):$(id -g)" -v "$root:/src" -w /src -e APP_ID="$APP_ID" -e OPTION="$APP_BUILD_OPTION" \
+docker run --rm -u "$(id -u):$(id -g)" -v "$root:/src" -w /src -e APP_ID="$APP_ID" -e SOURCE="./${app#"$root"}" -e OPTION="$APP_BUILD_OPTION" \
 	-e TARGET="$APP_BUILD_TARGET" -e ARGS="$APP_BUILD_ARGS" -e TOOLCHAIN="/src/${here#"$root"/}/aarch64.cmake" -e COMPILER="${COMPILER:-gcc}" arqulators-appimage sh -c '
 	set -e
 	for arch in x86_64 aarch64; do
@@ -24,7 +27,7 @@ docker run --rm -u "$(id -u):$(id -g)" -v "$root:/src" -w /src -e APP_ID="$APP_I
 		[ "$COMPILER" = clang ] && toolchain="-DCMAKE_C_COMPILER=clang-19 -DCMAKE_CXX_COMPILER=clang++-19"
 		[ $arch = aarch64 ] && toolchain=-DCMAKE_TOOLCHAIN_FILE=$TOOLCHAIN
 		[ $arch = aarch64 ] && [ "$COMPILER" = clang ] && toolchain=-DCMAKE_TOOLCHAIN_FILE=${TOOLCHAIN%.cmake}-clang.cmake
-		cmake -S . -B build-appimage/build-$arch $toolchain -DCMAKE_BUILD_TYPE=Release -D$OPTION=ON $ARGS \
+		cmake -S "$SOURCE" -B build-appimage/build-$arch $toolchain -DCMAKE_BUILD_TYPE=Release -D$OPTION=ON $ARGS \
 			-DSDL2_INCLUDE_DIR=/opt/sdl2-$arch/include/SDL2 \
 			"-DSDL2_LIBRARY=/opt/sdl2-$arch/lib/libSDL2.a;-ldl;-lrt;-lpthread;-static-libstdc++;-static-libgcc" > /dev/null
 		cmake --build build-appimage/build-$arch -j"$(nproc)" --target $TARGET > build-appimage/build-$arch.log 2>&1 || { tail -20 build-appimage/build-$arch.log; exit 1; }
