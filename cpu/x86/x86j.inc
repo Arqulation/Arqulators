@@ -358,7 +358,8 @@ static bool x86jWrite_(void) {
 	struct X86jFrame* const f = x86jFrame_;
 	uint32_t const at = f->at, rest = f->how >> 4;
 	unsigned const n = f->how & 7;
-	if (x86jBeside_(at, n)) {
+	bool const plain = x86jPlain_(at, n);
+	if (plain && x86jBeside_(at, n)) {
 		X86J_TOUCHED(at >> 12);
 		uint8_t* const to = X86J_RAM + at;
 		if (n == 1) {
@@ -371,13 +372,13 @@ static bool x86jWrite_(void) {
 		return false;
 	}
 #ifdef X86J_STORE
-	unsigned const took = X86J_STORE(at, n, f->data, f->left + (int32_t) rest, (int32_t) rest);
+	unsigned const took = plain ? 0 : X86J_STORE(at, n, f->data, f->left + (int32_t) rest, (int32_t) rest);
 	if (took) {
 		f->left -= (int32_t) took;
 		return false;
 	}
 #endif
-	if (x86jPlain_(at, n)) {
+	if (plain) {
 		if (x86jModify_()) {
 			return true;
 		}
