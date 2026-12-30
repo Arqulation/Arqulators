@@ -66,6 +66,11 @@ target_include_directories(arqulators-v810 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}
 add_library(arqulators-v60 INTERFACE)
 target_include_directories(arqulators-v60 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/cpu/v60)
 
+# The NEC V20, V30 and V33, and the V25 and V35 with their timers, DMA and interrupts (cpu/nec), the same way: nec.h has
+# their state, nec.inc their instructions.
+add_library(arqulators-nec INTERFACE)
+target_include_directories(arqulators-nec INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/cpu/nec)
+
 # The NEC V30MZ (cpu/v30), the same way: v30.h has its registers, v30.inc its instructions.
 add_library(arqulators-v30 INTERFACE)
 target_include_directories(arqulators-v30 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/cpu/v30)

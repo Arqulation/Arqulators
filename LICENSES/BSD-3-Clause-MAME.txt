@@ -21,6 +21,11 @@ snd/multipcm:
   src/devices/sound/multipcm.cpp, multipcm.h, gew.cpp, gew.h
                                                 Copyright Miguel Angel Horna
 
+cpu/nec:
+  src/devices/cpu/nec/v25.cpp, v25.h, v25priv.ipp, v25sfr.cpp, v25instr.h, v25instr.hxx
+  src/devices/cpu/nec/necinstr.h, necinstr.hxx, necmacro.h, necea.h, necmodrm.h
+                                                Copyright Bryan McPhail, Alex W. Jackson
+
 snd/c352:
   src/devices/sound/c352.cpp, c352.h            Copyright R. Belmont, superctr
 
