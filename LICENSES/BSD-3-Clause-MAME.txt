@@ -29,6 +29,9 @@ cpu/nec:
 cpu/m68020 (what Motorola's manuals leave undefined):
   src/devices/cpu/m68000/                       Copyright Karl Stenerud
 
+cpu/upd7810:
+  src/devices/cpu/upd7810/                      Copyright Juergen Buchmueller
+
 snd/c352:
   src/devices/sound/c352.cpp, c352.h            Copyright R. Belmont, superctr
 

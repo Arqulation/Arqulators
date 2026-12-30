@@ -433,7 +433,7 @@ set_tests_properties(m68020 PROPERTIES PASS_REGULAR_EXPRESSION
 add_test(NAME m68020-manual COMMAND m68020test)
 
 # Save states for the CPUs from elsewhere (a file, a netplay host): the Z80, 68000, 6502, ARM, SH-2,
-# MCS-48, V30MZ, TLCS-900/H and 68EC020 given spoilt states, each brought into range by its Loaded (the SH-2's in
+# MCS-48, V30MZ, TLCS-900/H, 68EC020 and uPD7810 given spoilt states, each brought into range by its Loaded (the SH-2's in
 # sh2StateAction), which must change nothing in a state the CPU saved itself (tests/cpustatefuzz.c).
 # Built with -fsanitize=address,undefined in CMAKE_C_FLAGS it also stops at a read past a table, a
 # bool that is neither 0 nor 1, a time that overflows, or a shift or read the random code makes that
@@ -446,7 +446,7 @@ set_target_properties(cpustatefuzz PROPERTIES C_STANDARD 11)
 target_compile_options(cpustatefuzz PRIVATE -Wall -Wextra -Wno-unused-function -O1)
 target_include_directories(cpustatefuzz PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/cpustatefuzz-sh2)
 target_link_libraries(cpustatefuzz arqulators-z80 arqulators-m68k arqulators-m6502 arqulators-arm arqulators-sh2
-	arqulators-mcs48 arqulators-v30 arqulators-tlcs900 arqulators-m68020)
+	arqulators-mcs48 arqulators-v30 arqulators-tlcs900 arqulators-m68020 arqulators-upd7810)
 add_test(NAME cpu-states COMMAND cpustatefuzz 1 300)
 
 # Disc images made to break disc/'s readers (tests/discfuzz.c): too many files in a cue sheet, a track

@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
 // cpustatefuzz seed rounds: save states for the shared CPUs (the Z80, 68000, 6502, ARM, SH-2, MCS-48,
-// V30MZ, TLCS-900/H and 68EC020), as a frontend or a netplay host could hand them over. Each round runs a CPU on random
+// V30MZ, TLCS-900/H, 68EC020 and uPD7810), as a frontend or a netplay host could hand them over. Each round runs a CPU on random
 // memory of its own from power-on, with interrupts along the way, and checks that its Loaded
 // changes nothing in the state it saved (the SH-2's is in sh2StateAction: a state saved, loaded and
 // saved again is the same). Then it spoils the state: all of it random, or a few fields set to 0,
@@ -11,7 +11,7 @@
 // range, and runs the CPU on. Built with the address and undefined behaviour sanitizers, a read
 // past a table, a bool that is neither 0 nor 1 or a time that overflows stops it; a CPU that never
 // gets to the end of its run is a hang.
-// CPUSTATE_ONLY=z80, m68k, 6502, arm, sh2, mcs48, v30, tlcs900 or m68020: just that CPU.
+// CPUSTATE_ONLY=z80, m68k, 6502, arm, sh2, mcs48, v30, tlcs900, m68020 or upd7810: just that CPU.
 //
 // The SH-2 is compiled with a machine's sh2config.h: tests/CMakeLists.txt makes one that includes
 // this file with CPUSTATEFUZZ_SH2CONFIG defined, which gives the part just below.
@@ -74,6 +74,7 @@ static inline void shFuzzStateBytes(struct ShFuzzState* sm, bool load, void* p, 
 #include "m68020.h"
 #include "sh2.h"
 #include "tlcs900.h"
+#include "upd7810.h"
 #include "v30.h"
 #include "z80.h"
 
@@ -406,6 +407,46 @@ static void m68020Round(unsigned round) {
 	spoil(&cpuM68020, sizeof cpuM68020);
 	CHECKED(m68020Loaded());
 	m68020Run(4000);
+}
+
+// ---- The uPD7810 family: 64 KiB of RAM, ports and an analog input that answer at random
+
+static struct Upd7810 cpuUpd;
+static uint8_t updRam[65536];
+#define upd cpuUpd
+#define UPD_READ(a) updRam[(uint16_t) (a)]
+#define UPD_WRITE(a, data) (updRam[(uint16_t) (a)] = (data))
+#define UPD_PORT_IN(n) ((void) (n), (uint8_t) fuzzNext())
+#define UPD_ANALOG(n) ((void) (n), (uint8_t) fuzzNext())
+#define UPD_RXD() (fuzzNext() & 1)
+#include "upd7810.inc"
+#undef upd
+
+static void updFuzzRun(unsigned turns) {
+	for (unsigned n = 0; n < turns; n++) {
+		uint32_t const r = fuzzNext();
+		if (r % 7 == 0) {
+			updInt1(r >> 8 & 1);
+		} else if (r % 11 == 0) {
+			updInt2(r >> 8 & 1);
+		} else if (r % 97 == 0) {
+			updNmi(r >> 8 & 1);
+		}
+		updRun(cpuUpd.clock + 40);
+	}
+	updFrame(cpuUpd.clock);
+}
+
+static void updRound(unsigned round) {
+	fuzzFill(updRam, sizeof updRam);
+	updPower();
+	updFuzzRun(1000);
+	struct Upd7810 const saved = cpuUpd;
+	CHECKED(updLoaded());
+	check(!memcmp(&saved, &cpuUpd, sizeof saved), "uPD7810", "Loaded changed a state the CPU saved", round);
+	spoil(&cpuUpd, sizeof cpuUpd);
+	CHECKED(updLoaded());
+	updFuzzRun(1000);
 }
 
 // ---- The 6502: 64 KiB of RAM, as the NMOS chip, the 65SC02 and WDC's 65C02
@@ -849,6 +890,9 @@ int main(int argc, char** argv) {
 		}
 		if (!only || !strcmp(only, "m68020")) {
 			m68020Round(round);
+		}
+		if (!only || !strcmp(only, "upd7810")) {
+			updRound(round);
 		}
 	}
 	printf("%u rounds, %u failures\n", rounds, failures);
