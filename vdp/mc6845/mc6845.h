@@ -16,6 +16,9 @@
 // every other frame is a line longer, for the half line each has on the chip; with bit 1 too, a frame takes every other
 // line of a row, the even ones and then the odd. mc6845Field says which. Without it, R8's low bits do nothing.
 //
+// How type 0 counts is after the "Amstrad CPC CRTC Compendium" by Longshot (CC BY-NC-ND), https://shaker.logonsystem.eu: technical
+// information sourced from it.
+//
 // Not here yet: the skews in R8, and the light pen.
 
 #include <stdbool.h>
@@ -47,7 +50,7 @@ struct Mc6845 {
 	uint8_t frames;          // for the cursor's blinking
 	uint8_t across, down;    // inside the displayed part, each way
 	uint8_t matched;         // bit 0: the row is R7's, so its sync has been. Bit 1: a sync is counted, but not on the pin.
-	                         // Bit 2: a horizontal sync is on the pin from the next character
+	                         // Bit 2: a horizontal sync is on the pin from the next character. Bits 3 to 7: enum Mc6845Hitachi
 	uint16_t start;          // the address this row starts from
 	uint16_t next;           // and the one after it
 	// The pins, during this character
@@ -96,6 +99,83 @@ static inline void mc6845NewFrame(struct Mc6845* c) {
 	c->next = (uint16_t) (c->regs[12] << 8 | c->regs[13]);
 }
 
+// Hitachi's decides early in a line how it ends, in its first three characters, and has no counter of its own for the lines after the
+// last row: its count of lines goes on to R5 instead. What it has decided, in matched:
+enum Mc6845Hitachi {
+	MC6845_LAST = 8,        // the frame ends with this line
+	MC6845_UNSETTLED = 16,  // that, or lines are added: the third character settles which
+	MC6845_COUNTS = 32,     // the second character came: the count of lines may move
+	MC6845_MAY_SYNC = 64,   // the third did: a vertical sync may start with the next line
+	MC6845_ONE_LINE = 128,  // lines are added, but not by R5: only one
+};
+
+static inline void mc6845HitachiSettles(struct Mc6845* c) {
+	// Leaving the first, second or third character
+	bool const ends = c->row == c->regs[4] && mc6845Last(c);
+	if (c->column == 0) {
+		c->matched &= (uint8_t) ~(MC6845_LAST | MC6845_UNSETTLED | MC6845_COUNTS | MC6845_MAY_SYNC);
+		c->matched |= !c->adjusting && ends ? MC6845_UNSETTLED : 0;
+	} else if (c->column == 1) {
+		c->matched |= MC6845_COUNTS;
+		c->adjust = 0;
+		if (c->matched & MC6845_UNSETTLED && !ends) {
+			// Changed at the last moment: this line is an added one already, and with none asked for they go on until the count comes round
+			c->matched &= (uint8_t) ~MC6845_UNSETTLED;
+			c->adjusting = 1;
+		} else if (!c->adjusting && ends) {
+			c->matched |= MC6845_UNSETTLED;
+		}
+	} else {
+		c->matched |= MC6845_MAY_SYNC;
+		if (c->matched & MC6845_UNSETTLED) {
+			c->matched &= (uint8_t) ~MC6845_UNSETTLED;
+			if ((c->regs[5] + mc6845Field(c)) & 31) {
+				c->adjusting = 1;
+			} else {
+				c->matched |= MC6845_LAST;
+			}
+		}
+	}
+}
+
+static inline void mc6845HitachiLine(struct Mc6845* c) {
+	uint8_t const step = 1 + mc6845Halves(c), adjust = (c->regs[5] + mc6845Field(c)) & 31;
+	if (!(c->matched & MC6845_COUNTS)) {
+		// After a line of one character only the row still moves, once (adjust: it has)
+		if (!c->adjust && !c->adjusting && mc6845Last(c)) {
+			c->row = (c->row + 1) & 127;
+			c->matched &= (uint8_t) ~1u;
+		}
+		c->adjust = 1;
+		return;
+	}
+	if (c->matched & MC6845_UNSETTLED) {
+		// It never came to the third character, so a line is added
+		c->matched &= (uint8_t) ~MC6845_UNSETTLED;
+		c->matched |= adjust ? 0 : MC6845_ONE_LINE;
+		c->adjusting = 1;
+	}
+	if (c->matched & MC6845_LAST) {
+		c->matched &= (uint8_t) ~MC6845_LAST;
+		mc6845NewFrame(c);
+	} else if (c->adjusting && c->row != c->regs[4]) {
+		c->line = (c->line + step) & 31;
+		if (c->matched & MC6845_ONE_LINE || c->line == adjust) {
+			c->matched &= (uint8_t) ~MC6845_ONE_LINE;
+			mc6845NewFrame(c);
+		}
+	} else if (mc6845Last(c)) {
+		c->line = mc6845First(c);
+		c->row = (c->row + 1) & 127;
+		c->matched &= (uint8_t) ~1u;
+		if (c->adjusting && !adjust && !(c->matched & MC6845_ONE_LINE)) {
+			mc6845NewFrame(c);
+		}
+	} else {
+		c->line = (c->line + step) & 31;
+	}
+}
+
 static inline void mc6845NewLine(struct Mc6845* c) {
 	if (c->vsync || c->matched & 2) {
 		// Only some makes have a length for it in R3
@@ -107,7 +187,9 @@ static inline void mc6845NewLine(struct Mc6845* c) {
 		}
 	}
 	uint8_t const adjust = c->regs[5] + mc6845Field(c), step = 1 + mc6845Halves(c);
-	if (c->adjusting) {
+	if (c->type == MC6845_HD6845S) {
+		mc6845HitachiLine(c);
+	} else if (c->adjusting) {
 		c->line = (c->line + step) & 31;
 		// (Five bits: with R5 made 0 meanwhile they end by coming round)
 		c->adjust = (c->adjust + 1) & 31;
@@ -137,6 +219,9 @@ static inline void mc6845NewLine(struct Mc6845* c) {
 }
 
 static inline void mc6845Step(struct Mc6845* c) {
+	if (c->type == MC6845_HD6845S && c->column < 3) {
+		mc6845HitachiSettles(c);
+	}
 	// Past its end already, by a register changed meanwhile, a line is over at once on Amstrad's, and goes round on the others
 	if (c->column == c->regs[0] || (c->type >= MC6845_AMS40489 && c->column > c->regs[0])) {
 		c->column = 0;
@@ -174,7 +259,9 @@ static inline void mc6845Step(struct Mc6845* c) {
 	} else if (!(c->matched & 1) && (c->type < MC6845_AMS40489 || (!c->column && c->line == mc6845First(c)))) {
 		// Anywhere in the row, but for Amstrad's: only where it starts
 		c->matched |= 1;
-		if (!c->vsync && !(c->matched & 2)) {
+		// (On Hitachi's not in the line's first characters, but for where the row starts after a line of three or more)
+		bool const may = c->type != MC6845_HD6845S || (c->column ? c->column > 2 : c->matched & MC6845_MAY_SYNC);
+		if (may && !c->vsync && !(c->matched & 2)) {
 			// Motorola's counts one that begins inside a horizontal one, and lets no other begin, but never gives it
 			c->vsync = !(c->type == MC6845_MC6845 && c->hsync);
 			c->matched |= c->vsync ? 0 : 2;

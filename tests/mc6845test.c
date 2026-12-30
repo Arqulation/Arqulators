@@ -104,7 +104,67 @@ static void changes(unsigned type) {
 	check("and one after it", c.vsync, 1);
 }
 
+// How Hitachi's ends a frame, by when the registers change in its last line (the cases are the CRTC Compendium's, chapters 10 to 13)
+static void hitachi(void) {
+	static const struct {
+		const char* what;
+		uint8_t column, reg, value, row, line;    // the change, and where the next line is
+	} cases[] = {
+		{ "nothing changed", 20, 12, 0x30, 0, 0 },
+		{ "R4 changed at 0", 0, 4, 50, 39, 0 },
+		{ "R4 changed at 1", 1, 4, 50, 38, 8 },
+		{ "R4 changed at 2", 2, 4, 50, 0, 0 },
+		{ "R9 changed at 30", 30, 9, 3, 0, 0 },
+		{ "R9 changed at 0", 0, 9, 9, 38, 8 },
+		{ "R5 set at 1", 1, 5, 4, 39, 0 },
+		{ "R5 set at 2", 2, 5, 4, 39, 0 },
+		{ "R5 set at 3", 3, 5, 4, 0, 0 },
+	};
+	for (unsigned i = 0; i < sizeof(cases) / sizeof(*cases); i++) {
+		struct Mc6845 c;
+		mc6845Power(&c, MC6845_HD6845S);
+		for (unsigned r = 0; r < 16; r++) {
+			set(&c, r, firmware[r]);
+		}
+		toVsync(&c);
+		to(&c, 38, 7, cases[i].column);
+		set(&c, cases[i].reg, cases[i].value);
+		do {
+			mc6845Step(&c);
+		} while (c.column);
+		check(cases[i].what, c.row << 8 | c.line, cases[i].row << 8 | cases[i].line);
+	}
+	// Lines added, by R5: more than a row has
+	struct Mc6845 c;
+	mc6845Power(&c, MC6845_HD6845S);
+	for (unsigned r = 0; r < 16; r++) {
+		set(&c, r, firmware[r]);
+	}
+	set(&c, 5, 16);
+	toVsync(&c);
+	toVsync(&c);
+	check("a frame of 16 more", frame(&c).length, 64 * 328);
+	to(&c, 39, 15, 0);
+	check("they are all of one row", c.adjusting, 1);
+	// Lines of one character stand still
+	set(&c, 5, 0);
+	to(&c, 5, 3, 0);
+	set(&c, 0, 0);
+	for (int i = 0; i < 100; i++) {
+		mc6845Step(&c);
+	}
+	check("frozen", c.row << 8 | c.line, 5 << 8 | 3);
+	set(&c, 0, 63);
+	to(&c, 6, 0, 1);
+	set(&c, 7, 6);
+	mc6845Step(&c);
+	mc6845Step(&c);
+	mc6845Step(&c);
+	check("a vertical sync asked for at 1", c.vsync, 0);
+}
+
 int main(void) {
+	hitachi();
 	for (unsigned type = 0; type < MC6845_TYPES; type++) {
 		struct Mc6845 c;
 		mc6845Power(&c, type);
