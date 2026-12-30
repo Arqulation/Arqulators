@@ -129,6 +129,8 @@ static struct {
 	uint8_t** rewritten;                      // and how often it has been written since
 	struct X86jView views[X86J_VIEWS];
 	uint32_t viewCount, view, lines, viewHash[256];
+	uint32_t turned;                          // the segment another view is for
+	struct { uint32_t from, to; } turns[256]; // from a view, by what a segment is now, to another (0: not known)
 	uint32_t part;                            // a string has stopped part of the way: one more than what the pipes do after it
 	uint64_t pipes[X86J_PIPES];               // what the Pentium's pipes have been found to do: the first is nothing
 	uint32_t pipeCount;
@@ -498,6 +500,29 @@ static bool x86jCould_(uint32_t at, bool write, bool user) {
 	return entry & 1 && (table & entry & want) == want;
 }
 // Protected mode's DS, ES, FS or GS is loaded, if nothing is in the way. The code may not be right for the new one: `moved` then
+// What the frame has of a segment, and what the view is known by
+static void x86jSegmentIs_(uint32_t s) {
+	struct X86jFrame* const f = x86jFrame_;
+	f->base[s] = x86.base[s];
+	for (unsigned n = 0; n < 3; n++) {
+		f->last[s][n] = x86.limit[s] - ((1u << n) - 1);
+	}
+	memcpy(x86j_.about + 4 * s, &x86.base[s], 4);
+	memcpy(x86j_.about + 24 + 4 * s, &x86.limit[s], 4);
+	x86j_.about[48 + s] = x86.rights[s];
+}
+// A data segment has been loaded in protected mode: it is of the kind the view has, or another view comes next
+static void x86jTook_(uint32_t s, uint32_t selector) {
+	struct X86jFrame* const f = x86jFrame_;
+	uint32_t const kind = x86jSegmentKind_(x86.base[s], x86.limit[s], x86.rights[s], false) << (J_SEGMENTS + 4 * s);
+	f->selector[s] = selector;
+	f->moved = kind != x86j_.kinds[s];
+	if (f->moved) {
+		x86j_.turned = s;
+	} else {
+		x86jSegmentIs_(s);
+	}
+}
 static bool x86jSegment_(void) {
 	struct X86jFrame* const f = x86jFrame_;
 	uint32_t const s = f->at, selector = f->data & 0xffff;
@@ -505,8 +530,7 @@ static bool x86jSegment_(void) {
 	uint32_t at = (local ? x86.ldt : x86.gdt) + (selector & 0xfff8);
 	if (x86.cr0 & X86_PE && !(selector & 0xfffc) && s != X86_CS) {
 		x86pNoSegment_(s, selector);
-		f->selector[s] = selector;
-		f->moved = true;
+		x86jTook_(s, selector);
 		return false;
 	}
 	if (!(x86.cr0 & X86_PE) || (selector | 7) > (local ? x86.ldtLimit : x86.gdtLimit) || (at & 0xfff) > 0xff8) {
@@ -539,18 +563,7 @@ static bool x86jSegment_(void) {
 		return true;
 	}
 	x86eCache_(s, selector, &d);
-	f->selector[s] = selector;
-	f->moved = x86jSegmentKind_(d.base, d.limit, x86eRights_(&d), false) << (J_SEGMENTS + 4 * s) != x86j_.kinds[s];
-	if (f->moved) {
-		return false;
-	}
-	f->base[s] = d.base;
-	for (unsigned n = 0; n < 3; n++) {
-		f->last[s][n] = d.limit - ((1u << n) - 1);
-	}
-	memcpy(x86j_.about + 4 * s, &x86.base[s], 4);
-	memcpy(x86j_.about + 24 + 4 * s, &x86.limit[s], 4);
-	x86j_.about[48 + s] = x86.rights[s];
+	x86jTook_(s, selector);
 	return false;
 }
 
@@ -3164,6 +3177,7 @@ static void x86jForget(void) {
 	memset(x86jFrame_->lookup, 0, X86J_LOOKUP * sizeof(struct X86jEntry));
 	memset(x86jFrame_->far, 0, X86J_LOOKUP * sizeof(struct X86jEntry));
 	memset(x86j_.viewHash, 0, sizeof(x86j_.viewHash));
+	memset(x86j_.turns, 0, sizeof(x86j_.turns));
 	x86j_.count = 0;
 	x86j_.viewCount = 1;
 	memset(x86j_.pipeHash, 0, sizeof(x86j_.pipeHash));
@@ -3585,6 +3599,25 @@ static bool x86jView_(void) {
 	return true;
 }
 
+// The view after a block in which only one segment has become of another kind
+static void x86jNextView_(void) {
+	uint32_t const s = x86j_.turned, shift = J_SEGMENTS + 4 * s, was = x86j_.view, kind = x86jSegmentKind_(x86.base[s], x86.limit[s], x86.rights[s], false),
+		from = was << 7 | s << 4 | kind, at = (from * 0x9e3779b1u) >> 24;
+	if (x86j_.turns[at].from == from && x86j_.turns[at].to) {
+		x86j_.view = x86j_.turns[at].to;
+		x86j_.kinds[s] = kind << shift;
+		x86jSegmentIs_(s);
+		return;
+	}
+	x86jView_();
+	// (Unless all of them had to be forgotten for it)
+	struct X86jView const *const a = &x86j_.views[was], *const b = &x86j_.views[x86j_.view];
+	if (was < x86j_.viewCount && ((a->mode & ~(15u << shift)) | kind << shift) == b->mode && a->base == b->base && a->limit == b->limit && a->lines == b->lines && a->cpu == b->cpu) {
+		x86j_.turns[at].from = from;
+		x86j_.turns[at].to = x86j_.view;
+	}
+}
+
 // From a block to the next for as long as there is one, and why it ended; 0 when nothing was done
 static int x86jBlocks_(void) {
 	struct X86jFrame* const f = x86jFrame_;
@@ -3661,7 +3694,7 @@ static int x86jBlocks_(void) {
 			}
 		}
 		if (why == J_MOVED) {
-			x86jView_();
+			x86jNextView_();
 			why = J_LOOK;
 		}
 		if (why > J_LOOK || !x86jWhere_(f->ip, &at)) {
