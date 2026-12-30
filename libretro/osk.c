@@ -396,10 +396,30 @@ void oskUpdate(unsigned buttons) {
 	}
 }
 
+// What a key's label says in a layer (0 plain, 1 or 2 with that Shift held); one without its own says the plain one
+enum { LABEL_SIZE = 16 };
+static void labelIn(char out[LABEL_SIZE], const char* label, unsigned layer) {
+	const char* part = label;
+	for (unsigned i = 0; i < layer && part; i++) {
+		part = strchr(part, '\n');
+		part = part ? part + 1 : NULL;
+	}
+	// (A Shift's mark is none)
+	if (!part || !*part || *part == '\n' || *part == '\1' || *part == '\2') {
+		part = label;
+	}
+	size_t n = strcspn(part, "\n");
+	n = n < LABEL_SIZE - 1 ? n : LABEL_SIZE - 1;
+	memcpy(out, part, n);
+	out[n] = 0;
+}
+
 // The number of the open page's key with a label, or NONE
 static unsigned keyLabelled(const char* label) {
+	char plain[LABEL_SIZE];
 	for (unsigned i = 0; label && i < keysOn(s.page); i++) {
-		if (!strcmp(keyAt(s.page, i)->label, label)) {
+		labelIn(plain, keyAt(s.page, i)->label, 0);
+		if (!strcmp(plain, label)) {
 			return firstKey[s.page] + i;
 		}
 	}
@@ -410,6 +430,18 @@ static bool isDown(unsigned key) {
 	return key == s.pressing || key == touched[0] || key == touched[1] || key == s.handPressing[0] || key == s.handPressing[1] ||
 		((s.held & OSK_ERASE) && key == keyLabelled(pages[s.page]->erase)) ||
 		((s.held & OSK_ENTER) && key == keyLabelled(pages[s.page]->enter));
+}
+
+// The layer the open page's labels are in: that of the first Shift held
+static unsigned layerHeld(void) {
+	for (unsigned i = 0; i < keysOn(s.page); i++) {
+		const char* const mark = strchr(keyAt(s.page, i)->label, '\n');
+		unsigned const key = firstKey[s.page] + i;
+		if (mark && (mark[1] == '\1' || mark[1] == '\2') && key < OSK_KEYS_MOST && (isLatched(key) || isDown(key))) {
+			return (unsigned) mark[1];
+		}
+	}
+	return 0;
 }
 
 static const struct OskKey* keyNumbered(unsigned key) {
@@ -542,6 +574,8 @@ static const uint8_t big[128][5] = {
 	['_'] = { 0x40, 0x40, 0x40, 0x40, 0x40 }, ['|'] = { 0x00, 0x00, 0x7F, 0x00, 0x00 }, ['~'] = { 0x10, 0x20, 0x7F, 0x20, 0x10 },
 	['`'] = { 0x00, 0x01, 0x02, 0x04, 0x00 },
 	['{'] = { 0x08, 0x1C, 0x2A, 0x08, 0x08 }, ['}'] = { 0x08, 0x08, 0x2A, 0x1C, 0x08 },
+	['\3'] = { 0x04, 0x02, 0x01, 0x02, 0x04 }, ['\4'] = { 0x08, 0x04, 0x08, 0x10, 0x08 },
+	['\5'] = { 0x00, 0x08, 0x36, 0x41, 0x00 }, ['\6'] = { 0x00, 0x41, 0x36, 0x08, 0x00 },
 };
 
 // 3 by 5: a row to each 3 bits, the top row highest
@@ -564,6 +598,9 @@ static const uint16_t tiny[128] = {
 	['"'] = T(5, 5, 0, 0, 0), ['['] = T(6, 4, 4, 4, 6), [']'] = T(3, 1, 1, 1, 3), ['<'] = T(1, 2, 4, 2, 1),
 	['>'] = T(4, 2, 1, 2, 4), ['|'] = T(2, 2, 2, 2, 2), ['#'] = T(2, 7, 2, 7, 2), ['%'] = T(5, 1, 2, 4, 5),
 	['^'] = T(2, 7, 2, 2, 2), ['~'] = T(2, 2, 2, 7, 2), ['`'] = T(4, 2, 0, 0, 0), ['{'] = T(1, 3, 7, 3, 1), ['}'] = T(4, 6, 7, 6, 4),
+	['!'] = T(2, 2, 2, 0, 2), ['$'] = T(3, 6, 2, 3, 6), ['('] = T(1, 2, 2, 2, 1), [')'] = T(4, 2, 2, 2, 4),
+	['@'] = T(2, 5, 7, 4, 3), ['_'] = T(0, 0, 0, 0, 7), ['\\'] = T(4, 4, 2, 1, 1),
+	['\3'] = T(2, 5, 0, 0, 0), ['\4'] = T(0, 1, 7, 4, 0), ['\5'] = T(3, 2, 6, 2, 3), ['\6'] = T(6, 2, 3, 2, 6),
 };
 #undef T
 
@@ -673,7 +710,9 @@ static struct Layout layoutOn(unsigned frameWidth, unsigned frameHeight) {
 	// lower than that only when 12 would cover more than two thirds
 	bool anyBig = false;
 	for (unsigned i = 0; i < n; i++) {
-		anyBig = anyBig || fitsBig(keyAt(page, i)->label, keyAt(page, i)->width * l.span / (units ? units : 1));
+		char plain[LABEL_SIZE];
+		labelIn(plain, keyAt(page, i)->label, 0);
+		anyBig = anyBig || fitsBig(plain, keyAt(page, i)->width * l.span / (units ? units : 1));
 	}
 	l.rowHeight = 24;
 	while (l.rowHeight > 12 && 5 * (TITLE_HEIGHT + rows * l.rowHeight + 2) > 3 * l.height) {
@@ -752,6 +791,7 @@ static unsigned draw(uint16_t* frame, uint32_t* frame32, unsigned frameStride, u
 			x += textWidth(hints[i], false) + 7;
 		}
 	}
+	unsigned const layerShown = layerHeld();
 	for (unsigned i = 0; i < n; i++) {
 		const struct OskKey* const k = keyAt(page, i);
 		unsigned const key = firstKey[page] + i;
@@ -777,15 +817,14 @@ static unsigned draw(uint16_t* frame, uint32_t* frame32, unsigned frameStride, u
 		fill(&c, x0, y0 + thick, x0 + thick, y1 - thick, edge);
 		fill(&c, x1 - thick, y0 + thick, x1, y1 - thick, edge);
 		(face == FACE ? shade : fill)(&c, x0 + thick, y0 + thick, x1 - thick, y1 - thick, face);
-		bool const large = rowHeight >= 12 && fitsBig(k->label, x1 - x0);
+		char label[LABEL_SIZE];
+		labelIn(label, k->label, layerShown);
+		bool const large = rowHeight >= 12 && fitsBig(label, x1 - x0);
 		// (A label too long for its key loses its end)
-		char label[16];
-		size_t letters = strlen(k->label);
-		letters = letters < sizeof(label) - 1 ? letters : sizeof(label) - 1;
+		size_t letters = strlen(label);
 		while (!large && letters && (int) letters * 4 - 1 > x1 - x0 - 2) {
 			letters--;
 		}
-		memcpy(label, k->label, letters);
 		label[letters] = 0;
 		int const w = textWidth(label, large), h = large ? 7 : 5;
 		text(&c, x0 + (x1 - x0 - w) / 2, y0 + (rowHeight - 1 - h) / 2, label, large, face == FACE ? WHITE : BLACK);
