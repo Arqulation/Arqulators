@@ -824,7 +824,12 @@ void gglCopyTexture(GfxDevice* device, GfxTexture* to, int toX, int toY, GfxText
 }
 
 void gglBlitTexture(GfxDevice* device, GfxTexture* to, const int toRect[4], GfxTexture* from, const int fromRect[4], enum GfxFilter filter) {
-	blit(GGL(device), GGL_TEX(to), toRect, GGL_TEX(from), fromRect, filter == GFX_LINEAR ? GL_LINEAR : GL_NEAREST);
+	struct GglTex *a = GGL_TEX(to), *b = GGL_TEX(from);
+	if (a->swizzled != b->swizzled) {
+		gfxFail(device, "a blit between a BGRA texture that's only sampled and another kind, which would swap red and blue");
+		return;
+	}
+	blit(GGL(device), a, toRect, b, fromRect, filter == GFX_LINEAR ? GL_LINEAR : GL_NEAREST);
 }
 
 // GL's blit from a multisampled framebuffer resolves it.

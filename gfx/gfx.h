@@ -225,7 +225,8 @@ void gfxUploadTexture(GfxDevice* device, GfxTexture* texture, int x, int y, int 
 // format and sample count copy every sample (caps.copySamples).
 void gfxCopyTexture(GfxDevice* device, GfxTexture* to, int toX, int toY, GfxTexture* from, int fromX, int fromY, int width,
                     int height);
-// Copies a rectangle (x, y, width, height) of one color texture into a rectangle of another, scaling it.
+// Copies a rectangle (x, y, width, height) of one color texture into a rectangle of another, scaling it. GL
+// can't between a BGRA8 texture that's only sampled and one of another kind, and fails.
 void gfxBlitTexture(GfxDevice* device, GfxTexture* to, const int toRect[4], GfxTexture* from, const int fromRect[4], enum GfxFilter filter);
 // Resolves a rectangle of a multisampled color texture into the same rectangle of a single-sample
 // texture of the same format, averaging each pixel's samples.

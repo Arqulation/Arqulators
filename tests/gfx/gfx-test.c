@@ -1208,6 +1208,30 @@ static void testCopies(GfxDevice* d, struct Programs* p, GfxReadback* r) {
 			CHECK(!memcmp(px + (y * 8 + x) * 4, &texels[(y / 2) * 4 + x / 2], 4), "blit at %d,%d", x, y);
 		}
 	}
+	// From a BGRA8 texture that's only sampled: the same colors with Vulkan. GL would swap red and blue, so it
+	// fails and leaves the target as it was.
+	GfxTexture* bgra = gfxCreateTexture(d, &(struct GfxTextureInfo) { 4, 4, GFX_FORMAT_BGRA8, GFX_TEXTURE_SAMPLED, 1 });
+	uint32_t swapped[16];
+	for (int i = 0; i < 16; ++i) {
+		const uint8_t* c = (const uint8_t*) &texels[15 - i];
+		uint8_t const s[4] = { c[2], c[1], c[0], c[3] };
+		memcpy(&swapped[i], s, 4);
+	}
+	gfxUploadTexture(d, bgra, 0, 0, 4, 4, swapped, 0);
+	bool const gl = gfxCaps(d)->gl;
+	int const before = messages;
+	gfxBlitTexture(d, big, (const int[4]) { 0, 0, 8, 8 }, bgra, (const int[4]) { 0, 0, 4, 4 }, GFX_NEAREST);
+	CHECK(messages == before + gl, "%d messages from a blit from BGRA8", messages - before);
+	messages = before;
+	px = readAll(d, r, big, 8, 8);
+	CHECK(px, "no readback");
+	for (int y = 0; y < 8; ++y) {
+		for (int x = 0; x < 8; ++x) {
+			int const i = (y / 2) * 4 + x / 2;
+			CHECK(!memcmp(px + (y * 8 + x) * 4, &texels[gl ? i : 15 - i], 4), "blit from BGRA8 at %d,%d", x, y);
+		}
+	}
+	gfxDestroyTexture(d, bgra);
 	gfxDestroyTexture(d, a);
 	gfxDestroyTexture(d, b);
 	gfxDestroyTexture(d, big);
