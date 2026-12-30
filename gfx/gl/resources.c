@@ -329,7 +329,14 @@ void gglFlush(GfxDevice* device) {
 	}
 	turnNext(d);
 	gglRenew(d);
+	// freedreno holds a small flush back to send it with later ones, which then finish together, so the CPU
+	// and the GPU take turns: half the speed or less. A flush that a native fence waits on is sent at once.
+	enum { EGL_SYNC_NATIVE_FENCE_ANDROID = 0x3144 };
+	void* const fence = d->fences.display ? d->fences.create(d->fences.display, EGL_SYNC_NATIVE_FENCE_ANDROID, NULL) : NULL;
 	d->gl.Flush();
+	if (fence) {
+		d->fences.destroy(d->fences.display, fence);
+	}
 	++d->flushes;
 	// Running a turn ahead pays when the CPU would wait for the GPU, and costs when it wouldn't: the GPU,
 	// less busy, may clock down (freedreno's simple_ondemand), and each flush is a submit of its own.

@@ -89,6 +89,24 @@ static void makeSamplers(struct GglDev* d, GLuint samplers[2][3][3]) {
 	}
 }
 
+// Finds EGL's native fences (EGL_ANDROID_native_fence_sync) for gglFlush, where the context is EGL's.
+static void findFences(struct GglDev* d) {
+	enum { EGL_EXTENSIONS = 0x3055 };
+	void* (*const find)(const char* name) = d->options.getProcAddress;
+	void* (*const current)(void) = (void* (*)(void)) find("eglGetCurrentDisplay");
+	const char* (*const query)(void*, int32_t) = (const char* (*)(void*, int32_t)) find("eglQueryString");
+	void* const display = current ? current() : NULL;
+	const char* const extensions = display && query ? query(display, EGL_EXTENSIONS) : NULL;
+	if (!extensions || !strstr(extensions, "EGL_ANDROID_native_fence_sync")) {
+		return;
+	}
+	d->fences.create = (void* (*)(void*, unsigned, const int32_t*)) find("eglCreateSyncKHR");
+	d->fences.destroy = (unsigned (*)(void*, void*)) find("eglDestroySyncKHR");
+	if (d->fences.create && d->fences.destroy) {
+		d->fences.display = display;
+	}
+}
+
 GfxDevice* gfxGlCreate(const struct GfxGlOptions* options, char* error, size_t errorSize) {
 	if (!options || !options->getProcAddress) {
 		snprintf(error, errorSize, "no getProcAddress for the GL context");
@@ -208,6 +226,7 @@ GfxDevice* gfxGlCreate(const struct GfxGlOptions* options, char* error, size_t e
 	// each run without it and took about 4% longer with it at three times the size.
 	d->fetchBarriers = d->gl.FramebufferFetchBarrierEXT && renderer && !strncmp(renderer, "FD", 2) && strcmp(renderer, "FD613");
 	d->base.caps.gl = true;
+	findFences(d);
 	// GLES 3.0 and GL 3.0 both have GL_DEPTH32F_STENCIL8.
 	d->base.caps.depth32fStencil = true;
 	// Clip control, where it's wanted.

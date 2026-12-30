@@ -493,6 +493,12 @@ struct GglDev {
 	// look began and the nanoseconds the turn waits took since (see gglFlush).
 	bool ahead;
 	unsigned modeFlushes;
+	// EGL's native fences, on a context that has them (display is NULL otherwise): see gglFlush.
+	struct {
+		void* display;
+		void* (*create)(void* display, unsigned type, const int32_t* attributes);
+		unsigned (*destroy)(void* display, void* sync);
+	} fences;
 	uint64_t lookStart, waited;
 
 	// The open pass: its framebuffer, size and targets. passFlip is set when GL shows the target bottom row
