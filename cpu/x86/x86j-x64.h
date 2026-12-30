@@ -194,7 +194,7 @@ static void jLoadAt(int d, uint32_t at, unsigned n) {
 enum { J_TRANSLATE_STORES = 1 };              // the address is in the frame for the helper
 static void jKnown_(void) {
 	xShiftI(E_, X_SHR, 4, R(RCX), 12);
-	xAluI(E_, X_AND, 4, R(RCX), 63);
+	xAluI(E_, X_AND, 4, R(RCX), X86_DATA_PAGES - 1);
 	xShiftI(E_, X_SHL, 4, R(RCX), 3);
 	jFrame1_(8, 0x03, RCX, offsetof(struct X86jFrame, tlb));
 }
@@ -222,10 +222,10 @@ static unsigned jTranslate(int address, unsigned n, uint32_t want, uint8_t* site
 	xAluRR(E_, X_OR, 4, R(RAX), RCX);
 	return 2;
 }
-// Whether a page is known to be at a place, with those rights
+// Whether a page of code is known to be at a place, with those rights
 static unsigned jSame(uint32_t page, uint32_t place, uint32_t rights, uint8_t* sites[2]) {
 	jFrame1_(8, 0x8b, RCX, offsetof(struct X86jFrame, tlb));
-	int32_t const at = (int32_t) (page >> 12 & 63) * 8;
+	int32_t const at = (int32_t) (X86_DATA_PAGES + (page >> 12 & (X86_CODE_PAGES - 1))) * 8;
 	xAluI(E_, X_CMP, 4, M(RCX, at), (int32_t) (page | 1));
 	sites[0] = xJcc(E_, CC_NE, NULL);
 	xLoad(E_, 4, RCX, M(RCX, at + 4));

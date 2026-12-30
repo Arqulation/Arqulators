@@ -423,7 +423,7 @@ static bool x86jAllowed_(uint32_t port, unsigned n) {
 		return false;
 	}
 	for (unsigned step = 0; step < 2; step++) {
-		uint32_t const linear = x86.tss + at, * const known = x86.tlb[linear >> 12 & 63], place = (known[1] & 0xfffff000) | (linear & 0xfff);
+		uint32_t const linear = x86.tss + at, * const known = x86.tlb[linear >> 12 & (X86_DATA_PAGES - 1)], place = (known[1] & 0xfffff000) | (linear & 0xfff);
 		if (known[0] != ((linear & 0xfffff000) | 1) || (linear & 0xfff) == 0xfff || !x86jPlain_(place, 2)) {
 			return false;
 		}
@@ -496,7 +496,7 @@ static bool x86jSegment_(void) {
 	}
 	uint32_t place = at;
 	if (x86.care & X86_PAGED) {
-		uint32_t const* const known = x86.tlb[at >> 12 & 63];
+		uint32_t const* const known = x86.tlb[at >> 12 & (X86_DATA_PAGES - 1)];
 		if (known[0] != ((at & 0xfffff000) | 1) && !x86jCould_(at, false, false)) {
 			return true;
 		}
@@ -559,7 +559,7 @@ static bool x86jPlace_(uint32_t at, unsigned n, bool write, uint32_t* place) {
 		if ((at ^ (at + n - 1)) >> 12) {
 			return false;
 		}
-		uint32_t const* const known = x86.tlb[at >> 12 & 63];
+		uint32_t const* const known = x86.tlb[at >> 12 & (X86_DATA_PAGES - 1)];
 		uint32_t const want = 1 | (x86.cpl == 3 ? 4 : 0) | (write ? 0x40 | (x86.cpl == 3 || x86.cr0 & X86_WP ? 2 : 0) : 0);
 		if (known[0] >> 12 != at >> 12 || want & ~known[1]) {
 			f->at = at;
@@ -3240,7 +3240,8 @@ static __attribute__((unused)) void x86jRemap(uint32_t at, uint32_t n) {
 static bool x86jWhere_(uint32_t ip, uint32_t* at) {
 	*at = x86.base[X86_CS] + ip;
 	if (x86.care & X86_PAGED) {
-		if (!x86jCould_(*at, false, x86.cpl == 3)) {
+		uint32_t const* const known = x86.tlb[X86_DATA_PAGES + (*at >> 12 & (X86_CODE_PAGES - 1))];
+		if ((known[0] != ((*at & 0xfffff000) | 1) || (x86.cpl == 3 && !(known[1] & 4))) && !x86jCould_(*at, false, x86.cpl == 3)) {
 			return false;
 		}
 		*at = x86eMapCode_(*at);

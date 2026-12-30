@@ -84,12 +84,11 @@ static inline void x86eCheck_(unsigned segment, uint32_t offset, unsigned n, uns
 // Where the page tables put a linear address; a user's access is one at privilege level 3
 // (Code has pages of its own, as the Pentium's does: with one set for both, a loop whose data is 64 pages from it would look them up all the
 // time. The 386 and the 486 have one, but with four places for each page)
-static inline __attribute__((always_inline)) uint32_t x86eMapIn_(uint32_t (*pages)[2], uint32_t at, bool write, bool user) {
+static inline __attribute__((always_inline)) uint32_t x86eMapIn_(uint32_t* known, uint32_t at, bool write, bool user) {
 	if (!(x86.cr0 & X86_PG)) {
 		return at;
 	}
 	enum { PRESENT = 1, WRITABLE = 2, USER = 4, ACCESSED = 0x20, DIRTY = 0x40 };
-	uint32_t* const known = pages[at >> 12 & 63];
 	uint32_t const page = at & 0xfffff000, want = (user ? USER : 0) | (write && (user || x86.cr0 & X86_WP) ? WRITABLE : 0) | (write ? DIRTY : 0);
 	if (known[0] == (page | 1) && (known[1] & want) == want) {
 		return (known[1] & 0xfffff000) | (at & 0xfff);
@@ -127,10 +126,10 @@ static inline __attribute__((always_inline)) uint32_t x86eMapIn_(uint32_t (*page
 	known[1] = (now & 0xfffff000) | rights | (now & DIRTY) | PRESENT;
 	return (now & 0xfffff000) | (at & 0xfff);
 }
-static uint32_t x86eMap_(uint32_t at, bool write, bool user) { return x86eMapIn_(x86.tlb, at, write, user); }
-static uint32_t x86eMapCode_(uint32_t at) { return x86eMapIn_(x86.tlb + 64, at, false, x86.cpl == 3); }
+static uint32_t x86eMap_(uint32_t at, bool write, bool user) { return x86eMapIn_(x86.tlb[at >> 12 & (X86_DATA_PAGES - 1)], at, write, user); }
+static uint32_t x86eMapCode_(uint32_t at) { return x86eMapIn_(x86.tlb[X86_DATA_PAGES + (at >> 12 & (X86_CODE_PAGES - 1))], at, false, x86.cpl == 3); }
 static void x86eForgetPages_(void) {
-	for (unsigned n = 0; n < 128; n++) {
+	for (unsigned n = 0; n < X86_DATA_PAGES + X86_CODE_PAGES; n++) {
 		x86.tlb[n][0] = x86.tlb[n][1] = 0;
 	}
 }
@@ -1577,9 +1576,8 @@ static void x86eTwo_(void) {
 		case 4: x86ePut_(&o, o.memory ? 2 : n, x86.cr0); x86eTime_(&o, 2, 3, 2, 3); break;
 		case 7: {
 			uint32_t const at = x86.base[o.segment] + o.offset;
-			for (unsigned page = at >> 12 & 63; page < 128; page += 64) {
-				x86.tlb[page][0] = x86.tlb[page][1] = 0;
-			}
+			memset(x86.tlb[at >> 12 & (X86_DATA_PAGES - 1)], 0, 8);
+			memset(x86.tlb[X86_DATA_PAGES + (at >> 12 & (X86_CODE_PAGES - 1))], 0, 8);
 			x86eClocks_(0, 12);
 			break;
 		}
@@ -2441,7 +2439,7 @@ static __attribute__((cold, unused)) void x86eLoaded(void) {
 	x86.halted = x86.halted != 0;
 	x86.shut = x86.shut != 0;
 	x86.trapped &= 7;
-	for (unsigned n = 0; n < 128; n++) {
+	for (unsigned n = 0; n < X86_DATA_PAGES + X86_CODE_PAGES; n++) {
 		x86.tlb[n][1] = x86.tlb[n][0] ? x86.tlb[n][1] | 1 : 0;
 	}
 	x86eCare_();

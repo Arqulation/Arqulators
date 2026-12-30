@@ -207,7 +207,7 @@ static unsigned jTranslate(int address, unsigned n, uint32_t want, uint8_t* site
 	int const from = jHost_[address];
 	int end = from;
 	aStr(E_, from, JR_FRAME, JF_(at));
-	aUbfx(E_, JR_X, from, 12, 6);
+	aUbfx(E_, JR_X, from, 12, X86_DATA_PAGE_BITS);
 	aLdr(E_, JR_T1, JR_FRAME, JF_(tlb));
 	aDpR(E_, C_AL, D_ADD, false, JR_T1, JR_T1, JR_X, S_LSL, 3);
 	aLdr(E_, JR_X, JR_T1, 0);
@@ -229,9 +229,9 @@ static unsigned jTranslate(int address, unsigned n, uint32_t want, uint8_t* site
 	aMov(E_, jHost_[J_T0], JR_T1);
 	return 2;
 }
-// Whether a page is known to be at a place, with those rights
+// Whether a page of code is known to be at a place, with those rights
 static unsigned jSame(uint32_t page, uint32_t place, uint32_t rights, uint8_t* sites[2]) {
-	int32_t const at = (int32_t) (page >> 12 & 63) * 8;
+	int32_t const at = (int32_t) (X86_DATA_PAGES + (page >> 12 & (X86_CODE_PAGES - 1))) * 8;
 	aLdr(E_, JR_T1, JR_FRAME, JF_(tlb));
 	aLdr(E_, JR_X, JR_T1, at);
 	aLdr(E_, JR_T1, JR_T1, at + 4);

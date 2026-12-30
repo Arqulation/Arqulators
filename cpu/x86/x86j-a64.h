@@ -126,7 +126,7 @@ enum { J_TRANSLATE_STORES = 0 };
 // J_T0 = where an address is, if its page is known and lets it; the operand's last byte is compared, so not over a page's end
 static unsigned jTranslate(int address, unsigned n, uint32_t want, uint8_t* sites[2]) {
 	int end = H_(address);
-	aUbfx(E_, JR_X, end, 12, 6);
+	aUbfx(E_, JR_X, end, 12, X86_DATA_PAGE_BITS);
 	aDp(E_, A_ADD | W64, JR_X, JR_TLB, JR_X, S_LSL, 3);
 	aLdpW(E_, JR_X, JR_Y, JR_X, 0);
 	if (n > 1) {
@@ -142,9 +142,9 @@ static unsigned jTranslate(int address, unsigned n, uint32_t want, uint8_t* site
 	aMov(E_, H_(J_T0), JR_Y);
 	return 1;
 }
-// Whether a page is known to be at a place, with those rights
+// Whether a page of code is known to be at a place, with those rights
 static unsigned jSame(uint32_t page, uint32_t place, uint32_t rights, uint8_t* sites[2]) {
-	aLdrX(E_, JR_X, JR_TLB, (page >> 12 & 63) * 8);
+	aLdrX(E_, JR_X, JR_TLB, (X86_DATA_PAGES + (page >> 12 & (X86_CODE_PAGES - 1))) * 8);
 	aMovImm64(E_, JR_Y, (uint64_t) (place | rights) << 32 | page | 1);
 	aDp(E_, A_EOR | W64, JR_X, JR_X, JR_Y, S_LSL, 0);
 	// (Of the entry only the place and the rights asked for)
