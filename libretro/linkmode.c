@@ -197,7 +197,7 @@ void arqCableSharedLoad(struct ArqCableShared* shared, const uint8_t* data) {
 // The packets go through the netplay session (libretro/linksession.h), which joins the host and the first
 // player to join: an event is type 3, a grant 4.
 
-enum { PACKET_EVENT = 3, PACKET_GRANT = 4, PACKET_START = 5, PACKET_STEP = 6, EVENT_BYTES = 24, GRANT_BYTES = 9, INBOX = 256 };
+enum { PACKET_EVENT = 3, PACKET_GRANT = 4, PACKET_START = 5, PACKET_STEP = 6, EVENT_BYTES = 24, GRANT_BYTES = 9, INBOX = 512 }; // INBOX a power of two, with room for a full list and as many still on their way
 // The longest a follower waits for the leader in a frame before running on alone
 static const int64_t FOLLOW_WAIT_NS = 60000000;
 
@@ -208,6 +208,7 @@ static struct {
 	char name[64];
 	bool on, connected, exact;
 	bool differs; // the other player's link is another kind, and it's been said
+	bool full;    // the inbox has been, and it's been said
 	bool met;     // Exact at even intervals: the other has answered since joining
 	unsigned asked; // half seconds the start has gone unanswered
 	uint64_t lookahead, pollTicks, grantTicks;
@@ -281,7 +282,8 @@ static void netSendPacket(const uint8_t* packet, size_t size) {
 // is right for at least a lookahead longer than the one before, so it always settles: after one swap
 // when nothing was sent, two or three when something was. The host numbers each start; both count link
 // time from the end of the interval they were in when they were ready.
-enum { STEP_EVENTS = 128, STEP_HEAD = 7, STEP_EVENT = 7, STEP_PACKET = STEP_HEAD + STEP_EVENTS * STEP_EVENT };
+// (the most events a list's count, a byte, can say)
+enum { STEP_EVENTS = 255, STEP_HEAD = 7, STEP_EVENT = 7, STEP_PACKET = STEP_HEAD + STEP_EVENTS * STEP_EVENT };
 static const int64_t STEP_WAIT_NS = 2000000000; // then the other isn't there: run on, and start again when it is
 
 struct StepList {
@@ -356,7 +358,7 @@ static void stepPacket(const uint8_t* b, size_t size) {
 		}
 		return;
 	}
-	if (size < STEP_HEAD || b[0] != PACKET_STEP || b[1] != step.start || b[6] > STEP_EVENTS ||
+	if (size < STEP_HEAD || b[0] != PACKET_STEP || b[1] != step.start ||
 		size != (size_t) STEP_HEAD + b[6] * STEP_EVENT) {
 		return;
 	}
@@ -436,6 +438,13 @@ static const struct StepList* stepSwap(void) {
 	return list;
 }
 
+static void inboxFull(void) {
+	if (!net.full) {
+		net.full = true;
+		fprintf(stderr, "Link cable: too many events on their way, some were dropped\n");
+	}
+}
+
 static bool stepAgain(void* context, uint64_t tick) {
 	(void) context;
 	if (!step.running) {
@@ -470,7 +479,11 @@ static bool stepAgain(void* context, uint64_t tick) {
 	net.inTail = 0;
 	net.inHead = step.kept;
 	uint64_t const from = stepBegan();
-	for (unsigned i = 0; i < step.came.count && net.inHead < INBOX; i++) {
+	for (unsigned i = 0; i < step.came.count; i++) {
+		if (net.inHead == INBOX) {
+			inboxFull();
+			break;
+		}
 		const uint8_t* const e = step.came.events + i * STEP_EVENT;
 		net.inbox[net.inHead++] = (struct ArqCableEvent) { from + get32(e), e[4], e[5], e[6] };
 	}
@@ -641,7 +654,11 @@ static void netPacket(const uint8_t* b, size_t size, uint16_t from) {
 		}
 		return;
 	}
-	if (size != EVENT_BYTES || b[0] != PACKET_EVENT || net.inHead - net.inTail >= INBOX) {
+	if (size != EVENT_BYTES || b[0] != PACKET_EVENT) {
+		return;
+	}
+	if (net.inHead - net.inTail >= INBOX) {
+		inboxFull();
 		return;
 	}
 	uint16_t const seq = (uint16_t) (b[4] | b[5] << 8), saw = (uint16_t) (b[6] | b[7] << 8);
@@ -694,7 +711,7 @@ static void netCableChanged(void) {
 		return;
 	}
 	net.connected = on;
-	net.differs = net.met = false;
+	net.differs = net.met = net.full = false;
 	net.asked = 0;
 	netReset();
 	if (on && net.exact && step.interval) {
