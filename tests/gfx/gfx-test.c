@@ -388,6 +388,90 @@ static void testResolve(GfxDevice* d, struct Programs* p, GfxReadback* r) {
 	gfxDestroyTexture(d, t);
 }
 
+// Draws a triangle whose long edge slants across the target.
+static void slanted(GfxDevice* d, uint32_t rgba) {
+	GfxRef vertices;
+	struct Vertex* v = gfxStream(d, 3 * sizeof *v, 4, &vertices);
+	v[0] = (struct Vertex) { -1.0f, -1.0f, { 0 } }, v[1] = (struct Vertex) { 0.83f, -1.0f, { 0 } }, v[2] = (struct Vertex) { -1.0f, 0.91f, { 0 } };
+	for (int i = 0; i < 3; i++) color(v[i].rgba, rgba);
+	gfxBindVertices(d, vertices);
+	gfxDraw(d, 3, 0);
+}
+
+// Copies a multisampled target's samples, color and depth. A slanted edge leaves pixels with some samples
+// red and some blue. The target is copied, drawn over, and copied back. White then goes where the depth lets
+// it, over the edge's blue samples only, so each pixel resolves to what drawing it all at once gives.
+static void testCopySamples(GfxDevice* d, struct Programs* p, GfxReadback* r) {
+	int const samples = gfxCaps(d)->maxSamples >= 4 ? 4 : gfxCaps(d)->maxSamples;
+	if (samples < 2 || !gfxCaps(d)->copySamples) {
+		return;
+	}
+	struct GfxTextureInfo color = { W, H, GFX_FORMAT_RGBA8, GFX_TEXTURE_TARGET, samples }, deep = color;
+	deep.format = GFX_FORMAT_DEPTH_STENCIL;
+	GfxTexture *ms = gfxCreateTexture(d, &color), *msKept = gfxCreateTexture(d, &color);
+	GfxTexture *z = gfxCreateTexture(d, &deep), *zKept = gfxCreateTexture(d, &deep), *t = target(d, W, H, GFX_FORMAT_RGBA8);
+	CHECK(ms && msKept && z && zKept && t, "no multisampled targets: %s", gfxError(d));
+	static uint8_t direct[W * H * 4];
+	int mixed = 0;
+	for (int copied = 0; copied < 2; copied++) {
+		struct GfxPass pass = cleared(ms, 0, 0, 1, 1);
+		pass.depth = (struct GfxTarget) { z, GFX_CLEAR, false, { 1.0f, 0.0f } };
+		gfxBeginPass(d, &pass);
+		struct GfxState s = colorState();
+		s.depthTest = s.depthWrite = true, s.depthCompare = GFX_LESS;
+		gfxUse(d, p->color, &s);
+		depthOf(d, 0.25f);
+		slanted(d, 0xff0000ffu);
+		gfxEndPass(d);
+		if (copied) {
+			gfxCopyTexture(d, msKept, 0, 0, ms, 0, 0, W, H);
+			gfxCopyTexture(d, zKept, 0, 0, z, 0, 0, W, H);
+			pass = cleared(ms, 0, 1, 0, 1);
+			pass.depth = (struct GfxTarget) { z, GFX_CLEAR, false, { 1.0f, 0.0f } };
+			gfxBeginPass(d, &pass);
+			gfxEndPass(d);
+			// In two parts, for the rectangles
+			for (int i = 0; i < 2; i++) {
+				gfxCopyTexture(d, ms, i * W / 2, 0, msKept, i * W / 2, 0, W / 2, H);
+				gfxCopyTexture(d, z, 0, i * H / 2, zKept, 0, i * H / 2, W, H / 2);
+			}
+		}
+		pass = (struct GfxPass) { .colors = { { ms, GFX_LOAD, false, { 0 } } }, .depth = { z, GFX_LOAD, false, { 0 } } };
+		gfxBeginPass(d, &pass);
+		gfxUse(d, p->color, &s);
+		depthOf(d, 0.5f);
+		quad(d, -1, -1, 1, 1, 0xffffffffu, false);
+		gfxEndPass(d);
+		gfxResolveTexture(d, t, ms, 0, 0, W, H);
+		const uint8_t* px = readAll(d, r, t, W, H);
+		CHECK(px, "nothing read: %s", gfxError(d));
+		if (!px) break;
+		if (copied) {
+			int wrong = 0;
+			for (int i = 0; i < W * H * 4; i++) wrong += px[i] != direct[i];
+			CHECK(!wrong, "samples copied: %d bytes differ", wrong);
+		} else {
+			memcpy(direct, px, sizeof direct);
+			for (int i = 0; i < W * H; i++) mixed += px[i * 4 + 1] != 0 && px[i * 4 + 1] != 255;
+			CHECK(mixed > 8, "only %d pixels have mixed samples", mixed);
+		}
+	}
+	// Into part of a new one, and from a new one: what isn't copied over is zero, and what is stays
+	GfxTexture *part = gfxCreateTexture(d, &color), *none = gfxCreateTexture(d, &color);
+	CHECK(part && none, "no multisampled targets: %s", gfxError(d));
+	gfxCopyTexture(d, part, 0, 0, ms, 0, 0, W / 2, H);
+	gfxCopyTexture(d, part, 0, 0, none, 0, 0, W / 2, H / 2);
+	gfxResolveTexture(d, t, part, 0, 0, W, H);
+	const uint8_t* px = readAll(d, r, t, W, H);
+	int wrong = 0;
+	for (int y = 0; px && y < H; y++) {
+		for (int x = 0; x < W; x++) wrong += pixel(px, W, x, y) != (x < W / 2 && y >= H / 2 ? pixel(direct, W, x, y) : 0);
+	}
+	CHECK(px && !wrong, "parts of new textures copied: %d pixels differ", wrong);
+	gfxDestroyTexture(d, part), gfxDestroyTexture(d, none);
+	gfxDestroyTexture(d, ms), gfxDestroyTexture(d, msKept), gfxDestroyTexture(d, z), gfxDestroyTexture(d, zKept), gfxDestroyTexture(d, t);
+}
+
 // A pass's area limits what it clears and draws, and the rest of the target is kept. The target is cleared
 // green, then a pass clears the middle square red and draws blue over the left half, which must stay
 // inside the square.
@@ -1380,7 +1464,7 @@ static void run(const char* name, bool noDynamicRendering, bool noPushDescriptor
 	if (programs(d, &p) && r) {
 		void (*const tests[])(GfxDevice*, struct Programs*, GfxReadback*) = {
 			testNoVertices, testClear, testTriangles, testDepth, testBlend, testTextures, testPairs, testUploadInPass, testSpecs, testCompute, testComputedPoints, testSmallStorage, testSmallMath, testAtomics64, testGather, testClearRect, testCopies,
-			testFrames, testPrepare, testDynamic, testMemory, testTimers, testResolve, testFetch, testFetchTargets, testArea, testPassResolve,
+			testFrames, testPrepare, testDynamic, testMemory, testTimers, testResolve, testCopySamples, testFetch, testFetchTargets, testArea, testPassResolve,
 			testVertexReads,
 		};
 		for (size_t i = 0; i < sizeof tests / sizeof *tests; ++i) {
@@ -1866,7 +1950,7 @@ static void runGl(const char* name, bool es) {
 		if (programs(d, &p) && r) {
 			void (*const tests[])(GfxDevice*, struct Programs*, GfxReadback*) = {
 				testNoVertices, testClear, testTriangles, testDepth, testBlend, testTextures, testPairs, testUploadInPass, testSpecs, testClearRect,
-				testCopies, testFrames, testMemory, testTimers, testResolve, testFetch, testFetchTargets, testArea, testPassResolve,
+				testCopies, testFrames, testMemory, testTimers, testResolve, testCopySamples, testFetch, testFetchTargets, testArea, testPassResolve,
 			};
 			for (size_t i = 0; i < sizeof tests / sizeof *tests; ++i) {
 				tests[i](d, &p, r);

@@ -796,8 +796,31 @@ void gglCopyTexture(GfxDevice* device, GfxTexture* to, int toX, int toY, GfxText
 		gfxFail(device, "a copy between textures of different formats (or a BGRA texture only sampled and one drawn into)");
 		return;
 	}
+	struct GglDev* d = GGL(device);
+	if (a->samples > 1 || b->samples > 1) {
+		if (a->format != b->format || a->samples != b->samples || !device->caps.copySamples) {
+			gfxFail(device, "a copy between multisampled textures of other formats or samples, or on a GLES below 3.2");
+			return;
+		}
+		if (toX < 0 || toY < 0 || fromX < 0 || fromY < 0 || width < 1 || height < 1 || toX + width > a->width || toY + height > a->height ||
+		    fromX + width > b->width || fromY + height > b->height) {
+			gfxFail(device, "a copy outside its textures");
+			return;
+		}
+		// GLES doesn't blit into a multisampled framebuffer. A multisampled texture is always a renderbuffer
+		// gfx made, so its rows are never bottom up. New ones are zeroed first, as the copy may be of a part.
+		if (d->es) {
+			gglSync(d);
+			gglZeroed(a);
+			gglZeroed(b);
+			d->gl.CopyImageSubData(b->renderbuffer, GL_RENDERBUFFER, 0, fromX, fromY, 0, a->renderbuffer, GL_RENDERBUFFER, 0, toX, toY, 0, width, height, 1);
+			d->appliedValid = false;
+			gglPassRestore(d);
+			return;
+		}
+	}
 	int const toRect[4] = { toX, toY, width, height }, fromRect[4] = { fromX, fromY, width, height };
-	blit(GGL(device), a, toRect, b, fromRect, GL_NEAREST);
+	blit(d, a, toRect, b, fromRect, GL_NEAREST);
 }
 
 void gglBlitTexture(GfxDevice* device, GfxTexture* to, const int toRect[4], GfxTexture* from, const int fromRect[4], enum GfxFilter filter) {

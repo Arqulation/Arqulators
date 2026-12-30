@@ -916,6 +916,7 @@ bool gvkCommon(struct VkDev* d, char* error, size_t errorSize) {
 	snprintf(caps->renderer, sizeof caps->renderer, "%.200s (Vulkan %u.%u)", d->properties.deviceName, VK_VERSION_MAJOR(d->properties.apiVersion),
 	         VK_VERSION_MINOR(d->properties.apiVersion));
 	caps->maxTextureSize = (int) d->properties.limits.maxImageDimension2D;
+	caps->copySamples = true;
 	caps->maxSamples = maxSamples(d->properties.limits.framebufferColorSampleCounts & d->properties.limits.framebufferDepthSampleCounts);
 	caps->dynamicRendering = d->dynamicRendering;
 	caps->pushDescriptors = d->pushDescriptors;

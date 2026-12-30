@@ -236,6 +236,7 @@ GfxDevice* gfxGlCreate(const struct GfxGlOptions* options, char* error, size_t e
 	GLint samples = 1;
 	d->gl.GetIntegerv(GL_MAX_SAMPLES, &samples);
 	caps->maxSamples = samples >= 4 ? 4 : samples >= 2 ? 2 : 1;
+	caps->copySamples = !d->es || ((major > 3 || (major == 3 && minor >= 2)) && d->gl.CopyImageSubData);
 	GLint fragmentStorage = 0;
 	if (d->compute) {
 		d->gl.GetIntegerv(GL_MAX_FRAGMENT_SHADER_STORAGE_BLOCKS, &fragmentStorage);

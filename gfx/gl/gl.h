@@ -204,11 +204,12 @@ enum {
 // KHR_parallel_shader_compile, EXT_shader_framebuffer_fetch_non_coherent's barrier and a color mask for
 // each target (GL 3.0 and GLES 3.2, or OES_draw_buffers_indexed or EXT_draw_buffers_indexed with their
 // suffix).
-// GetGraphicsResetStatus is GL 4.5's and GLES 3.2's.
+// GetGraphicsResetStatus is GL 4.5's and GLES 3.2's. CopyImageSubData is GL 4.3's and GLES 3.2's.
 #define GGL_OPTIONAL(X)                                                                                                        \
 	X(GLenum, GetGraphicsResetStatus, (void))                                                                                  \
 	X(void, ColorMaski, (GLuint buffer, GLboolean r, GLboolean g, GLboolean b, GLboolean a))                                   \
 	X(void, MaxShaderCompilerThreadsKHR, (GLuint count))                                                                       \
+	X(void, CopyImageSubData, (GLuint from, GLenum fromTarget, GLint fromLevel, GLint fromX, GLint fromY, GLint fromZ, GLuint to, GLenum toTarget, GLint toLevel, GLint toX, GLint toY, GLint toZ, GLsizei width, GLsizei height, GLsizei depth)) \
 	X(void, ClipControl, (GLenum origin, GLenum depth))                                                                        \
 	X(void, DispatchCompute, (GLuint x, GLuint y, GLuint z))                                                                   \
 	X(void, MemoryBarrier, (GLbitfield barriers))                                                                              \
