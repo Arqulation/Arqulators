@@ -1369,12 +1369,12 @@ static uint8_t* cachedPageCheck(struct Ctx* x)
 #endif
 }
 
-// ea (r1) in 0x06000000-0x07FFFFFF and aligned for its size: the flags EQ.
+// ea (r1) in the RAM (0x06000000-0x07FFFFFF) and aligned for its size: the flags EQ.
 static void ramCheck(struct Ctx* x, unsigned size)
 {
 	struct Emitter* e = &x->e;
-	lsrI(e, 3, 1, 25);
-	aDpI(e, C_AL, D_CMP, true, 0, 3, 3);
+	lsrI(e, 3, 1, SH2_JIT_RAM_AREA);
+	aDpI(e, C_AL, D_CMP, true, 0, 3, SH2_JIT_RAM_BASE >> SH2_JIT_RAM_AREA);
 	if (size > 1) {
 		aDpI(e, C_EQ, D_TST, true, 0, 1, size - 1);
 	}
@@ -2159,7 +2159,7 @@ static void fetchDynamic(struct Ctx* x, bool forceFill)
 	tstI(e, 1, SH2_FETCH_OWN, 0);
 	uint8_t* const own = bc(e, C_EQ);
 #endif
-	movAbs(e, 12, (uintptr_t) SH7095_FastMap);
+	movAbs(e, 12, (uintptr_t) SH2_FETCH_TABLE);
 	lsrI(e, 0, 1, SH7095_EXT_MAP_GRAN_BITS);
 	aMemR(e, true, false, 12, 12, 0, 2);
 	aMemHR(e, true, H_HALF, RFW, 12, 1);

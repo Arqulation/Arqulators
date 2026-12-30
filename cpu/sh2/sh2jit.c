@@ -54,7 +54,7 @@ void sh2CodeChanged(void)
 // A state loaded: compiled code over RAM words it changed goes, as for a write; the rest stays.
 void sh2CodeLoaded(const uint16_t* before, const uint16_t* now)
 {
-	sh2CodeLoadedAt(0x06000000, before, now);
+	sh2CodeLoadedAt(SH2_JIT_RAM_BASE, before, now);
 }
 
 void sh2CodeLoadedAt(uint32_t A, const uint16_t* before, const uint16_t* now)
@@ -349,15 +349,15 @@ static unsigned cacheLine(uint32_t A)
 	return ((A >> 10) & 3) << 6 | ((A >> 4) & 0x3F);
 }
 
-// Turbo: the cartridge's ROM (sh2config.h SH2_JIT_ROM), which no write reaches: code from it is compiled as it
-// stands. (The machine calls sh2CodeChanged() if it changes it all the same.)
+// Code that no write reaches, compiled as it stands: what sh2config.h names so (SH2_CODE_STILL), and Turbo's from
+// the cartridge's ROM (SH2_JIT_ROM). (The machine calls sh2CodeChanged() if it changes it all the same.)
 bool codeFixed(uint32_t A)
 {
 #ifdef SH2_JIT_ROM
-	return Lean && A < 0x40000000 && (A & 0x1FFFFFFF) - SH2_JIT_ROM < SH2_JIT_ROM_SIZE;
+	return SH2_CODE_STILL(A) || (Lean && A < 0x40000000 && (A & 0x1FFFFFFF) - SH2_JIT_ROM < SH2_JIT_ROM_SIZE);
 #else
 	(void) A;
-	return false;
+	return SH2_CODE_STILL(A);
 #endif
 }
 
@@ -371,7 +371,7 @@ bool codeKnown(uint32_t A, uint32_t n)
 // The same of a literal, read in no more time than the ROM's in the cache.
 bool literalKnown(uint32_t L)
 {
-	return ((L >> 25) == 3 && !SH2_RAM_CACHED(L) && !smcNear(L, 4)) || (L < 0x20000000 && codeFixed(L) && codeFixed(L + 2));
+	return (SH2_JIT_RAM_AT(L) && !SH2_RAM_CACHED(L) && !smcNear(L, 4)) || (L < 0x20000000 && codeFixed(L) && codeFixed(L + 2));
 }
 
 static void cacheWord(unsigned which, uint32_t a)
@@ -604,7 +604,7 @@ void jumpSeen(struct Sh2* c, uint32_t target)
 // Whether the code map keeps count of the code at A: the RAM's, and Turbo's from sh2config.h's other places.
 bool codeKept(uint32_t A)
 {
-	return SH2_JIT_IN_RAM(A) || (Lean && (A >> 29) <= 1 && SH2_CODE_PLACE(A & 0x07FFFFFF));
+	return SH2_JIT_KEPT(A) || (Lean && (A >> 29) <= 1 && SH2_CODE_PLACE(A & 0x07FFFFFF));
 }
 
 // Whether a block from A0 is compiled without comparing its instructions with memory as it runs.
@@ -861,7 +861,8 @@ uintptr_t wordHost(unsigned which, uint32_t A)
 
 uint16_t wordAt(uint32_t A)
 {
-	return *(const uint16_t*) wordHost(WordCpu->which, A);
+	const uint16_t w = *(const uint16_t*) wordHost(WordCpu->which, A);
+	return (A >> 29) == 6 ? SH2_FETCH_ARRAY(WordCpu, A, w) : w;
 }
 
 // Code from plain memory (sh2config.h SH2_CODE, read through SH2_FETCH_MAP), cached or

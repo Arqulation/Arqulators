@@ -1352,19 +1352,19 @@ static void callHelperCold(struct Ctx* x, const void* fn, uint8_t* const* from, 
 	patchTo(back, x->e.p);
 }
 
-// eax = (esi's bits 31-25 == 3, the RAM) with its alignment for size; then compared with 3.
+// eax = esi's bits from SH2_JIT_RAM_AREA up with its alignment for size; then compared with the RAM's.
 // A page each CPU reads through its own cache goes through the helper's (cachedPageCheck).
 static uint8_t* ramCheck(struct Ctx* x, unsigned size)
 {
 	struct Emitter* e = &x->e;
 	xMovRR(e, 4, RAX, RSI);
 	if (size == 1) {
-		xShiftI(e, X_SHR, 4, R(RAX), 25);
+		xShiftI(e, X_SHR, 4, R(RAX), SH2_JIT_RAM_AREA);
 	} else {
-		xShiftI(e, X_ROR, 4, R(RAX), 25);
-		xAluI(e, X_AND, 4, R(RAX), size == 4 ? 0x1FF : 0xFF);
+		xShiftI(e, X_ROR, 4, R(RAX), SH2_JIT_RAM_AREA);
+		xAluI(e, X_AND, 4, R(RAX), (1 << (32 - SH2_JIT_RAM_AREA + (size == 4 ? 2 : 1))) - 1);
 	}
-	xAluI(e, X_CMP, 4, R(RAX), 3);
+	xAluI(e, X_CMP, 4, R(RAX), SH2_JIT_RAM_BASE >> SH2_JIT_RAM_AREA);
 	return xJcc(e, CC_NE, NULL);
 }
 
@@ -2179,7 +2179,7 @@ static void fetchDynamic(struct Ctx* x, bool forceFill)
 	xTestI(e, 4, R(RDI), SH2_FETCH_OWN);
 	uint8_t* const own = xJcc(e, CC_E, NULL);
 #endif
-	xMovI64(e, RAX, (uintptr_t) SH7095_FastMap);
+	xMovI64(e, RAX, (uintptr_t) SH2_FETCH_TABLE);
 	xMovRR(e, 4, RCX, RDI);
 	xShiftI(e, X_SHR, 4, R(RCX), SH7095_EXT_MAP_GRAN_BITS);
 	xLoad(e, 8, RAX, MI(RAX, RCX, 8, 0));
