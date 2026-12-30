@@ -2057,6 +2057,10 @@ bool sh2JitRunTurbo(struct Sh2* c, unsigned which)
 
 bool sh2JitRunNested(struct Sh2* c, unsigned which)
 {
+	// (syncSlave() asks with the recompiler off too, or with no memory for code: its tables were never set up then.)
+	if (!sh2JitOn) {
+		return false;
+	}
 	return Lean ? jitRun(c, which, false, true) : jitRun(c, which, false, false);
 }
 
