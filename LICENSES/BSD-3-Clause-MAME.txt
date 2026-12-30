@@ -17,6 +17,10 @@ cpu/adsp21xx:
 cpu/v60:
   src/devices/cpu/v60/                          Copyright Farfetch'd, R. Belmont
 
+snd/multipcm:
+  src/devices/sound/multipcm.cpp, multipcm.h, gew.cpp, gew.h
+                                                Copyright Miguel Angel Horna
+
 snd/c352:
   src/devices/sound/c352.cpp, c352.h            Copyright R. Belmont, superctr
 

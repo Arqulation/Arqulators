@@ -131,6 +131,12 @@ target_include_directories(arqulators-msm6295 INTERFACE ${CMAKE_CURRENT_SOURCE_D
 add_library(arqulators-c352 INTERFACE)
 target_include_directories(arqulators-c352 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/snd/c352)
 
+# Sega's MultiPCM (snd/multipcm): multipcm.h has its state and its functions, in a source compiled into the
+# emulator.
+add_library(arqulators-multipcm INTERFACE)
+target_include_directories(arqulators-multipcm INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/snd/multipcm)
+target_sources(arqulators-multipcm INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/snd/multipcm/multipcm.c)
+
 # The YM2608 (snd/opna) on the OPN's FM part, without its PSG: a library, whose state is the machine's.
 add_library(arqulators-opna STATIC snd/opna/opna.c snd/opna/deltat.c)
 target_include_directories(arqulators-opna PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/snd/opna)
