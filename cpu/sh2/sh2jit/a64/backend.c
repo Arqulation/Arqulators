@@ -65,6 +65,7 @@ void (*EnterStub)(struct Sh2* c, void* code);
 void (*MatStub)(struct Sh2* c, uint32_t snap, void* mat);
 static a64ins* StubExit;
 static a64ins* StubDispatch;
+static a64ins* StubGo[2];        // Fast's: the same with the registers as they are
 static a64ins* StubExitLazy[2];  // x9: the boundary's state writer
 static a64ins* StubExitMem[2];
 static a64ins* StubLinkMiss[2];
@@ -515,6 +516,34 @@ void backendStubs(void)
 		a64_ldr_x(e, RPAGE, RC, OFF(jit_page));
 		a64_ldr_x(e, 30, RC, OFF(jit_back));
 		a64_br(e, 30);
+	}
+
+	for (unsigned w = 0; FAST && w < 2; w++) {
+		// Go: on into the block for x19's state (written in memory), from a boundary; Dispatch when there's none.
+		StubGo[w] = e->p;
+		a64_ldr_w(e, 10, RC, OFF(PC));
+		a64_lsr_w_imm(e, 11, 10, 1);
+		a64_eor_w_lsr(e, 11, 11, 10, 17);
+		a64_eor_w_lsr(e, 11, 11, 10, 25);
+		a64_ubfm_w(e, 11, 11, 0, TABLE_BITS - 1);
+		a64_mov_x_imm(e, 12, (uintptr_t) Table[w]);
+		a64_add_x_lsl(e, 12, 12, 11, 5);
+		a64_ldr_w(e, 9, 12, offsetof(struct Entry, pc));
+		a64_ldr_w(e, 11, 12, offsetof(struct Entry, pipe_id));
+		a64_ldr_w(e, 15, 12, offsetof(struct Entry, pipe_if));
+		a64_ldr_x(e, 17, 12, offsetof(struct Entry, fast));
+		a64_ldr_w(e, 12, RC, OFF(Pipe_ID));
+		a64_cmp_w(e, 9, 10);
+		a64_ccmp_w(e, 11, 12, 0, A64_EQ);
+		a64_ldr_w(e, 12, RC, OFF(Pipe_IF));
+		a64_ccmp_w(e, 15, 12, 0, A64_EQ);
+		a64ins* const other = a64_bcond(e, A64_NE);
+		a64ins* const none = a64_cbz_x(e, 17);
+		a64_br(e, 17);
+		a64_patch(other, e->p);
+		a64_patch(none, e->p);
+		stubWriteBack(e, w);
+		a64_patch(a64_b(e), StubDispatch);
 	}
 
 	for (unsigned w = 0; w < 2; w++) {
@@ -2987,6 +3016,20 @@ static void emitPcRel(struct Ctx* x, unsigned op, uint16_t w, uint32_t pc)
 	const void* const fn = word ? (const void*) sh2JitRead16I : (const void*) sh2JitRead32I;
 	if (FAST && pc != ~0u && L >> 29 == 0 && SH2_JIT_IN_RAM(L) && !SH2_RAM_CACHED(L)) {
 		a64ins* const cacheOff = a64_cbz_x(e, RRAM);
+		if (x->noFetch && literalKnown(L) && x->nmarks + 2 <= sizeof(x->marks) / sizeof(x->marks[0])) {
+			// (Its words are marks: a write over them drops the block, and the next boundary leaves it.)
+			readTime(x);
+			callHelperCold(x, fn, &cacheOff, 1);
+			x->marks[x->nmarks++] = L;
+			if (!word) {
+				x->marks[x->nmarks++] = L + 2;
+			}
+			regSet(x, n, word ? (uint32_t) (int16_t) wordAt(L) : (uint32_t) wordAt(L) << 16 | wordAt(L + 2));
+			a64_add_w_imm(e, 9, RMA, 1);
+			st(x, 9, OFF_WB(n));
+			x->wbDone &= ~(1u << n);
+			return;
+		}
 		turboLoad(x, word ? 2 : 4, L & SH2_JIT_RAM_MASK, 0, false);
 		readTime(x);
 		callHelperCold(x, fn, &cacheOff, 1);
@@ -3293,8 +3336,12 @@ static void emitSlotAndOn(struct Ctx* x, uint32_t constTarget, uint16_t slotWord
 		// Into the block for this state if there's one (the Dispatch stub), with the registers
 		// written back first.
 		stat(x, ST_X_CHAIN);
-		writeBack(x);
-		a64_patch(a64_b(e), StubDispatch);
+		if (FAST) {
+			a64_patch(a64_b(e), StubGo[x->which]);
+		} else {
+			writeBack(x);
+			a64_patch(a64_b(e), StubDispatch);
+		}
 		a64_mov_x(e, 17, XZR);
 		a64_br(e, 17);   // (not reached: marks the block's end for the check in compile())
 	}
@@ -3750,7 +3797,7 @@ static void* compileBlock(struct Sh2* c, unsigned which, void** fast, const stru
 			// (sh2.h SH2_FETCH_OWN), is left to the interpreter.
 			const int to = KEEPS ? 2 : 5;  // (w5 is one of Turbo's registers)
 			uint32_t at;
-			if (jump && op != OP_RTS && regKnown(&x, n, &at)) {
+			if ((jump || (FAST && x.noFetch)) && constTarget == ~0u && op != OP_RTS && regKnown(&x, n, &at)) {
 				// A literal's address: known when it's compiled after all.
 				at += op == OP_BRAF_REG || op == OP_BSRF_REG ? A + 4 : 0;
 				if (lazyTarget(&x, at) && compilableAddr(at) && compilableAddr(at + 2)) {
