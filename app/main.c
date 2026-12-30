@@ -1969,16 +1969,33 @@ void seenSize(int* width, int* height) {
 	*height = app.turns & 1 ? app.gameWidth : app.gameHeight;
 }
 
-// A texture of the picture, turned, into to.
+// The picture turned as the core asks, a quarter to the left for each of app.turns. As two triangles, since
+// some systems' SDL draws nothing at all with SDL_RenderCopyEx on the GPU; but SDL's software renderer
+// doesn't turn those.
 static void copyTurned(SDL_Texture* texture, SDL_Rect to) {
 	if (!app.turns) {
 		SDL_RenderCopy(app.renderer, texture, NULL, &to);
 		return;
 	}
-	// SDL turns it about its middle, clockwise: the rectangle it has before that.
-	float const w = app.turns & 1 ? to.h : to.w, h = app.turns & 1 ? to.w : to.h;
-	SDL_FRect const before = { to.x + (to.w - w) / 2, to.y + (to.h - h) / 2, w, h };
-	SDL_RenderCopyExF(app.renderer, texture, NULL, &before, -90.0 * app.turns, NULL, SDL_FLIP_NONE);
+	SDL_RendererInfo info = { 0 };
+	SDL_GetRendererInfo(app.renderer, &info);
+	if (info.flags & SDL_RENDERER_SOFTWARE) {
+		// SDL turns it about its middle, clockwise: the rectangle it has before that.
+		float const w = app.turns & 1 ? to.h : to.w, h = app.turns & 1 ? to.w : to.h;
+		SDL_FRect const before = { to.x + (to.w - w) / 2, to.y + (to.h - h) / 2, w, h };
+		SDL_RenderCopyExF(app.renderer, texture, NULL, &before, -90.0 * app.turns, NULL, SDL_FLIP_NONE);
+		return;
+	}
+	// The corners clockwise from the top left, each with the picture's corner that's seen there
+	static const SDL_FPoint corners[4] = { { 0, 0 }, { 1, 0 }, { 1, 1 }, { 0, 1 } };
+	static const int triangles[6] = { 0, 1, 2, 0, 2, 3 };
+	SDL_Vertex vertices[4];
+	for (unsigned i = 0; i < 4; ++i) {
+		vertices[i].position = (SDL_FPoint) { to.x + to.w * corners[i].x, to.y + to.h * corners[i].y };
+		vertices[i].color = (SDL_Color) { 255, 255, 255, 255 };
+		vertices[i].tex_coord = corners[(i + app.turns) & 3];
+	}
+	SDL_RenderGeometry(app.renderer, texture, vertices, 4, triangles, 6);
 }
 
 void drawPicture(SDL_Rect to) {
@@ -2060,8 +2077,9 @@ static void present(void) {
 			int seenW, seenH;
 			seenSize(&seenW, &seenH);
 			float aspect = app.geometry.aspect_ratio > 0 ? app.geometry.aspect_ratio : (float) seenW / seenH;
-			// Some cores give the shape before the turn: wide, where the turned picture is tall.
-			if (app.turns & 1 && (aspect > 1) != (seenW > seenH)) {
+			// Turned a quarter, a picture is tall: the machines' own are wide. Some cores give the shape before
+			// the turn. (The size in pixels doesn't tell which it is: a PlayStation's 368x448 is a wide picture.)
+			if (app.turns & 1 && aspect > 1) {
 				aspect = 1 / aspect;
 			}
 			to.h = (int) (width / aspect);
