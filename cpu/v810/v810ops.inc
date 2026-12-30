@@ -29,18 +29,20 @@ _Static_assert(!(sizeof(struct Op) & 3) && sizeof(struct Op) <= 16, "an operatio
 
 // Those without a condition. With F they set the flags; with I the second operand is imm
 #define OPS_PLAIN(X) \
-	X(ENTER) X(ENTER_UNCACHED) X(CHECK) X(MISS) X(CACHE) X(RUN) X(JUMPED) \
+	X(ENTER) X(ENTER_1) X(ENTER_1_MOVI) X(ENTER_2) X(ENTER_2_MOVI) X(ENTER_UNCACHED) X(CHECK) X(MISS) X(CACHE) X(RUN) X(JUMPED) \
 	X(GO) X(AGAIN) X(JUMP) X(JUMP_UNCACHED) X(EXIT) X(EXIT_LINK) X(STEP) X(ZERO) \
 	X(LATE_ADD) X(LATE_SUB) X(LATE_LOGIC) \
 	X(MOV) X(MOVI) X(ADD) X(ADDI) X(SUB) X(ADDF) X(ADDFI) X(SUBF) X(CMP) X(CMPI) \
 	X(OR) X(AND) X(XOR) X(NOT) X(ORI) X(ANDI) X(XORI) X(ORF) X(ANDF) X(XORF) X(NOTF) X(ORFI) X(ANDFI) X(XORFI) \
 	X(SHL) X(SHR) X(SAR) X(SHLI) X(SHRI) X(SARI) X(SHLF) X(SHRF) X(SARF) X(SHLFI) X(SHRFI) X(SARFI) \
 	X(MUL) X(MULU) X(MULF) X(MULUF) X(SETF) \
+	X(MOVI_LOAD_S16) X(MOVI_LOAD_32) X(MOVI_ADDI) \
 	X(LOAD) X(LOAD_S8) X(LOAD_S16) X(LOAD_32) X(LOAD_ROW_S8) X(LOAD_ROW_S16) X(LOAD_ROW_32) \
 	X(STORE) X(STORE_8) X(STORE_16) X(STORE_32)
 
 // A branch: inside a block, or at its end; alone, or with what sets its flags
-#define OPS_BRANCHES(X) X(IN) X(IN_CMP) X(IN_CMPI) X(IN_ADDFI) X(END) X(END_CMP) X(END_CMPI) X(END_ADDFI)
+#define OPS_BRANCHES(X) X(IN) X(IN_CMP) X(IN_CMPI) X(IN_ADDFI) X(END) X(END_CMP) X(END_CMPI) X(END_ADDFI) \
+	X(LOAD_S16_END_CMPI)
 
 enum OpCode {
 #define X(name) OP_##name,
@@ -112,6 +114,22 @@ do_ENTER: // imm the first word, r1 how many lines, r2 the words wanted of the f
 		}
 	}
 	NEXT(2);
+	// The same for one line and for two, which most blocks are, and with the constant that many begin with
+#define LINE_BAD(line, want) ((c->tag[(line) >> 3 & 127] ^ (((line) & ~UINT32_C(1023)) | (want))) & (~UINT32_C(1023) | (want)))
+#define ENTER_LINES(bad) \
+	if (__builtin_expect(room <= op->n, 0)) { \
+		GOTO(op[1].go); \
+	} \
+	a = op->imm; \
+	if (__builtin_expect((bad) != 0, 0)) { \
+		NEXT(op[1].imm); \
+	}
+#define ENTER_BAD_1 LINE_BAD(a, (uint32_t) op->r2 >> 2)
+#define ENTER_BAD_2 (LINE_BAD(a, op->r2 & 3u) | LINE_BAD(a + 8, (uint32_t) op->r2 >> 2))
+do_ENTER_1: ENTER_LINES(ENTER_BAD_1) NEXT(2);
+do_ENTER_2: ENTER_LINES(ENTER_BAD_2) NEXT(2);
+do_ENTER_1_MOVI: ENTER_LINES(ENTER_BAD_1) r[op[2].r2] = op[2].imm; NEXT(3);
+do_ENTER_2_MOVI: ENTER_LINES(ENTER_BAD_2) r[op[2].r2] = op[2].imm; NEXT(3);
 do_ENTER_UNCACHED:
 	if (__builtin_expect(room <= op->n, 0)) {
 		GOTO(op[1].go);
@@ -252,6 +270,7 @@ do_LATE_LOGIC:
 
 do_MOV: r[op->r2] = r[op->r1]; NEXT(1);
 do_MOVI: r[op->r2] = op->imm; NEXT(1);
+do_MOVI_ADDI: r[op->r2] = op->imm; op++; r[op->r2] = r[op->r1] + op->imm; NEXT(1);
 do_ADD: r[op->r2] += r[op->r1]; NEXT(1);
 do_ADDI: r[op->r2] = r[op->r1] + op->imm; NEXT(1);
 do_SUB: r[op->r2] -= r[op->r1]; NEXT(1);
@@ -391,7 +410,7 @@ load:
 #ifdef V810JIT_STORES_AT
 #define FIELD(at, type) (*(type*) (void*) ((char*) c + (at)))
 	// When nothing else wants the bus and nothing is due so soon that the block would be left, it's all here
-#define LOAD_RAM(size, row, type, sign) \
+#define LOAD_RAM(size, row, type, sign, then) \
 	a = r[op->r1] + op->imm; \
 	b = a ^ V810JIT_RAM_AT; \
 	if (__builtin_expect(!(b & (~(uint32_t) (V810JIT_RAM_SIZE - 1) | (size - 1))) && !FIELD(V810JIT_STORES_AT, uint8_t), 1)) { \
@@ -404,15 +423,15 @@ load:
 			FIELD(V810JIT_FREE_AT, int32_t) = end; \
 			memcpy(&got, j->h.ram + b, sizeof got); \
 			r[op->r2] = (uint32_t) (sign) got; \
-			NEXT(2); \
+			then; \
 		} \
 	} \
 	goto load;
 #else
-#define LOAD_RAM(size, row, type, sign) a = r[op->r1] + op->imm; goto load;
+#define LOAD_RAM(size, row, type, sign, then) a = r[op->r1] + op->imm; goto load;
 #endif
 #else
-#define LOAD_RAM(size, row, type, sign) \
+#define LOAD_RAM(size, row, type, sign, then) \
 	a = r[op->r1] + op->imm; \
 	b = a ^ V810JIT_RAM_AT; \
 	if (__builtin_expect(!(b & (~(uint32_t) (V810JIT_RAM_SIZE - 1) | (size - 1))), 1)) { \
@@ -420,16 +439,23 @@ load:
 		room -= V810JIT_RAM_WAITS(size == 4 ? V810JIT_32 : size == 2 ? V810JIT_S16 : V810JIT_S8); \
 		memcpy(&got, j->h.ram + b, sizeof got); \
 		r[op->r2] = (uint32_t) (sign) got; \
-		NEXT(2); \
+		then; \
 	} \
 	goto load;
 #endif
-do_LOAD_S8: LOAD_RAM(1, 0, int8_t, int32_t)
-do_LOAD_S16: LOAD_RAM(2, 0, int16_t, int32_t)
-do_LOAD_32: LOAD_RAM(4, 0, uint32_t, uint32_t)
-do_LOAD_ROW_S8: LOAD_RAM(1, 1, int8_t, int32_t)
-do_LOAD_ROW_S16: LOAD_RAM(2, 1, int16_t, int32_t)
-do_LOAD_ROW_32: LOAD_RAM(4, 1, uint32_t, uint32_t)
+	// Joined with what comes before or after: the operations are where they'd be alone, and only the first one's go differs
+do_MOVI_LOAD_S16: r[op->r2] = op->imm; op++; LOAD_RAM(2, 0, int16_t, int32_t, NEXT(2))
+do_MOVI_LOAD_32: r[op->r2] = op->imm; op++; LOAD_RAM(4, 0, uint32_t, uint32_t, NEXT(2))
+#define X(cond, _) \
+	do_LOAD_S16_END_CMPI_##cond: LOAD_RAM(2, 0, int16_t, int32_t, op += 2; SET_SUB(r[op->r2], op->imm); BRANCH_END(cond))
+	OPS_CONDITIONS(X, 0)
+#undef X
+do_LOAD_S8: LOAD_RAM(1, 0, int8_t, int32_t, NEXT(2))
+do_LOAD_S16: LOAD_RAM(2, 0, int16_t, int32_t, NEXT(2))
+do_LOAD_32: LOAD_RAM(4, 0, uint32_t, uint32_t, NEXT(2))
+do_LOAD_ROW_S8: LOAD_RAM(1, 1, int8_t, int32_t, NEXT(2))
+do_LOAD_ROW_S16: LOAD_RAM(2, 1, int16_t, int32_t, NEXT(2))
+do_LOAD_ROW_32: LOAD_RAM(4, 1, uint32_t, uint32_t, NEXT(2))
 
 do_STORE:
 	a = r[op->r1] + op->imm;
@@ -705,6 +731,14 @@ static void opsWords(struct Ops* x, unsigned n) {
 	}
 }
 
+// The operation this many before the next one becomes joined with it, if it's this one. (The second part of another has no
+// operation's code in it, so it can't be taken for one)
+static void opsJoin(const struct Ops* x, int before, enum OpCode alone, enum OpCode joined) {
+	if (x->e - OP(x->b->entry) >= before && x->e[-before].go == opsCode[alone]) {
+		x->e[-before].go = opsCode[joined];
+	}
+}
+
 static void opsZero(struct Ops* x, unsigned g) {
 	if (!g) {
 		opsPut(&x->e, OP_ZERO, 0, 0, 0, 0);
@@ -719,6 +753,9 @@ static void opsAddSub(struct Ops* x, const struct Inst* i, bool sub, bool keep, 
 	if (!(seen & 15) && (!seen || canLate)) {
 		if (keep) {
 			if (immediate) {
+				if (first) {
+					opsJoin(x, 1, OP_MOVI, OP_MOVI_ADDI);
+				}
 				opsPut(&x->e, first ? OP_ADDI : OP_MOVI, first, r2, i->imm, 0);
 			} else {
 				opsPut(&x->e, sub ? OP_SUB : OP_ADD, second, r2, 0, 0);
@@ -813,6 +850,9 @@ static void opsAccess(struct Ops* x, const struct Inst* i) {
 	}
 #endif
 #endif
+	if (code == OP_LOAD_S16 || code == OP_LOAD_32) {
+		opsJoin(x, 1, OP_MOVI, code == OP_LOAD_32 ? OP_MOVI_LOAD_32 : OP_MOVI_LOAD_S16);
+	}
 	opsPut(&x->e, code, i->r1, i->r2, i->imm, 0);
 	struct Op* const way = opsPart(&x->e, NULL, opsInfo(x, x->cost + i->cost, i->rest));
 	way->r1 = i->access;
@@ -843,6 +883,9 @@ static void opsBranch(struct Ops* x, const struct Inst* i, bool last, unsigned w
 #ifdef V810JIT_PROGRAM
 		jumped = x->b->uncached;
 #endif
+		if (last && with == 2 && !jumped) {
+			opsJoin(x, 2, OP_LOAD_S16, (enum OpCode) (OP_LOAD_S16_END_CMPI + i->cond));
+		}
 		opsPut(&x->e, (enum OpCode) ((last ? OP_END : OP_IN) + with * 16 + i->cond), r1, r2, imm, jumped ? 0 : taken);
 		struct Op* const way = opsPart(&x->e, NULL, 0);
 		if (last) {
@@ -931,6 +974,9 @@ static void opsBody(struct Ops* x) {
 			if (i->kind == K_MOVI || (i->kind != K_MOV && !i->r1)) {
 				opsPut(&x->e, OP_MOVI, 0, i->r2, i->imm, 0);
 			} else {
+				if (i->kind != K_MOV) {
+					opsJoin(x, 1, OP_MOVI, OP_MOVI_ADDI);
+				}
 				opsPut(&x->e, i->kind == K_MOV ? OP_MOV : OP_ADDI, i->r1, i->r2, i->imm, 0);
 			}
 			break;
@@ -1014,7 +1060,7 @@ static bool opsCompile(struct Jit* j, struct Block* b, const struct Inst* in, un
 		uint32_t const first = b->pc & ~3u, last = (b->end - 1) & ~3u;
 		unsigned const lines = (last >> 3) - (first >> 3) + 1;
 		unsigned const from = first & 4 ? 2 : 3, to = last & 4 ? 3 : 1;
-		opsPut(&x.e, b->uncached ? OP_ENTER_UNCACHED : OP_ENTER, lines, from | (lines > 1 ? to : from & to) << 2, first, worst);
+		opsPut(&x.e, b->uncached ? OP_ENTER_UNCACHED : lines == 1 ? OP_ENTER_1 : lines == 2 ? OP_ENTER_2 : OP_ENTER, lines, from | (lines > 1 ? to : from & to) << 2, first, worst);
 		struct Op* const way = opsPart(&x.e, x.c, 0);
 		opsPut(&x.c, OP_GO, 0, 0, 0, 0);
 		struct Op* const late = opsPart(&x.c, NULL, 0);
@@ -1023,6 +1069,9 @@ static bool opsCompile(struct Jit* j, struct Block* b, const struct Inst* in, un
 		if (!b->uncached) {
 			opsBody(&x);
 			way->imm = (uint32_t) (x.e - start);
+			if (lines <= 2 && start[2].go == opsCode[OP_MOVI]) {
+				start->go = opsCode[lines == 1 ? OP_ENTER_1_MOVI : OP_ENTER_2_MOVI];
+			}
 		}
 	}
 	x.looks = true;
