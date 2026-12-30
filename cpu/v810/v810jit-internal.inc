@@ -67,6 +67,7 @@ struct Link {
 
 struct Block {
 	uint32_t key, pc, end;
+	uint32_t seen;          // up to where it depends on the program: the way on from its end is by what comes there too
 	uint32_t before;        // loaded and stored << 8, as they have to be on coming in
 	bool valid, careful, idle, uncached;
 	uint8_t miss;           // clocks for each word of it that the cache hasn't
@@ -83,7 +84,7 @@ struct Block {
 	struct Block* stretchNext;
 	uint8_t stretch;        // where its code is
 	uint32_t size;          // of its code
-	uint8_t* bytes;         // what it was compiled from
+	uint8_t* bytes;         // what it was compiled from, up to seen
 };
 
 struct Lookup {
@@ -157,6 +158,7 @@ struct Jit {
 // before it if it starts with another, which then takes another time: that's in the top four bits, by which the
 // addresses of programs don't differ
 enum { VARIANT_UNCACHED = 8 };
+#define JUMP_UNCACHED ((uint32_t) VARIANT_UNCACHED << 28 | 1) // from an address to what a JMP looks for (jumpKey), and back
 
 static inline uint32_t keyOf(uint32_t pc, unsigned variant) {
 	return pc ^ variant << 28;

@@ -248,19 +248,36 @@ static void freeBlock(struct Block* b) {
 	free(b);
 }
 
-static void setLookup(struct Jit* j, uint32_t pc, void* code) {
+// Where a JMP looks for a block. It has any address, also one whose top bits make it look like another's key: with the
+// cache off it looks for an odd number, and blocks for after a load or a store, where no JMP goes, aren't there.
+static bool jumpKey(uint32_t key, uint32_t* look) {
+	uint32_t const variant = (key ^ pcOf(key)) >> 28;
+	*look = key | (variant == VARIANT_UNCACHED);
+	return !variant || variant == VARIANT_UNCACHED;
+}
+
+// What's in a place where no block is: a number that's looked for in another place
+static uint32_t nowhere(uint32_t place) {
+	return place ? 1 : 3;
+}
+
+static void setLookup(struct Jit* j, uint32_t key, void* code) {
+	uint32_t pc;
+	if (!jumpKey(key, &pc)) {
+		return;
+	}
 	struct Lookup* const l = &j->lookup[lookupAt(pc)];
 	if (code) {
 		l->pc = pc;
 		l->code = code;
 	} else if (l->pc == pc) {
-		l->pc = 1; // no address
+		l->pc = nowhere(lookupAt(pc));
 		l->code = NULL;
 	}
 }
 
 static void markPages(struct Jit* j, const struct Block* b) {
-	for (uint32_t a = (b->pc - V810JIT_RAM_AT) >> V810JIT_PAGE; a <= (b->end - 1 - V810JIT_RAM_AT) >> V810JIT_PAGE; a++) {
+	for (uint32_t a = (b->pc - V810JIT_RAM_AT) >> V810JIT_PAGE; a <= (b->seen - 1 - V810JIT_RAM_AT) >> V810JIT_PAGE; a++) {
 		j->map[a] = 1;
 	}
 }
@@ -269,7 +286,7 @@ static bool addPages(struct Jit* j, struct Block* b) {
 	if (!inRam(b->pc)) {
 		return true;
 	}
-	for (uint32_t p = (b->pc - V810JIT_RAM_AT) >> 10; p <= (b->end - 1 - V810JIT_RAM_AT) >> 10; p++) {
+	for (uint32_t p = (b->pc - V810JIT_RAM_AT) >> 10; p <= (b->seen - 1 - V810JIT_RAM_AT) >> 10; p++) {
 		struct PageNode* const n = malloc(sizeof *n);
 		if (!n) {
 			return false;
@@ -311,7 +328,7 @@ static void removeBlock(struct Jit* j, struct Block* b) {
 		}
 	}
 	if (inRam(b->pc) && !b->careful) {
-		for (uint32_t p = (b->pc - V810JIT_RAM_AT) >> 10; p <= (b->end - 1 - V810JIT_RAM_AT) >> 10; p++) {
+		for (uint32_t p = (b->pc - V810JIT_RAM_AT) >> 10; p <= (b->seen - 1 - V810JIT_RAM_AT) >> 10; p++) {
 			for (struct PageNode** at = &j->pages[p]; *at; at = &(*at)->next) {
 				if ((*at)->block == b) {
 					struct PageNode* const gone = *at;
@@ -321,10 +338,10 @@ static void removeBlock(struct Jit* j, struct Block* b) {
 				}
 			}
 		}
-		for (uint32_t a = (b->pc - V810JIT_RAM_AT) >> V810JIT_PAGE; a <= (b->end - 1 - V810JIT_RAM_AT) >> V810JIT_PAGE; a++) {
+		for (uint32_t a = (b->pc - V810JIT_RAM_AT) >> V810JIT_PAGE; a <= (b->seen - 1 - V810JIT_RAM_AT) >> V810JIT_PAGE; a++) {
 			j->map[a] = 0;
 		}
-		for (uint32_t p = (b->pc - V810JIT_RAM_AT) >> 10; p <= (b->end - 1 - V810JIT_RAM_AT) >> 10; p++) {
+		for (uint32_t p = (b->pc - V810JIT_RAM_AT) >> 10; p <= (b->seen - 1 - V810JIT_RAM_AT) >> 10; p++) {
 			for (const struct PageNode* n = j->pages[p]; n; n = n->next) {
 				markPages(j, n->block);
 			}
@@ -415,7 +432,7 @@ static void flush(struct Jit* j) {
 	}
 	memset(j->map, 0, sizeof j->map);
 	for (unsigned n = 0; n < 1u << LOOKUP_BITS; n++) {
-		j->lookup[n] = (struct Lookup) { .pc = 1 };
+		j->lookup[n] = (struct Lookup) { .pc = nowhere(n) };
 	}
 	j->linkCount = j->linkSpare = 0;
 	j->used = 1;
@@ -468,7 +485,7 @@ static struct Block* compile(struct Jit* j, uint32_t key, bool careful) {
 	bool const uncached = (key ^ pc) >> 28 & VARIANT_UNCACHED;
 	// The same code as before, come back
 	for (struct Block* b = *hashOf(j, key); b && !careful; b = b->hashNext) {
-		if (b->key == key && !b->valid && !b->careful && !memcmp(b->bytes, programAt(f, pc), b->end - pc) && b->idle == among(j->idle, b->backAt) &&
+		if (b->key == key && !b->valid && !b->careful && !memcmp(b->bytes, programAt(f, pc), b->seen - pc) && b->idle == among(j->idle, b->backAt) &&
 			(j->trap < b->pc || j->trap >= b->end)) {
 			b->valid = true;
 			j->live[b->stretch] += b->size;
@@ -563,6 +580,7 @@ static struct Block* compile(struct Jit* j, uint32_t key, bool careful) {
 	b->before = (variant == 1) | (variant > 1 ? variant - 1 : 0) << 8;
 #endif
 	b->end = at;
+	b->seen = !ended && V810JIT_SPACE(f, at) >= 2 ? at + 2 : at;
 	b->careful = careful;
 	b->uncached = uncached;
 	b->miss = (uint8_t) perWord;
@@ -584,7 +602,7 @@ static struct Block* compile(struct Jit* j, uint32_t key, bool careful) {
 		}
 #endif
 	}
-	b->bytes = malloc(at - pc);
+	b->bytes = malloc(b->seen - pc);
 	b->out = calloc(links + 2, sizeof *b->out);
 	if (!b->bytes || !b->out) {
 		free(b->bytes);
@@ -592,7 +610,7 @@ static struct Block* compile(struct Jit* j, uint32_t key, bool careful) {
 		free(b);
 		return NULL;
 	}
-	memcpy(b->bytes, programAt(f, pc), at - pc);
+	memcpy(b->bytes, programAt(f, pc), b->seen - pc);
 	for (unsigned tries = 0; ; tries++) {
 		const uint8_t* const hot = j->hot;
 		const uint8_t* const cold = j->cold;
@@ -646,7 +664,7 @@ void V810JIT_NAME(Written)(V810JIT_BUS* f, uint32_t address, unsigned size) {
 	for (struct PageNode* n = j->pages[(address - V810JIT_RAM_AT) >> 10], *next; n; n = next) {
 		next = n->next;
 		struct Block* const b = n->block;
-		if (address < b->end && address + size > b->pc && memcmp(b->bytes, V810JIT_RAM(f) + (b->pc - V810JIT_RAM_AT), b->end - b->pc)) {
+		if (address < b->seen && address + size > b->pc && memcmp(b->bytes, V810JIT_RAM(f) + (b->pc - V810JIT_RAM_AT), b->seen - b->pc)) {
 			removeBlock(j, b);
 			j->killed = true;
 		}
@@ -660,7 +678,7 @@ void V810JIT_NAME(StateLoaded)(V810JIT_BUS* f) {
 	}
 	for (unsigned n = 0; n < j->used; n++) {
 		for (struct Block* b = j->in[n]; b; b = b->stretchNext) {
-			if (b->valid && !b->careful && inRam(b->pc) && memcmp(b->bytes, V810JIT_RAM(f) + (b->pc - V810JIT_RAM_AT), b->end - b->pc)) {
+			if (b->valid && !b->careful && inRam(b->pc) && memcmp(b->bytes, V810JIT_RAM(f) + (b->pc - V810JIT_RAM_AT), b->seen - b->pc)) {
 				removeBlock(j, b);
 			}
 		}
@@ -912,8 +930,10 @@ bool V810JIT_NAME(Run)(V810JIT_BUS* f) {
 	}
 #endif
 	uint32_t const key = KEY_NOW(f, c, pc);
-	struct Lookup const* const l = &j->lookup[lookupAt(key)];
-	void* code = l->pc == key ? l->code : NULL;
+	uint32_t look;
+	bool const looks = jumpKey(key, &look);
+	struct Lookup const* const l = &j->lookup[lookupAt(look)];
+	void* code = looks && l->pc == look ? l->code : NULL;
 	if (!code) {
 		struct Block* b = find(j, key);
 		if (!b) {
