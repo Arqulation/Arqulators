@@ -1,7 +1,8 @@
 /* Copyright (c) 2026 Magnominus
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
-// The 6845's interlaced frames, with the registers the BBC Micro's firmware gives it: two of them have 625 lines
+// The 6845's interlaced frames, with the registers the BBC Micro's firmware gives it: two of them have 625 lines.
+// With every field told apart (MC6845_INTERLACE 2), the Amstrad CPC's too: half a line between their syncs
 #include "mc6845.h"
 
 #include <stdio.h>
@@ -34,11 +35,14 @@ int main(void) {
 	int failures = 0;
 	for (unsigned type = 0; type < MC6845_TYPES; type++) {
 		for (unsigned i = 0; i < sizeof(modes) / sizeof(*modes); i++) {
+			if (MC6845_INTERLACE > 1 && (type == MC6845_UM6845R || type == MC6845_MC6845) && (modes[i].regs[8] & 3) == 3) {
+				continue;    // these count such a row to another last line: the setting isn't for them
+			}
 			struct Mc6845 c;
 			mc6845Power(&c, type);
 			for (unsigned r = 0; r < 14; r++) {
 				mc6845Address(&c, (uint8_t) r);
-				mc6845Write(&c, modes[i].regs[r]);
+				mc6845WriteFields(&c, modes[i].regs[r]);
 			}
 			toVsync(&c);
 			toVsync(&c);
@@ -49,6 +53,29 @@ int main(void) {
 			}
 		}
 	}
+#if MC6845_INTERLACE > 1
+	static const uint8_t cpc[14] = { 63, 40, 46, 0x8E, 38, 0, 25, 30, 0, 7, 0, 0, 0x30, 0 };
+	for (unsigned type = 0; type < MC6845_TYPES; type++) {
+		for (unsigned mode = 0; mode < 4; mode++) {
+			struct Mc6845 c;
+			mc6845Power(&c, type);
+			for (unsigned r = 0; r < 14; r++) {
+				mc6845Address(&c, (uint8_t) r);
+				mc6845WriteFields(&c, r == 8 ? (uint8_t) mode : cpc[r]);
+			}
+			toVsync(&c);
+			toVsync(&c);
+			// Mode 3 has twice the rows, so its lengths are the makes' own: only that two fields repeat
+			unsigned const a = toVsync(&c), b = toVsync(&c), a2 = toVsync(&c), b2 = toVsync(&c);
+			// The half line is at column 31 of 64
+			bool const right = mode == 1 ? a + b == 40000 && (a == 19999 || b == 19999) : a == 19968 && b == 19968;
+			if (a != a2 || b != b2 || (mode != 3 && !right)) {
+				failures++;
+				printf("make %u, R8 %u: %u, %u, %u and %u characters from sync to sync\n", type, mode, a, b, a2, b2);
+			}
+		}
+	}
+#endif
 	printf("%d failed\n", failures);
 	return failures != 0;
 }

@@ -203,7 +203,7 @@ layout every core's options follow, in RetroArch and in the app alike.
 - `io/z80`: the Z80's CTC and DMA (`arqulators-z80io`), from arqCADE, which has them after MAME's: the DMA moves a
   block at once for its arcade boards, or a byte at a time, with searches and interrupts, for arqZ80's Sharp X1 turbo.
 - `vdp/mc6845`: the 6845 CRT controller and its makes (`arqulators-mc6845`), for arqZ80's Amstrad CPC: its
-  counters a character at a time, inlined. No interlace, skew or light pen yet.
+  counters a character at a time, inlined, and interlace as each make does it. No skew or light pen yet.
 - `vdp/upd7220`: NEC's uPD7220A graphics display controller (`arqulators-upd7220`), from its manuals, for arqDOS's
   PC-98: commands, syncs and figure drawing, with the memory and the picture left to the machine. No DMA or light pen.
 - `disc/`: compact discs, for arqGEN, arqPSX and arqSAT (`arqulators-disc`). `disc.h` reads .cue/.bin (with

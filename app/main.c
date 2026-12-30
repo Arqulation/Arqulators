@@ -1283,7 +1283,7 @@ void localPad(unsigned port, struct NetPad* out) {
 		}
 	}
 	int x = 0, y = 0;
-	if (port == 0 && askedLately(pointerAsked) && touchPointer(&x, &y)) {
+	if (port == 0 && askedLately(pointerAsked) && touchPointer(0, &x, &y)) {
 		out->touching = true;
 		out->pointer[0] = (int16_t) x;
 		out->pointer[1] = (int16_t) y;
@@ -1314,10 +1314,11 @@ static int16_t inputState(unsigned port, unsigned device, unsigned index, unsign
 		sticksAsked = SDL_GetTicks();
 		return netRunning() ? netStick(port, index, id) : localStick(port, index, id);
 	}
-	if (device == RETRO_DEVICE_POINTER && index == 0) {
+	// (A second finger, for typing on a core's keyboard, only out of netplay, which doesn't carry it)
+	if (device == RETRO_DEVICE_POINTER && (index == 0 || (index == 1 && !netRunning()))) {
 		pointerAsked = SDL_GetTicks();
 		int x = 0, y = 0;
-		bool const down = netRunning() ? netPointer(port, &x, &y) : touchPointer(&x, &y);
+		bool const down = netRunning() ? netPointer(port, &x, &y) : touchPointer((int) index, &x, &y);
 		switch (id) {
 		case RETRO_DEVICE_ID_POINTER_X: return (int16_t) (down ? x : 0);
 		case RETRO_DEVICE_ID_POINTER_Y: return (int16_t) (down ? y : 0);
@@ -2179,6 +2180,14 @@ static void fitDisplay(int* width, int* height) {
 	}
 }
 
+// The Full Screen hotkey. (An Android app always fills the display.)
+void toggleFullscreen(void) {
+#ifndef __ANDROID__
+	settings.fullscreen = !settings.fullscreen;
+	applyWindowSize();
+#endif
+}
+
 // Full screen, or a window the console's screen times the window size.
 void applyWindowSize(void) {
 	if (settings.fullscreen) {
@@ -2293,8 +2302,8 @@ void runFrames(void) {
 // Whether the action being done came from a controller's hotkey, for what its messages name.
 static bool actionFromPad;
 
-// The Quit hotkey pressed: whether this press quits. With Quit Twice, a first press only asks for
-// another within three seconds, held for Quit Hold on a controller.
+// The Quit hotkey pressed: whether this press quits. With Double-Press to Quit, a first press only asks for
+// another within three seconds, held for Hold to Quit on a controller.
 static bool quitPressed(bool controller, bool hold) {
 	static Uint32 asked;
 	Uint32 const now = SDL_GetTicks();
@@ -2344,8 +2353,7 @@ static void doAction(enum Action action) {
 		return;
 	}
 	if (action == ACT_FULLSCREEN) {
-		settings.fullscreen = !settings.fullscreen;
-		applyWindowSize();
+		toggleFullscreen();
 		return;
 	}
 	if (!app.loaded) {
