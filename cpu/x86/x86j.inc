@@ -10,6 +10,8 @@
 //   X86J_LINES                       the address lines let through, as a mask
 //   X86J_STORE(at, n, data, left, rest)   if it's there: a write to a device with so many clocks left before it, of which more than `rest` have to be
 //                                   left after it. The clocks it took, which are spent later with the block's; 0 when it isn't done and has to be as others
+//   X86J_QUICK(at, n, left, rest)    if it's there: where in the host's memory such a write goes when that is all there is to it, or NULL, for
+//                                   those a program does most. It takes X86J_QUICK_CLOCKS
 //   X86J_LEFT()                      the clocks that can pass with nothing happening that the CPU could see, less than 1 << 30
 //   X86J_SLACK                       more clocks than any access of four bytes takes besides the instruction's own
 //   X86J_PORT(port, write)           whether a port does nothing to the processor but its interrupt line
@@ -339,13 +341,10 @@ static inline bool x86jBeside_(uint32_t at, unsigned n) {
 	uint8_t const* const baked = x86j_.baked[page] + (place >> 3);
 	return !((baked[0] | (place >> 3 < 511 ? baked[1] << 8 : 0)) >> (place & 7) & ((1 << n) - 1));
 }
-static bool x86jModify_(void) {
+// (These two are called all the time: what is rare in them is kept apart, for them to have few registers to put away)
+static __attribute__((noinline)) bool x86jModifyMore_(void) {
 	uint32_t const at = x86jFrame_->at;
 	unsigned const n = x86jFrame_->how & 7;
-	if (x86jBeside_(at, n)) {
-		X86J_TOUCHED(at >> 12);
-		return false;
-	}
 	if (!x86jPlain_(at, n) || x86jBaked_(at, n)) {
 		return true;
 	}
@@ -354,21 +353,31 @@ static bool x86jModify_(void) {
 	X86J_TOUCHED((at + n - 1) >> 12);
 	return false;
 }
-static bool x86jWrite_(void) {
+static bool x86jModify_(void) {
+	uint32_t const at = x86jFrame_->at;
+	if (x86jBeside_(at, x86jFrame_->how & 7)) {
+		X86J_TOUCHED(at >> 12);
+		return false;
+	}
+	return x86jModifyMore_();
+}
+static inline void x86jPut_(uint8_t* to, uint32_t data, unsigned n) {
+	if (n == 1) {
+		*to = (uint8_t) data;
+	} else if (n == 2) {
+		memcpy(to, &data, 2);
+	} else {
+		memcpy(to, &data, 4);
+	}
+}
+static __attribute__((noinline)) bool x86jWriteMore_(void) {
 	struct X86jFrame* const f = x86jFrame_;
 	uint32_t const at = f->at, rest = f->how >> 4;
 	unsigned const n = f->how & 7;
 	bool const plain = x86jPlain_(at, n);
 	if (plain && x86jBeside_(at, n)) {
 		X86J_TOUCHED(at >> 12);
-		uint8_t* const to = X86J_RAM + at;
-		if (n == 1) {
-			*to = (uint8_t) f->data;
-		} else if (n == 2) {
-			memcpy(to, &f->data, 2);
-		} else {
-			memcpy(to, &f->data, n == 4 ? 4 : n);
-		}
+		x86jPut_(X86J_RAM + at, f->data, n);
 		return false;
 	}
 #ifdef X86J_STORE
@@ -379,7 +388,7 @@ static bool x86jWrite_(void) {
 	}
 #endif
 	if (plain) {
-		if (x86jModify_()) {
+		if (x86jModifyMore_()) {
 			return true;
 		}
 		memcpy(X86J_RAM + at, &f->data, n);
@@ -391,6 +400,19 @@ static bool x86jWrite_(void) {
 	x86ePhysicalStore_(at, n, f->data & x86pMask_(n));
 	x86jSynced_(rest);
 	return false;
+}
+static bool x86jWrite_(void) {
+#ifdef X86J_QUICK
+	struct X86jFrame* const f = x86jFrame_;
+	int32_t const rest = (int32_t) (f->how >> 4);
+	uint8_t* const to = X86J_QUICK(f->at, f->how & 7, f->left + rest, rest);
+	if (to) {
+		x86jPut_(to, f->data, f->how & 7);
+		f->left -= X86J_QUICK_CLOCKS;
+		return false;
+	}
+#endif
+	return x86jWriteMore_();
 }
 
 // IN and OUT, which with repeated strings are always a block's last: what comes due may be another time, and an interrupt may want to be let after it
