@@ -14,6 +14,12 @@ and then the game starts.
 the SHA-256 GitHub lists for it before it's used, and an emulator that's replaced or removed keeps its
 saves and settings.
 
+## Download
+
+The [nightly build](https://github.com/Arqulation/Arqulators/releases/tag/nightly) has the AppImages:
+`Arqulators-x86_64.AppImage` for PCs and `Arqulators-aarch64.AppImage` for 64-bit ARM. Make it executable
+and start it.
+
 ## Where things are
 
 | | |
