@@ -13,6 +13,17 @@
 #include "libretro.h"
 #include "midi.h"
 
+// The core the app is for: in an emulator's own app the app itself. The app for every emulator
+// (unified/cores.h) has the one loaded.
+#ifdef APP_UNIFIED
+#include "unified/cores.h"
+#else
+#define CORE_ID APP_ID
+#define CORE_NAME APP_NAME
+#define CORE_KEY(name) APP_ID name
+#define CORE_NETPLAY true
+#endif
+
 #include <SDL.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -206,11 +217,13 @@ extern struct Option options[OPTIONS_MAX];
 extern int optionCount;
 extern struct Category categories[32];
 extern int categoryCount;
-extern bool optionsChanged;
+extern bool optionsChanged, optionsTold;   // (told: the core has heard of it in this frame)
 
 extern const char* actionNames[ACTIONS];
 // The buttons' and stick keys' names, NULL for those the core doesn't use (app.cmake).
+#ifndef APP_UNIFIED
 extern const char* const buttonNames[KEYS];
+#endif
 
 // Directories, made at start.
 extern char configDirectory[PATH_SIZE];
@@ -223,7 +236,7 @@ extern char consoleDirectories[CONSOLES][PATH_SIZE];
 // Every console folder with games in it, for Load Game's shortcuts and Save Manager: a console's own
 // setting if it has one, else each folder in the Games folder named for it (megadrive and genesis
 // both, say), in the order app.cmake names them.
-enum { CONSOLE_FOLDERS_MAX = 32 };
+enum { CONSOLE_FOLDERS_MAX = CONSOLES > 16 ? CONSOLES * 2 : 32 };
 extern char consoleFolderPaths[CONSOLE_FOLDERS_MAX][PATH_SIZE];
 extern int consoleFolderConsoles[CONSOLE_FOLDERS_MAX];
 extern int consoleFolderCount;
@@ -251,6 +264,10 @@ struct App {
 	int gameWidth, gameHeight;
 	enum retro_pixel_format format;  // the displayed picture's format (hardware readback is XRGB8888)
 	struct retro_game_geometry geometry;
+	// Quarter turns counterclockwise the core asks for its picture (an upright arcade screen's, a handheld
+	// held upright). gameWidth and gameHeight are before them, the geometry's aspect ratio after them, as in
+	// RetroArch.
+	unsigned turns;
 	// Where the game's picture was last drawn, in the renderer's pixels.
 	SDL_Rect pictureRect;
 	// The core's frame rate and sound rate (its av info): frames run at that rate, and the sound
@@ -274,6 +291,9 @@ struct App {
 	// The game ran a session this device joined in Off or Together, the host's game, so no state of it
 	// is kept on exit.
 	bool hostsGame;
+	// The console holds the host's save, from a session this device joined, until the game closes: it's
+	// written to the Remote folder, not over this device's own.
+	bool hostsSave;
 	// The game is closing, so a session ending doesn't play it on.
 	bool closing;
 	char gamePath[PATH_SIZE];
@@ -303,6 +323,8 @@ struct App {
 extern struct App app;
 
 bool loadGame(const char* path);
+// Everything written and closed, to quit or start again.
+void appStop(void);
 // The most files loaded together.
 enum { TOGETHER = 4 };
 // The core's loads of files that go together (libretro's subsystems), NULL when it has none;
@@ -337,9 +359,12 @@ void recreateRenderer(void);
 void applyWindowSize(void);
 // The game's picture drawn into to with the filter: Sharp Smooth scales it by whole numbers first.
 void drawPicture(SDL_Rect to);
+// The picture's size as it's seen, turned as the core asks (app.turns).
+void seenSize(int* width, int* height);
 void refreshShownOptions(void);
 void chooseFolders(void);
 void chooseGameFolders(void);
+// The game's saves that have changed, in their files when it returns.
 void writeSaves(void);
 // The loaded game's save file, game.srm, or its clock's, game.rtc.
 void savePath(char out[FILE_SIZE], const char* extension);
@@ -370,6 +395,10 @@ const void* hwReadFrame(unsigned width, unsigned height, bool buffered);
 bool hwCanPresent(void);
 bool hwPresent(SDL_Texture* texture, unsigned width, unsigned height);
 void hwRendererGoing(void);
+// Around the display's device made again (it was lost): the core's context goes, and then comes back on the new
+// one. False when it can't.
+void hwDeviceGoing(void);
+bool hwDeviceBack(void);
 // Download a hardware picture only when screenshots, states or recording need it.
 bool pictureRead(void);
 // hwEnvironment handles a Vulkan core's environment calls, for gfx's device or vulkan.c's. hwVulkan says
@@ -419,6 +448,9 @@ uint32_t padBit(int binding);
 void* readFile(const char* path, size_t* size);
 void* readGame(const char* path, size_t* size);
 bool writeFile(const char* path, const void* data, size_t size);
+// The same without a message, for any thread: safe is safeSaves(), asked on the main one.
+bool writeFileAs(const char* path, const void* data, size_t size, bool safe);
+bool safeSaves(void);
 // Whether a button or trigger pressed on a controller, with its Hotkey held, is action's; both are
 // then kept from the game until let go.
 bool padHotkeyPressed(SDL_JoystickID which, int binding, int action);
@@ -526,7 +558,8 @@ void recordStop(void);
 // cheats.c
 struct Cheat {
 	char description[128];
-	char code[256];
+	// As long as it is (a DS cheat's can be 15,000 characters); NULL until given.
+	char* code;
 	bool enabled;
 	// For a code with XX or ?? in it (a template, as RetroArch's cheat database has some), the hex
 	// digits they take; empty until given.
@@ -541,10 +574,13 @@ void cheatListAdd(const char* description, const char* code);
 void cheatListRemove(int index);
 // Adds a RetroArch .cht file's cheats to the game's; returns how many, or -1 if it can't be read.
 int cheatListImport(const char* path);
+void cheatPlainText(char* text);
 // How many hex digits a cheat's code takes for its XX or ?? (its longest run of them), 0 for none.
 int cheatFillDigits(const char* code);
-// The code with its XX or ?? filled in from fill; false while it has them and no fill.
-bool cheatFilledCode(const struct Cheat* c, char* out, size_t size);
+// The code with its XX or ?? filled in from fill, to be freed; NULL while it has them and no fill.
+char* cheatFilledCode(const struct Cheat* c);
+void cheatSetCode(struct Cheat* c, const char* code);
+void cheatListFree(void);
 
 // net.c
 enum NetMode {
@@ -590,6 +626,10 @@ int netPlayers(void);
 bool netRunning(void);
 // Whether this device joined a session in Off or Together, running the host's game.
 bool netInHostsGame(void);
+// Before the host's save or state goes in the console: this device's own save is written. After: what's
+// written goes to Remote
+void keepOwnSave(void);
+void takeHostsSave(void);
 // This device's address on the local network, as another device joins it, with the port.
 bool netOwnAddress(char out[64]);
 // A player's name in the session, and whether they play on this device.
@@ -601,6 +641,13 @@ int16_t netStick(unsigned port, unsigned index, unsigned id);
 bool netPointer(unsigned port, int* x, int* y);
 bool netRollingBack(void);
 void netInit(void);
+
+// cheatdb.c: the row for RetroArch's cheats for the game, on its Cheats page (none for a console the
+// database doesn't have), and what was read of them let go as the game closes.
+void cheatDatabaseRow(void);
+void cheatDatabaseForget(void);
+// The game's console, as RetroAchievements numbers them (rc_consoles.h).
+uint32_t cheatConsole(void);
 
 // http.c: downloads to a file. httpPrepare (on the main thread, first) is false when there is no way
 // to download (no libcurl); httpDownload (on a worker thread) returns the HTTP status, 0 when the

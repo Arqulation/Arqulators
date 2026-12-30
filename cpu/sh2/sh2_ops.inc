@@ -14,7 +14,7 @@ switch(SH2_OPSEL)
 
  #define END_OP } break;
 
- #define WB_EX_CHECK(r) { if(timestamp < WB_until[(r)]) timestamp = WB_until[(r)]; }
+ #define WB_EX_CHECK(r) { if(SH2_WB_DUE && timestamp < WB_until[(r)]) timestamp = WB_until[(r)]; }
  #define WB_WRITE(r, v) { R[(r)] = (v); WB_until[(r)] = MA_until + 1; }
  #define WB_READ8(r, A) { uint8 memrv; MemRead8(A, memrv); WB_WRITE((r), (int8)memrv); }
  #define WB_READ16(r, A) { uint16 memrv; MemRead16(A, memrv); WB_WRITE((r), (int16)memrv); }

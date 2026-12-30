@@ -7,6 +7,7 @@
  * worked on in memory, and the timing the code keeps up to date between memory accesses is in
  * registers. */
 #include "../../sh2jit-internal.h"
+#include "codemem.h"
 
 #if SH2JIT_X64
 
@@ -78,7 +79,7 @@ static uint8_t* StubRound[2][3];
 
 jitins* backendCodeAlloc(size_t size)
 {
-	void* p = mmap(NULL, size, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	void* p = mmap(NULL, size, PROT_READ | PROT_WRITE | PROT_EXEC, CODEMEM_FLAGS, -1, 0);
 	return p == MAP_FAILED ? NULL : p;
 }
 
@@ -2444,10 +2445,11 @@ static void emitCountRound(struct Ctx* x, uint32_t head, unsigned n)
 }
 
 #ifdef SH2_SPINS
-// Turbo: a wait loop of any shape, at its branch back to head: sh2JitSpin.
-static void emitSpin(struct Ctx* x, uint32_t head)
+// Turbo: a wait loop of any shape, at its branch back to head: sh2JitSpin (slot: the branch's delay slot, or 0).
+static void emitSpin(struct Ctx* x, uint32_t head, uint32_t slot)
 {
 	xMovI(&x->e, RSI, head);
+	xMovI(&x->e, RDX, slot);
 	roundCall(x, 2);
 }
 #endif
@@ -2597,7 +2599,7 @@ void* backendCompile(struct Sh2* c, unsigned which, void** fast)
 			}
 #ifdef SH2_SPINS
 			if (Lean && op == OP_BRA && spinLoop(constTarget, A)) {
-				emitSpin(&x, constTarget);
+				emitSpin(&x, constTarget, wordAt(A + 2));
 			}
 #endif
 			// BEGIN_OP_DLYIDIF; UCDelayBranch(target). A target known only at run time that's odd or
@@ -2738,7 +2740,7 @@ void* backendCompile(struct Sh2* c, unsigned which, void** fast)
 #endif
 #ifdef SH2_SPINS
 				if (Lean && !((op == OP_BF || op == OP_BT) && pollTaken(constTarget, A)) && spinLoop(constTarget, A)) {
-					emitSpin(&x, constTarget);
+					emitSpin(&x, constTarget, op == OP_BF_S || op == OP_BT_S ? wordAt(A + 2) : 0);
 				}
 #endif
 				unsigned countReg;

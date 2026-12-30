@@ -106,6 +106,9 @@ struct GfxCaps {
 	// Programs can do atomic operations on 64-bit integers in storage buffers (uint64_t with
 	// GL_EXT_shader_atomic_int64: shaderInt64 and shaderBufferInt64Atomics). Vulkan only.
 	bool atomics64;
+	// gfxCopyTexture copies between multisampled textures. Always on Vulkan and desktop GL, and on GLES
+	// from 3.2.
+	bool copySamples;
 };
 
 // GPU memory in bytes, for a renderer to choose its resolution and cache sizes by. used is what the
@@ -122,6 +125,13 @@ const struct GfxCaps* gfxCaps(GfxDevice* device);
 struct GfxMemoryUse gfxMemoryUse(GfxDevice* device);
 // Returns the last failure's message.
 const char* gfxError(GfxDevice* device);
+// Whether the GPU is lost: its driver reset it, takes no more work, or stopped answering. A submit or a wait
+// finds it out, and it stays so. Every call is still allowed then, but nothing more is drawn and a readback
+// gives NULL. A renderer asks once a frame, and when it's lost destroys the device and goes on with another
+// one or without the GPU.
+bool gfxLost(GfxDevice* device);
+// For tests: the device is lost at its nth submit or wait from here on (1 is the next one, 0 never).
+void gfxLoseAt(GfxDevice* device, int n);
 // Times each gfx call on the CPU, counting the calls and the time spent in them, the driver's work
 // included. It's for finding what costs a renderer CPU time. Times are kept from gfxCallTimes(on) until
 // gfxCallTimes(off), and gfxCallReport logs (gfxLog) the calls that have taken the most so far.
@@ -211,10 +221,12 @@ void gfxDestroyTexture(GfxDevice* device, GfxTexture* texture);
 // number of bytes from one row to the next, or 0 for packed rows.
 void gfxUploadTexture(GfxDevice* device, GfxTexture* texture, int x, int y, int width, int height, const void* pixels, size_t pitch);
 // Copies a rectangle between textures with the same pixel size. Color textures copy their color, and
-// depth textures of the same depth format copy both depth and stencil.
+// depth textures of the same depth format copy both depth and stencil. Multisampled textures of the same
+// format and sample count copy every sample (caps.copySamples).
 void gfxCopyTexture(GfxDevice* device, GfxTexture* to, int toX, int toY, GfxTexture* from, int fromX, int fromY, int width,
                     int height);
-// Copies a rectangle (x, y, width, height) of one color texture into a rectangle of another, scaling it.
+// Copies a rectangle (x, y, width, height) of one color texture into a rectangle of another, scaling it. GL
+// can't between a BGRA8 texture that's only sampled and one of another kind, and fails.
 void gfxBlitTexture(GfxDevice* device, GfxTexture* to, const int toRect[4], GfxTexture* from, const int fromRect[4], enum GfxFilter filter);
 // Resolves a rectangle of a multisampled color texture into the same rectangle of a single-sample
 // texture of the same format, averaging each pixel's samples.

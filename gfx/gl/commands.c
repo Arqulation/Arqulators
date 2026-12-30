@@ -85,7 +85,9 @@ GfxProgram* gglCreateProgram(GfxDevice* device, const struct GfxProgramInfo* inf
 }
 
 void gglProgramFree(struct GglDev* d, struct GglProg* p) {
-	for (int i = 0; i < p->linkedCount; ++i) {
+	// From the last, because the compile thread goes from the first: the ones it hasn't begun are dropped
+	// before it gets to them, and only the one it's on is waited for.
+	for (int i = p->linkedCount - 1; i >= 0; --i) {
 		if (p->linked[i].job) {
 			p->linked[i].name = jobTake(d, &p->linked[i], false);
 		}
@@ -94,6 +96,11 @@ void gglProgramFree(struct GglDev* d, struct GglProg* p) {
 			d->usedProgram = 0;
 		}
 		d->gl.DeleteProgram(p->linked[i].name);
+		d->renewals -= p->linked[i].renew;
+	}
+	if (d->renewing == p) {
+		d->gl.DeleteProgram(d->renewed);
+		d->renewing = NULL, d->renewed = 0;
 	}
 	if (d->program == p) {
 		d->program = NULL;
@@ -210,6 +217,18 @@ static GLuint compile(struct GglDev* d, struct GglProg* p, GLenum kind, const st
 	return shader;
 }
 
+// Lets go of the shaders a program was linked from, once the link is done. They're deleted already, but while
+// they're attached the driver keeps their sources and what it compiled those to, for as long as the program
+// is there.
+static void detach(struct GglDev* d, GLuint program) {
+	GLuint shaders[2];
+	GLsizei count = 0;
+	d->gl.GetAttachedShaders(program, 2, &count, shaders);
+	for (int i = 0; i < count; ++i) {
+		d->gl.DetachShader(program, shaders[i]);
+	}
+}
+
 // ---- Programs kept between runs. Each linked program's binary, as the driver gives it back, goes in a
 // file named by a hash of the GPU, the driver and the program's sources, its constants' defines included.
 
@@ -224,30 +243,44 @@ static void cachePath(struct GglDev* d, uint64_t key, char* path, size_t size) {
 	snprintf(path, size, "%s/gl-program-%016llx.bin", d->cacheDirectory, (unsigned long long) key);
 }
 
-// Loads the program from the cache, linked as it was. Returns false if there's none or the driver won't
-// take it.
-static bool cacheLoad(struct GglDev* d, GLuint program, uint64_t key) {
+// Gives the driver the program's binary from the cache. Returns false if there's none.
+static bool cacheRead(struct GglDev* d, GLuint program, uint64_t key) {
 	char path[4200];
 	cachePath(d, key, path, sizeof path);
 	FILE* f = fopen(path, "rb");
 	if (!f) {
 		return false;
 	}
+	bool read = false;
 	uint32_t format = 0;
 	long size = 0;
 	void* binary = NULL;
 	if (fread(&format, sizeof format, 1, f) == 1 && !fseek(f, 0, SEEK_END) && (size = ftell(f) - (long) sizeof format) > 0 &&
 	    !fseek(f, (long) sizeof format, SEEK_SET) && (binary = malloc((size_t) size)) && fread(binary, 1, (size_t) size, f) == (size_t) size) {
 		d->gl.ProgramBinary(program, format, binary, (GLsizei) size);
+		read = true;
 	}
 	free(binary);
 	fclose(f);
+	return read;
+}
+
+// Loads the program from the cache, linked as it was. Returns false if there's none or the driver won't
+// take it.
+static bool cacheLoad(struct GglDev* d, GLuint program, uint64_t key) {
+	if (!cacheRead(d, program, key)) {
+		return false;
+	}
 	GLint ok = 0;
 	d->gl.GetProgramiv(program, GL_LINK_STATUS, &ok);
 	return ok;
 }
 
-static void cacheSave(struct GglDev* d, GLuint program, uint64_t key) {
+// Saves the linked program, and returns it as made again from what was saved. One that comes from its binary
+// takes a fraction of the memory, since a driver may keep all it made of the sources (on Adreno, an emulator with
+// 500 programs peaked at 1,000 MB, and at 470 like this). If the driver gives no binary, or won't take its own
+// back, or again isn't set, it's the program as linked.
+static GLuint cacheSave(struct GglDev* d, GLuint program, uint64_t key, bool again) {
 	GLint size = 0;
 	d->gl.GetProgramiv(program, GL_PROGRAM_BINARY_LENGTH, &size);
 	void* binary = size > 0 ? malloc((size_t) size) : NULL;
@@ -267,7 +300,16 @@ static void cacheSave(struct GglDev* d, GLuint program, uint64_t key) {
 			remove(temporary);
 		}
 	}
+	if (got > 0 && again) {
+		GLuint const copy = d->gl.CreateProgram();
+		GLint ok = 0;
+		d->gl.ProgramBinary(copy, format, binary, got);
+		d->gl.GetProgramiv(copy, GL_LINK_STATUS, &ok);
+		d->gl.DeleteProgram(ok ? program : copy);
+		program = ok ? copy : program;
+	}
 	free(binary);
+	return program;
 }
 
 // Finds the program's linked program for these specialization constants, if it's been started.
@@ -391,10 +433,55 @@ static void finish(struct GglDev* d, struct GglProg* p, struct GglLinked* l, boo
 		return;
 	}
 	if (d->binaries && save) {
-		cacheSave(d, l->name, l->key);
+		// Made again here, the driver would compile it again before its first draw, and the frame would wait. One
+		// that can do that in the background gets it from gglRenew.
+		l->name = cacheSave(d, l->name, l->key, !d->parallel);
+		l->renew = d->parallel;
+		d->renewals += l->renew;
 	}
+	detach(d, l->name);
 	bindings(d, p, l->name);
 	flipFound(d, l);
+}
+
+// Makes the programs that were linked from their sources again from the binaries saved, one at a time (see
+// cacheSave for why). The first is drawn with until the driver says the other is ready. Outside passes only.
+void gglRenew(struct GglDev* d) {
+	if (d->renewed) {
+		GLint done = 0, ok = 0;
+		d->gl.GetProgramiv(d->renewed, GL_COMPLETION_STATUS_KHR, &done);
+		if (!done) {
+			return;
+		}
+		struct GglLinked* l = &d->renewing->linked[d->renewingAt];
+		d->gl.GetProgramiv(d->renewed, GL_LINK_STATUS, &ok);
+		if (ok) {
+			GLuint const first = l->name;
+			l->name = d->renewed;
+			bindings(d, d->renewing, l->name);
+			flipFound(d, l);
+			d->gl.DeleteProgram(first);
+		} else {
+			d->gl.DeleteProgram(d->renewed);
+		}
+		d->renewing = NULL, d->renewed = 0;
+	}
+	for (struct GglProg* p = d->renewals ? d->programs : NULL; p; p = p->next) {
+		for (int i = 0; i < p->linkedCount; ++i) {
+			struct GglLinked* l = &p->linked[i];
+			if (!l->renew) {
+				continue;
+			}
+			l->renew = false, --d->renewals;
+			GLuint const program = d->gl.CreateProgram();
+			if (cacheRead(d, program, l->key)) {
+				d->renewing = p, d->renewingAt = i, d->renewed = program;
+			} else {
+				d->gl.DeleteProgram(program);
+			}
+			return;
+		}
+	}
 }
 
 // ---- The compile thread
@@ -429,14 +516,17 @@ static void* work(void* user) {
 		}
 		w->jobs = job->next;
 		pthread_mutex_unlock(&w->lock);
-		GLuint const program = jobLink(d, job);
+		GLuint program = jobLink(d, job);
 		GLint ok = 0;
 		d->gl.GetProgramiv(program, GL_LINK_STATUS, &ok);
 		if (!ok) {
 			d->gl.DeleteProgram(program);
-		} else if (d->binaries) {
-			// Saved here, since the game may end before it draws with it.
-			cacheSave(d, program, job->key);
+		} else {
+			if (d->binaries) {
+				// Saved here, since the game may end before it draws with it.
+				program = cacheSave(d, program, job->key, true);
+			}
+			detach(d, program);
 		}
 		// Other contexts see the program once this one has finished with it.
 		d->gl.Finish();
@@ -954,6 +1044,7 @@ void gglBeginPass(GfxDevice* device, const struct GfxPass* pass) {
 	if (pass->fetch && d->gl.FramebufferFetchBarrierEXT) {
 		d->gl.FramebufferFetchBarrierEXT();
 	}
+	d->plainDrawn = false;
 	d->gl.Enable(GL_SCISSOR_TEST);
 	if (d->base.caps.depthZeroToOne) {
 		d->gl.ClipControl(GL_LOWER_LEFT, GL_ZERO_TO_ONE);
@@ -1071,6 +1162,8 @@ void gglClearRect(GfxDevice* device, int target, int x, int y, int width, int he
 		} else {
 			d->gl.ClearBufferfv(GL_COLOR, target, value);
 		}
+		// Written without fetching, as a plain draw does (fetchOrder).
+		d->plainDrawn = true;
 	}
 	scissorIn(d, d->scissor[0], d->scissor[1], d->scissor[2], d->scissor[3]);
 	d->appliedValid = false;
@@ -1434,7 +1527,12 @@ static bool ready(struct GglDev* d, bool compute) {
 				// An integer texture is never filtered, because GL won't sample one that is.
 				struct GfxSampler const s = d->slots[b].sampler;
 				int const filter = gglFormat(t->format).integer ? GFX_NEAREST : s.filter == GFX_LINEAR;
-				unitBind(d, b, t->name, d->samplers[filter][s.wrapU < 3 ? s.wrapU : 0][s.wrapV < 3 ? s.wrapV : 0]);
+				int const u = s.wrapU < 3 ? s.wrapU : 0, v = s.wrapV < 3 ? s.wrapV : 0;
+				GLuint sampler = d->samplers[filter][u][v];
+				if (d->otherSamplers[filter][u][v] && d->unitTexture[b] == t->name && d->unitSampler[b] == sampler) {
+					sampler = d->otherSamplers[filter][u][v];
+				}
+				unitBind(d, b, t->name, sampler);
 			}
 			break;
 		case GFX_BIND_UNIFORM:
@@ -1481,12 +1579,30 @@ static void afterStores(struct GglDev* d) {
 	}
 }
 
+// Mesa's freedreno lets a draw that fetches start before a draw ahead of it that doesn't has written the
+// target, and it then reads old pixels, different ones each run (seen on an Adreno 650 and 740). So the
+// barrier goes before the first draw that fetches after one that doesn't.
+static void fetchOrder(struct GglDev* d) {
+	if (!d->fetchBarriers || !d->pass.fetch) {
+		return;
+	}
+	bool fetches = false;
+	for (int b = 0; !d->state.noFetch && b < GFX_BINDINGS_MAX; ++b) {
+		fetches |= d->program->bindings[b] == GFX_BIND_TARGET;
+	}
+	if (fetches && d->plainDrawn) {
+		d->gl.FramebufferFetchBarrierEXT();
+	}
+	d->plainDrawn = !fetches;
+}
+
 void gglDraw(GfxDevice* device, int vertices, int first) {
 	struct GglDev* d = GGL(device);
 	if (!ready(d, false)) {
 		return;
 	}
 	attributes(d, 0);
+	fetchOrder(d);
 	d->gl.DrawArrays(topologies[d->state.topology < 6 ? d->state.topology : 0], first, vertices);
 	afterStores(d);
 }
@@ -1513,6 +1629,7 @@ void gglDrawIndexed(GfxDevice* device, int indices, int first, int vertexOffset)
 	size_t const size = d->wideIndices ? 4 : 2;
 	const void* at = (const void*) (from + (GLintptr) ((size_t) first * size));
 	GLenum const mode = topologies[d->state.topology < 6 ? d->state.topology : 0], type = d->wideIndices ? GL_UNSIGNED_INT : GL_UNSIGNED_SHORT;
+	fetchOrder(d);
 	if (base) {
 		d->gl.DrawElementsBaseVertex(mode, indices, type, at, vertexOffset);
 	} else {

@@ -64,8 +64,10 @@ lookahead of 256.)
   start its match about one time in four; with an eighth of a frame it's still one in thirteen.) A console that hears nothing for
   2 seconds runs on alone, and the host starts the count again when the other is back.
 
-The protocol string given to `arqCableSeparate` has the timing added, so RetroArch joins only players
-who chose the same. The host and the first player to join share the cable.
+The protocol string given to `arqCableSeparate` has the timing added, so our app joins a
+RetroArch host only with the same. RetroArch itself joins players who differ, with a warning; the link then
+says so when it hears a packet of another kind, or, with Exact at even intervals, nothing for 3 seconds.
+RetroArch also drops what's sent while it lets a player in, so that start is repeated until it's answered. The host and the first player to join share the cable.
 
 ## The session
 

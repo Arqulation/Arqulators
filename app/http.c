@@ -221,7 +221,7 @@ bool httpPrepare(void) {
 	if (!userAgent[0]) {
 		struct retro_system_info info;
 		retro_get_system_info(&info);
-		snprintf(userAgent, sizeof(userAgent), APP_NAME "/%s", info.library_version);
+		snprintf(userAgent, sizeof(userAgent), "%s/%s", CORE_NAME, info.library_version);
 	}
 	return load();
 }

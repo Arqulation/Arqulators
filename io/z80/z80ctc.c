@@ -19,7 +19,9 @@ static void starts(struct Z80CtcChannel* c, int64_t now) {
 
 static void nothing(struct Z80Ctc* c, unsigned channel, int64_t now, Z80CtcOut* out) {
 	struct Z80CtcChannel* const p = &c->channels[channel];
-	if (p->mode & INTERRUPTS) {
+	// One that comes while the last is being served is lost. It's inferred: a program whose routine takes longer than the timer it's for
+	// would never get on otherwise. Zilog's data sheet doesn't say, and MAME keeps it
+	if ((p->mode & INTERRUPTS) && !p->served) {
 		p->asks = 1;
 	}
 	p->count = p->constant;

@@ -10,7 +10,12 @@ import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.net.Uri;
 import android.net.wifi.WifiManager;
+import android.os.Build;
+import android.os.Bundle;
 import android.provider.DocumentsContract;
+import android.view.View;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
 
 import org.libsdl.app.SDLActivity;
 
@@ -20,6 +25,38 @@ public class @APP_JAVA_CLASS@ extends SDLActivity {
 	private static final int PICK_FOLDER = 1;
 	// The folder picked: its path, "" if none was, or "?" if there's no picker; null while waiting.
 	private static volatile String picked;
+
+	@Override
+	protected void onCreate(Bundle state) {
+		super.onCreate(state);
+		if (mSurface == null) {
+			return;
+		}
+		// Once the on-screen keyboard has gone, SDL gives the picture the focus, which Android would
+		// outline in green.
+		if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+			mSurface.setDefaultFocusHighlightEnabled(false);
+		}
+		// The keyboard brings the navigation bar with it, which then stays over the picture's bottom
+		// edge: hides it again.
+		if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+			getWindow().getDecorView().setOnApplyWindowInsetsListener((view, insets) -> {
+				if (mFullscreenModeActive && !insets.isVisible(WindowInsets.Type.ime())
+				    && insets.isVisible(WindowInsets.Type.navigationBars())) {
+					view.post(() -> hideBars(view));
+				}
+				return view.onApplyWindowInsets(insets);
+			});
+		}
+	}
+
+	private static void hideBars(View view) {
+		WindowInsetsController bars = view.getWindowInsetsController();
+		if (bars != null) {
+			bars.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+			bars.hide(WindowInsets.Type.systemBars());
+		}
+	}
 
 	// From the app's thread: shows the picker; takeFolder has its answer.
 	public static void pickFolder() {

@@ -46,6 +46,12 @@
 // SH2_POLL_RAM_BASE. And so may 16 bytes of ports at SH2_POLL_TIMED (cache-through) whose value
 // changes with time alone while a slice runs: SH2_POLL_UNTIL(W, A, from) is the time up to which a
 // read of A by CPU W gives what its last read, at from, gave (from when it can't tell).
+// Turbo's loops of any shape may read more ports like those, where SH2_SPIN_TIMED(A) says so:
+// SH2_POLL_TIMED_WORD gives those too, and SH2_SPIN_TIMED_BITS(A) which of A's bits the time moves.
+#if defined(SH2_POLL_TIMED_WORD) && !defined(SH2_SPIN_TIMED)
+#define SH2_SPIN_TIMED(A) (((A) >> 4) == (SH2_POLL_TIMED >> 4))
+#define SH2_SPIN_TIMED_BITS(A) SH2_POLL_TIMED_BITS
+#endif
 
 enum {
 	PEX_POWERON = 0,

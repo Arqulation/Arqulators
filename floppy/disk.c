@@ -991,11 +991,14 @@ static bool d88Is(struct ArqDisk* d) {
 			return false;
 		}
 	}
-	unsigned last = 0;
+	unsigned last = 0, places = 0;
 	for (unsigned i = 0; i < D88_TABLE; i++) {
 		uint32_t const at = d88Track(d, i);
 		last = at && get16(d->file + at + 4) ? i + 1 : last;
+		places = at ? i + 1 : places;
 	}
+	// (A new disk, for the program to format, has its tracks' places and nothing in them)
+	last = last || whole != d->size ? last : places;
 	d->high = high;
 	d->size = whole;
 	d->heads = kind == 0x30 || kind == 0x40 ? 1 : 2;
@@ -1035,6 +1038,45 @@ static bool d88TrackMade(struct ArqDisk* d, struct ArqDiskTrack* t, unsigned cyl
 	return count && (single ? fmTrack(t, s, count, 27, cells) : ibmTrack(t, s, count, 54, cells));
 }
 
+// --- .mfm, the HxC Floppy Emulator's: a header, a list of the tracks, and each one's cells for a turn, the first in bit 7.
+// (A high-density disk's, for a drive that turns 360 times a minute, would open as a turn at 300: none has been tried)
+
+enum { MFM_HEADER = 19, MFM_ENTRY = 11 };
+
+static bool mfmIs(const struct ArqDisk* d) { return d->size >= MFM_HEADER && !memcmp(d->file, "HXCMFM", 7); }
+
+static bool mfmOpen(struct ArqDisk* d) {
+	unsigned const cylinders = get16(d->file + 7);
+	uint32_t const list = get32(d->file + 15);
+	d->heads = d->file[9];
+	d->cylinders = cylinders < ARQ_DISK_CYLINDERS ? cylinders : ARQ_DISK_CYLINDERS;
+	return cylinders && (d->heads == 1 || d->heads == 2) && list <= d->size && (d->size - list) / MFM_ENTRY >= (size_t) cylinders * d->heads;
+}
+
+static bool mfmTrack(const struct ArqDisk* d, struct ArqDiskTrack* t, unsigned cylinder, unsigned head) {
+	const uint8_t* e = d->file + get32(d->file + 15);
+	const uint8_t* const end = e + (size_t) get16(d->file + 7) * d->heads * MFM_ENTRY;
+	while (e < end && (get16(e) != cylinder || e[2] != head)) {
+		e += MFM_ENTRY;
+	}
+	if (e == end) {
+		return false;
+	}
+	uint32_t const bytes = get32(e + 3), at = get32(e + 7);
+	if (!bytes || bytes > CELLS_MOST / 8 || at > d->size || bytes > d->size - at) {
+		return false;
+	}
+	*t = (struct ArqDiskTrack) { .cells = malloc(bytes), .count = bytes * 8, .zoneCount = 1, .zones = calloc(1, sizeof(*t->zones)) };
+	if (!t->cells || !t->zones) {
+		free(t->cells);
+		free(t->zones);
+		*t = (struct ArqDiskTrack) { 0 };
+		return false;
+	}
+	memcpy(t->cells, d->file + at, bytes);
+	return true;
+}
+
 static bool identify(struct ArqDisk* d) {
 	if (ipfIs(d->file, d->size)) {
 		d->kind = ARQ_DISK_IPF;
@@ -1053,6 +1095,10 @@ static bool identify(struct ArqDisk* d) {
 		d->cylinders = d->fdi.cylinders;
 		d->heads = d->fdi.heads;
 		return true;
+	}
+	if (mfmIs(d)) {
+		d->kind = ARQ_DISK_MFM;
+		return mfmOpen(d);
 	}
 	if (d->size >= 0x200 && (!memcmp(d->file, "MV - CPC", 8) || !memcmp(d->file, "EXTENDED", 8))) {
 		d->kind = ARQ_DISK_CPC;
@@ -1131,7 +1177,7 @@ static struct ArqDisk* openAs(const uint8_t* data, size_t size, bool (*as)(struc
 	}
 	uint32_t const cells = d->length > DMK_TABLE ? (d->length - DMK_TABLE) * 16 : 0;
 	d->most = cells + cells / 8 > d->most ? cells + cells / 8 : d->most;
-	for (unsigned i = 0; (d->kind == ARQ_DISK_CPC || d->kind == ARQ_DISK_D88 || d->kind == ARQ_DISK_FSD) && i < d->cylinders * d->heads; i++) {
+	for (unsigned i = 0; (d->kind == ARQ_DISK_CPC || d->kind == ARQ_DISK_D88 || d->kind == ARQ_DISK_FSD || d->kind == ARQ_DISK_MFM) && i < d->cylinders * d->heads; i++) {
 		uint32_t const count = trackOf(d, i / d->heads, i % d->heads)->count;
 		d->most = count + count / 8 > d->most ? count + count / 8 : d->most;
 	}
@@ -1204,6 +1250,7 @@ static struct ArqDiskTrack* trackOf(struct ArqDisk* d, unsigned cylinder, unsign
 			d->kind == ARQ_DISK_DMK ? dmkTrack(d, t, cylinder, head) : d->kind == ARQ_DISK_TRD ? trdTrack(d, t, cylinder, head) :
 			d->kind == ARQ_DISK_DFS ? dfsTrack(d, t, cylinder, head) : d->kind == ARQ_DISK_ADFS ? adfsTrack(d, t, cylinder, head) : d->kind == ARQ_DISK_FSD ? fsdTrack(d, t, cylinder) :
 			d->kind == ARQ_DISK_FDI ? fdiTrack(&d->fdi, d->file, cylinder * ARQ_DISK_HEADS + head, t) :
+			d->kind == ARQ_DISK_MFM ? mfmTrack(d, t, cylinder, head) :
 			d->kind == ARQ_DISK_D88 ? d88TrackMade(d, t, cylinder, head) :
 			sectorsTrack(d, t, cylinder, head);
 	}

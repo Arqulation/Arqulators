@@ -68,7 +68,7 @@ enum {
 	X(DestroyDebugUtilsMessengerEXT) X(GetPhysicalDeviceSurfaceSupportKHR) X(GetPhysicalDeviceSurfaceCapabilitiesKHR)               \
 	X(GetPhysicalDeviceSurfaceFormatsKHR) X(GetPhysicalDeviceSurfacePresentModesKHR) X(DestroySurfaceKHR)
 #define GFX_VK_DEVICE(X)                                                                                                     \
-	X(GetDeviceQueue) X(DestroyDevice) X(DeviceWaitIdle) X(QueueSubmit) X(CreateCommandPool) X(DestroyCommandPool)            \
+	X(GetDeviceQueue) X(DestroyDevice) X(DeviceWaitIdle) X(QueueWaitIdle) X(QueueSubmit) X(CreateCommandPool) X(DestroyCommandPool)            \
 	X(ResetCommandPool) X(AllocateCommandBuffers) X(BeginCommandBuffer) X(EndCommandBuffer) X(CreateFence) X(DestroyFence)     \
 	X(WaitForFences) X(ResetFences) X(CreateBuffer) X(DestroyBuffer) X(GetBufferMemoryRequirements) X(BindBufferMemory)       \
 	X(CreateImage) X(DestroyImage) X(GetImageMemoryRequirements) X(BindImageMemory) X(CreateImageView) X(DestroyImageView)     \
@@ -354,6 +354,12 @@ struct VkDev {
 	// what draws without it wrote just before, though Vulkan says it waits for them. There a barrier goes
 	// in the pass before such a draw.
 	bool orderBarrier;
+	// A workaround, for Adreno 6xx: now and then the GPU hangs in a pass whose draws read their targets
+	// where they draw. Seen on an Adreno 650 with Mesa 26.2.4; the cause isn't known, and no Mesa version is
+	// known to be free of it. In ten hangs the command reader had stopped at the same place, 17 draws into
+	// the pass. A wait before the pass's second such draw ended them: 0 in about 450 runs, next to 33 in as
+	// many without it. Waits from the 18th draw on didn't help.
+	bool secondDrawWaits;
 	// Extended dynamic state 1 (cull, front face, topology within its class, depth and stencil tests,
 	// vertex stride), 2 (depth bias enable) and 3's blend state (enable, equation, write mask).
 	// dynamicCore says whether they're core (1.3) or EXT, which decides the function names.
@@ -363,7 +369,6 @@ struct VkDev {
 	// where it is (seen with Mesa 25.3, after a draw that writes depth elsewhere in the pass).
 	bool staticDepth;
 	int validationErrors;
-	bool lost;
 
 	// A libretro frontend's device, and the pictures handed to it (one for each frame it has in flight).
 	const struct retro_hw_render_interface_vulkan* frontend;
@@ -408,6 +413,8 @@ struct VkDev {
 		// unordered is set once a draw without rasterization order, or a clear, has written a color target
 		// since the Vulkan render pass began or since the last barrier in it (orderBarrier).
 		bool open, begun, active, discards, warned, unordered;
+		// Draws that read their target since the Vulkan render pass began, counted up to 2 (secondDrawWaits).
+		unsigned char fetched;
 		unsigned general, local;
 		struct GfxPass desc;
 		struct VkTex* textures[ATTACHMENTS];
@@ -470,15 +477,18 @@ struct VkDev {
 	double cacheSavedTime, cacheChangedTime;
 
 	// Pipelines, looked up by key. They're kept as pointers so a pending one doesn't move. jobs has the
-	// ones gfxPrepare asked for, which the worker thread makes.
+	// ones gfxPrepare asked for, which the worker threads make.
 	pthread_mutex_t lock;
 	pthread_cond_t changed;
 	struct Pipe** pipes;
 	int pipeCapacity, pipeCount;
 	struct Pipe** jobs;
-	int jobCount, jobCapacity, jobsRunning;
-	pthread_t worker;
-	bool workerStarted, stopping;
+	int jobCount, jobCapacity;
+	// The worker threads, started as jobs come in, and what each is making (NULL for nothing).
+	pthread_t workers[2];
+	struct Pipe* running[2];
+	int workerCount, workersBegun;
+	bool stopping;
 	uint32_t programs;
 
 	struct PassEntry* passes;
@@ -496,6 +506,9 @@ struct VkDev {
 	uint32_t swapCount, swapIndex, acquireNext;
 	VkSemaphore acquired[SWAP_IMAGES + 1], rendered[SWAP_IMAGES];
 	bool swapAcquired;
+	// Set when the surface no longer shows on the window, so the next swapchain gets a new one: Android takes
+	// the window's away while the app is in the background or the screen is off.
+	bool surfaceLost;
 	// Set when the display was rotated from the swapchain's transform when the swapchain was made, so the
 	// compositor rotates the picture (on Android, a portrait panel shown in landscape).
 	bool swapTurned;
@@ -582,6 +595,7 @@ bool gvkPrepared(GfxDevice* device, GfxProgram* program, const struct GfxState* 
 // present.c
 void gvkSwapchainFree(struct VkDev* d);
 void gvkLockQueue(struct VkDev* d);
+void gvkLose(struct VkDev* d, const char* why, VkResult result);
 void gvkUnlockQueue(struct VkDev* d);
 
 // frontend.c

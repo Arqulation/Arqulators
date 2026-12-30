@@ -533,6 +533,13 @@ void ARM(decodeThumb)(struct Inst* in, uint32_t address, uint16_t opcode) {
 		in->up = true;
 		in->writeback = true;
 		in->list = opcode & 0xFF;
+#if ARM_V5TE
+		// Thumb's LDMIA with the base in the list keeps the loaded value: it has no writeback then,
+		// where ARM state's LDM on ARMv5 writes the base back over it.
+		if (in->load && (in->list & (1u << r8))) {
+			in->writeback = false;
+		}
+#endif
 		return;
 	// Conditional branches, and SWI where the condition field is all ones.
 	case 0x1A:

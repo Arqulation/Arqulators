@@ -25,6 +25,28 @@ enum { CONVERTED = 0x80, ASK_VALUE = 0x40, CONVERTS = 0x20, SCANS = 0x10, QUICK 
 enum { IRQ_AT = 12, VALUE_AT = 60 };                                       // vectors
 static const struct H8Bus* bus;
 
+// What a round of the program's waiting loop looks like (with bus->steady): when its registers and all it has written are
+// again as they were at a backward jump, the rounds after it go the same way until a part of the chip does something
+// (`due`) or h8Run's end. They're skipped, whole ones only, so that the clock comes out the same.
+static struct {
+	uint16_t R[16];
+	uint32_t PC, NPC, PIR, IR0;
+	uint8_t CCR, EXR;
+	int64_t clock;
+	uint64_t written;
+	unsigned tries;
+	bool set;
+} round_;
+static uint64_t written;  // changes with each byte that changes, and is as before when the bytes are
+static bool acted;        // a register was read or written, or an unsteady address read or written
+static bool portOnly;     // the register read was a port's
+static bool tracks;        // the board has its waiting loops skipped (bus->steady): nothing above is kept otherwise
+static inline void wrote(uint32_t at, uint8_t was, uint8_t now) {
+	if (tracks && was != now) {
+		written ^= ((uint64_t) at << 8 | was) * UINT64_C(0x9E3779B97F4A7C15) ^ ((uint64_t) at << 8 | now) * UINT64_C(0x9E3779B97F4A7C15);
+	}
+}
+
 // --- Interrupts ---
 
 static unsigned slotOf(unsigned vector) {
@@ -77,10 +99,25 @@ static bool timerShift(const struct H8Timer* t, unsigned* shift, unsigned* phase
 	}
 	return true;
 }
+static unsigned timerMode(const struct H8Timer* t, unsigned k) {  // what match k does: 0 nothing to its pin, 1 a 0, 2 a 1, 3 the other; 4 and up, it takes the count at the pin's edges instead
+	return t->io >> 4 * k & 7;
+}
+static void timerMatched(struct H8* c, unsigned n, unsigned k) {
+	struct H8Timer* const t = &c->timer[n];
+	unsigned const mode = timerMode(t, k);
+	if (!mode || mode >= 4) {
+		return;
+	}
+	uint8_t const bit = (uint8_t) (1U << k), was = t->level;
+	t->level = (uint8_t) (mode == 1 ? t->level & ~bit : mode == 2 ? t->level | bit : t->level ^ bit);
+	if (t->level != was && bus && bus->timerOut) {
+		bus->timerOut(n, k, t->level & bit);
+	}
+}
 static void timerTo(struct H8* c, unsigned n, int64_t now) {
 	struct H8Timer* const t = &c->timer[n];
 	unsigned shift, phase;
-	if (!timerShift(t, &shift, &phase)) {
+	if (!timerShift(t, &shift, &phase) || now <= t->counted) {  // (a pin from outside may have brought it further already)
 		return;
 	}
 	int64_t const before = (t->counted + phase) >> shift, after = (now + phase) >> shift;
@@ -96,6 +133,9 @@ static void timerTo(struct H8* c, unsigned n, int64_t now) {
 		t->count = (uint16_t) ((from >= t->circle ? far - 0x10000 : far) % t->circle);
 	}
 	for (unsigned k = 0; k < 2; k++) {
+		if (timerMode(t, k) >= 4) {
+			continue;
+		}
 		uint16_t const at = (uint16_t) (t->match[k] + 1);
 		bool is = t->count == at || (far == at && far == t->circle);
 		if (!is) {
@@ -110,6 +150,7 @@ static void timerTo(struct H8* c, unsigned n, int64_t now) {
 			if (t->asks >> k & 1) {
 				ask(c, 24 + 4 * n + k);
 			}
+			timerMatched(c, n, k);
 		}
 	}
 	if (far >= 0x10000 && (t->circle == 0x10000 || from >= t->circle)) {
@@ -121,6 +162,9 @@ static void timerTo(struct H8* c, unsigned n, int64_t now) {
 }
 static void timerPlan(struct H8* c, unsigned n, int64_t now) {
 	struct H8Timer* const t = &c->timer[n];
+	if (now < t->counted) {  // (its count is as of then)
+		now = t->counted;
+	}
 	unsigned shift, phase;
 	t->due = 0;
 	if (!t->on || !timerShift(t, &shift, &phase)) {
@@ -134,7 +178,8 @@ static void timerPlan(struct H8* c, unsigned n, int64_t now) {
 		wait = 0x10000 - count;
 	}
 	for (unsigned k = 0; k < 2; k++) {
-		if (t->asks >> k & 1) {
+		unsigned const mode = timerMode(t, k);
+		if (mode < 4 && ((t->asks >> k & 1) || mode)) {  // (a pin that a match changes is followed match by match)
 			uint32_t const at = (uint16_t) (t->match[k] + 1);
 			uint32_t to = UINT32_MAX;
 			if (at > count) {
@@ -565,7 +610,8 @@ static void plan(struct H8* c) {
 	due = c->converted && c->converted < due ? c->converted : due;
 	c->due = due == INT64_MAX ? 0 : due;
 }
-static void catchUp(struct H8* c) {
+static void catchUpDue(struct H8* c) {
+	acted = true;  // (a round with a timer's or a line's event in it is longer than the rounds after it)
 	while (c->due && c->clock >= c->due) {
 		int64_t const now = c->due;
 		for (unsigned n = 0; n < H8_SERIALS; n++) {
@@ -582,6 +628,11 @@ static void catchUp(struct H8* c) {
 		plan(c);
 	}
 }
+static inline void catchUp(struct H8* c) {  // (on every access: the loop only when something is due)
+	if (c->due && c->clock >= c->due) {
+		catchUpDue(c);
+	}
+}
 void h8Trigger(struct H8* c, bool level) {
 	bool const fell = c->triggerLine && !level;
 	c->triggerLine = level;
@@ -596,6 +647,7 @@ void h8Trigger(struct H8* c, bool level) {
 
 static const uint8_t portFixed[H8_PORTS] = { 0x00, 0x80, 0x00, 0xE0, 0xC0, 0x00, 0x00 };
 static uint8_t portRead(struct H8* c, enum H8Port n) {
+	portOnly = true;
 	uint8_t const ways = c->direction[n];
 	uint8_t value = (uint8_t) (portFixed[n] | (c->data[n] & ways));
 	if ((ways | portFixed[n]) != 0xFF) {
@@ -671,6 +723,9 @@ static void timerSet(struct H8* c, unsigned n, unsigned word, uint16_t data, uin
 	case 0:
 		if (mask & 0xFF00) {
 			t->control = (uint8_t) (data >> 8);
+		}
+		if (mask & 0x00FF) {
+			t->io = (uint8_t) data;
 		}
 		break;
 	case 2: t->count = (uint16_t) ((t->count & ~mask) | (data & mask)); break;
@@ -797,7 +852,7 @@ static uint8_t smallRead(struct H8* c, uint32_t at) {
 		struct H8Timer* const t = &c->timer[n];
 		switch (reg) {
 		case 0: return t->control;
-		case 1: return *kept(c, at);
+		case 1: return t->io | 0x88;
 		case 2: return t->asks | 0xF8;
 		case 3:
 			timerTo(c, (unsigned) n, c->clock);
@@ -853,7 +908,9 @@ static void smallWrite(struct H8* c, uint32_t at, uint8_t data) {
 		struct H8Timer* const t = &c->timer[n];
 		if (reg == 0 || reg >= 4) {
 			timerSet(c, (unsigned) n, reg ? (reg & ~1U) - 2 : 0, (uint16_t) (data << 8 | data), reg & 1 ? 0x00FF : 0xFF00);
-		} else if (reg > 1) {
+		} else if (reg == 1) {
+			timerSet(c, (unsigned) n, 0, data, 0x00FF);
+		} else {
 			timerTo(c, (unsigned) n, c->clock);
 			if (reg == 2) {
 				t->asks = data & 7;
@@ -909,36 +966,76 @@ static bool smallWrite16(struct H8* c, uint32_t at, uint16_t data) {  // the reg
 static bool own(uint32_t at) {
 	return at >= OWN_HIGH || (at & ~0xFFU) == OWN_LOW;
 }
-static uint8_t load(struct H8* c, uint32_t at) {
+static __attribute__((noinline)) uint8_t outsideRead(uint32_t at) {
+	if (tracks && !bus->steady(at)) {
+		acted = true;
+	}
+	return bus->read(at);
+}
+static __attribute__((noinline)) uint8_t registerRead(struct H8* c, uint32_t at) {
+	if (!tracks) {
+		return c->kind == H8_3002 ? smallRead(c, at) : ownRead(c, at);
+	}
+	portOnly = false;
+	uint8_t const data = c->kind == H8_3002 ? smallRead(c, at) : ownRead(c, at);
+	if (!portOnly) {
+		acted = true;
+	}
+	return data;
+}
+static inline uint8_t load(struct H8* c, uint32_t at) {
 	if (at <= bus->romMask) {
 		return bus->rom[at];
 	}
 	if (c->kind == H8_3002) {
-		return at < SMALL_RAM_AT ? bus->read(at) : at < SMALL_RAM_END ? c->ram[at - SMALL_RAM_AT] : smallRead(c, at);
+		return at < SMALL_RAM_AT ? outsideRead(at) : at < SMALL_RAM_END ? c->ram[at - SMALL_RAM_AT] : registerRead(c, at);
 	}
-	return at >= RAM_AT && at < RAM_END ? c->ram[at - RAM_AT] : own(at) ? ownRead(c, at) : bus->read(at);
+	return at >= RAM_AT && at < RAM_END ? c->ram[at - RAM_AT] : own(at) ? registerRead(c, at) : outsideRead(at);
+}
+// A write outside the chip: what it changes goes into `written` where it's steady (and so can be read back)
+static __attribute__((noinline)) void outsideWrite(uint32_t at, uint8_t data) {
+	if (tracks) {
+		if (bus->steady(at)) {
+			wrote(at, at <= bus->romMask ? bus->rom[at] : bus->read(at), data);
+		} else {
+			acted = true;
+		}
+	}
+	bus->write(at, data);
 }
 static void store(struct H8* c, uint32_t at, uint8_t data) {
 	if (c->kind == H8_3002 && at >= SMALL_RAM_AT) {
 		if (at < SMALL_RAM_END) {
+			wrote(at, c->ram[at - SMALL_RAM_AT], data);
 			c->ram[at - SMALL_RAM_AT] = data;
 		} else {
+			acted = true;
 			smallWrite(c, at, data);
 		}
 	} else if (c->kind == H8_3002) {
 		if (at > bus->romMask || bus->written) {
-			bus->write(at, data);
+			outsideWrite(at, data);
 		}
 	} else if (at >= RAM_AT && at < RAM_END) {
+		wrote(at, c->ram[at - RAM_AT], data);
 		c->ram[at - RAM_AT] = data;
 	} else if (own(at)) {
+		acted = true;
 		ownWrite(c, at, data);
 	} else if (at > bus->romMask || bus->written) {
-		bus->write(at, data);
+		outsideWrite(at, data);
 	}
 }
 static void storeWord(struct H8* c, uint32_t at, uint16_t data) {
 	if (bus->writeWord && (at > bus->romMask || bus->written) && (c->kind == H8_3002 ? at < SMALL_RAM_AT : !own(at) && (at < RAM_AT || at >= RAM_END))) {
+		if (tracks) {
+			if (bus->steady(at) && bus->steady(at + 1)) {
+				wrote(at, at <= bus->romMask ? bus->rom[at] : bus->read(at), (uint8_t) (data >> 8));
+				wrote(at + 1, at + 1 <= bus->romMask ? bus->rom[at + 1] : bus->read(at + 1), (uint8_t) data);
+			} else {
+				acted = true;
+			}
+		}
 		bus->writeWord(at, data);
 	} else {
 		store(c, at, (uint8_t) (data >> 8));
@@ -977,12 +1074,17 @@ static void write16(struct H8* c, uint32_t at, uint16_t data) {
 	c->clock += 2;
 	at = placed(c, at) & 0xFFFFFE;
 	if (c->kind == H8_3002) {
+		if (at >= SMALL_RAM_END) {
+			acted = true;
+		}
 		if (at < SMALL_RAM_END || !smallWrite16(c, at, data)) {
 			storeWord(c, at, data);
 		}
 	} else if (at >= 0xFFFF68 && at < 0xFFFF80) {
+		acted = true;
 		timerWrite(c, at, data, 0xFFFF);
 	} else if (at == 0xFFFF8C) {
+		acted = true;
 		dogWrite(c, data);
 	} else {
 		storeWord(c, at, data);
@@ -1138,13 +1240,38 @@ static void restart(struct H8* c) {
 	c->asleep = false;
 	c->next = NEXT_RESET;
 	for (unsigned n = 0; n < c->timers; n++) {
-		c->timer[n] = (struct H8Timer) { .circle = 0x10000, .match = { 0xFFFF, 0xFFFF } };
+		c->timer[n] = (struct H8Timer) { .circle = 0x10000, .match = { 0xFFFF, 0xFFFF }, .pin = c->timer[n].pin };
 	}
 	for (unsigned n = 0; n < H8_SERIALS; n++) {
 		c->serial[n] = (struct H8Serial) { .rate = 0xFF, .status = 0x84, .out = 0xFF, .shiftOut = 0xFF, .line = c->serial[n].line };
 	}
 	c->dog = c->dogCount = 0, c->dogCounted = c->clock;
 	c->due = 0;
+}
+void h8TimerPin(struct H8* c, const struct H8Bus* with, unsigned timer, unsigned which, bool level) {
+	bus = with;
+	if (timer >= c->timers || which > 1) {
+		return;
+	}
+	struct H8Timer* const t = &c->timer[timer];
+	uint8_t const bit = (uint8_t) (1U << which);
+	bool const was = t->pin & bit;
+	t->pin = (uint8_t) (level ? t->pin | bit : t->pin & ~bit);
+	unsigned const mode = timerMode(t, which);
+	if (mode < 4 || was == level || (mode == 4 && !level) || (mode == 5 && level)) {
+		return;
+	}
+	timerTo(c, timer, c->clock);
+	t->match[which] = t->count;
+	t->flags |= bit;
+	if (t->asks & bit) {
+		ask(c, 24 + 4 * timer + which);
+	}
+	if ((t->control >> 5 & 3) == which + 1) {  // (and it clears the count, if this register is the one that does)
+		t->count = 0;
+	}
+	timerPlan(c, timer, c->clock);
+	plan(c);
 }
 void h8Power(struct H8* c, enum H8Kind kind) {
 	if (!firstOf[0xFFFF]) {
@@ -1191,8 +1318,34 @@ void h8Loaded(struct H8* c, enum H8Kind kind) {
 	}
 	plan(c);
 }
+// At a jump backwards: skips what it can of a waiting loop
+static void skipRounds(struct H8* c, int64_t until) {
+	bool const same = round_.set && round_.NPC == c->NPC;
+	if (!same) {
+		if (round_.set && ++round_.tries < 16) {
+			return;
+		}
+	} else if (!acted && round_.written == written && round_.PC == c->PC && round_.PIR == c->PIR && round_.IR0 == c->IR[0] &&
+	           round_.CCR == c->CCR && round_.EXR == c->EXR && !memcmp(round_.R, c->R, sizeof c->R) && !c->irq_vector) {
+		int64_t const each = c->clock - round_.clock, to = c->due && c->due < until ? c->due : until;
+		if (each > 0 && to - 1 > c->clock) {
+			c->clock += (to - 1 - c->clock) / each * each;
+		}
+	}
+	memcpy(round_.R, c->R, sizeof c->R);
+	round_.PC = c->PC, round_.NPC = c->NPC, round_.PIR = c->PIR, round_.IR0 = c->IR[0];
+	round_.CCR = c->CCR, round_.EXR = c->EXR;
+	round_.clock = c->clock;
+	round_.written = written;
+	round_.tries = 0;
+	round_.set = true;
+	acted = false;
+}
+
 void h8Run(struct H8* c, const struct H8Bus* with, int64_t until) {
 	bus = with;
+	round_.set = false;  // (what's outside may have changed since)
+	tracks = bus->steady != NULL;
 	if (!firstOf[0xFFFF]) {
 		makeTable();
 	}
@@ -1205,6 +1358,7 @@ void h8Run(struct H8* c, const struct H8Bus* with, int64_t until) {
 			}
 			state_reset(c);
 		} else if (c->asleep) {
+			acted = true;
 			if (c->irq_vector) {
 				c->asleep = false;
 				prefetch_done(c);
@@ -1214,9 +1368,14 @@ void h8Run(struct H8* c, const struct H8Bus* with, int64_t until) {
 			}
 		} else if (c->next == NEXT_IRQ) {
 			c->next = NEXT_ONE;
+			acted = true;
 			state_irq(c);
 		} else {
+			uint32_t const from = c->NPC;
 			step(c);
+			if (tracks && c->NPC < from && c->next == NEXT_ONE) {
+				skipRounds(c, until);
+			}
 		}
 	}
 }

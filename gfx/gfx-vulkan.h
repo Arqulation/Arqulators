@@ -58,7 +58,7 @@ void gfxVkShow(GfxDevice* device, GfxTexture* picture);
 
 // Creates the swapchain, or creates it again, at width by height pixels. It shows each frame at the
 // display's refresh (vsync) or as soon as it's drawn. Returns false if it can't be created. The commands
-// so far are finished first.
+// so far are finished first. A surface the window has lost is replaced through the options' surface.
 bool gfxVkSwapchain(GfxDevice* device, int width, int height, bool vsync);
 // Returns this frame's image to draw into, a target in the surface's format (BGRA8 or RGBA8). Its
 // contents are undefined until a pass clears them. Returns NULL when the swapchain must be created again,
@@ -67,6 +67,8 @@ GfxTexture* gfxVkAcquire(GfxDevice* device);
 // Flushes the commands that drew the image and presents it to the window. Returns false when the
 // swapchain must be created again.
 bool gfxVkPresent(GfxDevice* device);
+// For tests: the surface is taken as lost, so the next swapchain is created on a new one.
+void gfxVkLoseSurface(GfxDevice* device);
 
 // ---- An app acting as a libretro frontend, with a core drawing through Vulkan on its device
 

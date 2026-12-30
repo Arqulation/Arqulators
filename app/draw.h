@@ -68,6 +68,9 @@ void drawGfxSize(int* width, int* height);
 void drawGfxFrameBegin(void);
 void drawGfxFrameEnd(void);
 void drawGfxRestart(void);
+// Whether the GPU was lost under the device (gfxLost): it's stopped and started again then (main.c's
+// deviceAgain).
+bool drawGfxLost(void);
 bool drawGfxImageMake(DrawImage* image);
 void drawGfxImageUpload(DrawImage* image, const void* pixels, int pitch);
 void drawGfxImageFree(DrawImage* image);
@@ -76,9 +79,9 @@ void drawGfxFill(SDL_FRect rect, SDL_Color color);
 void drawGfxGeometry(const SDL_Vertex* vertices, int count, const int* indices, int indexCount);
 void drawGfxClip(const SDL_Rect* clip);
 // The picture. drawGfxPicture takes the core's frame as the core gives it (XRGB8888 or RGB565), and
-// drawGfxPictureDraw draws it into `to` with the filter.
+// drawGfxPictureDraw draws it into `to` with the filter, turned counterclockwise by quarter turns.
 void drawGfxPicture(const void* pixels, int width, int height, int pitch, bool xrgb);
-void drawGfxPictureDraw(SDL_Rect to, int filter);
+void drawGfxPictureDraw(SDL_Rect to, int filter, unsigned turns);
 // For a core drawing with Vulkan on the app's device (see hw.c). drawGfxCoreInterface returns the
 // retro_hw_render_interface_vulkan the core is given. drawGfxCoreFrame takes the core's width by height
 // frame as the picture, and returns false if the core set no image. drawGfxCoreRead reads the picture
