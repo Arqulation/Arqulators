@@ -61,6 +61,11 @@ target_include_directories(arqulators-mcs48 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR
 add_library(arqulators-v810 INTERFACE)
 target_include_directories(arqulators-v810 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/cpu/v810)
 
+# The NEC V60 (cpu/v60), the same way: v60.h has its registers, v60.inc its instructions. The file that
+# includes it is built with -ffp-contract=off.
+add_library(arqulators-v60 INTERFACE)
+target_include_directories(arqulators-v60 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/cpu/v60)
+
 # The NEC V30MZ (cpu/v30), the same way: v30.h has its registers, v30.inc its instructions.
 add_library(arqulators-v30 INTERFACE)
 target_include_directories(arqulators-v30 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/cpu/v30)
