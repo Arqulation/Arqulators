@@ -46,7 +46,13 @@ _Static_assert(sizeof(union Op) == 16, "operations are 16 bytes");
 // Operations a check usually follows: each has a second form that makes that check itself, still there
 // after it.
 #define CHECKED(X) X(READ_INC) X(READ_DEC) X(WRITE_INC) X(WRITE_DEC) X(WRITE_HRAM) X(PUSH) X(PUSH_AF) X(POP) X(POP_AF) X(BIT_T)
+// Operations that a condition usually follows, and the slots before it: each has forms for each
+// condition that do the condition's operation too, which stays after it. COUNT is DEC rr, LD A,r and
+// OR r on the pair's halves.
+#define TESTS(X, ...) X(OR, 1, __VA_ARGS__) X(AND, 1, __VA_ARGS__) X(AND_IMM, 1, __VA_ARGS__) X(CP, 1, __VA_ARGS__) X(CP_IMM, 1, __VA_ARGS__) \
+	X(INC, 1, __VA_ARGS__) X(DEC, 1, __VA_ARGS__) X(BIT, 1, __VA_ARGS__) X(COUNT, 3, __VA_ARGS__)
 #define OTHERS(X) \
+	X(XOR_WRITE_INC) X(XOR_WRITE_INC_CHECK) \
 	X(MISS) X(WAIT) X(CHECK) X(HEAD) X(CAREFUL) X(LINK) X(JUMP) X(JUMP_CHECK) X(DISPATCH) X(LEAVE) X(MARK) X(IDLE) \
 	X(MOVE) X(SET) X(SET_PAIR) X(SET_SP) X(SP_PAIR) X(SET_T) X(FROM_T) \
 	X(READ_HRAM) X(READ_IO) X(WRITE_IO) X(READ_STAT) X(READ_LY) X(SP_LOW) X(SP_HIGH) \
@@ -70,6 +76,12 @@ enum {
 #define X(N, passes) OP_BRANCH_##N, OP_BRANCH_##N##_CHECK,
 	CONDITIONS(X)
 #undef X
+	// A test with a condition's operation: a branch, a branch to a check, and a skip
+#define TEST(T, slots, N) OP_##T##_BRANCH_##N, OP_##T##_BRANCH_##N##_CHECK, OP_##T##_SKIP_##N,
+#define X(N, passes) TESTS(TEST, N)
+	CONDITIONS(X)
+#undef X
+#undef TEST
 	// To a register and to t; from a register and from t
 #define X(N, where) OP_READ_##N, OP_READ_##N##_CHECK, OP_READ_##N##_T, OP_READ_##N##_T_CHECK, OP_WRITE_##N, OP_WRITE_##N##_CHECK, OP_WRITE_##N##_T, OP_WRITE_##N##_T_CHECK,
 	PLACES(X)
@@ -174,6 +186,11 @@ static RUNNER int opsRun(struct GB* gb, const union Op* op, const void* const** 
 #define X(N, passes) &&BRANCH_##N, &&BRANCH_##N##_CHECK,
 		CONDITIONS(X)
 #undef X
+#define TEST(T, slots, N) &&T##_BRANCH_##N, &&T##_BRANCH_##N##_CHECK, &&T##_SKIP_##N,
+#define X(N, passes) TESTS(TEST, N)
+		CONDITIONS(X)
+#undef X
+#undef TEST
 #define X(N, where) &&READ_##N, &&READ_##N##_CHECK, &&READ_##N##_T, &&READ_##N##_T_CHECK, &&WRITE_##N, &&WRITE_##N##_CHECK, &&WRITE_##N##_T, &&WRITE_##N##_T_CHECK,
 		PLACES(X)
 #undef X
@@ -248,12 +265,32 @@ static RUNNER int opsRun(struct GB* gb, const union Op* op, const void* const** 
 
 	// A condition that fails goes past what it's on; a branch taken goes there, counting b more. The
 	// instruction's own dots count either way.
+#define SKIP(passes) cyc += op->cyc; if (passes) { NEXT(); } op = RELATIVE(op, op->rel); GO();
+#define BRANCH(passes) cyc += op->cyc; if (passes) { cyc += op->b; op = RELATIVE(op, op->rel); GO(); } NEXT();
+#define BRANCH_CHECK(passes) cyc += op->cyc; if (passes) { cyc += op->b; op = RELATIVE(op, op->rel); CHECK(); } NEXT();
+#define STEPPED(OUT, IN, BY, FULL, MINUS) do { z = ((IN) + (BY)) & 0xFF; OUT = (uint8_t) z; half = (uint32_t) ((z & 15) == (FULL)) << 4; n = MINUS; } while (0)
+#define TESTED(IN) (z = (IN) & op->b, half = 0x10, n = 0)
+#define TEST_OR uint32_t const x = cpu->a, y = r[op->a]; DO_ALU_OR
+#define TEST_AND uint32_t const x = cpu->a, y = r[op->a]; DO_ALU_AND
+#define TEST_AND_IMM uint32_t const x = cpu->a, y = op->imm; DO_ALU_AND
+#define TEST_CP uint32_t const x = cpu->a, y = r[op->a]; DO_ALU_CP
+#define TEST_CP_IMM uint32_t const x = cpu->a, y = op->imm; DO_ALU_CP
+#define TEST_INC STEPPED(r[op->a], r[op->a], 1u, 0, 0)
+#define TEST_DEC STEPPED(r[op->a], r[op->a], -1u, 15, 0x40)
+#define TEST_BIT TESTED(r[op->a])
+#define TEST_COUNT uint32_t const left = PAIR(op->a) - 1; PAIR_TO(op->a, left); LOGIC((left >> 8 | left) & 0xFF, 0)
+#define TEST(T, slots, N, passes) \
+	T##_BRANCH_##N: { TEST_##T; } op += slots; BRANCH(passes) \
+	T##_BRANCH_##N##_CHECK: { TEST_##T; } op += slots; BRANCH_CHECK(passes) \
+	T##_SKIP_##N: { TEST_##T; } op += slots; SKIP(passes)
 #define X(N, passes) \
-	SKIP_##N: cyc += op->cyc; if (passes) { NEXT(); } op = RELATIVE(op, op->rel); GO(); \
-	BRANCH_##N: cyc += op->cyc; if (passes) { cyc += op->b; op = RELATIVE(op, op->rel); GO(); } NEXT(); \
-	BRANCH_##N##_CHECK: cyc += op->cyc; if (passes) { cyc += op->b; op = RELATIVE(op, op->rel); CHECK(); } NEXT();
+	SKIP_##N: SKIP(passes) \
+	BRANCH_##N: BRANCH(passes) \
+	BRANCH_##N##_CHECK: BRANCH_CHECK(passes) \
+	TESTS(TEST, N, passes)
 	CONDITIONS(X)
 #undef X
+#undef TEST
 
 	// Memory, as the interpreter's read8 and write8 go: a page the CPU reaches straight, high RAM, or C.
 	// A byte compiled code was made from goes to gbWrite, which takes its blocks away.
@@ -295,6 +332,8 @@ static RUNNER int opsRun(struct GB* gb, const union Op* op, const void* const** 
 	BOTH(DO_READ_DEC, READ(cpu->a, PAIR(REG(h)), op->b ? gbJitSlowReadStep : gbJitSlowRead); PAIR_TO(REG(h), PAIR(REG(h)) - 1))
 	BOTH(DO_WRITE_INC, WRITE(PAIR(REG(h)), cpu->a); PAIR_TO(REG(h), PAIR(REG(h)) + 1))
 	BOTH(DO_WRITE_DEC, WRITE(PAIR(REG(h)), cpu->a); PAIR_TO(REG(h), PAIR(REG(h)) - 1))
+#define XOR_WRITE_INC() do { { uint32_t const x = cpu->a, y = r[op->a]; DO_ALU_XOR; } ++op; WRITE(PAIR(REG(h)), cpu->a); PAIR_TO(REG(h), PAIR(REG(h)) + 1); } while (0)
+	BOTH(DO_XOR_WRITE_INC, XOR_WRITE_INC())
 DO_READ_HRAM:
 	cpu->a = gb->hram[op->imm];
 	NEXT();
@@ -502,7 +541,6 @@ DO_SP_HIGH:
 	NEXT();
 
 	// Steps by one. The byte ones keep the carry.
-#define STEPPED(OUT, IN, BY, FULL, MINUS) do { z = ((IN) + (BY)) & 0xFF; OUT = (uint8_t) z; half = (uint32_t) ((z & 15) == (FULL)) << 4; n = MINUS; } while (0)
 DO_INC:
 	STEPPED(r[op->a], r[op->a], 1u, 0, 0);
 	NEXT();
@@ -541,7 +579,6 @@ DO_CLEAR_Z:
 	z = 1;
 	NEXT();
 	// b: the bit
-#define TESTED(IN) (z = (IN) & op->b, half = 0x10, n = 0)
 DO_BIT:
 	TESTED(r[op->a]);
 	NEXT();
@@ -655,6 +692,23 @@ static const void* const* opsTable;
 
 // Compiling.
 
+enum {
+#define TEST(T, slots, unused) TEST_KIND_##T,
+	TESTS(TEST, 0)
+#undef TEST
+	TEST_KINDS
+};
+static const uint8_t testSlots[TEST_KINDS] = {
+#define TEST(T, slots, unused) slots,
+	TESTS(TEST, 0)
+#undef TEST
+};
+
+// The form of a test that does a branch on a condition; the branch to a check and the skip follow it.
+static int testKind(int test, int condition) {
+	return OP_OR_BRANCH_NZ + condition * (OP_OR_BRANCH_Z - OP_OR_BRANCH_NZ) + test * (OP_AND_BRANCH_NZ - OP_OR_BRANCH_NZ);
+}
+
 struct Stub {
 	union Op* check;
 	int pending;
@@ -671,6 +725,13 @@ struct Compiler {
 	// The operation just emitted, if it has a form that makes the check after it, and that form
 	union Op* unchecked;
 	int checkedKind;
+	// The same for one joined with the operation before it
+	union Op* uncheckedJoined;
+	// The last three operations, latest first, while they are together
+	union Op* last;
+	int kinds[3];
+	// The last DEC rr
+	union Op* countdown;
 	// Written instead of memory past the end; the block is then compiled again elsewhere.
 	union Op spare;
 	struct Inst* insts;
@@ -706,6 +767,17 @@ static union Op* emit(struct Compiler* c, int kind, int a, int b, uint32_t imm) 
 	op->run = opsTable[kind];
 	c->unchecked = kind >= OP_READ_PAIR && kind <= OP_BIT_T ? op : NULL;
 	c->checkedKind = kind + 1;
+	bool const together = c->last && c->last + 1 == op;
+	c->kinds[2] = together ? c->kinds[1] : -1;
+	c->kinds[1] = together ? c->kinds[0] : -1;
+	c->kinds[0] = kind;
+	c->last = op;
+	c->countdown = kind == OP_DEC_PAIR ? op : c->countdown;
+	c->uncheckedJoined = NULL;
+	if (kind == OP_WRITE_INC && c->kinds[1] == OP_XOR) {
+		c->uncheckedJoined = op - 1;
+		op[-1].run = opsTable[OP_XOR_WRITE_INC];
+	}
 	op->a = (uint8_t) a;
 	op->b = (uint8_t) b;
 	op->imm = imm;
@@ -722,6 +794,35 @@ static union Op* emitTimed(struct Compiler* c, int kind, int a, int b, uint32_t 
 
 static int32_t distance(const union Op* op, const uint8_t* to) {
 	return (int32_t) ((intptr_t) to - (intptr_t) op);
+}
+
+// Joins the condition just emitted (NZ, Z, NC, C) with the test before it, if there's one. Returns 0,
+// or 1 and which test.
+static int joinTest(struct Compiler* c, int condition, bool skip) {
+	static const int16_t kinds[] = {
+#define TEST(T, slots, unused) OP_##T,
+#define OP_COUNT -2
+		TESTS(TEST, 0)
+#undef OP_COUNT
+#undef TEST
+	};
+	union Op* const op = c->last;
+	int test = 0;
+	while (test < TEST_KINDS && kinds[test] != c->kinds[1]) {
+		++test;
+	}
+	if (test == TEST_KINDS) {
+		return 0;
+	}
+	if (c->kinds[1] == OP_OR && c->kinds[2] == OP_MOVE && c->countdown == op - 3) {
+		int const pair = op[-3].a;
+		int const moved = op[-2].b;
+		if (op[-2].a == REG(a) && op[-1].a != moved && (moved == pair || moved == pair + 1) && (op[-1].a == pair || op[-1].a == pair + 1)) {
+			test = TEST_KINDS - 1;
+		}
+	}
+	(op - testSlots[test])->run = opsTable[testKind(test, condition) + (skip ? 2 : 0)];
+	return 1 + test;
 }
 
 static void flushPending(struct Compiler* c) {
@@ -782,7 +883,10 @@ static void emitPrefixed(struct Compiler* c, uint8_t cb, bool memory) {
 
 // A conditional jump or call: what it does when taken follows, then finishes with what it does when not.
 static union Op* beginCond(struct Compiler* c, uint8_t op) {
-	return emitTimed(c, OP_SKIP_NZ + (op >> 3 & 3), 0, 0, 0);
+	int const condition = op >> 3 & 3;
+	union Op* const skip = emitTimed(c, OP_SKIP_NZ + condition, 0, 0, 0);
+	joinTest(c, condition, true);
+	return skip;
 }
 
 static void elseCond(struct Compiler* c, const struct Inst* in, union Op* skip) {
@@ -795,7 +899,9 @@ static void condJump(struct Compiler* c, const struct Inst* in, uint16_t target)
 	uint32_t const key = gbJitLinkKey(c->jit, c->block, target);
 	if (key != ~0u && !goesRound(c, target)) {
 		linkHere(c, key);
-		emitTimed(c, OP_BRANCH_NZ + (in->op >> 3 & 3) * (OP_BRANCH_Z - OP_BRANCH_NZ), 1 + (in->op >> 3 & 3), c->M, 0);
+		int const condition = in->op >> 3 & 3;
+		union Op* const branch = emitTimed(c, OP_BRANCH_NZ + condition * (OP_BRANCH_Z - OP_BRANCH_NZ), 1 + condition, c->M, 0);
+		branch->a |= (uint8_t) (joinTest(c, condition, false) << 4);
 		directBranch(c, (uint16_t) (in->address + in->length));
 		return;
 	}
@@ -1155,6 +1261,9 @@ static void emitInst(struct Compiler* c, int index) {
 		c->block->entries[index] = c->p;
 	}
 	if (c->careful || c->checkpoint[index]) {
+		if (c->uncheckedJoined) {
+			c->uncheckedJoined->run = opsTable[OP_XOR_WRITE_INC_CHECK];
+		}
 		if (c->unchecked) {
 			c->unchecked->run = opsTable[c->checkedKind];
 		}
@@ -1273,13 +1382,18 @@ static bool compileInStretch(struct Jit* jit, struct Block* block, struct Inst* 
 	return true;
 }
 
-// (a jump's a: 0, or 1 and its condition)
+// (a jump's a: 0, or 1 and its condition; with 1 and the test it's joined with in the high half)
 static void backendPatchJump(uint8_t* site, const void* target) {
 	union Op* const op = (union Op*) (void*) site;
 	codeMemWrite();
 	op->rel = distance(op, target);
-	int const kind = op->a ? OP_BRANCH_NZ + (op->a - 1) * (OP_BRANCH_Z - OP_BRANCH_NZ) : OP_JUMP;
-	op->run = opsTable[kind + (((const union Op*) target)->run == opsTable[OP_CHECK])];
+	int const condition = (op->a & 15) - 1;
+	int const test = (op->a >> 4) - 1;
+	bool const check = ((const union Op*) target)->run == opsTable[OP_CHECK];
+	op->run = opsTable[(condition >= 0 ? OP_BRANCH_NZ + condition * (OP_BRANCH_Z - OP_BRANCH_NZ) : OP_JUMP) + check];
+	if (test >= 0) {
+		(op - testSlots[test])->run = opsTable[testKind(test, condition) + check];
+	}
 	codeMemRun();
 }
 
