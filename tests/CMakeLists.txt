@@ -196,6 +196,14 @@ add_test(NAME opn-ym3438 COMMAND opnfuzz-ym3438 1 1000000)
 set_tests_properties(opn-ym3438 PROPERTIES PASS_REGULAR_EXPRESSION "1000000 0 -32 d729f8a58f789a66")
 target_compile_definitions(opnfuzz-opnb PRIVATE OPN_OPNB=1 OPN_CHANNELS=0x36 OPN_DAC=0)
 add_test(NAME opn-opnb COMMAND opnfuzz-opnb 1 1000000)
+
+# AArch64's operations as x86-64 code (emit/x64a64.h), each held against what AArch64 has it do.
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
+	add_executable(x64a64test x64a64test.c)
+	set_target_properties(x64a64test PROPERTIES C_STANDARD 11 C_EXTENSIONS ON)
+	target_compile_options(x64a64test PRIVATE -Wall -Wextra -O1)
+	add_test(NAME x64a64 COMMAND x64a64test)
+endif()
 set_tests_properties(opn-opnb PROPERTIES PASS_REGULAR_EXPRESSION "1000000 0 0 5bc0d547fe4617ab")
 
 # The OPLL (snd/opll) as a YM2413 and as the VRC7's: against the YM2413 Application Manual's tables and

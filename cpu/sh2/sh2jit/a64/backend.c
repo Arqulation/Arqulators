@@ -2,12 +2,22 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  *
- * The SH-2 recompiler's AArch64 backend (sh2jit.c is the shared front end). */
+ * The SH-2 recompiler's AArch64 backend (sh2jit.c is the shared front end). x86-64 runs it too where
+ * sh2config.h has SH2_X64_AS_A64: Turbo's timing hangs on where its code looks at the limit and for
+ * exceptions, so two machines play the same only with the same code. */
 #include "../../sh2jit-internal.h"
 
 #if SH2JIT_A64
 
+#if defined(__x86_64__)
+// The CPU, the timestamp, the limit, the RAM, its map and one of Turbo's in registers C keeps; the
+// calls' arguments, x9-x11 and x3 in others; the rest in memory.
+#define A64X64_MAP { RDI, RSI, RDX, R9, -1, -1, -1, -1, -1, RAX, RCX, R8, -1, -1, -1, -1, -1, -1, -1, RBX, -1, -1, RBP, -1, -1, R12, R13, R14, R15, -1, -1 }
+#define A64X64_LINK
+#include "x64a64.h"
+#else
 #include "a64emit.h"
+#endif
 
 jitins* backendCodeAlloc(size_t size)
 {
@@ -33,10 +43,7 @@ void backendLink(jitins* site, const void* to)
 // A link site back to what a64_link_site wrote (on into the chain's lookup).
 void backendUnlink(jitins* site)
 {
-	codeMemWrite();
-	*site = 0xD503201F;
-	codeMemRun();
-	codeMemFlush((char*) site, (char*) (site + 1));
+	a64_unlink(site);
 }
 
 // Registers. x19 the CPU running, x20 the other CPU, x21 the host address of the block's first
@@ -55,6 +62,7 @@ void backendUnlink(jitins* site)
 enum { RC = 19, ROTHER = 20, RPAGE = 21, RTS = 22, RMEMP = 23, RMEM = 24, RLIM = 25, RMA = 27, REP = 28, RSNAP = 29, RMAK = 18 };
 
 void (*EnterStub)(struct Sh2* c, void* code);
+void (*MatStub)(struct Sh2* c, uint32_t snap, void* mat);
 static a64ins* StubExit;
 static a64ins* StubDispatch;
 static a64ins* StubExitLazy[2];  // x9: the boundary's state writer
@@ -291,6 +299,7 @@ void backendStubs(void)
 	codeMemWrite();
 	// EnterStub(c, code)
 	EnterStub = (void (*)(struct Sh2*, void*)) (void*) e->p;
+	a64_entry(e);
 	a64_stp_x_pre(e, 29, 30, SP, -96);
 	a64_stp_x(e, 19, 20, SP, 16);
 	a64_stp_x(e, 21, 22, SP, 32);
@@ -314,6 +323,11 @@ void backendStubs(void)
 		a64_mov_x_imm(e, RMAP, (uintptr_t) sh2CodeMap);
 	}
 	a64_br(e, 1);
+
+	// MatStub(c, snap, mat)
+	MatStub = (void (*)(struct Sh2*, uint32_t, void*)) (void*) e->p;
+	a64_entry(e);
+	a64_br(e, 2);
 
 	// Exit: back to C (this CPU's state already written; the other's written by its jit_mat if it
 	// is switched out), neither CPU resumable.

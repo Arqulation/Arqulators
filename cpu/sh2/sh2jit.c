@@ -1943,7 +1943,7 @@ struct Entry* lookupOrCompile(struct Sh2* c, unsigned which, bool mayFlush)
 }
 
 // (mayFlush: false while other native code is running, under a helper's call.)
-#if defined(__aarch64__)
+#if SH2JIT_A64
 // Turbo's code leaves with an exception pending: the interpreter takes it, before the instruction the
 // code would go on with. One later, a loop that starts by reading a flag its interrupt handler sets, and
 // clears it further on, would always have read it just before the handler. Not in a delay slot, nor after
@@ -1959,11 +1959,11 @@ static __attribute__((cold, noinline)) void turboPending(struct Sh2* c)
 }
 #endif
 
-#if defined(__aarch64__)
+#if SH2JIT_A64
 extern void* ResumeStub[2];
 #endif
 
-#if defined(__aarch64__) || defined(__x86_64__)
+#if SH2JIT_A64 || SH2JIT_X64
 // Turbo, from the Dispatch stub: where to go in the block for this CPU's state, which the table doesn't hold
 // (NULL: out to the run loop).
 void* dispatchMiss(struct Sh2* c)
@@ -1971,7 +1971,7 @@ void* dispatchMiss(struct Sh2* c)
 	if (c->timestamp >= c->FRT_WDT_NextTS) {
 		return NULL;
 	}
-#if defined(__aarch64__)
+#if SH2JIT_A64
 	if (c->EPending) {
 		return NULL;
 	}
@@ -1997,7 +1997,7 @@ static inline __attribute__((always_inline)) bool jitRun(struct Sh2* c, unsigned
 		noteInterp(c);
 		return false;
 	}
-#if defined(__aarch64__)
+#if SH2JIT_A64
 	if (turbo && UNLIKELY(c->EPending)) {
 		turboPending(c);
 		return false;
@@ -2070,7 +2070,11 @@ void sh2JitSettle(struct Sh2* c)
 {
 	if (c->jit_resume) {
 		if (c->jit_mat) {
+#if SH2JIT_A64
+			MatStub(c, c->jit_snap, c->jit_mat);
+#else
 			((void (*)(struct Sh2*, uint32_t)) c->jit_mat)(c, c->jit_snap);
+#endif
 		}
 		if (Lean && c == &CPU[1]) {
 			// (Its place kept, as the Exit stub does.)
