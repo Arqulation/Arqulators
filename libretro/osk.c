@@ -84,36 +84,6 @@ static const struct OskKey* keyAt(unsigned page, unsigned i) {
 	return &pages[page]->keys[i];
 }
 
-// The key beside the highlighted one: dx -1 or 1 along its row (round to the other end), dy -1 or 1 the
-// nearest to its middle in the row above or below (round to the bottom or top)
-static unsigned beside(unsigned page, unsigned at, int dx, int dy) {
-	unsigned const n = keysOn(page);
-	const struct OskKey* const k = keyAt(page, at);
-	if (dx) {
-		unsigned first = at, last = at;
-		while (first > 0 && keyAt(page, first - 1)->row == k->row) first--;
-		while (last + 1 < n && keyAt(page, last + 1)->row == k->row) last++;
-		return dx < 0 ? (at == first ? last : at - 1) : (at == last ? first : at + 1);
-	}
-	unsigned rows = 0;
-	for (unsigned i = 0; i < n; i++) {
-		rows = keyAt(page, i)->row + 1u > rows ? keyAt(page, i)->row + 1u : rows;
-	}
-	unsigned const row = (k->row + rows + (unsigned) dy) % rows;
-	int const middle = 2 * k->x + k->width;
-	unsigned best = at;
-	int bestDistance = 1 << 30;
-	for (unsigned i = 0; i < n; i++) {
-		const struct OskKey* const o = keyAt(page, i);
-		int const d = 2 * o->x + o->width - middle;
-		if (o->row == row && (d < 0 ? -d : d) < bestDistance) {
-			best = i;
-			bestDistance = d < 0 ? -d : d;
-		}
-	}
-	return best;
-}
-
 // The page's width in its units, and how many keys its longest row has
 static int pageWidth(unsigned page, unsigned* longest) {
 	int width = 0;
@@ -130,6 +100,62 @@ static int pageWidth(unsigned page, unsigned* longest) {
 	return width;
 }
 
+// Where a key is across its page, from 0 to ACROSS. A row that starts at the left edge and comes most of the way
+// across has all its keys a little wider, to end at the right edge as the page's widest row does.
+enum { ACROSS = 1 << 14 };
+struct Place {
+	int start, end;
+};
+static struct Place placeOf(unsigned page, unsigned i) {
+	const struct OskKey* const k = keyAt(page, i);
+	int width = pageWidth(page, NULL);
+	unsigned first = i, last = i;
+	while (first && keyAt(page, first - 1)->row == k->row) {
+		first--;
+	}
+	while (last + 1 < keysOn(page) && keyAt(page, last + 1)->row == k->row) {
+		last++;
+	}
+	int const end = keyAt(page, last)->x + keyAt(page, last)->width;
+	if (!keyAt(page, first)->x && 4 * end >= 3 * width) {
+		width = end;
+	}
+	width = width ? width : 1;
+	return (struct Place) { k->x * ACROSS / width, (k->x + k->width) * ACROSS / width };
+}
+
+// The key beside the highlighted one: dx -1 or 1 along its row (round to the other end), dy -1 or 1 the
+// nearest to its middle in the row above or below (round to the bottom or top)
+static unsigned beside(unsigned page, unsigned at, int dx, int dy) {
+	unsigned const n = keysOn(page);
+	const struct OskKey* const k = keyAt(page, at);
+	if (dx) {
+		unsigned first = at, last = at;
+		while (first > 0 && keyAt(page, first - 1)->row == k->row) first--;
+		while (last + 1 < n && keyAt(page, last + 1)->row == k->row) last++;
+		return dx < 0 ? (at == first ? last : at - 1) : (at == last ? first : at + 1);
+	}
+	unsigned rows = 0;
+	for (unsigned i = 0; i < n; i++) {
+		rows = keyAt(page, i)->row + 1u > rows ? keyAt(page, i)->row + 1u : rows;
+	}
+	unsigned const row = (k->row + rows + (unsigned) dy) % rows;
+	struct Place const from = placeOf(page, at);
+	int const middle = from.start + from.end;
+	unsigned best = at;
+	int bestDistance = 1 << 30;
+	for (unsigned i = 0; i < n; i++) {
+		const struct OskKey* const o = keyAt(page, i);
+		struct Place const to = placeOf(page, i);
+		int const d = to.start + to.end - middle;
+		if (o->row == row && (d < 0 ? -d : d) < bestDistance) {
+			best = i;
+			bestDistance = d < 0 ? -d : d;
+		}
+	}
+	return best;
+}
+
 static bool twoHanded(unsigned page) {
 	unsigned longest;
 	pageWidth(page, &longest);
@@ -137,20 +163,20 @@ static bool twoHanded(unsigned page) {
 }
 
 // Whether a hand reaches a key: any of it is on its half (so both reach a space bar across the middle)
-static bool reaches(unsigned page, unsigned side, unsigned i, int width) {
-	const struct OskKey* const k = keyAt(page, i);
-	return side ? 2 * (k->x + k->width) > width : 2 * k->x < width;
+static bool reaches(unsigned page, unsigned side, unsigned i) {
+	struct Place const k = placeOf(page, i);
+	return side ? 2 * k.end > ACROSS : 2 * k.start < ACROSS;
 }
 
-// A hand's nearest key to a place: in a row (or any, -1) by its middle, in half units
-static unsigned nearest(unsigned page, unsigned side, int row, int middle, int width, unsigned otherwise) {
+// A hand's nearest key to a place: in a row (or any, -1) by its start and end added
+static unsigned nearest(unsigned page, unsigned side, int row, int middle, unsigned otherwise) {
 	unsigned best = otherwise;
 	int bestDistance = 1 << 30;
 	for (unsigned i = 0; i < keysOn(page); i++) {
-		const struct OskKey* const k = keyAt(page, i);
-		int d = 2 * k->x + k->width - middle;
+		struct Place const k = placeOf(page, i);
+		int d = k.start + k.end - middle;
 		d = d < 0 ? -d : d;
-		if (k->row == row && d < bestDistance && reaches(page, side, i, width)) {
+		if (keyAt(page, i)->row == row && d < bestDistance && reaches(page, side, i)) {
 			best = i;
 			bestDistance = d;
 		}
@@ -161,24 +187,22 @@ static unsigned nearest(unsigned page, unsigned side, int row, int middle, int w
 // Both hands to the middle of their halves, in the middle row
 static void handsHome(void) {
 	unsigned const page = s.page;
-	int const width = pageWidth(page, NULL);
 	int const row = (keyAt(page, keysOn(page) - 1)->row + 1) / 2;
 	for (unsigned side = 0; side < 2; side++) {
-		s.hand[side] = (uint8_t) nearest(page, side, row, side ? width * 3 / 2 : width / 2, width, 0);
+		s.hand[side] = (uint8_t) nearest(page, side, row, side ? ACROSS * 3 / 2 : ACROSS / 2, 0);
 		s.handPressing[side] = NONE;
 	}
 }
 
 // A hand's step: along its row or to the nearest key in the next, no further than its half
 static unsigned handStep(unsigned page, unsigned side, unsigned at, unsigned ways) {
-	int const width = pageWidth(page, NULL);
 	if (ways & (OSK_UP | OSK_DOWN)) {
-		const struct OskKey* const k = keyAt(page, at);
-		at = nearest(page, side, k->row + ((ways & OSK_UP) ? -1 : 1), 2 * k->x + k->width, width, at);
+		struct Place const k = placeOf(page, at);
+		at = nearest(page, side, keyAt(page, at)->row + ((ways & OSK_UP) ? -1 : 1), k.start + k.end, at);
 	}
 	if (ways & (OSK_LEFT | OSK_RIGHT)) {
 		unsigned const next = (ways & OSK_LEFT) ? at - 1 : at + 1;
-		if (next < keysOn(page) && keyAt(page, next)->row == keyAt(page, at)->row && reaches(page, side, next, width)) {
+		if (next < keysOn(page) && keyAt(page, next)->row == keyAt(page, at)->row && reaches(page, side, next)) {
 			at = next;
 		}
 	}
@@ -548,6 +572,36 @@ struct Canvas {
 	int stride, sx, sy;
 };
 
+// How much of the picture the keys hide, in percent, and what each of the two layers there (the panel, then
+// a key on it) covers of what is under it, of 256
+static unsigned opacity = 75, layer = 128;
+
+void oskOpacity(unsigned percent) {
+	opacity = percent < 100 ? percent : 100;
+	// (The two together hide 1 - (1 - layer)^2)
+	layer = 0;
+	while (layer < 256 && 65536 - (256 - layer) * (256 - layer) < opacity * 65536 / 100) {
+		layer++;
+	}
+}
+
+// Fills over the picture, which shows through as much as the layer lets it
+static void shade(const struct Canvas* c, int x0, int y0, int x1, int y1, uint16_t color) {
+	uint32_t const r = color >> 11, g = color >> 5 & 63, b = color & 31, rest = 256 - layer;
+	uint32_t const r8 = r << 3 | r >> 2, g8 = g << 2 | g >> 4, b8 = b << 3 | b >> 2;
+	for (int y = y0 * c->sy; y < y1 * c->sy; y++) {
+		for (int x = x0 * c->sx; x < x1 * c->sx; x++) {
+			if (c->frame) {
+				uint16_t* const p = &c->frame[y * c->stride + x];
+				*p = (uint16_t) ((r * layer + (*p >> 11) * rest) >> 8 << 11 | (g * layer + (*p >> 5 & 63) * rest) >> 8 << 5 | (b * layer + (*p & 31) * rest) >> 8);
+			} else {
+				uint32_t* const p = &c->frame32[y * c->stride + x];
+				*p = 0xFF000000 | (r8 * layer + (*p >> 16 & 255) * rest) >> 8 << 16 | (g8 * layer + (*p >> 8 & 255) * rest) >> 8 << 8 | (b8 * layer + (*p & 255) * rest) >> 8;
+			}
+		}
+	}
+}
+
 static void fill(const struct Canvas* c, int x0, int y0, int x1, int y1, uint16_t color) {
 	uint32_t const r = color >> 11, g = color >> 5 & 63, b = color & 31;
 	uint32_t const wide = 0xFF000000 | (r << 3 | r >> 2) << 16 | (g << 2 | g >> 4) << 8 | (b << 3 | b >> 2);
@@ -587,35 +641,37 @@ enum { WHITE = 0xFFFF, BLACK = 0x0000, PANEL = 0x0841, FACE = 0x2967, EDGE = 0x5
 
 // Where the open page's keys are on a picture, in the keyboard's own pixels (sx by sy of the picture's)
 struct Layout {
-	int sx, sy, width, height, unit, rowHeight, left, top;
+	int sx, sy, width, height, span, rowHeight, left, top;
 };
 enum { TITLE_HEIGHT = 9 };
 
 static struct Layout layoutOn(unsigned frameWidth, unsigned frameHeight) {
-	struct Layout l = { .sx = frameWidth >= 480 ? 2 : 1, .sy = frameHeight >= 400 ? 2 : 1 };
+	// (As many times larger as the picture is than a small one's 256 by 240)
+	struct Layout l = { .sx = (int) (frameWidth + 32) / 256, .sy = (int) (frameHeight + 80) / 240 };
+	l.sx = l.sx ? l.sx : 1;
+	l.sy = l.sy ? l.sy : 1;
 	l.width = (int) frameWidth / l.sx;
 	l.height = (int) frameHeight / l.sy;
 	unsigned const page = s.page, n = keysOn(page);
-	// A unit's width, as the frame's allows, at most 22 pixels
+	// The widest row from edge to edge, but no unit wider than 30 pixels
 	int const units = pageWidth(page, NULL);
 	int const rows = keyAt(page, n - 1)->row + 1;
-	l.unit = (l.width - 4) / (units ? units : 1);
-	l.unit = l.unit > 22 ? 22 : l.unit;
-	// The rows as high as leaves half the picture clear, from 18 down to 12 for the big letters; lower than
-	// that only when 12 would cover more than two thirds
+	l.span = l.width - 4 < 30 * units ? l.width - 4 : 30 * units;
+	// The rows as high as leaves two fifths of the picture clear, from 24 down to 12 for the big letters;
+	// lower than that only when 12 would cover more than two thirds
 	bool anyBig = false;
 	for (unsigned i = 0; i < n; i++) {
-		anyBig = anyBig || fitsBig(keyAt(page, i)->label, keyAt(page, i)->width * l.unit);
+		anyBig = anyBig || fitsBig(keyAt(page, i)->label, keyAt(page, i)->width * l.span / (units ? units : 1));
 	}
-	l.rowHeight = 18;
-	while (l.rowHeight > 12 && 2 * (TITLE_HEIGHT + rows * l.rowHeight + 2) > l.height) {
+	l.rowHeight = 24;
+	while (l.rowHeight > 12 && 5 * (TITLE_HEIGHT + rows * l.rowHeight + 2) > 3 * l.height) {
 		l.rowHeight--;
 	}
 	if (3 * (TITLE_HEIGHT + rows * l.rowHeight + 2) > 2 * l.height || !anyBig) {
 		l.rowHeight = 9;
 	}
 	int const panelHeight = TITLE_HEIGHT + rows * l.rowHeight + 2;
-	l.left = (l.width - l.unit * units) / 2;
+	l.left = (l.width - l.span) / 2;
 	l.top = l.height - panelHeight > 0 ? l.height - panelHeight : 0;
 	return l;
 }
@@ -630,7 +686,8 @@ static unsigned keyTouched(int x, int y) {
 	int const py = (int) ((int64_t) (y + 0x7FFF) * (int) drawnHeight / 0xFFFF) / l.sy - l.top - TITLE_HEIGHT;
 	for (unsigned i = 0; px >= 0 && py >= 0 && i < keysOn(s.page); i++) {
 		const struct OskKey* const k = keyAt(s.page, i);
-		if (py / l.rowHeight == k->row && px >= k->x * l.unit && px < (k->x + k->width) * l.unit) {
+		struct Place const at = placeOf(s.page, i);
+		if (py / l.rowHeight == k->row && px >= at.start * l.span / ACROSS && px < at.end * l.span / ACROSS) {
 			return firstKey[s.page] + i;
 		}
 	}
@@ -645,12 +702,12 @@ static unsigned draw(uint16_t* frame, uint32_t* frame32, unsigned frameStride, u
 	}
 	struct Layout const l = layoutOn(frameWidth, frameHeight);
 	struct Canvas const c = { frame, frame32, (int) frameStride, l.sx, l.sy };
-	int const width = l.width, height = l.height, unit = l.unit, rowHeight = l.rowHeight, left = l.left, top = l.top;
+	int const width = l.width, height = l.height, rowHeight = l.rowHeight, left = l.left, top = l.top;
 	unsigned const page = s.page;
 	unsigned const n = keysOn(page);
 	// (To the frame's very edges, an odd pixel over included)
 	struct Canvas const whole = { frame, frame32, c.stride, 1, 1 };
-	fill(&whole, 0, top * c.sy, (int) frameWidth, (int) frameHeight, PANEL);
+	shade(&whole, 0, top * c.sy, (int) frameWidth, (int) frameHeight, PANEL);
 	// The title, which of how many pages, and what the buttons do, as many as fit
 	char title[40];
 	size_t length = strlen(pages[page]->title);
@@ -686,7 +743,8 @@ static unsigned draw(uint16_t* frame, uint32_t* frame32, unsigned frameStride, u
 	for (unsigned i = 0; i < n; i++) {
 		const struct OskKey* const k = keyAt(page, i);
 		unsigned const key = firstKey[page] + i;
-		int const x0 = left + k->x * unit, x1 = left + (k->x + k->width) * unit - 1;
+		struct Place const at = placeOf(page, i);
+		int const x0 = left + at.start * l.span / ACROSS, x1 = left + at.end * l.span / ACROSS - 1;
 		int const y0 = top + TITLE_HEIGHT + k->row * rowHeight, y1 = y0 + rowHeight - 1;
 		if (x1 >= width || y1 >= height || x0 < 0) {
 			continue;
@@ -700,8 +758,13 @@ static unsigned draw(uint16_t* frame, uint32_t* frame32, unsigned frameStride, u
 		}
 		uint16_t const face = key < OSK_KEYS_MOST && isDown(key) ? WHITE : latched ? CYAN : cursor ? cursor : FACE;
 		int const thick = cursor && rowHeight >= 12 ? 2 : 1;
-		fill(&c, x0, y0, x1, y1, cursor ? cursor : EDGE);
-		fill(&c, x0 + thick, y0 + thick, x1 - thick, y1 - thick, face);
+		// (The edge a line on each side, so that nothing lies under the face but the panel)
+		uint16_t const edge = cursor ? cursor : EDGE;
+		fill(&c, x0, y0, x1, y0 + thick, edge);
+		fill(&c, x0, y1 - thick, x1, y1, edge);
+		fill(&c, x0, y0 + thick, x0 + thick, y1 - thick, edge);
+		fill(&c, x1 - thick, y0 + thick, x1, y1 - thick, edge);
+		(face == FACE ? shade : fill)(&c, x0 + thick, y0 + thick, x1 - thick, y1 - thick, face);
 		bool const large = rowHeight >= 12 && fitsBig(k->label, x1 - x0);
 		// (A label too long for its key loses its end)
 		char label[16];

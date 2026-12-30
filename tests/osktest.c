@@ -101,7 +101,7 @@ int main(int argc, char** argv) {
 	want("left step", held(OSK_LEFT_PRESS), "D ");
 	held(0);
 	held(RU); held(0);
-	want("right up", held(OSK_RIGHT_PRESS), "I ");
+	want("right up", held(OSK_RIGHT_PRESS), "O ");
 	held(0);
 	for (int i = 0; i < 200; i++) held(LR);
 	want("left's edge", held(LR | OSK_LEFT_PRESS), "G ");
@@ -127,7 +127,7 @@ int main(int argc, char** argv) {
 	held(OSK_DOWN); held(0);
 	want("d-pad", held(OSK_PRESS), "G "); held(0);
 	held(OSK_LATCH); held(OSK_UP); held(0);
-	want("latched and pressed", held(OSK_PRESS), "T G "); held(0);
+	want("latched and pressed", held(OSK_PRESS), "Y G "); held(0);
 	if (argc > 1) picture(argv[1], "one", 256, 192);
 	// A keypad: either stick, either trigger, one highlight
 	held(OSK_NEXT); held(0); held(OSK_LATCH);
@@ -155,9 +155,9 @@ int main(int argc, char** argv) {
 	static uint16_t frame[256 * 192];
 	oskUse(NULL, 0); oskUse(one, 1); oskPadThumbs(true); toggle();
 	padDown(UP); padDown(0); padDown(X); padDown(0); padDown(A); padDown(0);
-	want("thumbs on the buttons", padDown(L | R), "W O "); padDown(0);
+	want("thumbs on the buttons", padDown(L | R), "E P "); padDown(0);
 	padDown(Y); padDown(0);
-	want("Y is left", padDown(R), "I "); padDown(0);
+	want("Y is left", padDown(R), "O "); padDown(0);
 	want("L2 deletes", padDown(L2), "BS "); padDown(0);
 	want("Start enters", padDown(START), "RETURN "); padDown(0);
 	if (argc > 1) picture(argv[1], "buttons", 256, 192);
@@ -170,6 +170,19 @@ int main(int argc, char** argv) {
 	want("a finger off the keys", padDown(0), "SHIFT ");
 	fingers[0][0] = fingers[1][0] = 0;
 	want("fingers lifted", padDown(0), "");
+	// The last key of a row reaches the right edge
+	finger(0, 252, (int) first + 14, 256, 192);
+	want("a finger at the right edge", padDown(0), "BS ");
+	fingers[0][0] = 0; padDown(0);
+	// The picture shows through the panel, unless the keys are to hide it all
+	static uint16_t light[256 * 192], dark[256 * 192];
+	for (unsigned through = 0; through < 2; through++) {
+		oskOpacity(through ? 75 : 100);
+		memset(light, 0xFF, sizeof(light)); memset(dark, 0, sizeof(dark));
+		oskDraw(light, 256, 256, 192); oskDraw(dark, 256, 256, 192);
+		bool const same = !memcmp(light + first * 256, dark + first * 256, (192 - first) * 256 * sizeof(*light));
+		if (same == (through != 0)) { printf("opacity: the picture %s\n", through ? "is hidden" : "shows"); failures++; }
+	}
 	// The PC keyboard: held by libretro's codes; its 32-bit picture the same as the 16-bit one
 	static const struct OskPage* const pc[] = { &oskPcKeyboard, &oskPcNumbers };
 	oskUse(NULL, 0); oskUse(pc, 2); toggle();

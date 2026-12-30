@@ -82,9 +82,12 @@ bool oskTakesPad(void);
 void oskForEachDown(void (*press)(const struct OskKey*));
 // Whether a key with this target and code is held
 bool oskHeld(uint8_t target, uint32_t code);
+// How much of the picture the keys hide, in percent: 75 unless set, 100 for keys nothing shows through.
+void oskOpacity(unsigned percent);
 // Draws the keypad over the bottom of a frame (RGB565, or XRGB8888 with its top byte 0xFF; its rows stride
-// pixels apart) and returns the first row it covers, height when it's closed. Every pixel from there down is
-// drawn, so a core whose picture is on the GPU can draw it into a buffer of its own and lay those rows on top.
+// pixels apart) and returns the first row it covers, height when it's closed. The picture shows through, so
+// the frame has to be drawn anew each time; a core whose picture is on the GPU sets oskOpacity(100), when every
+// pixel from there down is drawn, draws into a buffer of its own and blends those rows on top itself.
 unsigned oskDraw(uint16_t* frame, unsigned stride, unsigned width, unsigned height);
 unsigned oskDraw32(uint32_t* frame, unsigned stride, unsigned width, unsigned height);
 // The state, OSK_STATE_SIZE bytes; loading from fewer (an older state's) leaves the keypad closed

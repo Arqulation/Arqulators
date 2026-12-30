@@ -1710,16 +1710,16 @@ static void drawMessages(int width, int height, int u) {
 // The on-screen keyboard: the text typed, as stars for a password, with a blinking caret, what goes
 // there, then the keys. The last row's four keys are three wide.
 static void drawEntry(int width, int height, int u) {
-	int const fieldH = u * 2, keySize = u * 4 / 5, hintSize = u * 9 / 10, hintLine = u * 11 / 10;
+	int const fieldH = u * 2, keySize = u * 11 / 10, specialSize = u * 9 / 10, hintSize = u * 9 / 10, hintLine = u * 11 / 10;
 	SDL_Rect const panel = { 0, 0, width, height };
 	int const top = drawPanel(panel, u, entry.title);
-	// The field and keys, as wide as 28 units, in the middle of the room between header and footer;
+	// The field and keys, as wide as 44 units, in the middle of the room between header and footer;
 	// what goes there in up to two lines under the field.
-	int const inner = SDL_min(width - 2 * u, u * 28), left = (width - inner) / 2;
+	int const inner = SDL_min(width - u, u * 44), left = (width - inner) / 2;
 	int const hintLines = entry.hint[0] ? SDL_min(2, helpLinesFor(entry.hint, inner - u / 3, hintSize)) : 0;
 	int const hintH = hintLines ? hintLines * hintLine + u * 2 / 5 : 0;
-	// Keys 1.75 units high, or less to fit between the field and the footer.
-	int const keyH = SDL_max(keySize + u / 4, SDL_min(u * 7 / 4, (footerTop(panel, u) - top - u / 2 - fieldH - hintH - u / 2) / 5));
+	// Keys 2.75 units high, or less to fit between the field and the footer.
+	int const keyH = SDL_max(keySize + u / 4, SDL_min(u * 11 / 4, (footerTop(panel, u) - top - u / 2 - fieldH - hintH - u / 2) / 5));
 	// Played by touch, the phone's own keyboard comes up instead of these keys, so the field sits at
 	// the top, above it.
 	bool const keys = !touchOnly();
@@ -1752,13 +1752,13 @@ static void drawEntry(int width, int height, int u) {
 		y += hintH;
 	}
 	// Each key's rectangle is kept for the mouse, the last row's for each of the columns it spans.
-	int const keyW = inner / 12, gap = SDL_max(2, u / 8);
+	int const gap = SDL_max(2, u / 8);
 	memset(keyRects, 0, sizeof(keyRects));
 	for (int r = 0; r < 5 && keys; ++r) {
 		for (int c = 0; c < 12; ++c) {
 			SDL_Rect* rect = &keyRects[r][c];
 			int const span = r < 4 ? 1 : 3, at = r < 4 ? c : c / 3 * 3;
-			*rect = (SDL_Rect) { left + at * keyW, y + r * keyH, span * keyW - gap, keyH - gap };
+			*rect = (SDL_Rect) { left + at * (inner + gap) / 12, y + r * keyH, (at + span) * (inner + gap) / 12 - at * (inner + gap) / 12 - gap, keyH - gap };
 			if (r == 4 && c % 3) {
 				continue;
 			}
@@ -1768,21 +1768,22 @@ static void drawEntry(int width, int height, int u) {
 				on |= row == r && (r < 4 ? column == c : column / 3 == c / 3);
 			}
 			bool const shiftOn = r == 4 && c / 3 == 0 && entry.shift;
-			fillRounded(*rect, u / 4, on ? pillFill : shiftOn ? keyHeld : keyFill);
+			fillRounded(*rect, u / 4, on ? pillFill : shiftOn ? keyHeld : (SDL_Color) { keyFill.r, keyFill.g, keyFill.b, 190 });
+			int const size = r < 4 ? keySize : specialSize;
 			char label[24];
 			if (r < 4) {
 				snprintf(label, sizeof(label), "%c", keyRows[entry.shift][r][c]);
 			} else if (lastInputPad && !lastInputTouch && keySpecialButtons[settings.typeWithButtons][c / 3][0]) {
 				// The button that does it from anywhere, small in its corner
-				int const small = keySize * 3 / 4;
+				int const small = specialSize * 3 / 4;
 				textDraw(FACE_BODY, small, rect->x + u / 3, rect->y + (rect->h - small) / 2, on ? onPill : accent, keySpecialButtons[settings.typeWithButtons][c / 3]);
 				snprintf(label, sizeof(label), "%s", keySpecials[c / 3]);
 			} else {
 				snprintf(label, sizeof(label), "%s", keySpecials[c / 3]);
 			}
 			enum FaceId const face = on ? FACE_STRONG : FACE_BODY;
-			int const lw = textWidth(face, keySize, label);
-			textDraw(face, keySize, rect->x + (rect->w - lw) / 2, rect->y + (rect->h - keySize) / 2, on ? onPill : text, label);
+			int const lw = textWidth(face, size, label);
+			textDraw(face, size, rect->x + (rect->w - lw) / 2, rect->y + (rect->h - size) / 2, on ? onPill : text, label);
 		}
 	}
 	int x = panel.x + u + u / 2;
