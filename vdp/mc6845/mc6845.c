@@ -69,4 +69,17 @@ void mc6845Loaded(struct Mc6845* c) {
 	c->vsyncCount &= 15;
 	c->start &= 0x3FFF;
 	c->next &= 0x3FFF;
+	if (c->type == MC6845_HD6845S && c->column > 1 && !(c->matched & MC6845_COUNTS)) {
+		// From before Hitachi's decided early in a line how it ends: what it would have by now
+		c->matched |= MC6845_COUNTS | (c->column > 2 ? MC6845_MAY_SYNC : 0);
+		if (!c->adjusting && c->row == c->regs[4] && mc6845Last(c)) {
+			if (c->column == 2) {
+				c->matched |= MC6845_UNSETTLED;
+			} else if ((c->regs[5] + mc6845Field(c)) & 31) {
+				c->adjusting = 1;
+			} else {
+				c->matched |= MC6845_LAST;
+			}
+		}
+	}
 }

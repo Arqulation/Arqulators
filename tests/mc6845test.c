@@ -161,6 +161,34 @@ static void hitachi(void) {
 	mc6845Step(&c);
 	mc6845Step(&c);
 	check("a vertical sync asked for at 1", c.vsync, 0);
+	// States from before it decided early in a line, which say nothing of it, from every place in a line: the frame's last, the one
+	// before, and a row's last. The frame is as long as it was
+	for (unsigned added = 0; added < 3; added += 2) {
+		static const struct { uint8_t row, line; } places[] = { { 38, 7 }, { 38, 6 }, { 12, 7 }, { 0, 0 } };
+		for (unsigned i = 0; i < 4 * 64; i++) {
+			mc6845Power(&c, MC6845_HD6845S);
+			for (unsigned r = 0; r < 16; r++) {
+				set(&c, r, firmware[r]);
+			}
+			set(&c, 5, (uint8_t) added);
+			toVsync(&c);
+			toVsync(&c);
+			to(&c, places[i / 64].row, places[i / 64].line, i % 64);
+			struct Mc6845 old = c;
+			old.matched &= 7;
+			if (old.row == 38 && old.line == 7) {
+				old.adjusting = 0;  // (which it said with the next line)
+			}
+			mc6845Loaded(&old);
+			unsigned length = 0;
+			while (length < 200000 && !(c.vsync && !c.column && c.row == 30)) {
+				mc6845Step(&c);
+				mc6845Step(&old);
+				length++;
+			}
+			check("an older state's place in the frame", old.row << 16 | old.line << 8 | old.column, c.row << 16 | c.line << 8 | c.column);
+		}
+	}
 }
 
 // Characters until a row's first line

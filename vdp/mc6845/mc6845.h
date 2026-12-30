@@ -160,7 +160,9 @@ static inline void mc6845HitachiLine(struct Mc6845* c) {
 		mc6845NewFrame(c);
 	} else if (c->adjusting && c->row != c->regs[4]) {
 		c->line = (c->line + step) & 31;
-		if (c->matched & MC6845_ONE_LINE || c->line == adjust) {
+		// (R5 is in lines of the frame, and with every other line taken the count moves two for each)
+		uint8_t const end = mc6845Halves(c) ? (adjust * 2 + mc6845First(c)) & 31 : adjust;
+		if (c->matched & MC6845_ONE_LINE || c->line == end) {
 			c->matched &= (uint8_t) ~MC6845_ONE_LINE;
 			mc6845NewFrame(c);
 		}
