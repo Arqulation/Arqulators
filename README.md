@@ -304,6 +304,13 @@ Each night an emulator's `nightly.yml` calls `.github/workflows/nightly.yml` her
 cores (`package/cores/build.sh`) and app, if main has changed, and puts them on the emulator's
 `nightly` pre-release, replacing the last night's.
 
+On a pull request, an emulator's `check.yml` calls `.github/workflows/check.yml` here: the added lines
+are tidy (`package/check/format.sh <base-commit>`, run by hand in the emulator's folder), the cores
+build as the nightly's do, the tests pass, and each core loads on x86-64 and 64-bit ARM
+(`package/check/load.py <core.so> <core.info>`). `package/check/add.sh <emulator folder>...` writes the
+`check.yml` of each that has a v1.0 release, and commits nothing. `test-format.sh`, `test-load.sh` and
+`test-add.sh` beside them test the three scripts.
+
 A Vulkan renderer takes `cmake/vulkan.cmake`, which needs nothing else of Arqulators (so not zlib):
 
 ```cmake
