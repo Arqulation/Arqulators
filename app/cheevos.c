@@ -447,7 +447,7 @@ void cheevosInit(void) {
 	rc_client_get_user_agent_clause(client, clause, sizeof(clause));
 	struct retro_system_info info;
 	retro_get_system_info(&info);
-	snprintf(userAgent, sizeof(userAgent), APP_NAME "/%s %s", info.library_version, clause);
+	snprintf(userAgent, sizeof(userAgent), "%s/%s %s", CORE_NAME, info.library_version, clause);
 	rc_client_set_event_handler(client, event);
 	rc_client_set_hardcore_enabled(client, settings.hardcore);
 	if (settings.cheevosUser[0] && settings.cheevosToken[0]) {

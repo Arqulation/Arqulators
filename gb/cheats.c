@@ -5,6 +5,7 @@
 #include "gb.h"
 
 #include <ctype.h>
+#include <stdlib.h>
 #include <string.h>
 
 // Cheat codes typed in, as the cheat devices took them (Pan Docs, "Game Genie/GameShark"):
@@ -30,10 +31,26 @@ static bool hexDigits(const char* text, size_t count, unsigned* value) {
 	return true;
 }
 
+void gbFreeCheats(struct GB* gb) {
+	free(gb->genie);
+	free(gb->shark);
+	free(gb->genieFirst);
+	gb->genie = NULL;
+	gb->shark = NULL;
+	gb->genieFirst = NULL;
+	gb->genieCount = gb->genieRoom = 0;
+	gb->sharkCount = gb->sharkRoom = 0;
+	gb->geniePages = 0;
+}
+
 void gbClearCheats(struct GB* gb) {
-	gb->genieCount = 0;
-	gb->sharkCount = 0;
+	gbFreeCheats(gb);
 	gbMapRom(gb);
+}
+
+// How long a full list gets.
+static uint32_t moreRoom(uint32_t room) {
+	return room ? room * 2 : 16;
 }
 
 bool gbAddCheat(struct GB* gb, const char* code) {
@@ -46,8 +63,16 @@ bool gbAddCheat(struct GB* gb, const char* code) {
 				digits[n++] = code[i];
 			}
 		}
-		if (gb->genieCount >= GB_MAX_CHEATS || !hexDigits(digits, length == 7 ? 6 : 9, &a)) {
+		if (!hexDigits(digits, length == 7 ? 6 : 9, &a)) {
 			return false;
+		}
+		if (gb->genieCount == gb->genieRoom) {
+			struct GBGenieCode* const grown = realloc(gb->genie, moreRoom(gb->genieRoom) * sizeof(*grown));
+			if (!grown) {
+				return false;
+			}
+			gb->genie = grown;
+			gb->genieRoom = moreRoom(gb->genieRoom);
 		}
 		struct GBGenieCode* g = &gb->genie[gb->genieCount];
 		hexDigits(digits, 2, &b);
@@ -69,13 +94,34 @@ bool gbAddCheat(struct GB* gb, const char* code) {
 		if (g->address >= 0x8000) {
 			return false;
 		}
-		++gb->genieCount;
-		gbMapRom(gb);
+		if (!gb->genieFirst && !(gb->genieFirst = calloc(0x8000, sizeof(*gb->genieFirst)))) {
+			return false;
+		}
+		// After its address's other codes
+		uint32_t const place = ++gb->genieCount;
+		uint32_t* const first = &gb->genieFirst[g->address];
+		g->next = 0;
+		if (*first) {
+			gb->genie[gb->genie[*first - 1].last - 1].next = place;
+		} else {
+			*first = place;
+		}
+		gb->genie[*first - 1].last = place;
+		uint8_t const page = (uint8_t) (1 << (g->address >> 12));
+		if (!(gb->geniePages & page)) {
+			gb->geniePages |= page;
+			gbMapRom(gb);
+		}
 		return true;
 	}
 	if (length == 8 && hexDigits(code, 8, &a)) {
-		if (gb->sharkCount >= GB_MAX_CHEATS) {
-			return false;
+		if (gb->sharkCount == gb->sharkRoom) {
+			struct GBSharkCode* const grown = realloc(gb->shark, moreRoom(gb->sharkRoom) * sizeof(*grown));
+			if (!grown) {
+				return false;
+			}
+			gb->shark = grown;
+			gb->sharkRoom = moreRoom(gb->sharkRoom);
 		}
 		struct GBSharkCode* s = &gb->shark[gb->sharkCount++];
 		s->type = a >> 24;
@@ -88,20 +134,16 @@ bool gbAddCheat(struct GB* gb, const char* code) {
 
 // Whether a 4 KiB page of the ROM area has a Game Genie code, so reads there come to gbCheatRomByte.
 bool gbCheatsOnPage(const struct GB* gb, unsigned page) {
-	for (unsigned i = 0; i < gb->genieCount; ++i) {
-		if (gb->genie[i].address >> 12 == page) {
-			return true;
-		}
-	}
-	return false;
+	return gb->geniePages >> page & 1;
 }
 
 uint8_t gbCheatRomByte(const struct GB* gb, uint16_t address, uint8_t value) {
-	for (unsigned i = 0; i < gb->genieCount; ++i) {
-		const struct GBGenieCode* g = &gb->genie[i];
-		if (g->address == address && (!g->compares || g->compare == value)) {
+	for (uint32_t place = gb->genieFirst[address]; place;) {
+		const struct GBGenieCode* const g = &gb->genie[place - 1];
+		if (!g->compares || g->compare == value) {
 			return g->value;
 		}
+		place = g->next;
 	}
 	return value;
 }

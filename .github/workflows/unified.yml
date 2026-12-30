@@ -1,0 +1,92 @@
+# Copyright (c) 2026 Magnominus
+#
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Licensed under the GNU General Public License, version 2 or (at your option) any later version: see LICENSE.
+
+# The app for every emulator (unified/): each night that main has changed, its AppImages, published to this
+# repository's pre-release tagged nightly, replacing the last. The files keep their names, so a link to one
+# always gets the latest. (nightly.yml is the emulators' own, which their repositories call.)
+name: unified nightly
+
+on:
+  schedule:
+    # 02:23 UTC: not on the hour, when scheduled runs queue behind everyone else's, and before the emulators'
+    - cron: '23 2 * * *'
+  workflow_dispatch:
+    inputs:
+      force:
+        description: Build even if main hasn't changed since the published nightly
+        type: boolean
+        default: false
+      publish:
+        description: Publish to the nightly pre-release (else the files stay with the run)
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+# One at a time; one started by hand replaces one running.
+concurrency:
+  group: unified-nightly
+  cancel-in-progress: true
+
+jobs:
+  build:
+    if: github.repository == 'Arqulation/Arqulators'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: decide
+        env:
+          FORCE: ${{ inputs.force || false }}
+        run: |
+          published=$(git ls-remote origin refs/tags/nightly | cut -f1)
+          build=true
+          if [ "$published" = "$GITHUB_SHA" ] && [ "$FORCE" != true ]; then
+            build=false
+            echo "::notice::no nightly tonight: unchanged since the published one"
+          fi
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+      - if: steps.decide.outputs.build == 'true'
+        run: package/appimage/build.sh . && package/appimage/package.sh .
+      # It downloads its emulators: none may be inside.
+      - if: steps.decide.outputs.build == 'true'
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          "$GITHUB_WORKSPACE/build-appimage/Arqulators-x86_64.AppImage" --appimage-extract > /dev/null
+          if find squashfs-root -name '*_libretro*' | grep .; then
+            echo "::error::an emulator is in the AppImage"
+            exit 1
+          fi
+          ls -l "$GITHUB_WORKSPACE"/build-appimage/*.AppImage
+      - if: steps.decide.outputs.build == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: appimages
+          path: build-appimage/*.AppImage
+      - if: steps.decide.outputs.build == 'true' && (github.event_name == 'schedule' || inputs.publish)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          short=$(git rev-parse --short "$GITHUB_SHA")
+          {
+            echo "One app for every emulator, for x86-64 and 64-bit ARM Linux. It has no emulator in it: it downloads the ones you choose from their own releases."
+            echo
+            echo "Built from $short on $(date -u '+%Y-%m-%d %H:%M') UTC. Untested: for trying what's new, not for keeping."
+            echo
+            echo "Rebuilt each night when main has changed. The files keep their names, so a link to one always gets the latest."
+          } > "$RUNNER_TEMP/notes.md"
+          title="Arqulators nightly $(date -u +%Y-%m-%d) ($short)"
+          if gh release view nightly > /dev/null 2>&1; then
+            gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/nightly" -f sha="$GITHUB_SHA" -F force=true > /dev/null
+            gh release upload nightly build-appimage/*.AppImage --clobber
+            gh release edit nightly --prerelease --title "$title" --notes-file "$RUNNER_TEMP/notes.md"
+          else
+            gh release create nightly build-appimage/*.AppImage --prerelease --target "$GITHUB_SHA" --title "$title" --notes-file "$RUNNER_TEMP/notes.md"
+          fi
+          echo "::notice::published $title"

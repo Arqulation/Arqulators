@@ -428,6 +428,15 @@ void gvkDestroyTexture(GfxDevice* device, GfxTexture* texture) {
 	gvkGarbage(d, GARBAGE_TEXTURE, t, 0);
 }
 
+// Checks that a rectangle is inside its texture. If not, it fails with the reason and returns false.
+static bool rectInside(GfxDevice* device, const struct VkTex* t, int x, int y, int width, int height) {
+	if (x < 0 || y < 0 || width < 1 || height < 1 || x + width > t->width || y + height > t->height) {
+		gfxFail(device, "a rectangle outside its texture");
+		return false;
+	}
+	return true;
+}
+
 // Checks that a rectangle of a color texture can be uploaded, copied or read. If not, it fails with the
 // reason and returns false.
 static bool colorRect(GfxDevice* device, struct VkTex* t, int x, int y, int width, int height) {
@@ -435,11 +444,7 @@ static bool colorRect(GfxDevice* device, struct VkTex* t, int x, int y, int widt
 		gfxFail(device, "only a color texture's pixels are uploaded, copied or read (one sample, not transient)");
 		return false;
 	}
-	if (x < 0 || y < 0 || width < 1 || height < 1 || x + width > t->width || y + height > t->height) {
-		gfxFail(device, "a rectangle outside its texture");
-		return false;
-	}
-	return true;
+	return rectInside(device, t, x, y, width, height);
 }
 
 void gvkUploadTexture(GfxDevice* device, GfxTexture* texture, int x, int y, int width, int height, const void* pixels, size_t pitch) {
@@ -493,9 +498,16 @@ void gvkCopyTexture(GfxDevice* device, GfxTexture* to, int toX, int toY, GfxText
 			gfxFail(device, "a depth copy between textures of other formats or samples, or transient ones");
 			return;
 		}
-		if (toX < 0 || toY < 0 || fromX < 0 || fromY < 0 || width < 1 || height < 1 || toX + width > a->width || toY + height > a->height ||
-		    fromX + width > b->width || fromY + height > b->height) {
-			gfxFail(device, "a rectangle outside its texture");
+		if (!rectInside(device, a, toX, toY, width, height) || !rectInside(device, b, fromX, fromY, width, height)) {
+			return;
+		}
+	} else if (a->samples > 1 || b->samples > 1) {
+		// Every sample is copied, between textures with as many
+		if (a->format != b->format || a->samples != b->samples || ((a->usage | b->usage) & GFX_TEXTURE_TRANSIENT)) {
+			gfxFail(device, "a copy between multisampled textures of other formats or samples, or transient ones");
+			return;
+		}
+		if (!rectInside(device, a, toX, toY, width, height) || !rectInside(device, b, fromX, fromY, width, height)) {
 			return;
 		}
 	} else if (!colorRect(device, a, toX, toY, width, height) || !colorRect(device, b, fromX, fromY, width, height)) {
@@ -651,7 +663,7 @@ const void* gvkReadbackWait(GfxDevice* device, GfxReadback* readback) {
 		gvkFlush(device);
 	}
 	gvkWaitTurn(d, r->serial);
-	if (d->lost) {
+	if (d->base.lost) {
 		return NULL;
 	}
 	vmaInvalidateAllocation(d->allocator, r->buffer.allocation, 0, VK_WHOLE_SIZE);

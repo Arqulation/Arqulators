@@ -19,6 +19,7 @@
  * compare and shift instructions, BF/BT, and BRA with an ALU or load/store instruction in its delay
  * slot. Anything else ends the block and runs in the interpreter. */
 #include "sh2jit-internal.h"
+#include "codemem.h"
 
 bool sh2JitOn;
 
@@ -1381,6 +1382,12 @@ static bool spinRead(unsigned which, uint32_t A, unsigned size, uint32_t* v)
 		*v = CPU[which].FRT.FTCSR;
 		return true;
 	}
+	if ((A | 0x10) == 0xFFFFFF9Cu && size == 4) {
+		// A DMA channel's CHCR, for its end: a transfer goes on between the turns (DMA_Update), and only the
+		// CPU itself writes it.
+		*v = CPU[which].DMACH[(A >> 4) & 1].CHCR;
+		return true;
+	}
 	for (unsigned i = 0; i < (size == 4 ? 2 : 1); i++) {
 		const uint32_t at = (A27 & ~1u) + 2 * i;
 		if (SH2_RAM_CACHED(A)) {
@@ -1398,14 +1405,14 @@ static bool spinRead(unsigned which, uint32_t A, unsigned size, uint32_t* v)
 			word[i] = SH2_POLL_PORT(which, at);
 #endif
 #ifdef SH2_POLL_TIMED_WORD
-		} else if ((A >> 4) == (SH2_POLL_TIMED >> 4)) {
+		} else if (SH2_SPIN_TIMED(A)) {
 			int32_t until;
 			if (!SH2_POLL_TIMED_WORD(which, at, MAX(SH7095_mem_timestamp, CPU[which].timestamp), &word[i], &until)) {
 				return false;
 			}
 			SpinTimed = true;
 			SpinUntil = MIN(SpinUntil, until);
-			word[i] ^= SpinFlip ? SH2_POLL_TIMED_BITS : 0;
+			word[i] ^= SpinFlip ? SH2_SPIN_TIMED_BITS(A) : 0;
 #endif
 		} else if ((A >> 6) == (0xFFFFFF40u >> 6) && size > 1) {
 			word[i] = 0;  // (the user break controller's, which sh2.c doesn't have: OnChipRegRead)
@@ -1509,15 +1516,15 @@ static bool spinSame(const struct Sh2* c, const struct SpinSeen* s)
 	return true;
 }
 
-static bool spinAgain(const struct Sh2* c, const struct SpinSeen* s, uint32_t head)
+// (r: the registers at the head: spinHead.)
+static bool spinAgain(const struct Sh2* c, const struct SpinSeen* s, uint32_t head, const uint32_t* r)
 {
-	spinStart();
 	if (s->head != head || !s->pieces) {
 		return false;
 	}
 	for (uint32_t m = s->needs; m; m &= m - 1) {
 		const unsigned n = (unsigned) __builtin_ctz(m);
-		if (spinReg(c, n) != s->r[n]) {
+		if (r[n] != s->r[n]) {
 			return false;
 		}
 	}
@@ -1636,6 +1643,24 @@ static bool spinStep(unsigned which, uint32_t* r, uint32_t pc, uint16_t w)
 	return true;
 }
 
+// The registers as the next round starts: the CPU's, with the delay slot of the branch back to the head (0:
+// none) run, as it is yet to be. What the slot reads isn't noted: the round reads it again at its own end.
+static bool spinHead(const struct Sh2* c, uint32_t slot, uint32_t* r)
+{
+	static struct SpinSeen note;
+	uint32_t reads, writes;
+	bool load;
+	for (unsigned n = 0; n < SPIN_REGS; n++) {
+		r[n] = spinReg(c, n);
+	}
+	if (!slot || slot == 0x0009) {
+		return true;
+	}
+	SpinNote = &note;
+	note.reads = 0;
+	return spinSlotOp((uint16_t) slot, &reads, &writes, &load) && spinStep(c->which, r, 0, (uint16_t) slot);
+}
+
 // The round just looked at comes back to its head: on to the turn's limit (or to when what it reads changes).
 static void spinSkip(struct Sh2* c, uint32_t lo, uint32_t hi)
 {
@@ -1654,15 +1679,16 @@ static void spinSkip(struct Sh2* c, uint32_t lo, uint32_t hi)
 
 // One round from the CPU's state as it is, noted in s: whether it comes back to head. The code may have been
 // written over since spinLoop took it: what a round reads and writes is looked at again.
-static bool spinRound(struct Sh2* c, struct SpinSeen* s, uint32_t head)
+static bool spinRound(struct Sh2* c, struct SpinSeen* s, uint32_t head, uint32_t slot)
 {
 	const unsigned which = c->which;
 	uint32_t r[SPIN_REGS];
 	uint32_t needs = 0, written = 0, reads, writes, pc = head, lo = head, hi = head;
 	bool load;
-	for (unsigned n = 0; n < SPIN_REGS; n++) {
-		r[n] = s->r[n] = spinReg(c, n);
+	if (!spinHead(c, slot, r)) {
+		return false;
 	}
+	memcpy(s->r, r, sizeof(r));
 	SpinNote = s;
 	s->either = false;
 	s->head = head;
@@ -1686,8 +1712,8 @@ static bool spinRound(struct Sh2* c, struct SpinSeen* s, uint32_t head)
 				continue;
 			}
 			if (bra || (w & 0x0400)) {
-				const uint16_t slot = spinCode(which, pc + 2);
-				if (!spinSlotOp(slot, &reads, &writes, &load) || !spinStep(which, r, pc + 2, slot)) {
+				const uint16_t next = spinCode(which, pc + 2);
+				if (!spinSlotOp(next, &reads, &writes, &load) || !spinStep(which, r, pc + 2, next)) {
 					break;
 				}
 				needs |= reads & ~written;
@@ -1729,11 +1755,11 @@ static bool spinRound(struct Sh2* c, struct SpinSeen* s, uint32_t head)
 #ifdef SH2_POLL_TIMED_WORD
 // Whether the round in s comes back too with the bits that time moves the other way round, by the same reads:
 // then they're out of what the next is compared by.
-static bool spinEither(struct Sh2* c, struct SpinSeen* s, uint32_t head)
+static bool spinEither(struct Sh2* c, struct SpinSeen* s, uint32_t head, uint32_t slot)
 {
 	static struct SpinSeen other;
 	SpinFlip = true;
-	const bool back = spinRound(c, &other, head);
+	const bool back = spinRound(c, &other, head, slot);
 	SpinFlip = false;
 	if (!back || !s->pieces || other.reads != s->reads) {
 		return false;
@@ -1796,21 +1822,23 @@ bool sh2SpinStays(struct Sh2* c, int32_t until)
 
 #endif
 
-// At the branch back to head (spinLoop took it), before the branch's delay slot.
-void sh2JitSpin(struct Sh2* c, uint32_t head)
+// At the branch back to head (spinLoop took it), before the branch's delay slot (0: it has none).
+void sh2JitSpin(struct Sh2* c, uint32_t head, uint32_t slot)
 {
+	uint32_t r[SPIN_REGS];
 	if (c->timestamp >= c->jit_lim) {
 		return;
 	}
 	struct SpinSeen* const s = &SpinSeen[c->which][(head >> 1 ^ head >> 4) & (SPIN_SEEN - 1)];
-	if (!spinAgain(c, s, head)) {
+	spinStart();
+	if (!spinHead(c, slot, r) || !spinAgain(c, s, head, r)) {
 		spinStart();
-		if (!spinRound(c, s, head)) {
+		if (!spinRound(c, s, head, slot)) {
 			s->pieces = 0;
 			return;
 		}
 #ifdef SH2_POLL_TIMED_WORD
-		s->either = SpinTimed && spinEither(c, s, head);
+		s->either = SpinTimed && spinEither(c, s, head, slot);
 #endif
 	}
 #ifdef SH2_POLL_TIMED_WORD
@@ -1903,7 +1931,9 @@ struct Entry* lookupOrCompile(struct Sh2* c, unsigned which, bool mayFlush)
 				linksReset();
 				blocksReset();
 			}
+			codeMemWrite();
 			en->code = backendCompile(c, which, &fast);
+			codeMemRun();
 		}
 		en->fast = en->code ? fast : NULL;
 		linksResolve(which, en);
@@ -1913,7 +1943,7 @@ struct Entry* lookupOrCompile(struct Sh2* c, unsigned which, bool mayFlush)
 }
 
 // (mayFlush: false while other native code is running, under a helper's call.)
-#if defined(__aarch64__)
+#if SH2JIT_A64
 // Turbo's code leaves with an exception pending: the interpreter takes it, before the instruction the
 // code would go on with. One later, a loop that starts by reading a flag its interrupt handler sets, and
 // clears it further on, would always have read it just before the handler. Not in a delay slot, nor after
@@ -1929,11 +1959,11 @@ static __attribute__((cold, noinline)) void turboPending(struct Sh2* c)
 }
 #endif
 
-#if defined(__aarch64__)
+#if SH2JIT_A64
 extern void* ResumeStub[2];
 #endif
 
-#if defined(__aarch64__) || defined(__x86_64__)
+#if SH2JIT_A64 || SH2JIT_X64
 // Turbo, from the Dispatch stub: where to go in the block for this CPU's state, which the table doesn't hold
 // (NULL: out to the run loop).
 void* dispatchMiss(struct Sh2* c)
@@ -1941,7 +1971,7 @@ void* dispatchMiss(struct Sh2* c)
 	if (c->timestamp >= c->FRT_WDT_NextTS) {
 		return NULL;
 	}
-#if defined(__aarch64__)
+#if SH2JIT_A64
 	if (c->EPending) {
 		return NULL;
 	}
@@ -1967,7 +1997,7 @@ static inline __attribute__((always_inline)) bool jitRun(struct Sh2* c, unsigned
 		noteInterp(c);
 		return false;
 	}
-#if defined(__aarch64__)
+#if SH2JIT_A64
 	if (turbo && UNLIKELY(c->EPending)) {
 		turboPending(c);
 		return false;
@@ -2027,6 +2057,10 @@ bool sh2JitRunTurbo(struct Sh2* c, unsigned which)
 
 bool sh2JitRunNested(struct Sh2* c, unsigned which)
 {
+	// (syncSlave() asks with the recompiler off too, or with no memory for code: its tables were never set up then.)
+	if (!sh2JitOn) {
+		return false;
+	}
 	return Lean ? jitRun(c, which, false, true) : jitRun(c, which, false, false);
 }
 
@@ -2036,7 +2070,11 @@ void sh2JitSettle(struct Sh2* c)
 {
 	if (c->jit_resume) {
 		if (c->jit_mat) {
+#if SH2JIT_A64
+			MatStub(c, c->jit_snap, c->jit_mat);
+#else
 			((void (*)(struct Sh2*, uint32_t)) c->jit_mat)(c, c->jit_snap);
+#endif
 		}
 		if (Lean && c == &CPU[1]) {
 			// (Its place kept, as the Exit stub does.)

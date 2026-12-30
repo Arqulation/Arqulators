@@ -37,6 +37,8 @@ int64_t z80CtcNext(const struct Z80Ctc* c);                    // when something
 uint8_t z80CtcRead(const struct Z80Ctc* c, unsigned channel, int64_t now);
 void z80CtcWrite(struct Z80Ctc* c, unsigned channel, uint8_t data, int64_t now);
 void z80CtcLine(struct Z80Ctc* c, unsigned channel, bool high, int64_t now, Z80CtcOut* out);  // the pulses' line
+// Unlike MAME's: a channel that comes to nothing while its own last interrupt is being served doesn't ask again after it. That's inferred
+// from one program (see z80ctc.c), so a machine that takes this over from code after MAME's should have its programs tried
 int z80CtcAsks(const struct Z80Ctc* c);  // the vector for the Z80 while it asks for an interrupt, or -1
 void z80CtcTaken(struct Z80Ctc* c);      // it is taken
 void z80CtcReturned(struct Z80Ctc* c);   // RETI

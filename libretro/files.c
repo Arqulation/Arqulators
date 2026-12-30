@@ -12,6 +12,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include "../common/funopen64.h"
 
 static struct retro_vfs_interface* vfs;
 
@@ -38,8 +39,8 @@ static int vfsClose(void* cookie) {
 	return vfs->close(cookie) ? -1 : 0;
 }
 
-#ifdef __ANDROID__
-// (Android has fopencookie only from API 32, funopen64 from 24)
+#if defined(__ANDROID__) || defined(__APPLE__)
+// (Android has fopencookie only from API 32, funopen64 from 24; macOS and iOS have only funopen)
 static int vfsRead64(void* cookie, char* buf, int n) {
 	return (int) vfsRead(cookie, buf, (size_t) n);
 }
@@ -53,7 +54,7 @@ static fpos64_t vfsSeek64(void* cookie, fpos64_t offset, int whence) {
 FILE* arqVfsOpen(const char* path) {
 	struct retro_vfs_file_handle* h = vfs ? vfs->open(path, RETRO_VFS_FILE_ACCESS_READ, RETRO_VFS_FILE_ACCESS_HINT_NONE) : NULL;
 	if (!h) return NULL;
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(__APPLE__)
 	FILE* f = funopen64(h, vfsRead64, NULL, vfsSeek64, vfsClose);
 #else
 	cookie_io_functions_t io = { vfsRead, NULL, vfsSeek, vfsClose };

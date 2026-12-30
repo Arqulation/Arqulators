@@ -121,6 +121,19 @@ static bool coreFastForward;
 enum { SAVES = 8 };
 static uint8_t* writtenSave[SAVES];
 static size_t writtenSize[SAVES];
+// Saves being written while the game runs, from copies: a card can take from a tenth of a second to many
+// seconds to confirm one. The main thread leaves these alone from the thread's start until behindDone.
+static struct BehindSave {
+	char path[FILE_SIZE];
+	void* data;
+	size_t size;
+	int slot;
+	bool written;
+} behind[SAVES];
+static int behindCount;
+static bool behindSafe;
+static SDL_Thread* behindThread;
+static SDL_atomic_t behindDone;
 // The devices the core takes in each port (libretro's controller info), NULL when it names none.
 static const struct retro_controller_info* controllerInfo;
 // The files loaded together (a subsystem of the core's), each one's name for its saves and its data;
@@ -145,14 +158,23 @@ static void makeDirectories(const char* path) {
 }
 
 // arq_gba's folder under the XDG base directory xdg names, or under fallback in the home folder.
-static void dataDirectory(char* out, const char* xdg, const char* fallback, const char* leaf) {
+static void folderOf(const char* id, char* out, const char* xdg, const char* fallback, const char* leaf) {
 	const char* base = getenv(xdg);
 	if (base && *base) {
-		snprintf(out, PATH_SIZE, "%s/" APP_ID "%s", base, leaf);
+		snprintf(out, PATH_SIZE, "%s/%s%s", base, id, leaf);
 	} else {
-		snprintf(out, PATH_SIZE, "%s/%s/" APP_ID "%s", getenv("HOME") ? getenv("HOME") : ".", fallback, leaf);
+		snprintf(out, PATH_SIZE, "%s/%s/%s%s", getenv("HOME") ? getenv("HOME") : ".", fallback, id, leaf);
 	}
 	makeDirectories(out);
+}
+
+static void dataDirectory(char* out, const char* xdg, const char* fallback, const char* leaf) {
+	folderOf(APP_ID, out, xdg, fallback, leaf);
+}
+
+// The core's: where its own app has the same, so its games' saves are there in both.
+static void coreDirectory(char* out, const char* xdg, const char* fallback, const char* leaf) {
+	folderOf(CORE_ID, out, xdg, fallback, leaf);
 }
 
 static bool isFolder(const char* path) {
@@ -499,10 +521,10 @@ static bool environment(unsigned command, void* data) {
 		}
 		return option != NULL;
 	}
-	// Whether an option changed since the core last asked.
+	// Whether an option changed since the core last asked. It hears so for the whole frame: some look twice.
 	case RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE:
 		*(bool*) data = optionsChanged;
-		optionsChanged = false;
+		optionsTold = optionsChanged;
 		return true;
 	case RETRO_ENVIRONMENT_SET_CORE_OPTIONS_UPDATE_DISPLAY_CALLBACK:
 		updateShown = data ? ((const struct retro_core_options_update_display_callback*) data)->callback : NULL;
@@ -562,6 +584,9 @@ static bool environment(unsigned command, void* data) {
 		setSoftwareFormat(format);
 		return true;
 	}
+	case RETRO_ENVIRONMENT_SET_ROTATION:
+		app.turns = *(const unsigned*) data & 3;
+		return true;
 	case RETRO_ENVIRONMENT_SET_GEOMETRY:
 		app.geometry = *(const struct retro_game_geometry*) data;
 		return true;
@@ -1429,18 +1454,38 @@ static void readSave(unsigned id, int slot, const char* name, const char* extens
 	rememberSave(slot, memory, size);
 }
 
-// The game's save memory to its file, when it has changed since last read or written.
-static void writeSave(unsigned id, int slot, const char* name, const char* extension) {
+// The game's save memory and its file's path, when it has changed since last read or written.
+static uint8_t* changedSave(unsigned id, int slot, const char* name, const char* extension, char path[FILE_SIZE], size_t* size) {
 	uint8_t* memory = retro_get_memory_data(id);
-	size_t size = retro_get_memory_size(id);
-	if (!memory || !size || (writtenSave[slot] && writtenSize[slot] == size && !memcmp(writtenSave[slot], memory, size))) {
-		return;
+	*size = retro_get_memory_size(id);
+	if (!memory || !*size || (writtenSave[slot] && writtenSize[slot] == *size && !memcmp(writtenSave[slot], memory, *size))) {
+		return NULL;
 	}
+	snprintf(path, FILE_SIZE, "%s/%s.%s", app.hostsSave ? remoteDirectory : saveDirectory, name, extension);
+	return memory;
+}
+
+static void writeSave(unsigned id, int slot, const char* name, const char* extension) {
 	char path[FILE_SIZE];
-	snprintf(path, sizeof(path), "%s/%s.%s", app.hostsSave ? remoteDirectory : saveDirectory, name, extension);
-	if (writeFile(path, memory, size)) {
+	size_t size;
+	const uint8_t* const memory = changedSave(id, slot, name, extension, path, &size);
+	if (memory && writeFile(path, memory, size)) {
 		rememberSave(slot, memory, size);
 	}
+}
+
+// Its copy for writeBehind, taken to be written: finishSaves puts that right if it wasn't.
+static void copySave(unsigned id, int slot, const char* name, const char* extension) {
+	struct BehindSave* const b = &behind[behindCount];
+	const uint8_t* const memory = changedSave(id, slot, name, extension, b->path, &b->size);
+	if (!memory || !(b->data = malloc(b->size))) {
+		return;
+	}
+	memcpy(b->data, memory, b->size);
+	b->slot = slot;
+	b->written = false;
+	rememberSave(slot, memory, b->size);
+	++behindCount;
 }
 
 // The cartridge's save and its clock's; for files loaded together, each file's memories by its own
@@ -1460,7 +1505,53 @@ static void eachSave(void (*each)(unsigned id, int slot, const char* name, const
 	}
 }
 
+// Waits for the saves being written. One that couldn't be is written again the next time.
+static void finishSaves(void) {
+	if (behindThread) {
+		SDL_WaitThread(behindThread, NULL);
+		behindThread = NULL;
+	}
+	for (int i = 0; i < behindCount; ++i) {
+		if (!behind[i].written) {
+			osd(APP_NAME " can't write %.120s", behind[i].path);
+			writtenSize[behind[i].slot] = 0;
+		}
+		free(behind[i].data);
+	}
+	behindCount = 0;
+}
+
+static int writeBehind(void* unused) {
+	(void) unused;
+	for (int i = 0; i < behindCount; ++i) {
+		behind[i].written = writeFileAs(behind[i].path, behind[i].data, behind[i].size, behindSafe);
+	}
+	SDL_AtomicSet(&behindDone, 1);
+	return 0;
+}
+
+// Writes the saves that have changed while the game runs on. With the last ones still being written, what
+// has changed since waits for the next time.
+static void writeSavesBehind(void) {
+	if (!app.loaded || app.noCartridge || (behindThread && !SDL_AtomicGet(&behindDone))) {
+		return;
+	}
+	finishSaves();
+	eachSave(copySave);
+	if (!behindCount) {
+		return;
+	}
+	behindSafe = safeSaves();
+	SDL_AtomicSet(&behindDone, 0);
+	behindThread = SDL_CreateThread(writeBehind, "saves", NULL);
+	if (!behindThread) {
+		writeBehind(NULL);
+		finishSaves();
+	}
+}
+
 void writeSaves(void) {
+	finishSaves();
 	if (app.loaded && !app.noCartridge) {
 		eachSave(writeSave);
 	}
@@ -1484,6 +1575,16 @@ void takeHostsSave(void) {
 }
 
 // Games.
+
+// The game unpacked for the core (unpackContent), while it's open.
+static char unpacked[PATH_SIZE * 2];
+
+static void unpackedForget(void) {
+	if (unpacked[0]) {
+		remove(unpacked);
+	}
+	unpacked[0] = '\0';
+}
 
 // Closes the game: netplay and recording stop, and the save, and the state when Save and Load State
 // on Exit and Start is on, are written.
@@ -1521,6 +1622,8 @@ void unloadGame(void) {
 	app.noCartridge = false;
 	free((void*) app.gameData);
 	app.gameData = NULL;
+	app.turns = 0;
+	unpackedForget();
 	loadedWith = NULL;
 	for (int i = 0; i < TOGETHER; ++i) {
 		free(loadedData[i]);
@@ -1531,9 +1634,8 @@ void unloadGame(void) {
 		app.game = NULL;
 	}
 	app.gameWidth = 0;
-	free(cheats);
-	cheats = NULL;
-	cheatCount = 0;
+	cheatDatabaseForget();
+	cheatListFree();
 }
 
 // Starts the core with no game: a Game Boy Advance with no cartridge, waiting for a single-pak game
@@ -1583,6 +1685,39 @@ static void* readContent(const char* path, char named[PATH_SIZE * 2], size_t* si
 	if (!data) {
 		osd("Can't read %s", path);
 	}
+	return data;
+}
+
+// For a core that reads its game from a file but not from an archive: the archive's game, with its patch,
+// written to the cache folder until the game closes, and named that way for the core. A disc's image in an
+// archive isn't, since its files belong together.
+static void* unpackContent(const char* path, char named[PATH_SIZE * 2], size_t* size, int* patches, char* patchName) {
+	struct string_list* const discs = file_archive_get_file_list(path, "cue|cdi|gdi|ccd|chd");
+	bool const disc = discs && discs->size;
+	string_list_free(discs);
+	if (disc || !cacheDirectory[0]) {
+		osd("%s can't open this in an archive: unpack it first", CORE_NAME);
+		return NULL;
+	}
+	void* data = readContent(path, named, size);
+	if (!data) {
+		return NULL;
+	}
+	*patches = patchGame(path, &data, size, patchName, NAME_SIZE);
+	const char* const inside = strchr(named + strlen(path), '#');
+	const char* leaf = inside ? inside + 1 : strrchr(path, '/') ? strrchr(path, '/') + 1 : path;
+	leaf = strrchr(leaf, '/') ? strrchr(leaf, '/') + 1 : leaf;
+	char folder[PATH_SIZE + 16];
+	snprintf(folder, sizeof(folder), "%s/unpacked", cacheDirectory);
+	makeDirectories(folder);
+	snprintf(unpacked, sizeof(unpacked), "%s/%s", folder, leaf);
+	if (!writeFile(unpacked, data, *size)) {
+		osd("There's no room to unpack %s", leaf);
+		unpackedForget();
+		free(data);
+		return NULL;
+	}
+	snprintf(named, PATH_SIZE * 2, "%s", unpacked);
 	return data;
 }
 
@@ -1646,6 +1781,12 @@ static bool gameStarted(const char* path, const char* name, void* data, size_t s
 // Loads a game, or the first game in an archive, with its save, cheats and achievements, and its
 // state when Auto Save State is on.
 bool loadGame(const char* path) {
+#ifdef APP_UNIFIED
+	// Another core's game starts the app again with that core; one not downloaded is offered.
+	if (!coreForGame(path)) {
+		return false;
+	}
+#endif
 	unloadGame();
 	char named[PATH_SIZE * 2];
 	size_t size = 0;
@@ -1659,8 +1800,10 @@ bool loadGame(const char* path) {
 	if (info.need_fullpath) {
 		snprintf(named, sizeof(named), "%s", path);
 		if (path_is_compressed_file(path) && !info.block_extract) {
-			osd("%s can't open games in archives", APP_NAME);
-			return false;
+			data = unpackContent(path, named, &size, &patches, patchName);
+			if (!data) {
+				return false;
+			}
 		}
 	} else {
 		data = readContent(path, named, &size);
@@ -1682,6 +1825,8 @@ bool loadGame(const char* path) {
 		free(data);
 		retro_deinit();
 		gameSettingsEnd();
+		app.turns = 0;
+		unpackedForget();
 		osd("That game didn't load");
 		return false;
 	}
@@ -1818,11 +1963,48 @@ bool loadTogether(const struct retro_subsystem_info* with, char paths[][PATH_SIZ
 static SDL_Texture* sharpTexture;
 static int sharpWidth, sharpHeight;
 
+// The picture's size as it's seen, turned as the core asks.
+void seenSize(int* width, int* height) {
+	*width = app.turns & 1 ? app.gameHeight : app.gameWidth;
+	*height = app.turns & 1 ? app.gameWidth : app.gameHeight;
+}
+
+// The picture turned as the core asks, a quarter to the left for each of app.turns. As two triangles, since
+// some systems' SDL draws nothing at all with SDL_RenderCopyEx on the GPU; but SDL's software renderer
+// doesn't turn those.
+static void copyTurned(SDL_Texture* texture, SDL_Rect to) {
+	if (!app.turns) {
+		SDL_RenderCopy(app.renderer, texture, NULL, &to);
+		return;
+	}
+	SDL_RendererInfo info = { 0 };
+	SDL_GetRendererInfo(app.renderer, &info);
+	if (info.flags & SDL_RENDERER_SOFTWARE) {
+		// SDL turns it about its middle, clockwise: the rectangle it has before that.
+		float const w = app.turns & 1 ? to.h : to.w, h = app.turns & 1 ? to.w : to.h;
+		SDL_FRect const before = { to.x + (to.w - w) / 2, to.y + (to.h - h) / 2, w, h };
+		SDL_RenderCopyExF(app.renderer, texture, NULL, &before, -90.0 * app.turns, NULL, SDL_FLIP_NONE);
+		return;
+	}
+	// The corners clockwise from the top left, each with the picture's corner that's seen there
+	static const SDL_FPoint corners[4] = { { 0, 0 }, { 1, 0 }, { 1, 1 }, { 0, 1 } };
+	static const int triangles[6] = { 0, 1, 2, 0, 2, 3 };
+	SDL_Vertex vertices[4];
+	for (unsigned i = 0; i < 4; ++i) {
+		vertices[i].position = (SDL_FPoint) { to.x + to.w * corners[i].x, to.y + to.h * corners[i].y };
+		vertices[i].color = (SDL_Color) { 255, 255, 255, 255 };
+		vertices[i].tex_coord = corners[(i + app.turns) & 3];
+	}
+	SDL_RenderGeometry(app.renderer, texture, vertices, 4, triangles, 6);
+}
+
 void drawPicture(SDL_Rect to) {
-	int const times = SDL_max(1, SDL_min(to.w / app.gameWidth, to.h / app.gameHeight));
+	int seenW, seenH;
+	seenSize(&seenW, &seenH);
+	int const times = SDL_max(1, SDL_min(to.w / seenW, to.h / seenH));
 	int const w = app.gameWidth * times, h = app.gameHeight * times;
-	if (settings.filter != FILTER_SHARP_SMOOTH || (to.w == w && to.h == h)) {
-		SDL_RenderCopy(app.renderer, app.game, NULL, &to);
+	if (settings.filter != FILTER_SHARP_SMOOTH || (to.w == seenW * times && to.h == seenH * times)) {
+		copyTurned(app.game, to);
 		return;
 	}
 	if (!sharpTexture || sharpWidth != w || sharpHeight != h) {
@@ -1837,13 +2019,34 @@ void drawPicture(SDL_Rect to) {
 	}
 	SDL_Texture* const target = SDL_GetRenderTarget(app.renderer);
 	if (!sharpTexture || SDL_SetRenderTarget(app.renderer, sharpTexture) != 0) {
-		SDL_RenderCopy(app.renderer, app.game, NULL, &to);
+		copyTurned(app.game, to);
 		return;
 	}
 	SDL_RenderCopy(app.renderer, app.game, NULL, NULL);
 	SDL_SetRenderTarget(app.renderer, target);
-	SDL_RenderCopy(app.renderer, sharpTexture, NULL, &to);
+	copyTurned(sharpTexture, to);
 }
+
+#ifdef APP_GFX
+// The graphics driver reset the GPU, or it hung, and the device the window is drawn with is lost: another is
+// made, with the menus' textures and the core's context on it, and the game goes on.
+static void deviceAgain(void) {
+	fprintf(stderr, APP_ID ": the GPU was lost: the display starts again\n");
+	hwDeviceGoing();
+	uiRecreateTextures();
+	drawStop();
+	bool const drawn = drawStart();
+	// The next frame makes the game's texture again.
+	app.gameWidth = 0;
+	if (!drawn) {
+		fprintf(stderr, APP_ID ": it couldn't\n");
+	} else if (!hwDeviceBack()) {
+		osd("The graphics driver stopped working: open the game again to draw it");
+	} else {
+		osd("The graphics driver stopped working and was started again");
+	}
+}
+#endif
 
 static void present(void) {
 	drawFrameBegin();
@@ -1871,16 +2074,23 @@ static void present(void) {
 		SDL_Rect to = { 0, 0, width, height };
 		// The console's shape, as large as fits; in whole multiples with Integer Scaling.
 		if (!settings.stretch) {
-			float const aspect = app.geometry.aspect_ratio > 0 ? app.geometry.aspect_ratio : (float) app.gameWidth / app.gameHeight;
+			int seenW, seenH;
+			seenSize(&seenW, &seenH);
+			float aspect = app.geometry.aspect_ratio > 0 ? app.geometry.aspect_ratio : (float) seenW / seenH;
+			// Turned a quarter, a picture is tall: the machines' own are wide. Some cores give the shape before
+			// the turn. (The size in pixels doesn't tell which it is: a PlayStation's 368x448 is a wide picture.)
+			if (app.turns & 1 && aspect > 1) {
+				aspect = 1 / aspect;
+			}
 			to.h = (int) (width / aspect);
 			if (to.h > height) {
 				to.h = height;
 				to.w = (int) (height * aspect);
 			}
 			if (settings.integerScale) {
-				int const factor = SDL_max(1, SDL_min(to.w / app.gameWidth, to.h / app.gameHeight));
-				to.w = app.gameWidth * factor;
-				to.h = app.gameHeight * factor;
+				int const factor = SDL_max(1, SDL_min(to.w / seenW, to.h / seenH));
+				to.w = seenW * factor;
+				to.h = seenH * factor;
 			}
 		}
 		to.x = (width - to.w) / 2;
@@ -1891,7 +2101,7 @@ static void present(void) {
 #ifdef APP_GFX
 		if (gpu) {
 			if (!appHooks.pictureDrawGfx || !appHooks.pictureDrawGfx(to)) {
-				drawGfxPictureDraw(to, settings.filter);
+				drawGfxPictureDraw(to, settings.filter, app.turns);
 			}
 		} else
 #endif
@@ -1905,6 +2115,11 @@ static void present(void) {
 	touchDraw();
 	uiDraw();
 	drawFrameEnd();
+#ifdef APP_GFX
+	if (drawGfxLost()) {
+		deviceAgain();
+	}
+#endif
 	secondUpdate();
 }
 
@@ -2061,6 +2276,9 @@ void runFrames(void) {
 		runAheadFrame();
 	} else {
 		retro_run();
+	}
+	if (optionsTold) {
+		optionsTold = optionsChanged = false;
 	}
 	if (!app.rewinding && !netRunning()) {
 		rewindPush();
@@ -2433,6 +2651,7 @@ static void handleEvent(const SDL_Event* given) {
 			saveState(-1);
 		}
 		writeSaves();
+		settingsWrite();
 		break;
 	case SDL_APP_DIDENTERFOREGROUND:
 		osdClear();
@@ -2532,6 +2751,10 @@ int main(int argc, char** argv) {
 	setenv("XDG_CONFIG_HOME", shared, 1);
 	setenv("XDG_DATA_HOME", shared, 1);
 #endif
+#ifdef APP_UNIFIED
+	// The core for the game given, or named by --core.
+	coreStart(argc, argv);
+#endif
 	// The settings, then the arguments over them.
 	settingsDefaults();
 	if (appHooks.settingsDefaults) {
@@ -2540,7 +2763,7 @@ int main(int argc, char** argv) {
 	// The folders the app had as armgba, before it was arq_gba.
 	arqMigrateApp(APP_ID);
 	dataDirectory(configDirectory, "XDG_CONFIG_HOME", ".config", "");
-	dataDirectory(ownSystemDirectory, "XDG_CONFIG_HOME", ".config", "/system");
+	coreDirectory(ownSystemDirectory, "XDG_CONFIG_HOME", ".config", "/system");
 #ifdef __ANDROID__
 	// Beside the app's private files folder: Android's cache folder for it.
 	const char* const internal = SDL_AndroidGetInternalStoragePath();
@@ -2553,12 +2776,12 @@ int main(int argc, char** argv) {
 #else
 	dataDirectory(cacheDirectory, "XDG_CACHE_HOME", ".cache", "");
 #endif
-	dataDirectory(ownSaveDirectory, "XDG_DATA_HOME", ".local/share", "/saves");
-	dataDirectory(remoteDirectory, "XDG_DATA_HOME", ".local/share", "/Remote");
-	dataDirectory(ownStateDirectory, "XDG_DATA_HOME", ".local/share", "/states");
-	dataDirectory(ownShotDirectory, "XDG_DATA_HOME", ".local/share", "/screenshots");
+	coreDirectory(ownSaveDirectory, "XDG_DATA_HOME", ".local/share", "/saves");
+	coreDirectory(remoteDirectory, "XDG_DATA_HOME", ".local/share", "/Remote");
+	coreDirectory(ownStateDirectory, "XDG_DATA_HOME", ".local/share", "/states");
+	coreDirectory(ownShotDirectory, "XDG_DATA_HOME", ".local/share", "/screenshots");
 	snprintf(saveDirectory, PATH_SIZE, "%s", ownSaveDirectory);
-	dataDirectory(cheatDirectory, "XDG_DATA_HOME", ".local/share", "/cheats");
+	coreDirectory(cheatDirectory, "XDG_DATA_HOME", ".local/share", "/cheats");
 	settingsRead();
 	chooseFolders();
 	netInit();
@@ -2590,6 +2813,10 @@ int main(int argc, char** argv) {
 			noCartridge = true;
 		} else if (!strcmp(argv[i], "--port") && i + 1 < argc) {
 			settings.netPort = atoi(argv[++i]);
+#ifdef APP_UNIFIED
+		} else if (!strcmp(argv[i], "--core") && i + 1 < argc) {
+			++i;
+#endif
 		} else if (!strcmp(argv[i], "--controllers")) {
 			listControllers = true;
 		} else if (!strcmp(argv[i], "--help") || !strcmp(argv[i], "-h")) {
@@ -2727,6 +2954,9 @@ int main(int argc, char** argv) {
 		}
 		cheevosIdle();
 		netScanIdle();
+#ifdef APP_UNIFIED
+		coreIdle();
+#endif
 		// Paused, in the menus or without a game: only the picture. Netplay runs on behind the menus.
 		bool const idle = !app.loaded || ((app.paused || app.menuOpen) && !netRunning());
 		midiHold(idle || app.rewinding);
@@ -2820,7 +3050,7 @@ int main(int argc, char** argv) {
 		}
 		present();
 		if (++frame % 300 == 0) {
-			writeSaves();
+			writeSavesBehind();
 		}
 		if (benchmark) {
 			Uint64 end = SDL_GetPerformanceCounter();
@@ -2848,9 +3078,14 @@ int main(int argc, char** argv) {
 			(framesDrawn - benchmarkFirst) / seconds);
 		fclose(benchmark);
 	}
-	// Quitting: the game's save, the settings and the options are written.
-	unloadGame();
 	if (benchmark) settings.vsync = vsyncBeforeBenchmark;
+	appStop();
+	return 0;
+}
+
+// Quitting: the game's save, the settings and the options are written.
+void appStop(void) {
+	unloadGame();
 	settingsWrite();
 	optionsWrite();
 	if (audio) {
@@ -2859,5 +3094,4 @@ int main(int argc, char** argv) {
 	midiClose();
 	drawStop();
 	SDL_Quit();
-	return 0;
 }

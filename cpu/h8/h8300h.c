@@ -25,6 +25,28 @@ enum { CONVERTED = 0x80, ASK_VALUE = 0x40, CONVERTS = 0x20, SCANS = 0x10, QUICK 
 enum { IRQ_AT = 12, VALUE_AT = 60 };                                       // vectors
 static const struct H8Bus* bus;
 
+// What a round of the program's waiting loop looks like (with bus->steady): when its registers and all it has written are
+// again as they were at a backward jump, the rounds after it go the same way until a part of the chip does something
+// (`due`) or h8Run's end. They're skipped, whole ones only, so that the clock comes out the same.
+static struct {
+	uint16_t R[16];
+	uint32_t PC, NPC, PIR, IR0;
+	uint8_t CCR, EXR;
+	int64_t clock;
+	uint64_t written;
+	unsigned tries;
+	bool set;
+} round_;
+static uint64_t written;  // changes with each byte that changes, and is as before when the bytes are
+static bool acted;        // a register was read or written, or an unsteady address read or written
+static bool portOnly;     // the register read was a port's
+static bool tracks;        // the board has its waiting loops skipped (bus->steady): nothing above is kept otherwise
+static inline void wrote(uint32_t at, uint8_t was, uint8_t now) {
+	if (tracks && was != now) {
+		written ^= ((uint64_t) at << 8 | was) * UINT64_C(0x9E3779B97F4A7C15) ^ ((uint64_t) at << 8 | now) * UINT64_C(0x9E3779B97F4A7C15);
+	}
+}
+
 // --- Interrupts ---
 
 static unsigned slotOf(unsigned vector) {
@@ -589,6 +611,7 @@ static void plan(struct H8* c) {
 	c->due = due == INT64_MAX ? 0 : due;
 }
 static void catchUpDue(struct H8* c) {
+	acted = true;  // (a round with a timer's or a line's event in it is longer than the rounds after it)
 	while (c->due && c->clock >= c->due) {
 		int64_t const now = c->due;
 		for (unsigned n = 0; n < H8_SERIALS; n++) {
@@ -624,6 +647,7 @@ void h8Trigger(struct H8* c, bool level) {
 
 static const uint8_t portFixed[H8_PORTS] = { 0x00, 0x80, 0x00, 0xE0, 0xC0, 0x00, 0x00 };
 static uint8_t portRead(struct H8* c, enum H8Port n) {
+	portOnly = true;
 	uint8_t const ways = c->direction[n];
 	uint8_t value = (uint8_t) (portFixed[n] | (c->data[n] & ways));
 	if ((ways | portFixed[n]) != 0xFF) {
@@ -942,36 +966,76 @@ static bool smallWrite16(struct H8* c, uint32_t at, uint16_t data) {  // the reg
 static bool own(uint32_t at) {
 	return at >= OWN_HIGH || (at & ~0xFFU) == OWN_LOW;
 }
+static __attribute__((noinline)) uint8_t outsideRead(uint32_t at) {
+	if (tracks && !bus->steady(at)) {
+		acted = true;
+	}
+	return bus->read(at);
+}
+static __attribute__((noinline)) uint8_t registerRead(struct H8* c, uint32_t at) {
+	if (!tracks) {
+		return c->kind == H8_3002 ? smallRead(c, at) : ownRead(c, at);
+	}
+	portOnly = false;
+	uint8_t const data = c->kind == H8_3002 ? smallRead(c, at) : ownRead(c, at);
+	if (!portOnly) {
+		acted = true;
+	}
+	return data;
+}
 static inline uint8_t load(struct H8* c, uint32_t at) {
 	if (at <= bus->romMask) {
 		return bus->rom[at];
 	}
 	if (c->kind == H8_3002) {
-		return at < SMALL_RAM_AT ? bus->read(at) : at < SMALL_RAM_END ? c->ram[at - SMALL_RAM_AT] : smallRead(c, at);
+		return at < SMALL_RAM_AT ? outsideRead(at) : at < SMALL_RAM_END ? c->ram[at - SMALL_RAM_AT] : registerRead(c, at);
 	}
-	return at >= RAM_AT && at < RAM_END ? c->ram[at - RAM_AT] : own(at) ? ownRead(c, at) : bus->read(at);
+	return at >= RAM_AT && at < RAM_END ? c->ram[at - RAM_AT] : own(at) ? registerRead(c, at) : outsideRead(at);
+}
+// A write outside the chip: what it changes goes into `written` where it's steady (and so can be read back)
+static __attribute__((noinline)) void outsideWrite(uint32_t at, uint8_t data) {
+	if (tracks) {
+		if (bus->steady(at)) {
+			wrote(at, at <= bus->romMask ? bus->rom[at] : bus->read(at), data);
+		} else {
+			acted = true;
+		}
+	}
+	bus->write(at, data);
 }
 static void store(struct H8* c, uint32_t at, uint8_t data) {
 	if (c->kind == H8_3002 && at >= SMALL_RAM_AT) {
 		if (at < SMALL_RAM_END) {
+			wrote(at, c->ram[at - SMALL_RAM_AT], data);
 			c->ram[at - SMALL_RAM_AT] = data;
 		} else {
+			acted = true;
 			smallWrite(c, at, data);
 		}
 	} else if (c->kind == H8_3002) {
 		if (at > bus->romMask || bus->written) {
-			bus->write(at, data);
+			outsideWrite(at, data);
 		}
 	} else if (at >= RAM_AT && at < RAM_END) {
+		wrote(at, c->ram[at - RAM_AT], data);
 		c->ram[at - RAM_AT] = data;
 	} else if (own(at)) {
+		acted = true;
 		ownWrite(c, at, data);
 	} else if (at > bus->romMask || bus->written) {
-		bus->write(at, data);
+		outsideWrite(at, data);
 	}
 }
 static void storeWord(struct H8* c, uint32_t at, uint16_t data) {
 	if (bus->writeWord && (at > bus->romMask || bus->written) && (c->kind == H8_3002 ? at < SMALL_RAM_AT : !own(at) && (at < RAM_AT || at >= RAM_END))) {
+		if (tracks) {
+			if (bus->steady(at) && bus->steady(at + 1)) {
+				wrote(at, at <= bus->romMask ? bus->rom[at] : bus->read(at), (uint8_t) (data >> 8));
+				wrote(at + 1, at + 1 <= bus->romMask ? bus->rom[at + 1] : bus->read(at + 1), (uint8_t) data);
+			} else {
+				acted = true;
+			}
+		}
 		bus->writeWord(at, data);
 	} else {
 		store(c, at, (uint8_t) (data >> 8));
@@ -1010,12 +1074,17 @@ static void write16(struct H8* c, uint32_t at, uint16_t data) {
 	c->clock += 2;
 	at = placed(c, at) & 0xFFFFFE;
 	if (c->kind == H8_3002) {
+		if (at >= SMALL_RAM_END) {
+			acted = true;
+		}
 		if (at < SMALL_RAM_END || !smallWrite16(c, at, data)) {
 			storeWord(c, at, data);
 		}
 	} else if (at >= 0xFFFF68 && at < 0xFFFF80) {
+		acted = true;
 		timerWrite(c, at, data, 0xFFFF);
 	} else if (at == 0xFFFF8C) {
+		acted = true;
 		dogWrite(c, data);
 	} else {
 		storeWord(c, at, data);
@@ -1249,8 +1318,34 @@ void h8Loaded(struct H8* c, enum H8Kind kind) {
 	}
 	plan(c);
 }
+// At a jump backwards: skips what it can of a waiting loop
+static void skipRounds(struct H8* c, int64_t until) {
+	bool const same = round_.set && round_.NPC == c->NPC;
+	if (!same) {
+		if (round_.set && ++round_.tries < 16) {
+			return;
+		}
+	} else if (!acted && round_.written == written && round_.PC == c->PC && round_.PIR == c->PIR && round_.IR0 == c->IR[0] &&
+	           round_.CCR == c->CCR && round_.EXR == c->EXR && !memcmp(round_.R, c->R, sizeof c->R) && !c->irq_vector) {
+		int64_t const each = c->clock - round_.clock, to = c->due && c->due < until ? c->due : until;
+		if (each > 0 && to - 1 > c->clock) {
+			c->clock += (to - 1 - c->clock) / each * each;
+		}
+	}
+	memcpy(round_.R, c->R, sizeof c->R);
+	round_.PC = c->PC, round_.NPC = c->NPC, round_.PIR = c->PIR, round_.IR0 = c->IR[0];
+	round_.CCR = c->CCR, round_.EXR = c->EXR;
+	round_.clock = c->clock;
+	round_.written = written;
+	round_.tries = 0;
+	round_.set = true;
+	acted = false;
+}
+
 void h8Run(struct H8* c, const struct H8Bus* with, int64_t until) {
 	bus = with;
+	round_.set = false;  // (what's outside may have changed since)
+	tracks = bus->steady != NULL;
 	if (!firstOf[0xFFFF]) {
 		makeTable();
 	}
@@ -1263,6 +1358,7 @@ void h8Run(struct H8* c, const struct H8Bus* with, int64_t until) {
 			}
 			state_reset(c);
 		} else if (c->asleep) {
+			acted = true;
 			if (c->irq_vector) {
 				c->asleep = false;
 				prefetch_done(c);
@@ -1272,9 +1368,14 @@ void h8Run(struct H8* c, const struct H8Bus* with, int64_t until) {
 			}
 		} else if (c->next == NEXT_IRQ) {
 			c->next = NEXT_ONE;
+			acted = true;
 			state_irq(c);
 		} else {
+			uint32_t const from = c->NPC;
 			step(c);
+			if (tracks && c->NPC < from && c->next == NEXT_ONE) {
+				skipRounds(c, until);
+			}
 		}
 	}
 }

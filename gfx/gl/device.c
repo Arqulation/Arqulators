@@ -62,6 +62,33 @@ static void message(GLenum source, GLenum type, GLuint id, GLenum severity, GLsi
 	       seen == GGL_REPEATS ? " (its repeats aren't logged)" : "");
 }
 
+// Whether the driver is one that can lose tiles when a draw has the program, textures and samplers of the
+// draw before it: Arm's own for the Mali-G52, seen on g24p0 (DATA_INVALID_FAULT in the kernel's log) and not
+// on g29p1. Its version reads "OpenGL ES 3.2 v1.g24p0-...". Mesa's renderer says Panfrost. Found, with what
+// avoids it, by thwonp.
+static bool keepsFaulting(const char* renderer, const char* version) {
+	const char* release = version ? strstr(version, "v1.g") : NULL;
+	return renderer && release && strstr(renderer, "Mali-G52") && !strstr(renderer, "Panfrost") && atoi(release + 4) < 29;
+}
+
+// A sampler for each filter and pair of wraps.
+static void makeSamplers(struct GglDev* d, GLuint samplers[2][3][3]) {
+	static const GLenum wraps[3] = { GL_CLAMP_TO_EDGE, GL_REPEAT, GL_MIRRORED_REPEAT };
+	for (int f = 0; f < 2; ++f) {
+		for (int u = 0; u < 3; ++u) {
+			for (int v = 0; v < 3; ++v) {
+				GLuint s = 0;
+				d->gl.GenSamplers(1, &s);
+				d->gl.SamplerParameteri(s, GL_TEXTURE_MIN_FILTER, f ? GL_LINEAR : GL_NEAREST);
+				d->gl.SamplerParameteri(s, GL_TEXTURE_MAG_FILTER, f ? GL_LINEAR : GL_NEAREST);
+				d->gl.SamplerParameteri(s, GL_TEXTURE_WRAP_S, (GLint) wraps[u]);
+				d->gl.SamplerParameteri(s, GL_TEXTURE_WRAP_T, (GLint) wraps[v]);
+				samplers[f][u][v] = s;
+			}
+		}
+	}
+}
+
 GfxDevice* gfxGlCreate(const struct GfxGlOptions* options, char* error, size_t errorSize) {
 	if (!options || !options->getProcAddress) {
 		snprintf(error, errorSize, "no getProcAddress for the GL context");
@@ -114,6 +141,9 @@ GfxDevice* gfxGlCreate(const struct GfxGlOptions* options, char* error, size_t e
 	d->baseVertex = d->version >= (d->es ? 32 : 32) && d->gl.DrawElementsBaseVertex;
 	d->vertexBinding = d->version >= (d->es ? 31 : 43) && d->gl.BindVertexBuffer && d->gl.VertexAttribFormat && d->gl.VertexAttribIFormat &&
 	                   d->gl.VertexAttribBinding;
+	if (d->version < (d->es ? 32 : 45)) {
+		d->gl.GetGraphicsResetStatus = NULL;
+	}
 	// Nothing is known yet about what the caller's context has bound.
 	gglBindingsForget(d);
 	if (d->es && !d->gl.BufferStorage) {
@@ -174,6 +204,9 @@ GfxDevice* gfxGlCreate(const struct GfxGlOptions* options, char* error, size_t e
 	if (!gglHas(d, "GL_EXT_shader_framebuffer_fetch_non_coherent") || (renderer && !strncmp(renderer, "V3D", 3))) {
 		d->gl.FramebufferFetchBarrierEXT = NULL;
 	}
+	// Mesa's freedreno needs it inside such a pass too (fetchOrder), but for the Adreno 613, which drew the same
+	// each run without it and took about 4% longer with it at three times the size.
+	d->fetchBarriers = d->gl.FramebufferFetchBarrierEXT && renderer && !strncmp(renderer, "FD", 2) && strcmp(renderer, "FD613");
 	d->base.caps.gl = true;
 	// GLES 3.0 and GL 3.0 both have GL_DEPTH32F_STENCIL8.
 	d->base.caps.depth32fStencil = true;
@@ -203,6 +236,7 @@ GfxDevice* gfxGlCreate(const struct GfxGlOptions* options, char* error, size_t e
 	GLint samples = 1;
 	d->gl.GetIntegerv(GL_MAX_SAMPLES, &samples);
 	caps->maxSamples = samples >= 4 ? 4 : samples >= 2 ? 2 : 1;
+	caps->copySamples = !d->es || ((major > 3 || (major == 3 && minor >= 2)) && d->gl.CopyImageSubData);
 	GLint fragmentStorage = 0;
 	if (d->compute) {
 		d->gl.GetIntegerv(GL_MAX_FRAGMENT_SHADER_STORAGE_BLOCKS, &fragmentStorage);
@@ -216,19 +250,9 @@ GfxDevice* gfxGlCreate(const struct GfxGlOptions* options, char* error, size_t e
 	d->gl.PixelStorei(GL_PACK_ALIGNMENT, 1);
 	d->gl.Enable(GL_SCISSOR_TEST);
 	d->gl.Disable(GL_DITHER);
-	for (int f = 0; f < 2; ++f) {
-		for (int u = 0; u < 3; ++u) {
-			for (int v = 0; v < 3; ++v) {
-				static const GLenum wraps[3] = { GL_CLAMP_TO_EDGE, GL_REPEAT, GL_MIRRORED_REPEAT };
-				GLuint s = 0;
-				d->gl.GenSamplers(1, &s);
-				d->gl.SamplerParameteri(s, GL_TEXTURE_MIN_FILTER, f ? GL_LINEAR : GL_NEAREST);
-				d->gl.SamplerParameteri(s, GL_TEXTURE_MAG_FILTER, f ? GL_LINEAR : GL_NEAREST);
-				d->gl.SamplerParameteri(s, GL_TEXTURE_WRAP_S, (GLint) wraps[u]);
-				d->gl.SamplerParameteri(s, GL_TEXTURE_WRAP_T, (GLint) wraps[v]);
-				d->samplers[f][u][v] = s;
-			}
-		}
+	makeSamplers(d, d->samplers);
+	if (keepsFaulting(renderer, version)) {
+		makeSamplers(d, d->otherSamplers);
 	}
 	d->dummy = GGL_TEX(gglCreateTexture(&d->base, &(struct GfxTextureInfo) { 1, 1, GFX_FORMAT_RGBA8, GFX_TEXTURE_SAMPLED, 1 }));
 	return &d->base;
@@ -239,7 +263,9 @@ static void destroy(GfxDevice* device) {
 	if (d->passOpen) {
 		gglEndPass(device);
 	}
-	d->gl.Finish();
+	if (!d->base.lost) {
+		d->gl.Finish();
+	}
 	while (d->programs) {
 		gglProgramFree(d, d->programs);
 	}
@@ -261,6 +287,7 @@ static void destroy(GfxDevice* device) {
 	for (int f = 0; f < 2; ++f) {
 		for (int u = 0; u < 3; ++u) {
 			d->gl.DeleteSamplers(3, d->samplers[f][u]);
+			d->gl.DeleteSamplers(3, d->otherSamplers[f][u]);
 		}
 	}
 	d->gl.BindVertexArray(0);

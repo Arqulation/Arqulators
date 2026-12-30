@@ -7,6 +7,7 @@
 #if GB_JIT_BACKEND && defined(__aarch64__)
 
 #include "a64/emit.h"
+#include "codemem.h"
 
 #include <stddef.h>
 #include <stdio.h>
@@ -50,12 +51,14 @@ static const int guest8[8] = { 23, 24, 25, 26, 27, 28, -1, R_A };
 // Tells the host about code that was written or changed; otherwise it may run what was there
 // before.
 static void flushCode(void* start, void* end) {
-	__builtin___clear_cache((char*) start, (char*) end);
+	codeMemFlush((char*) start, (char*) end);
 }
 
 // Points the branch at site somewhere else. This is how blocks are linked.
 void gbBackendPatchJump(uint8_t* site, const void* target) {
+	codeMemWrite();
 	patchBranch(site, target);
+	codeMemRun();
 	flushCode(site, site + 4);
 }
 

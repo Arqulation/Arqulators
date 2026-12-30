@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  * Licensed under the GNU General Public License, version 2 or (at your option) any later version: see LICENSE. */
 #include "jit-internal.h"
+#include "codemem.h"
 
 #if GB_JIT_BACKEND
 
@@ -1957,7 +1958,7 @@ bool gbJitInit(struct GB* gb) {
 	}
 	jit->gb = gb;
 	jit->codeSize = CODE_SIZE;
-	void* code = mmap(NULL, jit->codeSize, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	void* code = mmap(NULL, jit->codeSize, PROT_READ | PROT_WRITE | PROT_EXEC, CODEMEM_FLAGS, -1, 0);
 	jit->lookup = malloc(LOOKUP_SIZE * sizeof(*jit->lookup));
 	jit->markCap = (int) (jit->codeSize >> 20) * MARKS_PER_MIB;
 	jit->marks = calloc((size_t) jit->markCap, sizeof(*jit->marks));
@@ -1978,7 +1979,9 @@ bool gbJitInit(struct GB* gb) {
 	gb->jitCode = jit->codeMap;
 	notePageKeys(gb);
 	gb->jitInterpret = false;
+	codeMemWrite();
 	gbBackendInit(jit);
+	codeMemRun();
 	// Blocks start on a slot's boundary past the shared routines.
 	jit->codeStart = jit->code + (((size_t) (jit->codeNext - jit->code) + JIT_SLOT - 1) & ~(size_t) (JIT_SLOT - 1));
 	jit->codeNext = jit->codeStart;

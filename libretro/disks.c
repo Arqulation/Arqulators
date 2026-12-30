@@ -198,6 +198,14 @@ static uint8_t* folderDisk(const char* path) {
 		return NULL;
 	}
 	memcpy(disk, b, how.blankSize);
+	// MSX-DOS 2 tells disks from each other by a number in the boot sector, so each folder has its own
+	if (!memcmp(disk + 0x20, "VOL_ID", 6)) {
+		uint32_t hash = 2166136261u;
+		for (const char* c = path_basename(path); *c; c++) {
+			hash = (hash ^ (uint8_t) *c) * 16777619u;
+		}
+		put32(disk + 0x27, hash & 0x7F7F7F7F);
+	}
 	qsort(files, found, sizeof(*files), byFileName);
 	unsigned const last = (unsigned) ((how.blankSize - data) / each) + 2;
 	unsigned next = 2;

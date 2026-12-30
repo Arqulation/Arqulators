@@ -319,10 +319,17 @@ void tms57002Sample(struct Tms57002* t, const struct Tms57002Memory* m, unsigned
 		t->maccRead = t->maccWrite, t->maccWrite = t->macc;
 		if ((s.code & 0xFC0000) == 0xFC0000) {
 			jumps(&s);
-		} else {
-			moveBefore(&s);
-			arithmetic(&s);
-			moveAfter(&s);
+		} else {  // (each part only where it does something: the switches' other cases are empty)
+			unsigned const n = moves(&s);
+			if (n && n < 0x32) {
+				moveBefore(&s);
+			}
+			if (s.code >> 18) {
+				arithmetic(&s);
+			}
+			if (n >= 0x3A) {
+				moveAfter(&s);
+			}
 			t->ca = (uint8_t) (t->ca + (s.next & NEXT_C ? 1 : 0)), t->id = (uint8_t) (t->id + (s.next & NEXT_D ? 1 : 0));
 		}
 		if (t->repeat) {

@@ -295,17 +295,31 @@ static void RETRO_CALLCONV sessionPoll(void) {
 	}
 }
 
+static void peerRemove(int i) {
+	memmove(&peers[i], &peers[i + 1], (peerCount - i - 1) * sizeof(peers[0]));
+	--peerCount;
+}
+
+// Whether there's room for a player. RetroArch asks after their hello has come, so they may be counted
+// already; one it turns away must not stay counted, as it doesn't say they've gone.
 static bool RETRO_CALLCONV connected(uint16_t id) {
-	(void) id;
 	unsigned const most = hooks && hooks->players && hooks->players < MAX_PEERS ? hooks->players : MAX_PEERS;
-	return peerCount < (int) most;
+	int at = -1;
+	for (int i = 0; i < peerCount; ++i) {
+		at = peers[i].id == id ? i : at;
+	}
+	bool const room = (unsigned) (peerCount - (at >= 0)) < most;
+	if (!room && at >= 0) {
+		peerRemove(at);
+		hostRebuild();
+	}
+	return room;
 }
 
 static void RETRO_CALLCONV disconnected(uint16_t id) {
 	for (int i = 0; i < peerCount; ++i) {
 		if (peers[i].id == id) {
-			memmove(&peers[i], &peers[i + 1], (peerCount - i - 1) * sizeof(peers[0]));
-			--peerCount;
+			peerRemove(i);
 			uint8_t message[3] = { ARQ_LINK_GONE };
 			put16(message + 1, id);
 			arqLinkSessionSend(message, sizeof(message));

@@ -84,6 +84,10 @@ struct H8Bus {
 	void (*clocked)(unsigned serial, bool level);
 	void (*timerOut)(unsigned timer, unsigned which, bool level);  // a timer's pin, A or B, as a match changes it
 	uint32_t clockUp[H8_SERIALS], clockDown[H8_SERIALS];  // a clock from outside: this many of the chip's cycles for that many of its own
+	// Given, the program's waiting loops are skipped, whole rounds only (h8Run): steady says whether what read() gives at an
+	// address stays the same while the chip's clock goes on (and reading it changes nothing), until h8Run returns. The ports'
+	// inputs are taken to be steady then too.
+	bool (*steady)(uint32_t at);
 };
 
 void h8Power(struct H8* c, enum H8Kind kind);

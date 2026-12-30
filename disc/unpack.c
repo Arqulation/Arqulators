@@ -4,6 +4,7 @@
 #define _GNU_SOURCE
 #include "unpack.h"
 #include "inplace.h"
+#include "../common/funopen64.h"
 
 #include <dirent.h>
 #include <stdio.h>
@@ -501,8 +502,8 @@ static int memClose(void* cookie) {
 	return 0;
 }
 
-#ifdef __ANDROID__
-// (Android has fopencookie only from API 32, funopen64 from 24)
+#if defined(__ANDROID__) || defined(__APPLE__)
+// (Android has fopencookie only from API 32, funopen64 from 24; macOS and iOS have only funopen)
 static int memRead64(void* cookie, char* buf, int n) {
 	return (int) memRead(cookie, buf, (size_t) n);
 }
@@ -522,7 +523,7 @@ FILE* unpackFopen(const char* path, const char* mode) {
 		r->file = &memFiles[i];
 		r->at = 0;
 		r->cached = (size_t) -1;
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(__APPLE__)
 		FILE* f = funopen64(r, memRead64, NULL, memSeek64, memClose);
 #else
 		cookie_io_functions_t io = { memRead, NULL, memSeek, memClose };
