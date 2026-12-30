@@ -50,7 +50,7 @@ struct Mc6845 {
 	uint8_t frames;          // for the cursor's blinking
 	uint8_t across, down;    // inside the displayed part, each way
 	uint8_t matched;         // bit 0: the row is R7's, so its sync has been. Bit 1: a sync is counted, but not on the pin.
-	                         // Bit 2: a horizontal sync is on the pin from the next character. Bits 3 to 7: enum Mc6845Hitachi
+	                         // Bit 2: a horizontal sync is on the pin from the next character. Bits 3 to 7: enum Mc6845Hitachi, or Mc6845Umc
 	uint16_t start;          // the address this row starts from
 	uint16_t next;           // and the one after it
 	// The pins, during this character
@@ -176,6 +176,71 @@ static inline void mc6845HitachiLine(struct Mc6845* c) {
 	}
 }
 
+// The UM6845R's own, in matched
+enum Mc6845Umc {
+	MC6845_ENDING = 8,      // the last character found this line the frame's last: lines asked for by R5 then follow, whatever's written during it
+	MC6845_FROM_TOP = 16,   // they follow a frame of one row, so the row after it takes a new start address too
+	MC6845_FRESH = 32,      // each line takes a new start address, until a row's last is seen to end
+	MC6845_PARITY = 64,     // which isn't seen in every other frame
+	MC6845_ENDLESS = 128,   // added lines without an end went on into a new frame
+};
+
+// Every other frame while R9 is odd, and the same one again after R8 has been 3
+static inline bool mc6845RowEndMissed(const struct Mc6845* c) {
+	return c->type == MC6845_UM6845R && c->matched & MC6845_PARITY && !(c->frames & 1);
+}
+
+static inline void mc6845UmcLine(struct Mc6845* c) {
+	uint8_t const adjust = (c->regs[5] + mc6845Field(c)) & 31;
+	bool const last = mc6845Last(c), ending = c->matched & MC6845_ENDING;
+	c->matched &= (uint8_t) ~MC6845_ENDING;
+	if (last && c->regs[1] > c->regs[0]) {
+		c->matched &= (uint8_t) ~MC6845_FRESH;
+	}
+	if (ending && adjust && (!c->adjusting || c->matched & MC6845_ENDLESS)) {
+		c->matched &= (uint8_t) ~MC6845_ENDLESS;
+		c->adjusting = 1;
+		c->adjust = 0;
+		c->matched |= !c->row && !c->regs[4] ? MC6845_FROM_TOP : 0;
+	} else if (c->adjusting) {
+		c->adjust = (c->adjust + 1) & 31;
+		if (adjust && c->adjust == adjust) {
+			mc6845NewFrame(c);
+			c->matched &= (uint8_t) ~(MC6845_FROM_TOP | MC6845_PARITY | MC6845_ENDLESS);
+			return;
+		}
+	} else if (last && c->row == c->regs[4]) {
+		mc6845NewFrame(c);
+		c->matched &= (uint8_t) ~MC6845_PARITY;
+		return;
+	}
+	if (!last) {
+		c->line = (c->line + 1 + mc6845Halves(c)) & 31;
+		return;
+	}
+	c->line = mc6845First(c);
+	if (c->adjusting && !adjust && c->row == c->regs[4]) {
+		// With R5 made 0 meanwhile the added lines have no end, and rows are counted as in a frame
+		uint8_t const count = c->adjust;
+		mc6845NewFrame(c);
+		c->adjusting = 1;
+		c->adjust = count;
+		c->matched |= MC6845_ENDLESS;
+		return;
+	}
+	c->row = (c->row + 1) & 127;
+	c->matched &= (uint8_t) ~1u;
+	if (c->row != 1) {
+		c->matched &= (uint8_t) ~MC6845_FROM_TOP;
+	}
+	if (!c->row) {
+		// Come round from 127, they're over
+		c->down = 1;
+		c->adjusting = 0;
+		c->matched &= (uint8_t) ~MC6845_ENDLESS;
+	}
+}
+
 static inline void mc6845NewLine(struct Mc6845* c) {
 	if (c->vsync || c->matched & 2) {
 		// Only some makes have a length for it in R3
@@ -189,6 +254,8 @@ static inline void mc6845NewLine(struct Mc6845* c) {
 	uint8_t const adjust = c->regs[5] + mc6845Field(c), step = 1 + mc6845Halves(c);
 	if (c->type == MC6845_HD6845S) {
 		mc6845HitachiLine(c);
+	} else if (c->type == MC6845_UM6845R) {
+		mc6845UmcLine(c);
 	} else if (c->adjusting) {
 		c->line = (c->line + step) & 31;
 		// (Five bits: with R5 made 0 meanwhile they end by coming round)
@@ -212,7 +279,7 @@ static inline void mc6845NewLine(struct Mc6845* c) {
 		mc6845NewFrame(c);
 	}
 	// The UM6845R takes a new start address all through the first row
-	if (c->type == MC6845_UM6845R && !c->row && !c->adjusting) {
+	if (c->type == MC6845_UM6845R && (!c->row || c->matched & (MC6845_FROM_TOP | MC6845_FRESH))) {
 		c->next = (uint16_t) (c->regs[12] << 8 | c->regs[13]);
 	}
 	c->start = c->next;
@@ -232,9 +299,13 @@ static inline void mc6845Step(struct Mc6845* c) {
 	}
 	if (c->column == c->regs[1]) {
 		c->across = 0;
-		if (mc6845Last(c)) {
+		if (mc6845Last(c) && !mc6845RowEndMissed(c)) {
 			c->next = (c->start + c->column) & 0x3FFF;
+			c->matched &= c->type == MC6845_UM6845R ? (uint8_t) ~MC6845_FRESH : 0xFF;
 		}
+	}
+	if (c->type == MC6845_UM6845R && c->column == c->regs[0] && c->row == c->regs[4] && mc6845Last(c)) {
+		c->matched |= MC6845_ENDING;
 	}
 	if (c->row == c->regs[6]) {
 		c->down = 0;

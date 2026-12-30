@@ -17,6 +17,14 @@ void mc6845Power(struct Mc6845* c, unsigned type) {
 
 void mc6845Write(struct Mc6845* c, uint8_t value) {
 	// R16 and R17, the light pen's, are only read
+	if (c->type == MC6845_UM6845R) {
+		if (c->address == 5 && !c->regs[5] && value & 31 && c->column == c->regs[0]) {
+			// Lines asked for in a line's last character: "rupture for dummies"
+			c->matched |= MC6845_FRESH | MC6845_PARITY;
+		} else if (c->address == 8 && (value & 3) == 3 && c->regs[9] & 1) {
+			c->frames &= (uint8_t) ~1u;
+		}
+	}
 	if (c->address < 16) {
 		c->regs[c->address] = value & kept[c->address];
 	}

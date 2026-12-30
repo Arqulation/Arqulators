@@ -163,8 +163,89 @@ static void hitachi(void) {
 	check("a vertical sync asked for at 1", c.vsync, 0);
 }
 
+// Characters until a row's first line
+static int until(struct Mc6845* c, unsigned row, int most) {
+	int n = 0;
+	do {
+		mc6845Step(c);
+		n++;
+	} while (n < most && (c->row != row || c->line || c->column));
+	return n;
+}
+
+// UMC's UM6845R: its added lines, and the start addresses it takes (the same, chapters 11 to 13)
+static void umc(void) {
+	static const struct {
+		const char* what;
+		uint8_t column, reg, value;    // the change in the last line of a frame that has 20 added
+		int row39, row0;               // the lines to there from that one
+	} cases[] = {
+		{ "20 lines added", 20, 12, 0x30, 1, 21 },
+		{ "called off by R4 in time", 62, 4, 50, 1, 117 },
+		{ "and too late", 63, 4, 50, 1, 21 },
+		{ "called off by R9 in time", 62, 9, 12, 6, 26 },
+		{ "and too late", 63, 9, 12, 6, 21 },
+		{ "none after all", 63, 5, 0, 0, 1 },
+	};
+	struct Mc6845 c;
+	for (unsigned i = 0; i < sizeof(cases) / sizeof(*cases); i++) {
+		for (int first = 0; first < 2; first++) {
+			mc6845Power(&c, MC6845_UM6845R);
+			for (unsigned r = 0; r < 16; r++) {
+				set(&c, r, firmware[r]);
+			}
+			set(&c, 5, 20);
+			toVsync(&c);
+			to(&c, 38, 7, cases[i].column);
+			set(&c, cases[i].reg, cases[i].value);
+			int const lines = first ? cases[i].row39 : cases[i].row0;
+			if (lines) {
+				check(cases[i].what, (unsigned) until(&c, first ? 39 : 0, 64 * 1000), (unsigned) (64 * lines - cases[i].column));
+			}
+		}
+	}
+	// None asked for any more while they are there: rows go on to 127
+	mc6845Power(&c, MC6845_UM6845R);
+	for (unsigned r = 0; r < 16; r++) {
+		set(&c, r, firmware[r]);
+	}
+	set(&c, 5, 1);
+	toVsync(&c);
+	to(&c, 39, 0, 0);
+	set(&c, 5, 0);
+	check("lines without an end", (unsigned) until(&c, 0, 64 * 1000), 64 * 712);
+	check("over when they come round", c.adjusting, 0);
+	// A frame of one row, whose added lines take a new start address too
+	set(&c, 4, 0);
+	set(&c, 5, 8);
+	to(&c, 1, 2, 10);
+	set(&c, 12, 0x20);
+	set(&c, 13, 0x55);
+	to(&c, 1, 3, 0);
+	check("a new address after one row", c.ma, 0x2055);
+	// Lines asked for in a line's last character: every line of the frame can then have its own
+	set(&c, 4, 38);
+	set(&c, 5, 0);
+	toVsync(&c);
+	to(&c, 0, 2, 5);
+	set(&c, 8, 3);
+	set(&c, 8, 0);
+	to(&c, 10, 3, 63);
+	set(&c, 5, 1);
+	set(&c, 5, 0);
+	set(&c, 13, 0x77);
+	mc6845Step(&c);
+	check("a new address in the middle of a row", c.ma, 0x2077);
+	to(&c, 12, 5, 10);
+	set(&c, 13, 0x99);
+	to(&c, 12, 6, 0);
+	check("and two rows on", c.ma, 0x2099);
+	check("with the rows still counted", (unsigned) until(&c, 0, 64 * 1000), 64 * (312 - 12 * 8 - 6));
+}
+
 int main(void) {
 	hitachi();
+	umc();
 	for (unsigned type = 0; type < MC6845_TYPES; type++) {
 		struct Mc6845 c;
 		mc6845Power(&c, type);
