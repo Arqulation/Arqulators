@@ -26,8 +26,13 @@
 
 struct Op {
 	const void* run;
-	uint8_t a, b, c;
-	uint8_t count;   // instructions to take off those left
+	union {
+		struct {
+			uint8_t a, b, c;
+			uint8_t count;   // instructions to take off those left
+		};
+		int32_t need;    // for one that is jumped to from another block: with fewer left than this, it runs; else what is after it
+	};
 	uint32_t imm;    // (for a jump: how far on it goes, in bytes)
 };
 
@@ -41,9 +46,10 @@ struct Op {
 #define LOADS(X) X(LDR, uint32_t, 0) X(LDRH, uint16_t, 0) X(LDRB, uint8_t, 0) X(LDRSB, int8_t, 1) X(LDRSH, int16_t, 1)
 #define STORES(X) X(STR, uint32_t) X(STRH, uint16_t) X(STRB, uint8_t)
 #define OTHERS(X) \
-	X(ENTER) X(JUMP) X(LOOK) X(LOOKED) X(FLUSH) X(DISPATCH) X(INTERWORK) X(BX) X(BAIL) X(SYSTEM) X(IDLE_NEW) X(IDLE) X(SKIP) X(SET) X(TO_THUMB) X(TO_ARM) \
+	X(ENTER) X(GONE) X(JUMP) X(LOOK) X(LOOKED) X(FLUSH) X(DISPATCH) X(INTERWORK) X(BX) X(BAIL) X(SYSTEM) X(IDLE_NEW) X(IDLE) X(SKIP) X(SET) X(TO_THUMB) X(TO_ARM) \
 	X(LSL) X(LSR) X(ASR) X(ROR) X(RRX) X(LSL_C) X(LSR_C) X(ASR_C) X(ROR_C) X(RRX_C) X(BY_REG) X(ROTATED) \
 	X(MOV_LSL) X(MOV_LSR) X(MOV_ASR) X(MOV_LSL_S) X(MOV_LSR_S) X(MOV_ASR_S) X(ADD_LSL) \
+	X(SET_SET) X(LSL_LSR) X(ADD_ADD) X(LDR_LDR) \
 	X(OFFSET) X(OFFSET_M) X(LDR_AT) X(LDRD) X(STRD) X(SWP) X(LDM) X(STM) \
 	X(MUL) X(MUL_S) X(MLA) X(MLA_S) X(MULL) X(SMUL) X(CLZ) X(MRS) X(MSR)
 
@@ -55,6 +61,15 @@ enum {
 	CONDITIONS(X)
 #undef X
 #define X(N, passes) OP_B_##N,
+	CONDITIONS(X)
+#undef X
+#define X(N, passes) OP_CMP_I_##N,
+	CONDITIONS(X)
+#undef X
+#define X(N, passes) OP_CMP_R_##N,
+	CONDITIONS(X)
+#undef X
+#define X(N, passes) OP_SUB_I_##N,
 	CONDITIONS(X)
 #undef X
 #define X(N, ...) OP_##N##_I, OP_##N##_R, OP_##N##_A,
@@ -69,6 +84,7 @@ enum {
 // What an operation on data takes second: a constant, a register, or what a shift before it left
 enum { FORM_IMM = 0, FORM_REG = 2, FORM_SHIFTED = 4 };
 
+enum { ALWAYS = INT32_MAX };   // (what to need, to run whatever is left)
 enum { MULL_SIGNED = 1, MULL_ADDS = 2, MULL_FLAGS = 4 };
 
 #define RELATIVE(op, by) ((const struct Op*) (const void*) ((const uint8_t*) (op) + (int32_t) (by)))
@@ -88,6 +104,15 @@ static RUNNER uint32_t opsRun(OPS_MACHINE* machine, const uint8_t* entry, const 
 		CONDITIONS(X)
 #undef X
 #define X(N, passes) &&B_##N,
+		CONDITIONS(X)
+#undef X
+#define X(N, passes) &&CMP_I_##N,
+		CONDITIONS(X)
+#undef X
+#define X(N, passes) &&CMP_R_##N,
+		CONDITIONS(X)
+#undef X
+#define X(N, passes) &&SUB_I_##N,
 		CONDITIONS(X)
 #undef X
 #define X(N, ...) &&N##_I, &&N##_R, &&N##_A,
@@ -119,6 +144,8 @@ static RUNNER uint32_t opsRun(OPS_MACHINE* machine, const uint8_t* entry, const 
 #define FLAGS_OUT() (cpu->cpsr = (cpu->cpsr & 0x0fffffff) | PACKED())
 #define GO() goto *op->run
 #define NEXT() do { ++op; GO(); } while (0)
+// To another block's first operation, which has nothing to do but when it can't all run (or isn't a block's)
+#define ARRIVE() do { if (RARE(left < op->need)) { GO(); } NEXT(); } while (0)
 #define RARE(x) __builtin_expect(!!(x), 0)
 #define MISSES(page, at, size) RARE((page)->tag != ((at) & (0xfffff000u | ((size) - 1))))
 	FLAGS_IN();
@@ -208,7 +235,19 @@ OTHER_ADD_LSL: r[op->a] = r[op->b] + (r[op->c] << op->imm); NEXT();
 	CONDITIONS(X)
 #undef X
 OTHER_SKIP: op = RELATIVE(op, op->imm); GO();
-#define X(N, passes) B_##N: left -= op->count; if (passes) { op = RELATIVE(op, op->imm); GO(); } NEXT();
+	// (a jump always follows one that goes to another block)
+#define BRANCH(passes) left -= op->count; if (!(passes)) { ++op; } op = RELATIVE(op, op->imm); ARRIVE();
+#define X(N, passes) B_##N: BRANCH(passes)
+	CONDITIONS(X)
+#undef X
+	// A comparison and the branch after it
+#define X(N, passes) CMP_I_##N: { uint32_t const x = r[op->b], y = op->imm; DO_CMP(1, ); ++op; BRANCH(passes) }
+	CONDITIONS(X)
+#undef X
+#define X(N, passes) CMP_R_##N: { uint32_t const x = r[op->b], y = r[op->c]; DO_CMP(1, ); ++op; BRANCH(passes) }
+	CONDITIONS(X)
+#undef X
+#define X(N, passes) SUB_I_##N: { uint32_t const x = r[op->b], y = op->imm; DO_SUB(1, ); ++op; BRANCH(passes) }
 	CONDITIONS(X)
 #undef X
 
@@ -258,6 +297,20 @@ OTHER_SKIP: op = RELATIVE(op, op->imm); GO();
 	N##_A: STORE(TYPE, address, r[op->b] = moved)
 	STORES(X)
 #undef X
+	// Pairs that are often together
+OTHER_SET_SET: r[op->a] = op->imm; ++op; r[op->a] = op->imm; NEXT();
+OTHER_LSL_LSR: r[op->a] = r[op->c] << op->imm; ++op; r[op->a] = (uint32_t) ((uint64_t) r[op->c] >> op->imm); NEXT();
+OTHER_ADD_ADD: r[op->a] = r[op->b] + op->imm; ++op; r[op->a] = r[op->b] + op->imm; NEXT();
+OTHER_LDR_LDR: {
+	uint32_t const at = r[op->b] + op->imm;
+	const OPS_PAGE* const page = OPS_PLACE(rows, at, 0);
+	if (MISSES(page, at, 4)) {
+		goto LDR_I;
+	}
+	memcpy(&r[op->a], page->host + at, 4);
+	++op;
+	goto LDR_I;
+}
 OTHER_LDR_AT: LOAD(uint32_t, 0, op->imm, r[op->a] = value)
 	// a: 1 for the address after the move, 2 for the base to be moved, 4 for down
 OTHER_OFFSET: {
@@ -403,7 +456,7 @@ OTHER_FLUSH: left -= op->count; NEXT();
 
 	// A block's first: all of it runs, or, with fewer instructions left, none
 OTHER_ENTER:
-	if (left < op->count) {
+	if (left < op->need) {
 		r[15] = op->imm;
 		why = EXIT_REST;
 		goto leave;
@@ -412,7 +465,11 @@ OTHER_ENTER:
 OTHER_JUMP:
 	left -= op->count;
 	op = RELATIVE(op, op->imm);
-	GO();
+	ARRIVE();
+	// (the first of a block that is no more)
+OTHER_GONE:
+	op = RELATIVE(op, op->imm);
+	ARRIVE();
 OTHER_LOOK:
 	r[15] = op->imm;
 OTHER_LOOKED:
@@ -441,7 +498,7 @@ dispatch: {
 		goto leave;
 	}
 	op = (const struct Op*) (const void*) to->entry;
-	GO();
+	ARRIVE();
 }
 	// An instruction of the system's, at imm
 OTHER_SYSTEM: {
@@ -455,7 +512,7 @@ OTHER_SYSTEM: {
 	rows = OPS_ROWS(machine);
 	FLAGS_IN();
 	op = (const struct Op*) (const void*) to;
-	GO();
+	ARRIVE();
 }
 OTHER_BAIL:
 	machine->jitSite = (uintptr_t) op;
@@ -495,8 +552,8 @@ static uint32_t opsEnter(OPS_MACHINE* machine, const uint8_t* entry) { return op
 void OPS_NAME(PatchJump)(uint8_t* site, const void* target) {
 	struct Op* const op = (struct Op*) (void*) site;
 	if (op->run == labels[OP_OTHER_ENTER]) {
-		op->run = labels[OP_OTHER_JUMP];
-		op->count = 0;
+		op->run = labels[OP_OTHER_GONE];
+		op->need = ALWAYS;
 	}
 	op->imm = (uint32_t) (int32_t) ((const uint8_t*) target - site);
 }
@@ -504,7 +561,7 @@ void OPS_NAME(PatchJump)(uint8_t* site, const void* target) {
 bool OPS_NAME(Init)(OPS_JIT* jit) {
 	opsRun(NULL, NULL, &labels);
 	struct Op* const op = (struct Op*) (void*) jit->code;
-	*op = (struct Op) { .run = labels[OP_OTHER_LOOKED] };
+	*op = (struct Op) { .run = labels[OP_OTHER_LOOKED], .need = ALWAYS };
 	for (int core = 0; core < OPS_CORES; ++core) {
 		jit->core[core].look = jit->code;
 	}
@@ -518,6 +575,7 @@ bool OPS_NAME(Init)(OPS_JIT* jit) {
 struct Compiler {
 	struct Op* p;
 	struct Op* end;
+	struct Op* first;   // the block's first after ENTER: from there on two can be joined
 	OPS_JIT* jit;
 	int core;
 	struct Block* block;
@@ -533,9 +591,31 @@ struct Compiler {
 	int* linkCount;
 };
 
+// Two operations that one can do: the first is changed, and does the second, which stays where it is for what it says
+static void join(struct Compiler* c, struct Op* second, int kind) {
+	if (second <= c->first || c->p == c->end) {
+		return;
+	}
+	struct Op* const op = second - 1;
+	if (kind >= OP_B_EQ && kind < OP_B_EQ + COND_AL) {
+		int const cond = kind - OP_B_EQ;
+		op->run = op->run == labels[OP_CMP + 1] ? labels[OP_CMP_I_EQ + cond] : op->run == labels[OP_CMP + 1 + FORM_REG] ? labels[OP_CMP_R_EQ + cond] :
+			op->run == labels[OP_SUB + 1] ? labels[OP_SUB_I_EQ + cond] : op->run;
+	} else if (kind == OP_OTHER_SET && op->run == labels[OP_OTHER_SET]) {
+		op->run = labels[OP_OTHER_SET_SET];
+	} else if (kind == OP_OTHER_MOV_LSR && op->run == labels[OP_OTHER_MOV_LSL]) {
+		op->run = labels[OP_OTHER_LSL_LSR];
+	} else if (kind == OP_ADD && op->run == labels[OP_ADD]) {
+		op->run = labels[OP_OTHER_ADD_ADD];
+	} else if (kind == OP_LDR_I && op->run == labels[OP_LDR_I]) {
+		op->run = labels[OP_OTHER_LDR_LDR];
+	}
+}
+
 static struct Op* put(struct Compiler* c, int kind, unsigned a, unsigned b, unsigned rc, uint32_t imm) {
 	struct Op* const op = c->p;
 	*op = (struct Op) { .run = labels[kind], .a = (uint8_t) a, .b = (uint8_t) b, .c = (uint8_t) rc, .imm = imm };
+	join(c, op, kind);
 	if (c->p < c->end) {
 		++c->p;
 	}
@@ -886,10 +966,11 @@ bool OPS_NAME(Compile)(OPS_JIT* jit, int core, struct Block* block, const struct
 	*linkCount = 0;
 	block->entry = (uint8_t*) c->p;
 	if (block->isIdle) {
-		put(c, OP_OTHER_IDLE_NEW, 0, 0, 0, c->index);
+		put(c, OP_OTHER_IDLE_NEW, 0, 0, 0, c->index)->need = ALWAYS;
 	}
 	block->guard = (uint8_t*) c->p;
-	put(c, OP_OTHER_ENTER, 0, 0, 0, r15)->count = (uint8_t) count;
+	put(c, OP_OTHER_ENTER, 0, 0, 0, r15)->need = count;
+	c->first = c->p;
 	liveFlags(core, insts, count, c->live);
 	bool ended = false;
 	const struct Inst* bl1 = NULL;
@@ -917,9 +998,11 @@ bool OPS_NAME(Compile)(OPS_JIT* jit, int core, struct Block* block, const struct
 	}
 	for (int i = 0; i < c->lookCount; ++i) {
 		c->looks[i].site->imm = (uint32_t) ((const uint8_t*) c->p - (const uint8_t*) c->looks[i].site);
-		put(c, OP_OTHER_LOOK, 0, 0, 0, c->looks[i].r15);
+		put(c, OP_OTHER_LOOK, 0, 0, 0, c->looks[i].r15)->need = ALWAYS;
 	}
-	block->leave = (uint8_t*) put(c, OP_OTHER_LOOK, 0, 0, 0, r15);
+	struct Op* const leave = put(c, OP_OTHER_LOOK, 0, 0, 0, r15);
+	leave->need = ALWAYS;
+	block->leave = (uint8_t*) leave;
 	if (c->p == c->end) {
 		jit->siteCount = siteCount;
 		return false;
