@@ -336,6 +336,14 @@ void sh2SlaveSettle(void);
 // could make go wrong is brought back to what the CPU itself leaves (sh2.c loadedCheck()).
 void sh2StateAction(struct Sh2* c, SH2_STATE* sm, bool load);
 
+// SDRAM's clocks: a line read, a write, and from a write to when it takes the next. The Saturn's, unless
+// the machine has its own (sh2config.h).
+#ifndef SH2_SDRAM_READ
+#define SH2_SDRAM_READ 7
+#define SH2_SDRAM_WRITE 2
+#define SH2_SDRAM_RECOVERY 2
+#endif
+
 // The recompiler's RAM (sh2config.h SH2_JIT_RAM): 1 << SH2_JIT_RAM_BITS bytes from SH2_JIT_RAM_BASE,
 // mirrored over the 1 << SH2_JIT_RAM_AREA bytes there. Area 3 where a machine doesn't say otherwise.
 #ifndef SH2_JIT_RAM_BASE
