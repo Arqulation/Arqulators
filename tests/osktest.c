@@ -113,6 +113,20 @@ int main(int argc, char** argv) {
 	held(OSK_LEFT_PRESS); held(OSK_LEFT_PRESS | OSK_LEFT << OSK_LEFT_STICK);
 	want("held while moving", held(OSK_LEFT_PRESS), "G ");
 	held(0);
+	// One thumb's key held, the other types, and the same button lets the held one go
+	held(OSK_LATCH); held(0);
+	want("held by one", held(OSK_RIGHT_PRESS), "Y F ");
+	held(0); held(OSK_LATCH);
+	want("let go after the other typed", held(0), "");
+	held(OSK_LATCH);
+	want("then the last one's is held", held(0), "Y ");
+	held(OSK_LATCH);
+	want("and let go", held(0), "");
+	// A second key can be held once the thumb has left the first
+	held(OSK_LEFT_PRESS); held(0); held(OSK_LATCH); held(OSK_LEFT << OSK_LEFT_STICK); held(0); held(OSK_LATCH);
+	want("two held", held(0), "D F ");
+	held(OSK_LATCH); held(LR); held(0); held(OSK_LATCH);
+	want("both let go", held(0), "");
 	// The state keeps it all, and reads back as saved
 	held(OSK_RIGHT_PRESS | LR);
 	oskSave(state); held(0); oskLoad(state, sizeof(state)); oskSave(again);
