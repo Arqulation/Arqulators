@@ -488,12 +488,13 @@ enum GBCheatKind {
 };
 
 // Cheat codes typed in (cheats.c): Game Genie's ROM patches and GameShark's writes each frame.
-enum { GB_MAX_CHEATS = 64 };
-
 struct GBGenieCode {
 	uint16_t address;
 	uint8_t value, compare;
 	bool compares;
+	// The next code for the same address, and at the address's first code its last one: their places in
+	// the list, from 1.
+	uint32_t next, last;
 };
 
 struct GBSharkCode {
@@ -699,9 +700,13 @@ struct GB {
 	// A cheat cartridge in front of the game, set by the frontend (and powered on by gbReset).
 	struct GBCheatCart* cheatCart;
 	// Cheat codes, set by the frontend after loading (gbAddCheat).
-	struct GBGenieCode genie[GB_MAX_CHEATS];
-	struct GBSharkCode shark[GB_MAX_CHEATS];
-	uint8_t genieCount, sharkCount;
+	struct GBGenieCode* genie;
+	struct GBSharkCode* shark;
+	uint32_t genieCount, genieRoom, sharkCount, sharkRoom;
+	// For each ROM address, its first Game Genie code's place in the list, from 1 (0 for none), and the
+	// 4 KiB pages with any; there only with Game Genie codes.
+	uint32_t* genieFirst;
+	uint8_t geniePages;
 };
 
 // gb.c
@@ -749,6 +754,8 @@ static inline bool gbNearNow(const struct GB* gb, uint32_t t) {
 // RAM stays.
 // cheats.c
 void gbClearCheats(struct GB*);
+// Frees its codes, as the console goes.
+void gbFreeCheats(struct GB*);
 bool gbAddCheat(struct GB*, const char* code);
 bool gbCheatsOnPage(const struct GB*, unsigned page);
 uint8_t gbCheatRomByte(const struct GB*, uint16_t address, uint8_t value);

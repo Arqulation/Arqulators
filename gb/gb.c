@@ -575,6 +575,7 @@ bool gbLoad(struct GB* gb, const uint8_t* rom, size_t size, enum GBModel model) 
 	bool duckLaptop = gb->duckLaptop;
 	uint32_t videoColors[5];
 	memcpy(videoColors, gb->videoColors, sizeof(videoColors));
+	gbFreeCheats(gb);
 	memset(gb, 0, sizeof(*gb));
 	gb->boot = boot;
 	gb->bootSize = bootSize;
