@@ -359,6 +359,7 @@ bool discAdd(const char* path);
 void discInsert(unsigned index);
 void recreateRenderer(void);
 void applyWindowSize(void);
+void toggleFullscreen(void);
 // The game's picture drawn into to with the filter: Sharp Smooth scales it by whole numbers first.
 void drawPicture(SDL_Rect to);
 // The picture's size as it's seen, turned as the core asks (app.turns).

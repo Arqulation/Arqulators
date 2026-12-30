@@ -228,7 +228,9 @@ static void takeSetting(const char* key, const char* value) {
 	if (!strcmp(key, "scale")) {
 		settings.scale = n < 1 ? 1 : n > 8 ? 8 : n;
 	} else if (!strcmp(key, "fullscreen")) {
+#ifndef __ANDROID__ // (always on there: a smaller window is only a corner of the display)
 		settings.fullscreen = yes;
+#endif
 	} else if (!strcmp(key, "integer_scale")) {
 		settings.integerScale = yes;
 	} else if (!strcmp(key, "stretch")) {

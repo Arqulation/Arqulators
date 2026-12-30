@@ -2180,6 +2180,14 @@ static void fitDisplay(int* width, int* height) {
 	}
 }
 
+// The Full Screen hotkey. (An Android app always fills the display.)
+void toggleFullscreen(void) {
+#ifndef __ANDROID__
+	settings.fullscreen = !settings.fullscreen;
+	applyWindowSize();
+#endif
+}
+
 // Full screen, or a window the console's screen times the window size.
 void applyWindowSize(void) {
 	if (settings.fullscreen) {
@@ -2345,8 +2353,7 @@ static void doAction(enum Action action) {
 		return;
 	}
 	if (action == ACT_FULLSCREEN) {
-		settings.fullscreen = !settings.fullscreen;
-		applyWindowSize();
+		toggleFullscreen();
 		return;
 	}
 	if (!app.loaded) {

@@ -1202,8 +1202,7 @@ bool uiEvent(const SDL_Event* event) {
 		default: {
 			SDL_Keycode const key = event->key.keysym.sym;
 			if (code == settings.hotkeys[ACT_FULLSCREEN]) {
-				settings.fullscreen = !settings.fullscreen;
-				applyWindowSize();
+				toggleFullscreen();
 			} else if (depth == 1 && (code == SDL_SCANCODE_Q || code == SDL_SCANCODE_E)) {
 				moveTab(code == SDL_SCANCODE_Q ? -1 : 1);
 			} else if (inBrowser() && key < 128 && isalnum((int) key)) {

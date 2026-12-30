@@ -1356,6 +1356,7 @@ static void changeSetting(int which, int delta) {
 static void videoMenu(void) {
 	char text[32];
 	addHeader("Display");
+#ifndef __ANDROID__
 	if (!settings.fullscreen) {
 		snprintf(text, sizeof(text), "%dx", settings.scale);
 		addValue("Window Size", text, changeSetting, SET_SCALE);
@@ -1363,6 +1364,7 @@ static void videoMenu(void) {
 	}
 	addValue("Full Screen", onOff(settings.fullscreen), changeSetting, SET_FULLSCREEN);
 	helpFor("Fills the display. On a handheld it's on from the start.");
+#endif
 	addValue("VSync", onOff(settings.vsync), changeSetting, SET_VSYNC);
 	helpFor("Shows each frame as the display refreshes, so the picture doesn't tear.");
 #ifdef APP_GFX
