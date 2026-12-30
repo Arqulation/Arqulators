@@ -2,7 +2,9 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  *
- * Turbo's compiled code with the SH-2's registers in AArch64 registers (backend.c includes this).
+ * Turbo's compiled code with the SH-2's registers in AArch64 registers (backend.c includes this). Fast's
+ * has the registers the same way, and its register instructions; its memory accesses and timing are
+ * backend.c's.
  *
  * Within a block, a register the code uses is loaded once and written back where something else may
  * look at it: before a helper that needs it, at an exit, at the other CPU's turn and where the block
@@ -31,6 +33,12 @@ static const uint8_t RegPool[] = { 3, REP, 4, 5, 6, 7, 8, 13, 14, RPAGE, RSNAP }
 #else
 static const uint8_t RegPool[] = { 3, 4, 5, 6, 7, 8, 13, 14, REP, RPAGE, RSNAP };
 #endif
+
+// (Fast's code looks for exceptions and changed instructions at each boundary: not the last three.)
+static unsigned regPool(bool noFetch)
+{
+	return sizeof(RegPool) - (Lean ? (noFetch ? 0 : 2) : 3);
+}
 
 // (R0 is the first field of struct Sh2.)
 static int guestAt(uint32_t off)
@@ -131,6 +139,13 @@ static unsigned regsKeep(struct Ctx* x)
 	return x->nsnaps++;
 }
 
+// After regsStore, before a helper: what they were in is given up, constants stay known.
+static void regsDrop(struct Regs* r)
+{
+	memset(r->host, -1, sizeof(r->host));
+	r->dirty = 0;
+}
+
 // ---- On the main path
 
 static void hostFree(struct Ctx* x, unsigned g)
@@ -174,7 +189,7 @@ static int hostFor(struct Ctx* x, unsigned g)
 			taken |= 1u << r->host[i];
 		}
 	}
-	const unsigned pool = sizeof(RegPool) - (x->noFetch ? 0 : 2);
+	const unsigned pool = regPool(x->noFetch);
 	for (unsigned i = 0; i < pool; i++) {
 		if (!(taken & (1u << RegPool[i]))) {
 			return r->host[g] = (int8_t) RegPool[i];
@@ -352,7 +367,7 @@ static void regsTo(struct Ctx* x, const struct Regs* to)
 // keeping them: those in a register there stay in it, and constants get one if there is one.
 static void regsLoop(struct Regs* r, bool noFetch)
 {
-	const unsigned pool = sizeof(RegPool) - (noFetch ? 0 : 2);
+	const unsigned pool = regPool(noFetch);
 	uint32_t taken = 0;
 	for (unsigned g = 0; g < GUESTS; g++) {
 		taken |= r->host[g] >= 0 ? 1u << r->host[g] : 0;
