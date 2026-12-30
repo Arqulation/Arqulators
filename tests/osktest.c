@@ -148,6 +148,15 @@ int main(int argc, char** argv) {
 	want("page 2", held(OSK_RIGHT_PRESS), "G 1 "); held(0);
 	held(OSK_LATCH); held(LR); held(0); held(RL << 1 | OSK_DOWN << OSK_RIGHT_STICK); held(0);
 	if (argc > 1) picture(argv[1], "keypad", 160, 192), picture(argv[1], "keypad", 320, 240);
+	// A key held with the D-pad is under its half's thumb once the thumbs type, for the same button to let go
+	oskUse(NULL, 0); oskUse(both, 2); toggle();
+	for (int i = 0; i < 3; i++) { held(OSK_DOWN); held(0); }
+	held(OSK_LATCH);
+	want("held with the D-pad", held(0), "SHIFT ");
+	want("a thumb types with it", held(OSK_RIGHT_PRESS), "K SHIFT "); held(0); held(OSK_LATCH);
+	want("and it is let go", held(0), "");
+	held(OSK_LATCH);
+	want("then the thumb's own is held", held(0), "K "); held(OSK_LATCH); held(0);
 	// Version 1's state: open, page 1, on its key 5, one latched
 	oskUse(NULL, 0); oskUse(both, 2);
 	uint8_t old[OSK_STATE_SIZE] = { 'O', 'S', 'K', 1, 1, 0, 0, 0, 0xFF, 0, 0, 5 };

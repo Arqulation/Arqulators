@@ -209,6 +209,10 @@ static unsigned handStep(unsigned page, unsigned side, unsigned at, unsigned way
 	return at;
 }
 
+static bool isLatched(unsigned key) {
+	return s.latched[key / 8] >> (key % 8) & 1;
+}
+
 static void updateHands(unsigned buttons, unsigned pressed) {
 	unsigned const page = s.page;
 	for (unsigned side = 0; side < 2; side++) {
@@ -226,6 +230,12 @@ static void updateHands(unsigned buttons, unsigned pressed) {
 		unsigned const moving = ways & ~(unsigned) s.handWays[side] ? ways & ~(unsigned) s.handWays[side] : ways;
 		s.handWays[side] = (uint8_t) ways;
 		if (step || (pressed & trigger)) {
+			unsigned const from = s.cursor[page];
+			if (!s.hands && firstKey[page] + from < OSK_KEYS_MOST && isLatched(firstKey[page] + from)) {
+				// (A key the D-pad's highlight holds is its half's thumb's from here, for the same button to let go)
+				struct Place const k = placeOf(page, from);
+				s.hand[k.start + k.end > ACROSS] = (uint8_t) from;
+			}
 			s.hands = 1;
 			if (step) {
 				s.hand[side] = (uint8_t) handStep(page, side, s.hand[side], moving);
@@ -309,10 +319,6 @@ unsigned oskButtons(retro_input_state_t state, unsigned port, bool toggle) {
 		held |= ways << (stick ? OSK_RIGHT_STICK : OSK_LEFT_STICK);
 	}
 	return held;
-}
-
-static bool isLatched(unsigned key) {
-	return s.latched[key / 8] >> (key % 8) & 1;
 }
 
 void oskUpdate(unsigned buttons) {
