@@ -47,6 +47,10 @@ target_include_directories(arqulators-adsp21xx PUBLIC ${CMAKE_CURRENT_SOURCE_DIR
 set_target_properties(arqulators-adsp21xx PROPERTIES C_STANDARD 11 POSITION_INDEPENDENT_CODE ON)
 target_compile_options(arqulators-adsp21xx PRIVATE -Wall -Wextra)
 
+# Motorola's 6809 (cpu/m6809), the same way: m6809.h has its registers, m6809.inc its instructions.
+add_library(arqulators-m6809 INTERFACE)
+target_include_directories(arqulators-m6809 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/cpu/m6809)
+
 # The 65C816 (cpu/w65816), the same way: w65816.h has its registers, w65816.inc its instructions.
 add_library(arqulators-w65816 INTERFACE)
 target_include_directories(arqulators-w65816 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/cpu/w65816)

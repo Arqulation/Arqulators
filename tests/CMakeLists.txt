@@ -412,6 +412,13 @@ target_compile_options(necfuzz PRIVATE -Wall -Wextra -Wno-unused-function -O1)
 target_link_libraries(necfuzz arqulators-nec arqulators-v30)
 add_test(NAME nec-v30 COMMAND necfuzz 1 1000000)
 
+# The 6809 (cpu/m6809) against what Motorola's manuals say of its instructions, their clocks and its interrupts.
+add_executable(m6809test m6809test.c)
+set_target_properties(m6809test PROPERTIES C_STANDARD 11)
+target_compile_options(m6809test PRIVATE -Wall -Wextra -O1)
+target_link_libraries(m6809test arqulators-m6809)
+add_test(NAME m6809 COMMAND m6809test)
+
 # Save states for the CPUs from elsewhere (a file, a netplay host): the Z80, 68000, 6502, ARM, SH-2,
 # MCS-48, V30MZ and TLCS-900/H given spoilt states, each brought into range by its Loaded (the SH-2's in
 # sh2StateAction), which must change nothing in a state the CPU saved itself (tests/cpustatefuzz.c).

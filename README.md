@@ -88,6 +88,11 @@ layout every core's options follow, in RetroArch and in the app alike.
   state and `nec.inc` their instructions, register banks, timers, DMA and interrupts, which the emulator
   includes with its bus, its ports and, for a V25S or V35S, its opcodes' key defined as macros (`nec.inc`
   lists them, and where it differs from MAME). Checked beside `cpu/v30` on the instructions both have, in `tests/necfuzz.c`.
+- `cpu/m6809`: Motorola's 6809 and 6809E, from arqCLSC's Vectrex (`arqulators-m6809`), for arqCADE's boards
+  (arqCLSC has its own copy until it moves here), written from Motorola's manuals: `m6809.h` has its
+  registers and `m6809.inc` its instructions, which the emulator includes with its bus and its interrupt
+  lines defined as macros (`m6809.inc` lists them). Checked against the manuals' tables in
+  `tests/m6809test.c`.
 - `snd/sn76489`: the SN76489 sound chip, from arqGEN, a port of ares's (`arqulators-sn76489`), for
   arqMOS's CreatiVision (arqGEN's SG-1000 has its own copy until it moves here): as the PSG in Sega's
   VDPs, or as Texas Instruments' own SN76489A (`SN76489_TI`), whose noise register and longest
