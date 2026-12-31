@@ -18,6 +18,14 @@ struct Op {
 	uint16_t n;
 };
 
+// All of this apart from the recompiler's functions: between them it took their place in a small instruction cache, and made
+// the recompiler up to 4% slower on a Cortex-A55 without running once
+#if defined(__ELF__)
+#define OPS_APART __attribute__((noinline, section(".text.v810ops")))
+#else
+#define OPS_APART __attribute__((noinline))
+#endif
+
 _Static_assert(!(sizeof(struct Op) & 3) && sizeof(struct Op) <= 16, "an operation's size");
 
 #define OP(p) ((struct Op*) (void*) (p))
@@ -59,7 +67,7 @@ static const void* opsCode[OPS];
 #define OPS_HEAD(map) ((struct Jit*) (void*) ((char*) (map) - offsetof(struct Jit, map)))
 
 // Runs operations from code on, or with none, says where each one's code is
-static __attribute__((noinline)) void opsRun(void* map, void* code) {
+static OPS_APART void opsRun(void* map, void* code) {
 	if (!code) {
 #define X(name) opsCode[OP_##name] = &&do_##name;
 		OPS_PLAIN(X)
@@ -525,7 +533,7 @@ static void opsLink(uint8_t* site, const void* to) {
 	OP(site)->go = to;
 }
 
-static bool opsInit(struct Jit* j) {
+static OPS_APART bool opsInit(struct Jit* j) {
 	opsRun(NULL, NULL);
 	j->code = calloc(1, CODE_SIZE); // (most of it is never touched)
 	j->start = j->code ? (uint8_t*) (((uintptr_t) j->code + 63) & ~(uintptr_t) 63) : NULL;
@@ -693,7 +701,7 @@ static void opsGo(struct Ops* x, struct Op** e, uint32_t cost, uint32_t target, 
 }
 
 // The words that an instruction is fetched from
-static void opsWords(struct Ops* x, unsigned n) {
+static OPS_APART void opsWords(struct Ops* x, unsigned n) {
 	const struct Inst* const i = &x->in[n];
 #ifdef V810JIT_PROGRAM
 	if (x->b->uncached) {
@@ -745,7 +753,7 @@ static void opsZero(struct Ops* x, unsigned g) {
 	}
 }
 
-static void opsAddSub(struct Ops* x, const struct Inst* i, bool sub, bool keep, bool immediate, unsigned first) {
+static OPS_APART void opsAddSub(struct Ops* x, const struct Inst* i, bool sub, bool keep, bool immediate, unsigned first) {
 	unsigned const seen = opsSeen(x, x->at + 1, 15), r2 = i->r2, second = i->r1;
 	x->late = OPS_NONE;
 	keep = keep && r2;
@@ -778,7 +786,7 @@ static void opsAddSub(struct Ops* x, const struct Inst* i, bool sub, bool keep, 
 	opsZero(x, r2);
 }
 
-static void opsLogic(struct Ops* x, const struct Inst* i) {
+static OPS_APART void opsLogic(struct Ops* x, const struct Inst* i) {
 	unsigned const seen = opsSeen(x, x->at + 1, 15);
 	if (x->late != OPS_NONE && x->late != OPS_LOGIC && seen & (V810_CY | V810_CY << 4)) {
 		opsSettle(x);
@@ -806,7 +814,7 @@ static void opsLogic(struct Ops* x, const struct Inst* i) {
 	}
 }
 
-static void opsShift(struct Ops* x, const struct Inst* i) {
+static OPS_APART void opsShift(struct Ops* x, const struct Inst* i) {
 	unsigned const seen = opsSeen(x, x->at + 1, 15);
 	x->late = OPS_NONE;
 	enum OpCode code;
@@ -824,7 +832,7 @@ static void opsShift(struct Ops* x, const struct Inst* i) {
 	}
 }
 
-static void opsMultiply(struct Ops* x, const struct Inst* i) {
+static OPS_APART void opsMultiply(struct Ops* x, const struct Inst* i) {
 	unsigned const seen = opsSeen(x, x->at + 1, 15);
 	if (x->late != OPS_NONE && x->late != OPS_LOGIC && seen & (V810_CY | V810_CY << 4)) {
 		opsSettle(x);
@@ -834,7 +842,7 @@ static void opsMultiply(struct Ops* x, const struct Inst* i) {
 	opsZero(x, i->r2);
 }
 
-static void opsAccess(struct Ops* x, const struct Inst* i) {
+static OPS_APART void opsAccess(struct Ops* x, const struct Inst* i) {
 	static const uint8_t loads[V810JIT_KINDS] = { [V810JIT_S8] = OP_LOAD_S8, [V810JIT_S16] = OP_LOAD_S16, [V810JIT_32] = OP_LOAD_32,
 		[V810JIT_IN8] = OP_LOAD, [V810JIT_IN16] = OP_LOAD, [V810JIT_IN32] = OP_LOAD };
 	static const uint8_t stores[V810JIT_KINDS] = { [V810JIT_8] = OP_STORE_8, [V810JIT_16] = OP_STORE_16, [V810JIT_32] = OP_STORE_32,
@@ -866,7 +874,7 @@ static void opsAccess(struct Ops* x, const struct Inst* i) {
 }
 
 // code is that of the branch alone or of one with what sets its flags, whose operands follow
-static void opsBranch(struct Ops* x, const struct Inst* i, bool last, unsigned with, unsigned r1, unsigned r2, uint32_t imm) {
+static OPS_APART void opsBranch(struct Ops* x, const struct Inst* i, bool last, unsigned with, unsigned r1, unsigned r2, uint32_t imm) {
 	uint32_t const next = i->pc + i->len, after = opsAfterJump(i);
 	if (i->cond == 13) {
 		x->cost += 1;
@@ -926,7 +934,7 @@ static void opsBranch(struct Ops* x, const struct Inst* i, bool last, unsigned w
 	x->cost += 1;
 }
 
-static void opsBody(struct Ops* x) {
+static OPS_APART void opsBody(struct Ops* x) {
 	struct Block* const b = x->b;
 	bool ended = false;
 	x->cost = 0;
@@ -1052,7 +1060,7 @@ static void opsBody(struct Ops* x) {
 	}
 }
 
-static bool opsCompile(struct Jit* j, struct Block* b, const struct Inst* in, unsigned count, unsigned worst) {
+static OPS_APART bool opsCompile(struct Jit* j, struct Block* b, const struct Inst* in, unsigned count, unsigned worst) {
 	struct Ops x = { .j = j, .b = b, .in = in, .count = count, .e = OP(j->hot), .c = OP(j->cold) };
 	b->entry = j->hot;
 	struct Op* const start = x.e;

@@ -703,7 +703,11 @@ static uint64_t settle(struct Jit* j) {
 	return (uint64_t) leave << 32;
 }
 
-static uint64_t jitHelpLoad(V810JIT_BUS* f, uint32_t a, uint32_t kind) {
+// What compiled code calls. Operations call them too, by name: without this they'd be inlined there, and what they
+// call themselves no longer in them, which made the recompiler up to 4% slower
+#define HELPER __attribute__((noinline))
+
+static HELPER uint64_t jitHelpLoad(V810JIT_BUS* f, uint32_t a, uint32_t kind) {
 	struct Jit* const j = V810JIT_SLOT(f);
 #ifdef V810_OWN_BUS
 	unsigned const variant = kind >> 4;
@@ -716,7 +720,7 @@ static uint64_t jitHelpLoad(V810JIT_BUS* f, uint32_t a, uint32_t kind) {
 	return v | settle(j);
 }
 
-static uint64_t jitHelpStore(V810JIT_BUS* f, uint32_t a, uint64_t kindAndValue) {
+static HELPER uint64_t jitHelpStore(V810JIT_BUS* f, uint32_t a, uint64_t kindAndValue) {
 	struct Jit* const j = V810JIT_SLOT(f);
 	unsigned const kind = (unsigned) (kindAndValue >> 32);
 	j->helped[V810JIT_KINDS + kind]++;
@@ -725,7 +729,7 @@ static uint64_t jitHelpStore(V810JIT_BUS* f, uint32_t a, uint64_t kindAndValue) 
 	return settle(j);
 }
 
-static uint64_t jitHelpWritten(V810JIT_BUS* f, uint32_t a, uint32_t size) {
+static HELPER uint64_t jitHelpWritten(V810JIT_BUS* f, uint32_t a, uint32_t size) {
 	struct Jit* const j = V810JIT_SLOT(f);
 	V810JIT_CPU(f)->clock += j->h.info & 0xFFFF;
 	V810JIT_NAME(Written)(f, a, size);
@@ -736,7 +740,7 @@ static uint64_t jitHelpWritten(V810JIT_BUS* f, uint32_t a, uint32_t size) {
 // A word of program that the cache hasn't. ahead: the clocks from where compiled code would leave, which is before the
 // instruction, to when the word is asked for. If something would be due before the block can go on, it's left to the
 // exact processor with nothing done.
-static uint64_t jitHelpMiss(V810JIT_BUS* f, uint32_t a, uint32_t ahead) {
+static HELPER uint64_t jitHelpMiss(V810JIT_BUS* f, uint32_t a, uint32_t ahead) {
 	struct Jit* const j = V810JIT_SLOT(f);
 	struct V810* const c = V810JIT_CPU(f);
 	int32_t const pending = j->h.info & 0xFFFF, need = (int32_t) (j->h.info >> 16);
@@ -761,7 +765,7 @@ static uint64_t jitHelpMiss(V810JIT_BUS* f, uint32_t a, uint32_t ahead) {
 #ifdef V810JIT_PROGRAM
 // The fetches of a run (setRuns), or none of them if something would be due before the block can go on. The run's own
 // clocks are the block's.
-static uint64_t jitHelpRun(V810JIT_BUS* f, uint32_t a, uint64_t run) {
+static HELPER uint64_t jitHelpRun(V810JIT_BUS* f, uint32_t a, uint64_t run) {
 	struct Jit* const j = V810JIT_SLOT(f);
 	struct V810* const c = V810JIT_CPU(f);
 	int32_t const pending = j->h.info & 0xFFFF, need = (int32_t) (j->h.info >> 16);
@@ -779,7 +783,7 @@ static uint64_t jitHelpRun(V810JIT_BUS* f, uint32_t a, uint64_t run) {
 }
 
 // A branch on a condition is taken, with the cache off
-static uint64_t jitHelpJumped(V810JIT_BUS* f, uint32_t a, uint32_t none) {
+static HELPER uint64_t jitHelpJumped(V810JIT_BUS* f, uint32_t a, uint32_t none) {
 	struct Jit* const j = V810JIT_SLOT(f);
 	struct V810* const c = V810JIT_CPU(f);
 	int32_t const pending = j->h.info & 0xFFFF;
@@ -794,7 +798,7 @@ static uint64_t jitHelpJumped(V810JIT_BUS* f, uint32_t a, uint32_t none) {
 #endif
 
 // One instruction that isn't compiled
-static uint64_t jitHelpStep(V810JIT_BUS* f, uint32_t pc, uint32_t next) {
+static HELPER uint64_t jitHelpStep(V810JIT_BUS* f, uint32_t pc, uint32_t next) {
 	struct Jit* const j = V810JIT_SLOT(f);
 	struct V810* const c = V810JIT_CPU(f);
 	c->clock += j->h.info & 0xFFFF;
@@ -826,7 +830,7 @@ static void compileLoopAgain(struct Jit* j, uint32_t at, bool idle) {
 	}
 }
 
-static uint64_t jitHelpAgain(V810JIT_BUS* f, uint32_t from) {
+static HELPER uint64_t jitHelpAgain(V810JIT_BUS* f, uint32_t from) {
 	struct Jit* const j = V810JIT_SLOT(f);
 	struct V810* const c = V810JIT_CPU(f);
 	c->psw = (c->psw & ~15u) | pswOf(j, j->h.flags);
