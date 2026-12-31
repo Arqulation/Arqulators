@@ -116,6 +116,7 @@ static int16_t frameSound[2 * 4096];
 static size_t frameSoundCount;
 static uint16_t rumbleStrength[PORTS][2];
 static bool coreFastForward;
+static char readByCore[256];   // the kinds of file the core reads itself, though it's given others' contents: ext|ext
 // A save's memory as last written, to write it only when it changes: the game's save and its clock's,
 // or each memory of the files loaded together.
 enum { SAVES = 8 };
@@ -628,6 +629,17 @@ static bool environment(unsigned command, void* data) {
 		}
 		return true;
 	}
+	case RETRO_ENVIRONMENT_SET_CONTENT_INFO_OVERRIDE:
+		if (data) {
+			readByCore[0] = '\0';
+			for (const struct retro_system_content_info_override* o = data; o->extensions; o++) {
+				if (o->need_fullpath) {
+					size_t const n = strlen(readByCore);
+					snprintf(readByCore + n, sizeof(readByCore) - n, "%s%s", n ? "|" : "", o->extensions);
+				}
+			}
+		}
+		return true;
 	case RETRO_ENVIRONMENT_GET_DISK_CONTROL_INTERFACE_VERSION:
 		*(unsigned*) data = 1;
 		return true;
@@ -1782,6 +1794,14 @@ static bool gameStarted(const char* path, const char* name, void* data, size_t s
 	return true;
 }
 
+// Whether the core reads this file itself: a disc's image, too big to read here
+static bool readsItself(const char* path) {
+	struct string_list* const kinds = path_is_compressed_file(path) ? NULL : string_split(readByCore, "|");
+	bool const is = kinds && string_list_find_elem(kinds, path_get_extension(path));
+	string_list_free(kinds);
+	return is;
+}
+
 // Loads a game, or the first game in an archive, with its save, cheats and achievements, and its
 // state when Auto Save State is on.
 bool loadGame(const char* path) {
@@ -1801,7 +1821,7 @@ bool loadGame(const char* path) {
 	// an archive's included when it takes them
 	struct retro_system_info info;
 	retro_get_system_info(&info);
-	if (info.need_fullpath) {
+	if (info.need_fullpath || readsItself(path)) {
 		snprintf(named, sizeof(named), "%s", path);
 		if (path_is_compressed_file(path) && !info.block_extract) {
 			data = unpackContent(path, named, &size, &patches, patchName);
