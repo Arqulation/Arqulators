@@ -66,7 +66,7 @@ static bool keep(struct Archive* a) {
 }
 
 // The images, best first (as unpack.c looks for them)
-static const char* const kinds[] = { ".m3u", ".cue", ".ccd", ".mds", ".chd", ".pbp", ".ecm", ".iso" };
+static const char* const kinds[] = { ".m3u", ".cue", ".ccd", ".mds", ".chd", ".pbp", ".gdi", ".cdi", ".ecm", ".iso" };
 enum { KINDS = sizeof kinds / sizeof *kinds };
 
 // In place: the image to load as "zip#member"; false if there's none, or it's a .chd (which libchdr

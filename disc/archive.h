@@ -28,11 +28,11 @@ struct Archive;
 // Whether path is a .zip or a .7z.
 bool archiveIs(const char* path);
 // Opens path's archive and finds the image to load (an .m3u's first, then a .cue, .ccd, .mds, .chd, .pbp,
-// .ecm or .iso). A .7z, or a .chd in an archive, can't be read in place: asked for in place, it goes to
+// .gdi, .cdi, .ecm or .iso). A .7z, or a .chd in an archive, can't be read in place: asked for in place, it goes to
 // RAM (archiveMode says which it took). Storage's folder is made in folder (/tmp if NULL). NULL with
 // why in error (no room in RAM, can't be read, no disc in it).
 struct Archive* archiveOpen(const char* path, enum ArchiveMode mode, const char* folder, char* error, size_t errorSize);
-// The image's path for discOpen: "Game.zip#Game.cue" for one in place or in compressed RAM, the file's
+// The image's path for discOpen (gdImageOpen for a .gdi or .cdi): "Game.zip#Game.cue" for one in place or in compressed RAM, the file's
 // own path for one unpacked to a folder.
 const char* archiveImage(const struct Archive* a);
 enum ArchiveMode archiveMode(const struct Archive* a);

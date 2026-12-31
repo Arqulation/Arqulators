@@ -8,6 +8,7 @@
 //   .chd    MAME's compressed discs: a GD-ROM (its tracks under the CHGD tag) or a CD (CHT2, CHTR)
 //   .cdi    DiscJuggler's images of CDs, in one or more sessions; in a .zip too
 //   .cue, .iso, .ccd, .mds, .ecm, and these in a .zip or .7z: a CD, through disc.h
+//   "Game.7z#Game.gdi" (archiveImage's path): any of these but a .chd, in an archive that archive.h has open
 //   .m3u    a list of discs, or a folder named .m3u holding one of that name: its first disc, or the
 //           one asked for
 // It is arqDC's; its docs/OPEN.md 20 says how each kind's layout is read.

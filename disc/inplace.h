@@ -23,6 +23,8 @@ struct InPlaceFile;
 struct InPlace;
 
 struct InPlaceFile* inPlaceFileOpen(const char* path);
+// One from a FILE* already open, which it then closes (NULL for NULL).
+struct InPlaceFile* inPlaceFileFrom(FILE* f);
 int64_t inPlaceFileSize(const struct InPlaceFile* s);
 // n bytes at off; false (and zeros) when they can't all be read.
 bool inPlaceFileRead(struct InPlaceFile* s, int64_t off, void* buf, size_t n);

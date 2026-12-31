@@ -83,6 +83,26 @@ static void fail(char* error, size_t size, const char* what, const char* path) {
 	snprintf(error, size, "%s: %s", what, name ? name + 1 : path);
 }
 
+// An image's file: one of an open archive ("Game.7z#track01.bin", archive.h), or the file itself.
+static struct InPlaceFile* openFile(const char* path) {
+	FILE* f = archiveFopen(path);
+	return f ? inPlaceFileFrom(f) : inPlaceFileOpen(path);
+}
+
+// How much of a sheet's or a list's path its files' names go after: its folder, or the archive's path and '#'
+static int sheetFolder(const char* path) {
+	const char* slash = strrchr(path, '/');
+	const int folder = slash ? (int) (slash - path + 1) : 0;
+	for (const char* hash = strchr(path + folder, '#'); hash; hash = strchr(hash + 1, '#')) {
+		char archive[2048];
+		snprintf(archive, sizeof(archive), "%.*s", (int) (hash - path), path);
+		if (archiveIs(archive)) {
+			return (int) (hash - path + 1);
+		}
+	}
+	return folder;
+}
+
 // The table of contents from the tracks: each session's first track, and its lead-out where its last
 // track's sectors end (lengths[i] is track i's, from its INDEX 01). A disc whose tracks are all audio is
 // a CD-DA, one with a Mode 2 track CD-ROM XA.
@@ -412,7 +432,7 @@ static struct GdImage* openGdiText(char* text, const char* folder, struct InPlac
 		} else {
 			char path[2048];
 			snprintf(path, sizeof(path), "%s%s", folder, name);
-			file = inPlaceFileOpen(path);
+			file = openFile(path);
 			if (file) {
 				g->files[g->fileCount++] = file;
 			}
@@ -452,7 +472,10 @@ static struct GdImage* openGdiText(char* text, const char* folder, struct InPlac
 }
 
 static char* readText(const char* path) {
-	FILE* f = fopen(path, "rb");
+	FILE* f = archiveFopen(path);
+	if (!f) {
+		f = fopen(path, "rb");
+	}
 	if (!f) {
 		return NULL;
 	}
@@ -475,8 +498,7 @@ static struct GdImage* openGdi(const char* path, char* error, size_t errorSize) 
 		return NULL;
 	}
 	char folder[1024];
-	const char* slash = strrchr(path, '/');
-	snprintf(folder, sizeof(folder), "%.*s", slash ? (int) (slash - path + 1) : 0, path);
+	snprintf(folder, sizeof(folder), "%.*s", sheetFolder(path), path);
 	struct GdImage* g = openGdiText(text, folder, NULL, error, errorSize);
 	free(text);
 	return g;
@@ -535,7 +557,7 @@ static struct GdImage* openCueText(char* text, const char* folder, char* error, 
 			}
 			char path[2048];
 			snprintf(path, sizeof(path), "%s%s", folder, name);
-			file = g->fileCount < 99 ? inPlaceFileOpen(path) : NULL;
+			file = g->fileCount < 99 ? openFile(path) : NULL;
 			if (!file) {
 				snprintf(error, errorSize, "The CUE's file is missing: %s", name);
 				return dropImage(g);
@@ -633,8 +655,7 @@ static struct GdImage* openCue(const char* path, char* error, size_t errorSize) 
 		return NULL;  // (a CD's: the disc library reads it)
 	}
 	char folder[1024];
-	const char* slash = strrchr(path, '/');
-	snprintf(folder, sizeof(folder), "%.*s", slash ? (int) (slash - path + 1) : 0, path);
+	snprintf(folder, sizeof(folder), "%.*s", sheetFolder(path), path);
 	struct GdImage* g = openCueText(text, folder, error, errorSize);
 	free(text);
 	return g;
@@ -787,7 +808,7 @@ static struct GdImage* openCdiFile(struct InPlaceFile* file, struct InPlace* zip
 }
 
 static struct GdImage* openCdi(const char* path, char* error, size_t errorSize) {
-	struct InPlaceFile* file = inPlaceFileOpen(path);
+	struct InPlaceFile* file = openFile(path);
 	if (!file) {
 		fail(error, errorSize, "The CDI can't be read", path);
 		return NULL;
@@ -864,7 +885,8 @@ static struct GdImage* openCd(const char* path, char* error, size_t errorSize) {
 
 // ---- .m3u
 
-// Its entry number index (lines that aren't empty or # comments, from 0), beside it; how many it has
+// Its entry number index (lines that aren't empty or # comments, from 0), beside it or in its archive;
+// how many it has
 static int m3uEntry(const char* path, int index, char* out, size_t size) {
 	char* text = readText(path);
 	if (!text) {
@@ -879,12 +901,7 @@ static int m3uEntry(const char* path, int index, char* out, size_t size) {
 			continue;
 		}
 		if (count++ == index && out) {
-			const char* slash = strrchr(path, '/');
-			if (*line == '/' || !slash) {
-				snprintf(out, size, "%s", line);
-			} else {
-				snprintf(out, size, "%.*s%s", (int) (slash - path + 1), path, line);
-			}
+			snprintf(out, size, "%.*s%s", *line == '/' ? 0 : sheetFolder(path), path, line);
 		}
 	}
 	free(text);

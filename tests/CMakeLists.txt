@@ -460,6 +460,14 @@ target_link_libraries(discfuzz arqulators-disc)
 file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/discfuzz-files)
 add_test(NAME disc-images COMMAND discfuzz ${CMAKE_CURRENT_BINARY_DIR}/discfuzz-files)
 
+# A .gdi and a .cdi in a .7z and a .zip, opened each way (tests/gdarchive.c).
+add_executable(gdarchive gdarchive.c ${CMAKE_CURRENT_SOURCE_DIR}/../disc/gdimage.c)
+set_target_properties(gdarchive PROPERTIES C_STANDARD 11)
+target_compile_options(gdarchive PRIVATE -Wall -Wextra -O1)
+target_link_libraries(gdarchive arqulators-disc)
+file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/gdarchive-files)
+add_test(NAME gd-archives COMMAND gdarchive ${CMAKE_CURRENT_BINARY_DIR}/gdarchive-files)
+
 # xdelta patches (tests/xdeltafuzz.c): made by xdelta3 3.0.11 from LICENSE, with each compression it
 # reads, applied and compared, then spoilt.
 add_executable(xdeltafuzz xdeltafuzz.c)
