@@ -4227,6 +4227,7 @@ static uint32_t JitLastPC[2];
 static unsigned MasterAway;
 
 #ifdef SH2_QUICK
+bool sh2QuickOn = true;
 static bool haltSkip(struct Sh2* c, int32_t until, bool ticks);
 #ifdef __clang__
 // (Its look for variables used before they're set takes gigabytes over that many labels jumped to by address.)
@@ -4564,7 +4565,7 @@ int32_t sh2RunSlice(const int32_t* next_event_ts)
 	TurnIc = SH2_MODE == SH2_MODE_BALANCED;
 	if (!Sync) {
 #ifdef SH2_QUICK
-		if (!sh2JitOn && !TurnIc) {
+		if (!sh2JitOn && sh2QuickOn && !TurnIc) {
 			return quickTurns(next_event_ts, SH2_TURN());
 		}
 #endif

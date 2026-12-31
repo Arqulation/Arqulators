@@ -323,6 +323,10 @@ void sh2StepSlave(void);
 void sh2StepCpu(struct Sh2* c);
 bool sh2HaltSkip(struct Sh2* c, int32_t until);
 int32_t sh2RunSlice(const int32_t* next_event_ts);
+#ifdef SH2_QUICK
+// The quick loop where the recompiler is off, in Fast and Turbo (false: a step at a time there too).
+extern bool sh2QuickOn;
+#endif
 // Parking the slave and skipping the master in wait loops (on by default; exact either way), and how
 // much it did: loops found and turns skipped per CPU, slave steps run to bring it up to date.
 extern bool sh2IdleOn;
