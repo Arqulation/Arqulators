@@ -95,6 +95,7 @@ struct X86jFrame {
 	uint32_t ip, view, flags;
 	uint32_t base[6], selector[6];
 	uint32_t last[6][3];                      // where an operand of 1, 2 and 4 bytes may start at most
+	uint32_t first[6];                        // and at least: in one that goes down that is above its limit
 	uint32_t pipe;                            // what the Pentium's pipes do, by its number
 	uint32_t system[3];                       // LDTR, TR and CR0 as they were on entering: nothing here changes them
 };
@@ -116,7 +117,7 @@ enum { J_BIG = 1, J_BIG_STACK = 2, J_LATER = 4, J_PAGED = 8, J_USER = 16, J_GUAR
 // (GUARDED: a supervisor's writes too; TRUSTED: CLI and STI are let; IN_REAL: real mode, as it is after a reset, or with PAGED, which that
 // never has, virtual-8086 mode)
 static inline bool x86jVirtual_(uint32_t mode) { return (mode & (J_IN_REAL | J_PAGED)) == (J_IN_REAL | J_PAGED); }
-enum { J_FLAT, J_REAL, J_LIMITED, J_NOWHERE };   // of a segment, with from bit 2 on whether it can be read and written
+enum { J_FLAT, J_REAL, J_LIMITED, J_DOWN, J_NOWHERE = J_DOWN };   // of a segment, with from bit 2 on whether it can be read and written: NOWHERE is a DOWN that can't
 
 static struct X86jFrame* x86jFrame_;
 static struct {
@@ -490,8 +491,21 @@ static bool x86jPort_(void) {
 // (In real mode a segment moves without its limit changing, so there none is flat just for being at nothing now: a program that has been in protected
 // mode for longer ones goes on loading them)
 static uint32_t x86jSegmentKind_(uint32_t base, uint32_t limit, uint8_t rights, bool real) {
-	unsigned const kind = rights & X86_DOWN || limit < 3 ? J_NOWHERE : limit == 0xffffffff && !base && !real ? J_FLAT : limit == 0xffff ? J_REAL : J_LIMITED;
+	if (rights & X86_DOWN ? real || limit >= (rights & X86_BIG ? 0xffffffff : 0xffff) : limit < 3) {
+		return J_NOWHERE;
+	}
+	unsigned const kind = rights & X86_DOWN ? J_DOWN : limit == 0xffffffff && !base && !real ? J_FLAT : limit == 0xffff ? J_REAL : J_LIMITED;
 	return kind | (rights & 3u) << 2;
+}
+// Where its operands may start
+static void x86jEnds_(uint32_t s) {
+	struct X86jFrame* const f = x86jFrame_;
+	bool const down = x86.rights[s] & X86_DOWN;
+	uint32_t const last = !down ? x86.limit[s] : x86.rights[s] & X86_BIG ? 0xffffffff : 0xffff;
+	f->first[s] = down ? x86.limit[s] + 1 : 0;
+	for (unsigned n = 0; n < 3; n++) {
+		f->last[s][n] = last - ((1u << n) - 1);
+	}
 }
 
 // Whether the page tables let it be, without a trace if they don't
@@ -512,9 +526,7 @@ static bool x86jCould_(uint32_t at, bool write, bool user) {
 static void x86jSegmentIs_(uint32_t s) {
 	struct X86jFrame* const f = x86jFrame_;
 	f->base[s] = x86.base[s];
-	for (unsigned n = 0; n < 3; n++) {
-		f->last[s][n] = x86.limit[s] - ((1u << n) - 1);
-	}
+	x86jEnds_(s);
 	memcpy(x86j_.about + 4 * s, &x86.base[s], 4);
 	memcpy(x86j_.about + 24 + 4 * s, &x86.limit[s], 4);
 	x86j_.about[48 + s] = x86.rights[s];
@@ -705,7 +717,7 @@ static bool x86jFloat_(void) {
 		unsigned const bytes = use ? x86fBytes_(all) : 2;
 		uint32_t const offset = at - f->base[segment], end = offset + bytes - 1;
 		uint32_t place;
-		if (end < offset || end > f->last[segment][0] || (how & J_NARROW && end > 0xffff) || !x86jReach_(at, bytes, use == X86F_GIVES || all == 017 || all == 057, &place)) {
+		if (end < offset || offset < f->first[segment] || end > f->last[segment][0] || (how & J_NARROW && end > 0xffff) || !x86jReach_(at, bytes, use == X86F_GIVES || all == 017 || all == 057, &place)) {
 			return true;
 		}
 		uint8_t* const data = X86J_RAM + place;
@@ -809,7 +821,7 @@ static bool x86jVector_(void) {
 		unsigned const bytes = op == 0x6e || op == 0x7e || op < 0x63 ? 4 : 8;
 		uint32_t const offset = f->at - f->base[segment], end = offset + bytes - 1;
 		uint32_t place;
-		if (end < offset || end > f->last[segment][0] || (how & J_ALSO_NARROW && end > 0xffff) || !x86jReach_(f->at, bytes, writes, &place)) {
+		if (end < offset || offset < f->first[segment] || end > f->last[segment][0] || (how & J_ALSO_NARROW && end > 0xffff) || !x86jReach_(f->at, bytes, writes, &place)) {
 			return true;
 		}
 		if (writes) {
@@ -922,7 +934,7 @@ static bool x86jMany_(void) {
 	uint32_t const span = f->how & 8 ? 0xffffffff : 0xffff, sp = f->r[X86_SP], size = what == J_ENTER ? n : 8 * n, base = f->base[X86_SS], more = f->to;
 	uint32_t const low = (what == J_POPA ? sp : sp - size) & span, end = low + size - 1;
 	uint32_t place, last;
-	if (end < low || end > span || end > f->last[X86_SS][0] || !x86jReach_(base + low, size, what != J_POPA, &place)) {
+	if (end < low || low < f->first[X86_SS] || end > span || end > f->last[X86_SS][0] || !x86jReach_(base + low, size, what != J_POPA, &place)) {
 		return true;
 	}
 	uint8_t* const data = X86J_RAM + place;
@@ -964,7 +976,8 @@ static bool x86jString_(void) {
 		return true;
 	}
 	uint32_t const back = down ? size - n : 0, si = (f->r[X86_SI] & reach) - back, di = (f->r[X86_DI] & reach) - back, most = size - 1;
-	if (di > reach - most || di + most > f->last[X86_ES][0] || (moves && (si > reach - most || si + most > f->last[segment][0]))) {
+	if (di > reach - most || di < f->first[X86_ES] || di + most > f->last[X86_ES][0] ||
+			(moves && (si > reach - most || si < f->first[segment] || si + most > f->last[segment][0]))) {
 		return true;
 	}
 	uint32_t from = 0, to;
@@ -1008,12 +1021,12 @@ static bool x86jString_(void) {
 }
 
 // CMPS and SCAS, repeated: a page at a time, and nothing is changed before it is known where it ends. How many there can be from a place on:
-static uint32_t x86jRun_(uint32_t base, uint32_t offset, uint32_t last, unsigned n, bool down) {
+static uint32_t x86jRun_(uint32_t base, uint32_t offset, uint32_t first, uint32_t last, unsigned n, bool down) {
 	uint32_t const place = (base + offset) & 0xfff;
-	if (offset > last || last - offset < n - 1 || place + n > 0x1000) {
+	if (offset < first || offset > last || last - offset < n - 1 || place + n > 0x1000) {
 		return 0;
 	}
-	uint32_t const inside = down ? offset / n : (last - offset - (n - 1)) / n, near = down ? place / n : (0x1000 - n - place) / n;
+	uint32_t const inside = down ? (offset - first) / n : (last - offset - (n - 1)) / n, near = down ? place / n : (0x1000 - n - place) / n;
 	return (inside < near ? inside : near) + 1;
 }
 static bool x86jSeek_(void) {
@@ -1031,9 +1044,9 @@ static bool x86jSeek_(void) {
 	bool ended = false;
 	while (done < count && !ended) {
 		uint32_t const di = (f->r[X86_DI] + done * by) & reach, si = (f->r[X86_SI] + done * by) & reach;
-		uint32_t run = x86jRun_(f->base[X86_ES], di, lastTo, n, down), from = 0, to;
+		uint32_t run = x86jRun_(f->base[X86_ES], di, f->first[X86_ES], lastTo, n, down), from = 0, to;
 		if (two) {
-			uint32_t const other = x86jRun_(f->base[segment], si, lastFrom, n, down);
+			uint32_t const other = x86jRun_(f->base[segment], si, f->first[segment], lastFrom, n, down);
 			run = other < run ? other : run;
 		}
 		run = count - done < run ? count - done : run;
@@ -1146,6 +1159,10 @@ static int x86jLinear_(unsigned segment, int offset, unsigned n) {
 		}
 		jLoadFrame(J_T1, offsetof(struct X86jFrame, last) + 4 * (3 * segment + x86jLog_(n)));
 		x86jBailIf_(jBranch(J_HI, offset, J_T1));
+		if (kind == J_DOWN) {
+			jLoadFrame(J_T1, offsetof(struct X86jFrame, first) + 4 * segment);
+			x86jBailIf_(jBranch(J_LO, offset, J_T1));
+		}
 	}
 	jAddFrame(J_T0, offset, offsetof(struct X86jFrame, base) + 4 * segment);
 	return J_T0;
@@ -1456,7 +1473,7 @@ static struct X86jPlace x86jTruth_(unsigned c, int d) {
 
 static inline bool x86jCan_(unsigned segment, unsigned rights) {
 	unsigned const c = x86jClass_(j_.mode, segment);
-	return (c & 3) != J_NOWHERE && (c >> 2 & rights) == rights;
+	return c != J_NOWHERE && (c >> 2 & rights) == rights;
 }
 // How often the bytes of a field have been rewritten
 static unsigned x86jRewrites_(uint32_t at, unsigned n) {
@@ -1530,7 +1547,7 @@ static void x86jReadModRm_(struct X86jInst* i, struct X86jReader* r) {
 // Whether a segment can be loaded: in real mode, where only its start changes with it, or else with the helper, that lets one of the same kind
 static bool x86jLoads_(unsigned segment) {
 	unsigned const kind = x86jClass_(j_.mode, segment) & 3;
-	return segment != X86_SS && segment != X86_CS && (!(j_.mode & J_IN_REAL) || kind != J_NOWHERE);
+	return segment != X86_SS && segment != X86_CS && (!(j_.mode & J_IN_REAL) || kind != J_DOWN);
 }
 
 enum X86jShape { J_ENDS, J_GOES, J_JUMPS, J_STOPS };      // the block ends before it, goes on after it, or ends with it: by a jump, or going on to the next
@@ -1546,7 +1563,7 @@ static void x86jReadImm_(struct X86jInst* i, struct X86jReader* r, unsigned n) {
 }
 // What the checks of protected mode take
 // (SS is always a block's last: no interrupt comes before the instruction after it, which is known where the next block is found)
-static bool x86jLoadsStack_(void) { return !(j_.mode & J_IN_REAL) || (x86jClass_(j_.mode, X86_SS) & 3) != J_NOWHERE; }
+static bool x86jLoadsStack_(void) { return !(j_.mode & J_IN_REAL) || (x86jClass_(j_.mode, X86_SS) & 3) != J_DOWN; }
 static void x86jLoadsFor_(struct X86jInst* i) { i->cost = (uint16_t) (i->cost + (j_.mode & J_IN_REAL ? 0 : j_.mode & J_LATER ? 6 : 15)); }
 
 static enum X86jShape x86jRead1_(struct X86jInst* i, uint32_t ip, uint32_t at) {
@@ -3651,9 +3668,7 @@ static bool x86jView_(void) {
 		x86j_.kinds[s] = x86jSegmentKind_(x86.base[s], limit, x86.rights[s], real) << (J_SEGMENTS + 4 * s);
 		v.mode |= x86j_.kinds[s];
 		f->base[s] = x86.base[s];
-		for (unsigned n = 0; n < 3; n++) {
-			f->last[s][n] = limit - ((1u << n) - 1);
-		}
+		x86jEnds_(s);
 	}
 	enum { SAME = offsetof(struct X86jView, world) };
 	if (x86j_.view && x86j_.view < x86j_.viewCount && x86jAlike_(&x86j_.views[x86j_.view], &v, SAME)) {
