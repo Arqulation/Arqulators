@@ -553,7 +553,7 @@ static a64ins* turboSlow(struct Ctx* x, const void* fn, a64ins* const* from, uns
 // Whether a constant address is in the RAM read and written in line.
 static bool turboPlain(uint32_t A, unsigned size)
 {
-	return (A >> 25) == 3 && !(A & (size - 1)) && !SH2_RAM_CACHED(A);
+	return SH2_JIT_RAM_AT(A) && !(A & (size - 1)) && !SH2_RAM_CACHED(A);
 }
 
 static const void* turboFn(unsigned size, bool write, bool data)
@@ -573,11 +573,11 @@ static const void* turboFn(unsigned size, bool write, bool data)
 static a64ins* turboRange(struct Ctx* x, unsigned size, bool write, int ea)
 {
 	struct A64* const e = &x->e;
-	a64_eor_w_imm(e, 9, ea, 0x06000000);
+	a64_eor_w_imm(e, 9, ea, SH2_JIT_RAM_BASE);
 #ifdef SH2_RAM_CACHED_PAGE
 	if (!write) {
 		a64_ubfm_w(e, 10, 9, 8, SH2_JIT_RAM_BITS - 1);
-		a64_tst_w_imm(e, 9, 0xFE000000 | (size - 1));
+		a64_tst_w_imm(e, 9, ~0u << SH2_JIT_RAM_AREA | (size - 1));
 		a64_ccmp_w_imm(e, 10, SH2_RAM_CACHED_PAGE, 4, A64_EQ);
 		a64ins* const slow = (a64_bcond)(e, A64_EQ);
 		a64_ubfm_w(e, 9, 9, 0, SH2_JIT_RAM_BITS - 1);
@@ -585,7 +585,7 @@ static a64ins* turboRange(struct Ctx* x, unsigned size, bool write, int ea)
 	}
 #endif
 	(void) write;
-	a64_tst_w_imm(e, 9, 0xFE000000 | (size - 1));
+	a64_tst_w_imm(e, 9, ~0u << SH2_JIT_RAM_AREA | (size - 1));
 	a64ins* const slow = (a64_bcond)(e, A64_NE);
 	a64_ubfm_w(e, 9, 9, 0, SH2_JIT_RAM_BITS - 1);
 	return slow;

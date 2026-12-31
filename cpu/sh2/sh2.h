@@ -350,6 +350,12 @@ void sh2StateAction(struct Sh2* c, SH2_STATE* sm, bool load);
 #ifndef SH2_JIT_RAM_BASE
 #define SH2_JIT_RAM_BASE 0x06000000u
 #define SH2_JIT_RAM_AREA 25
+#elif defined(SH2_JIT_RAM_STORES)
+#error "SH2_JIT_RAM_STORES is for a RAM in area 3"
+#endif
+// (Those stores count a synchronous DRAM's clocks, and the bus's idle cycles.)
+#if defined(SH2_JIT_RAM_STORES) && (defined(SH2_RAM_SYNCHRONOUS) || defined(SH2_BUS_IDLES))
+#error "SH2_JIT_RAM_STORES is for a synchronous DRAM"
 #endif
 #define SH2_JIT_RAM_MASK ((1u << SH2_JIT_RAM_BITS) - 1)
 #define SH2_JIT_IN_RAM(A) (((A) & 0x07FFFFFF & ~SH2_JIT_RAM_MASK) == SH2_JIT_RAM_BASE)
