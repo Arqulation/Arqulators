@@ -51,8 +51,13 @@ static bool absent(const struct Upd765* f, const struct Upd765Drives* d) {
 	return d->four && (f->command[1] & 2);
 }
 
+// A disk turns in the drive, at its speed
+static bool turns(const struct Upd765* f, const struct Upd765Drives* d, unsigned drive) {
+	return f->spinning >= READY_TIME && d->heads[drive] && d->disk[drive];
+}
+
 static bool ready(const struct Upd765* f, const struct Upd765Drives* d, unsigned drive) {
-	return d->heads[drive] && (d->forced || (f->spinning >= READY_TIME && d->disk[drive]));
+	return d->wired ? d->heads[drive] != 0 : turns(f, d, drive);
 }
 
 // A drive with one head has it whatever the chip asks for
@@ -632,6 +637,7 @@ static void transfer(struct Upd765* f, const struct Upd765Drives* d, unsigned mo
 static void seek(struct Upd765* f, const struct Upd765Drives* d, bool recalibrate) {
 	unsigned const n = unit(f);
 	struct Upd765Drive* const drive = &f->drives[n];
+	bool const moving = drive->steps;
 	f->phase = PHASE_COMMAND;
 	if (absent(f, d)) {
 		drive->seeking |= ABSENT;
@@ -656,7 +662,10 @@ static void seek(struct Upd765* f, const struct Upd765Drives* d, bool recalibrat
 	if (recalibrate) {
 		drive->present = 77;
 	}
-	drive->stepIn = ticks(f, d, 16u - f->stepRate);
+	// The time to the next step runs on through a seek sent during one: a CPC loader sends its seek again and again until it has ended
+	if (!moving) {
+		drive->stepIn = ticks(f, d, 16u - f->stepRate);
+	}
 	if (!drive->steps || (recalibrate && !drive->cylinder)) {
 		drive->steps = 0;
 		drive->present = drive->target;
@@ -709,7 +718,7 @@ static void execute(struct Upd765* f, const struct Upd765Drives* d) {
 		f->load = f->command[2] >> 1;
 		return;
 	case 0x04:
-		f->st3 = absent(f, d) ? f->command[1] & 7 : (uint8_t) ((f->command[1] & 7) | (d->heads[n] > 1 ? 0x08 : 0) |
+		f->st3 = absent(f, d) ? f->command[1] & 7 : (uint8_t) ((f->command[1] & 7) | (d->heads[n] > 1 && (d->disk[n] || !d->wired) ? 0x08 : 0) |
 			(d->heads[n] && !f->drives[n].cylinder ? 0x10 : 0) | (ready(f, d, n) ? 0x20 : 0) | (d->heads[n] && (d->protect[n] || !d->disk[n]) ? 0x40 : 0));
 		f->result[0] = f->st3;
 		tell(f, 1);
@@ -926,7 +935,7 @@ void upd765Run(struct Upd765* f, const struct Upd765Drives* d, uint32_t time) {
 		if (f->phase == PHASE_EXECUTION) {
 			if (!ready(f, d, unit(f))) {
 				finish(f, ST0_ABNORMAL | ST0_NOT_READY);
-			} else if (d->disk[unit(f)]) {      // (else no index hole comes by either, and it waits until it's reset)
+			} else if (turns(f, d, unit(f))) {
 				part = runTransfer(f, d, part);
 				f->given |= f->request != REQUEST_NONE;
 				f->loaded = ticks(f, d, 16u * (f->unload ? f->unload : 16));

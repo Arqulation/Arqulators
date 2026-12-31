@@ -25,7 +25,8 @@ struct Upd765Drives {
 	bool four;                  // both of the chip's drive-select lines are wired, so units 2 and 3 are drives that aren't
 	                            // there. Without it only the first is, and they're drives 0 and 1 again
 	bool unpolled;              // the chip isn't told when a drive becomes ready or stops being, so it reports no change of that
-	bool forced;                // the machine holds the chip's ready line, so that any drive looks ready, with a disk or without
+	bool wired;                 // the chip's READY pin is wired on, not to the drives: one that's there is always ready, and with
+	                            // no disk in it, or its motor stopped, a command waits for the index hole. TWO SIDE is the disk's
 	bool quick;                 // not as the machine is: its waits, for the motor, the head and the wanted sector to
 	                            // come round, take a sixteenth of their time. A sector's bytes come at their own pace
 	uint32_t clock;             // the chip's, in Hz (4 MHz for double density): its step and head times go by it

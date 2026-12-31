@@ -31,6 +31,8 @@
 // The keyboard's default keys, and the buttons' names (NULL for those the core doesn't use), in
 // libretro's order, then the stick keys when app.cmake gives them.
 #define APP_KEYS @APP_KEY_LIST@
+// 1 when they play the buttons also while the keyboard types on a computer.
+#define APP_KEYS_TYPING @APP_KEYS_TYPING@
 #define APP_STICK_KEYS @APP_STICK_KEYS@
 #define APP_BUTTON_NAMES @APP_BUTTON_NAME_LIST@
 // The order the buttons are listed in, by libretro's numbers.

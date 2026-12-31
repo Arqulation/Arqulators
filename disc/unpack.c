@@ -245,7 +245,7 @@ static void makeFolders(const char* path, size_t from) {
 }
 
 bool unpackToFolder(const char* zip, const char* folder, char* image, size_t imageSize, char* error, size_t errorSize) {
-	static const char* const kinds[] = { ".m3u", ".cue", ".ccd", ".mds", ".chd", ".pbp", ".ecm", ".iso" };
+	static const char* const kinds[] = { ".m3u", ".cue", ".ccd", ".mds", ".chd", ".pbp", ".gdi", ".cdi", ".ecm", ".iso" };
 	struct Packed a;
 	if (!packedOpen(&a, zip)) {
 		snprintf(error, errorSize, "can't read the archive");
@@ -395,7 +395,7 @@ void unpackFreeMemory(void) {
 }
 
 bool unpackToMemory(const char* zip, uint64_t limit, char* image, size_t imageSize, char* error, size_t errorSize, uint64_t* used) {
-	static const char* const kinds[] = { ".m3u", ".cue", ".ccd", ".mds", ".pbp", ".ecm", ".iso" };
+	static const char* const kinds[] = { ".m3u", ".cue", ".ccd", ".mds", ".pbp", ".gdi", ".cdi", ".ecm", ".iso" };
 	struct Packed a;
 	error[0] = image[0] = 0;
 	if (!packedOpen(&a, zip)) {

@@ -363,6 +363,22 @@ static bool sectorsTrack(struct ArqDisk* d, struct ArqDiskTrack* t, unsigned cyl
 
 // --- .dsk, the CPC's and Spectrum +3's
 
+static bool cpcHeaderAt(const struct ArqDisk* d, size_t at) {
+	return at + 0x100 <= d->size && !memcmp(d->file + at, "Track-Info", 10);
+}
+
+// The older kind has one size for all its tracks. In some files that's only the first's, and the others are as long as their sectors
+static size_t cpcOldSize(const struct ArqDisk* d, size_t at) {
+	size_t const size = get16(d->file + 0x32);
+	if (cpcHeaderAt(d, at) && !cpcHeaderAt(d, at + size)) {
+		size_t const own = 0x100 + (size_t) d->file[at + 0x15] * (128u << (d->file[at + 0x14] & 7));
+		if (cpcHeaderAt(d, at + own) || at + own == d->size) {
+			return own;
+		}
+	}
+	return size;
+}
+
 // Where a track's block is in the file, or 0
 static size_t cpcBlock(const struct ArqDisk* d, unsigned track, size_t* size) {
 	size_t at = 0x100;
@@ -370,7 +386,7 @@ static size_t cpcBlock(const struct ArqDisk* d, unsigned track, size_t* size) {
 		if (d->extended && 0x34 + i >= 0x100) {
 			return 0;
 		}
-		*size = d->extended ? (size_t) d->file[0x34 + i] << 8 : get16(d->file + 0x32);
+		*size = d->extended ? (size_t) d->file[0x34 + i] << 8 : cpcOldSize(d, at);
 		if (i < track) {
 			at += *size;
 		}
