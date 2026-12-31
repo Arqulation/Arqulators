@@ -150,7 +150,7 @@ static bool carveStretch(struct Jit* jit, bool fromHot) {
 }
 
 // After a flush, compiling starts in a new stretch.
-void gbBackendReset(struct Jit* jit) {
+static void backendReset(struct Jit* jit) {
 	jit->markCount = 0;
 	jit->freshNext = jit->codeNext;
 	jit->hotEnd = NULL;
@@ -170,7 +170,7 @@ static void abandon(struct Compiler* c) {
 static bool backendCompileHere(struct Jit*, struct Block*, struct Inst*, int);
 
 // Counts the bytes each part took.
-bool gbBackendCompile(struct Jit* jit, struct Block* block, struct Inst* insts, int count) {
+static bool backendCompile(struct Jit* jit, struct Block* block, struct Inst* insts, int count) {
 	codeMemWrite();
 	if (!backendCompileHere(jit, block, insts, count)) {
 		codeMemRun();

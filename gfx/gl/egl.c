@@ -41,7 +41,6 @@ struct GfxEgl {
 	EGLDisplay (*eglGetDisplay)(void*);
 	EGLDisplay (*eglGetPlatformDisplayEXT)(EGLenum, void*, const EGLint*);
 	EGLBoolean (*eglInitialize)(EGLDisplay, EGLint*, EGLint*);
-	EGLBoolean (*eglTerminate)(EGLDisplay);
 	EGLBoolean (*eglBindAPI)(EGLenum);
 	EGLenum (*eglQueryAPI)(void);
 	EGLContext (*eglGetCurrentContext)(void);
@@ -84,7 +83,7 @@ static bool loadEgl(struct GfxEgl* g, char* error, size_t errorSize) {
 	}
 	*(void**) &g->eglGetProcAddress = dlsym(g->egl, "eglGetProcAddress");
 	(void) LOAD(eglGetPlatformDisplayEXT);
-	if (!(LOAD(eglGetDisplay) && LOAD(eglInitialize) && LOAD(eglTerminate) && LOAD(eglBindAPI) && LOAD(eglQueryAPI) && LOAD(eglGetCurrentContext) &&
+	if (!(LOAD(eglGetDisplay) && LOAD(eglInitialize) && LOAD(eglBindAPI) && LOAD(eglQueryAPI) && LOAD(eglGetCurrentContext) &&
 	      LOAD(eglGetCurrentDisplay) && LOAD(eglQueryContext) && LOAD(eglChooseConfig) && LOAD(eglCreateContext) && LOAD(eglCreatePbufferSurface) &&
 	      LOAD(eglMakeCurrent) && LOAD(eglDestroyContext) && LOAD(eglDestroySurface) && LOAD(eglQueryString))) {
 		snprintf(error, errorSize, "an incomplete libEGL");
@@ -155,6 +154,9 @@ struct GfxEgl* gfxEglCreate(bool debug, char* error, size_t errorSize) {
 		return failed(g);
 	}
 	g->gles = dlopen("libGLESv2.so.2", RTLD_NOW | RTLD_LOCAL);
+	if (!g->gles) {
+		g->gles = dlopen("libGLESv2.so", RTLD_NOW | RTLD_LOCAL);
+	}
 	g->api = EGL_OPENGL_ES_API;
 	char const* clientExtensions = g->eglQueryString(NULL, EGL_EXTENSIONS);
 	bool const surfaceless = g->eglGetPlatformDisplayEXT && clientExtensions && strstr(clientExtensions, "EGL_MESA_platform_surfaceless");
@@ -163,11 +165,8 @@ struct GfxEgl* gfxEglCreate(bool debug, char* error, size_t errorSize) {
 		if (!display || !g->eglInitialize(display, NULL, NULL)) {
 			continue;
 		}
-		if (makeContext(g, display, debug)) {
-			g->display = display;
-		} else {
-			g->eglTerminate(display);
-		}
+		g->display = display;
+		makeContext(g, display, debug);
 	}
 	if (!g->context) {
 		snprintf(error, errorSize, "no GLES 3.0 context from EGL");
@@ -264,15 +263,16 @@ void gfxEglDestroy(struct GfxEgl* g) {
 	if (g->surface) {
 		g->eglDestroySurface(g->display, g->surface);
 	}
-	// A shared context's display is the frontend's.
-	if (g->display && !g->shared) {
-		g->eglTerminate(g->display);
-	}
-	if (g->gles) {
-		dlclose(g->gles);
-	}
-	if (g->egl) {
-		dlclose(g->egl);
+	// The display is never ended: EGL has one of a kind for the whole process, so that would take the
+	// context of a frontend using it too. An initialized one keeps its libraries, but for the frontend's own,
+	// which it keeps itself. The next context finds the display as it is.
+	if (g->shared || !g->display) {
+		if (g->gles) {
+			dlclose(g->gles);
+		}
+		if (g->egl) {
+			dlclose(g->egl);
+		}
 	}
 	free(g);
 }

@@ -433,6 +433,36 @@ static void amstrad(unsigned type) {
 	check("but as the added lines begin", c.vsync && c.adjusting, 1);
 }
 
+// A sync asked for where one ends: a line of one character, all of it a sync's
+static void endless(unsigned type) {
+	struct Mc6845 c;
+	mc6845Power(&c, type);
+	for (unsigned r = 0; r < 16; r++) {
+		set(&c, r, firmware[r]);
+	}
+	toVsync(&c);
+	set(&c, 0, 0);
+	set(&c, 2, 0);
+	set(&c, 3, 1);
+	for (unsigned i = 0; i < 100; i++) {
+		mc6845Step(&c);
+	}
+	unsigned on = 0, again = 0;
+	for (unsigned i = 0; i < 160; i++) {
+		mc6845Step(&c);
+		on += c.hsync != 0;
+		again += c.hsync == 2;
+	}
+	check("characters in a sync that begins where it ends", on, type ? 160 : 80);
+	check("where the machine sees it begin again", again, type == MC6845_UM6845R ? 10 : 0);
+	// With one that isn't asked for there, it ends
+	set(&c, 2, 5);
+	for (unsigned i = 0; i < 20; i++) {
+		mc6845Step(&c);
+	}
+	check("and it ends", c.hsync, 0);
+}
+
 int main(void) {
 	hitachi();
 	umc();
@@ -440,6 +470,7 @@ int main(void) {
 	amstrad(MC6845_AMS40489);
 	amstrad(MC6845_AMS40226);
 	for (unsigned type = 0; type < MC6845_TYPES; type++) {
+		endless(type);
 		struct Mc6845 c;
 		mc6845Power(&c, type);
 		for (unsigned r = 0; r < 16; r++) {
@@ -478,12 +509,14 @@ int main(void) {
 		set(&c, 0, 13);
 		set(&c, 2, 5);
 		to(&c, 9, 0, 0);
+		// Each ends where the next would begin: that one's lost on Hitachi's, so every other line has one. On the others it goes on
+		// until its count comes round, 16 later, and the next is a line after that: 30 characters of 42
 		unsigned most = 0;
-		for (int i = 0; i < 28; i++) {
-			most += c.hsync;
+		for (int i = 0; i < 84; i++) {
+			most += c.hsync != 0;
 			mc6845Step(&c);
 		}
-		check("one as long as the line", most, 28);
+		check("one as long as the line", most, type ? 60 : 42);
 		set(&c, 0, 63);
 		set(&c, 2, 46);
 		set(&c, 5, 6);

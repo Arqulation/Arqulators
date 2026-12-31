@@ -21,6 +21,16 @@ struct Track {
 
 static void* openTrack(const char* path, uint32_t track) {
 	struct Disc* disc = discOpen(path);
+	size_t length = strlen(path);
+	if (!disc && length > 4 && !strcmp(path + length - 4, ".cue")) {
+		// cheevos.c's name for a PC Engine disc of another kind: its own, and .cue
+		char* own = strdup(path);
+		if (own) {
+			own[length - 4] = 0;
+			disc = discOpen(own);
+			free(own);
+		}
+	}
 	if (!disc) return NULL;
 	struct Toc toc;
 	discToc(disc, &toc);

@@ -11,7 +11,8 @@
 // A on the right, B below, X above, Y on the left, L2 above L and R2 above R, the D-pad and the
 // buttons a little below half-way, where thumbs rest, the sticks below them and further in, and L3
 // and R3 in the lower corners. In a window taller than wide they sit a little higher, the sticks
-// clear of Select and Start at the bottom middle. A tap at the top middle shows the menu button on
+// clear of Select and Start at the bottom middle. A button beside the top middle opens the
+// core's own keyboard, while it has one. A tap at the top middle shows the menu button on
 // any touch screen, with the controls or without them.
 
 #include "frontend.h"
@@ -60,10 +61,31 @@ struct Control {
 	float x, y, w, h;
 };
 
-enum { MENU = -1, CONTROLS = 16 };
+enum { MENU = -1, KEYBOARD = -2, CONTROLS = 17 };
 // The menu button slides down from the top after a tap near it, and back up a while later.
 enum { MENU_SHOWN_MS = 3000, MENU_SLIDE_MS = 220 };
 static Uint32 menuShownUntil;
+// While the core has its keyboard on the picture of a wide window, what would cover the keys is away, and Select and Start (one of which
+// often closes it), L3 and R3 are above it; the keyboard is at most three fifths of the picture. Only a keyboard asks for
+// a second finger, and it does so every frame it's open.
+enum { TYPING_MS = 250 };
+static Uint32 typingUntil;
+static bool typing;
+
+// With the core's keyboard at the top of the picture, all that's the other way up.
+static Uint32 topUntil;
+
+void touchTypingAtTop(void) {
+	topUntil = SDL_GetTicks() + TYPING_MS;
+}
+
+static bool keysAtTop(int width, int height) {
+	return typing && width > height && topUntil && !SDL_TICKS_PASSED(SDL_GetTicks(), topUntil);
+}
+
+void touchTyping(void) {
+	typingUntil = SDL_GetTicks() + TYPING_MS;
+}
 
 static int layout(struct Control out[CONTROLS], int width, int height) {
 	float const s = (float) SDL_min(width, height), lift = height > width ? 0.08f * s : 0;
@@ -84,11 +106,26 @@ static int layout(struct Control out[CONTROLS], int width, int height) {
 		{ ROUND, SDL_CONTROLLER_BUTTON_RIGHTSTICK, "R3", width - 0.065f * s, height - 0.065f * s, click, click },
 		{ PILL, SDL_CONTROLLER_BUTTON_BACK, "Select", width / 2.0f - 0.10f * s, height - 0.05f * s, smallW, smallH },
 		{ PILL, SDL_CONTROLLER_BUTTON_START, "Start", width / 2.0f + 0.10f * s, height - 0.05f * s, smallW, smallH },
+		{ PILL, KEYBOARD, NULL, width / 2.0f + 0.13f * s, 0.07f * s, coreKeyboard() ? 0.13f * s : 0, 0.08f * s },
 		{ STICK, 0, NULL, stickX, stickY, stick, stick },
 		{ STICK, 1, NULL, width - stickX, stickY, stick, stick },
 		{ ROUND, MENU, NULL, width / 2.0f, 0.07f * s, 0.06f * s, 0.06f * s },
 	};
 	memcpy(out, c, sizeof(c));
+	for (int i = 0; i < CONTROLS && typing && width > height; ++i) {
+		int const b = out[i].button;
+		if (out[i].shape == CROSS || out[i].shape == STICK || (out[i].shape == ROUND && b >= 0 && b <= SDL_CONTROLLER_BUTTON_Y)) {
+			out[i].w = out[i].h = 0;
+		} else if (b == SDL_CONTROLLER_BUTTON_BACK || b == SDL_CONTROLLER_BUTTON_START || b == SDL_CONTROLLER_BUTTON_LEFTSTICK ||
+		           b == SDL_CONTROLLER_BUTTON_RIGHTSTICK) {
+			out[i].y = under + 0.12f * s;
+		}
+	}
+	if (keysAtTop(width, height)) {
+		for (int i = 0; i < CONTROLS; ++i) {
+			out[i].y = height - out[i].y;
+		}
+	}
 	return CONTROLS;
 }
 
@@ -115,7 +152,7 @@ static void pressedAt(const struct Control* c, float x, float y, bool out[HELD])
 		}
 		break;
 	case PILL:
-		if (fabsf(dx) < c->w * 0.65f && fabsf(dy) < c->h * 0.62f) {
+		if (c->button >= 0 && fabsf(dx) < c->w * 0.65f && fabsf(dy) < c->h * 0.62f) {
 			out[c->button] = true;
 		}
 		break;
@@ -152,6 +189,14 @@ static void release(void) {
 		for (int b = 0; b < HELD; ++b) {
 			press(b, false);
 		}
+	}
+}
+
+static void typingCheck(void) {
+	bool const open = typingUntil && !SDL_TICKS_PASSED(SDL_GetTicks(), typingUntil);
+	if (open != typing) {   // (what a finger held is somewhere else now)
+		typing = open;
+		release();
 	}
 }
 
@@ -285,15 +330,22 @@ bool touchEvent(const SDL_Event* event) {
 		pointers[0].down = pointers[1].down = false;
 		return false;
 	}
+	typingCheck();
 	int width, height;
 	drawSize(&width, &height);
 	float const x = event->tfinger.x * width, y = event->tfinger.y * height;
 	struct Control controls[CONTROLS];
 	layout(controls, width, height);
+	// Beside it, while the core has a keyboard to open, the button for that.
+	struct Control const* const keys = &controls[CONTROLS - 4];
+	if (event->type == SDL_FINGERDOWN && joystick && keys->w && fabsf(x - keys->x) < keys->w * 0.6f && fabsf(y - keys->y) < keys->h * 0.8f) {
+		coreKeyboardToggle();
+		return true;
+	}
 	// The top middle, between the shoulder buttons: a tap shows the menu button, and another while
 	// it shows opens the menu.
-	float const s = (float) SDL_min(width, height);
-	if (event->type == SDL_FINGERDOWN && y < 0.16f * s && x > 0.34f * s && x < width - 0.34f * s) {
+	float const s = (float) SDL_min(width, height), in = keysAtTop(width, height) ? height - y : y;
+	if (event->type == SDL_FINGERDOWN && in < 0.16f * s && x > 0.34f * s && x < width - 0.34f * s) {
 		if (SDL_TICKS_PASSED(SDL_GetTicks(), menuShownUntil)) {
 			menuShownUntil = SDL_GetTicks() + MENU_SHOWN_MS;
 		} else {
@@ -447,6 +499,7 @@ void touchDraw(void) {
 	if (!overGame()) {
 		return;
 	}
+	typingCheck();
 	int width, height;
 	drawSize(&width, &height);
 	struct Control controls[CONTROLS];
@@ -455,7 +508,7 @@ void touchDraw(void) {
 	float const e = SDL_max(1.5f, SDL_min(width, height) * 0.004f);
 	for (int i = 0; i < CONTROLS; ++i) {
 		struct Control const* c = &controls[i];
-		if (!joystick && c->button != MENU) {
+		if (!c->w || (!joystick && c->button != MENU)) {
 			continue;
 		}
 		if (c->shape == CROSS) {
@@ -500,11 +553,19 @@ void touchDraw(void) {
 			}
 			float const in = (float) (now - (menuShownUntil - MENU_SHOWN_MS)) / MENU_SLIDE_MS, out = (float) (menuShownUntil - now) / MENU_SLIDE_MS;
 			float const t = 1 - SDL_min(1.0f, SDL_min(in, out)), eased = t * t * t;
-			float const size = c->w * 1.4f, y = c->y - eased * (c->y + size);
+			float const size = c->w * 1.4f, y = keysAtTop(width, height) ? c->y + eased * (height - c->y + size) : c->y - eased * (c->y + size);
 			drawShape(c->x, y, size, size, up, edge, e);
 			for (int k = -1; k <= 1; ++k) {
 				fillRectF(c->x - c->w * 0.34f, y + k * c->h * 0.25f - c->h * 0.055f, c->w * 0.68f, c->h * 0.11f, text);
 			}
+		} else if (c->button == KEYBOARD) {
+			// Two rows of keys and a space bar.
+			drawShape(c->x, c->y, c->w, c->h, up, edge, e);
+			float const key = c->h * 0.13f, gap = c->h * 0.24f;
+			for (int k = 0; k < 10; ++k) {
+				fillRectF(c->x + (k % 5 - 2) * gap - key / 2, c->y + (k / 5 - 1) * gap - key / 2, key, key, text);
+			}
+			fillRectF(c->x - gap - key / 2, c->y + gap - key / 2, 2 * gap + key, key, text);
 		} else {
 			drawShape(c->x, c->y, c->w, c->h, held[c->button] ? down : up, edge, e);
 			label(c->label, c->x, c->y, (int) (c->h * (c->shape == ROUND && c->label[1] ? 0.4f : c->shape == ROUND ? 0.5f : 0.55f)), text);

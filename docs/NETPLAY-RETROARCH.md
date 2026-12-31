@@ -84,6 +84,10 @@ stricter, as a different version or game desyncs at once:
   in the game's folder, the game list's folder, each system's folder and the Games folder, and only
   takes a file whose CRC is the host's; otherwise it asks the player to choose their copy, as for the
   app's own host.
+- For a core that reads its game's file itself, the app takes the file's CRC, as RetroArch does, but gives 0,
+  unknown, for a disc's image, an archive and a file over 64 MiB, which RetroArch reads through. Such a core
+  may write to its file (a disk), and a `.cue` and a `.chd` can be the same disc, so there a CRC that differs
+  doesn't settle it: the same name without the extension is the same game, and so is the copy the player chose.
 
 **SYNC** is the frame the session is at, the client's number, each port's device, each port's share mode
 and clients (a bitmap by client number), the client's name, and the game's save. The host is client 0;
@@ -126,7 +130,7 @@ for the host's state once, until it comes. `STALL`, `PAUSE` and `RESUME` hold th
 **Devices.** RetroArch's `INPUT` carries each port as its device class has it: a joypad 1 word (the
 RetroPad buttons, which are the app's), analog 3 words (buttons, then each stick's x and y), mouse and
 light gun 2, keyboard 5. The app's sticks go only with an analog port (or a protocol 8 analog joypad),
-and touch never goes; in a session with RetroArch the app's own pads carry exactly that much, so every
+the keys only with a keyboard port, the mouse only with a mouse port, and touch and light guns never go; in a session with RetroArch the app's own pads carry exactly that much, so every
 device runs the same frames. A port the core gives no device list is a joypad.
 
 **Core options.** RetroArch's protocol carries no core options, while the app's own host sends its

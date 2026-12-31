@@ -24,8 +24,14 @@
 #define SH2_FETCH_MAP(c, A) SH7095_FastMap[(A) >> SH7095_EXT_MAP_GRAN_BITS]
 #endif
 
+// The table that map is in, for compiled code to read (by A >> SH7095_EXT_MAP_GRAN_BITS): a machine whose
+// own map is another table, the same for both CPUs, names it.
+#ifndef SH2_FETCH_TABLE
+#define SH2_FETCH_TABLE SH7095_FastMap
+#endif
+
 // An instruction V fetched at A from the cache's data array, as the CPU executes it: a machine whose
-// CPU decrypts its program as it fetches has its own in sh2config.h (the interpreter's only).
+// CPU decrypts its program as it fetches has its own in sh2config.h.
 #ifndef SH2_FETCH_ARRAY
 #define SH2_FETCH_ARRAY(c, A, V) (V)
 #endif
@@ -261,7 +267,8 @@ struct Sh2 {
 	void* jit_page;   // x21 while switched out
 	void* jit_mat;    // writes its pipeline state if both go back to C while it's switched out
 	void* jit_back;   // where its code goes on after the other CPU's turn
-	// Turbo's slave, back in C at its turn's end: where its code goes on if nothing changes first (these).
+	// Turbo's slave and either of Fast's, back in C at a turn's end or for an event: where its code goes on if
+	// nothing changes first (these).
 	void* jit_again;
 	uint32_t jit_again_pc, jit_again_id, jit_again_if;
 	int32_t jit_again_ts;
@@ -316,6 +323,10 @@ void sh2StepSlave(void);
 void sh2StepCpu(struct Sh2* c);
 bool sh2HaltSkip(struct Sh2* c, int32_t until);
 int32_t sh2RunSlice(const int32_t* next_event_ts);
+#ifdef SH2_QUICK
+// The quick loop where the recompiler is off, in Fast and Turbo (false: a step at a time there too).
+extern bool sh2QuickOn;
+#endif
 // Parking the slave and skipping the master in wait loops (on by default; exact either way), and how
 // much it did: loops found and turns skipped per CPU, slave steps run to bring it up to date.
 extern bool sh2IdleOn;
@@ -330,10 +341,40 @@ void sh2SlaveSettle(void);
 // could make go wrong is brought back to what the CPU itself leaves (sh2.c loadedCheck()).
 void sh2StateAction(struct Sh2* c, SH2_STATE* sm, bool load);
 
-// The recompiler's RAM (sh2config.h SH2_JIT_RAM): area 3, from 0x06000000, 1 << SH2_JIT_RAM_BITS bytes
-// mirrored over it.
+// SDRAM's clocks: a line read, a write, and from a write to when it takes the next. The Saturn's, unless
+// the machine has its own (sh2config.h).
+#ifndef SH2_SDRAM_READ
+#define SH2_SDRAM_READ 7
+#define SH2_SDRAM_WRITE 2
+#define SH2_SDRAM_RECOVERY 2
+#endif
+
+// The recompiler's RAM (sh2config.h SH2_JIT_RAM): 1 << SH2_JIT_RAM_BITS bytes from SH2_JIT_RAM_BASE,
+// mirrored over the 1 << SH2_JIT_RAM_AREA bytes there. Area 3 where a machine doesn't say otherwise.
+#ifndef SH2_JIT_RAM_BASE
+#define SH2_JIT_RAM_BASE 0x06000000u
+#define SH2_JIT_RAM_AREA 25
+#elif defined(SH2_JIT_RAM_STORES)
+#error "SH2_JIT_RAM_STORES is for a RAM in area 3"
+#endif
+// (Those stores count a synchronous DRAM's clocks, and the bus's idle cycles.)
+#if defined(SH2_JIT_RAM_STORES) && (defined(SH2_RAM_SYNCHRONOUS) || defined(SH2_BUS_IDLES))
+#error "SH2_JIT_RAM_STORES is for a synchronous DRAM"
+#endif
 #define SH2_JIT_RAM_MASK ((1u << SH2_JIT_RAM_BITS) - 1)
-#define SH2_JIT_IN_RAM(A) (((A) & 0x07FFFFFF & ~SH2_JIT_RAM_MASK) == 0x06000000)
+#define SH2_JIT_IN_RAM(A) (((A) & 0x07FFFFFF & ~SH2_JIT_RAM_MASK) == SH2_JIT_RAM_BASE)
+#define SH2_JIT_RAM_AT(A) (((A) >> SH2_JIT_RAM_AREA) == (SH2_JIT_RAM_BASE >> SH2_JIT_RAM_AREA))  // (all 32 bits)
+
+// Code that nothing but the machine changes, which then calls sh2CodeChanged() (A: the whole address):
+// compiled as it stands, in Fast too.
+#ifndef SH2_CODE_STILL
+#define SH2_CODE_STILL(A) false
+#endif
+// Whether the code map keeps count of the code there: the RAM's, but where a machine doesn't report its
+// own writes to it. (It leaves the RAM out of SH2_CODE, too.)
+#ifndef SH2_JIT_KEPT
+#define SH2_JIT_KEPT(A) SH2_JIT_IN_RAM(A)
+#endif
 #ifdef SH2_RAM_CACHED_PAGE
 #define SH2_RAM_CACHED(A) ((((A) & SH2_JIT_RAM_MASK) >> 8) == SH2_RAM_CACHED_PAGE)
 #else

@@ -276,8 +276,13 @@ struct PageNode {
 };
 enum { RAM_PAGE_SHIFT = 8 };
 
+struct GbJitBackend;
+
 struct Jit {
 	struct GB* gb;
+	const struct GbJitBackend* backend;
+	// Whether the code memory can hold code the host runs.
+	bool executable;
 	uint8_t* code;
 	uint8_t* codeEnd;
 	size_t codeSize;
@@ -458,6 +463,16 @@ uint8_t gbJitPatchField(const struct Inst*);
 // The key a direct jump from a block to target links to, or ~0 where it's looked up as it runs.
 uint32_t gbJitLinkKey(const struct Jit*, const struct Block* from, uint16_t target);
 
+// Where a load in a waiting loop reads: an address in the instruction, or one in BC, DE, HL or
+// FF00 plus C.
+enum {
+	IDLE_FIXED,
+	IDLE_BC,
+	IDLE_DE,
+	IDLE_HL,
+	IDLE_HIGH_C,
+};
+
 // A load a waiting loop makes that is checked as it runs (jit-compile.h's idleExit): where from
 // (IDLE_FIXED and the others), and the address for IDLE_FIXED.
 struct IdleLoad {
@@ -469,12 +484,20 @@ void gbJitNameCode(const void* start, const void* end, const char* name);
 void gbJitNameBlock(const struct Block*, const void* bodyEnd, const void* cold, const void* end);
 
 // Backend
-bool gbBackendInit(struct Jit*);
-bool gbBackendCompile(struct Jit*, struct Block*, struct Inst* insts, int count);
-void gbBackendPatchJump(uint8_t* site, const void* target);
-// Called when the code memory is empty again (at start and after a flush); codeNext is where blocks
-// begin.
-void gbBackendReset(struct Jit*);
+// What makes blocks into something the host can run: the host CPU's own (a64/, a32/ or x64/), which
+// makes code, or the block interpreter (ops/), which any host has.
+struct GbJitBackend {
+	bool (*init)(struct Jit*);
+	bool (*compile)(struct Jit*, struct Block*, struct Inst* insts, int count);
+	void (*patchJump)(uint8_t* site, const void* target);
+	// Called when the code memory is empty again (at start and after a flush); codeNext is where
+	// blocks begin.
+	void (*reset)(struct Jit*);
+};
+#if GB_JIT_NATIVE
+extern const struct GbJitBackend gbNativeBackend;
+#endif
+extern const struct GbJitBackend gbOpsBackend;
 // For jit-layout.h when the code memory is full: here always NULL, and the caller flushes.
 uint8_t* gbJitReclaimSlot(struct Jit*);
 

@@ -25,6 +25,8 @@ struct Upd765Drives {
 	bool four;                  // both of the chip's drive-select lines are wired, so units 2 and 3 are drives that aren't
 	                            // there. Without it only the first is, and they're drives 0 and 1 again
 	bool unpolled;              // the chip isn't told when a drive becomes ready or stops being, so it reports no change of that
+	bool wired;                 // the chip's READY pin is wired on, not to the drives: one that's there is always ready, and with
+	                            // no disk in it, or its motor stopped, a command waits for the index hole. TWO SIDE is the disk's
 	bool quick;                 // not as the machine is: its waits, for the motor, the head and the wanted sector to
 	                            // come round, take a sixteenth of their time. A sector's bytes come at their own pace
 	uint32_t clock;             // the chip's, in Hz (4 MHz for double density): its step and head times go by it
@@ -48,13 +50,13 @@ struct Upd765 {
 	uint32_t wait;              // until the head is down, or the next byte is written
 	uint32_t loaded;            // how long the head stays down
 	struct ArqDiskAt at;
-	uint32_t left;              // bytes of the field to come
+	uint32_t left;              // bytes of the field to come, and before the first, nanoseconds until the chip has set itself up
 	uint32_t moved;             // bytes of it the CPU has had, or given
 	uint32_t cells;             // cells since the last ID, looking for its data
 	uint32_t written;           // where the cells in chunk go
 	uint16_t shift, crc, chunkBytes, segmentLeft;
 	uint8_t motor, phase, step, mode;
-	uint8_t command[9], given, wanted;
+	uint8_t command[9], given, wanted;  // given: its bytes so far, and while it's carried out, whether the chip has set itself up
 	uint8_t result[7], results, told;
 	uint8_t st0, st1, st2, st3;
 	uint8_t stepRate, unload, load;
