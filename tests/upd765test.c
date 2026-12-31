@@ -640,6 +640,39 @@ int main(void) {
 	upd765Read(&f);
 	check("the first byte, and between it and the next", wanted << 8 | upd765Status(&f), 0xF070);
 
+	// A machine with READY wired on: an empty drive still seeks, and what reads it waits until it has a disk
+	open();
+	d.wired = true;
+	d.heads[1] = 2;
+	d.disk[1] = NULL;
+	COMMAND(0x03, 0xD1, 0x02);
+	COMMAND(0x07, 1);
+	for (unsigned i = 0; i < 100; i++) {
+		upd765Run(&f, &d, 1000000);
+	}
+	COMMAND(0x08);
+	check("an empty drive wired ready seeks", result[0], 0x21);
+	COMMAND(0x04, 1);
+	check("and is ready, with no disk that has two sides", result[0] & 0x28, 0x20);
+	static const uint8_t emptyId[] = { 0x4A, 1 };
+	for (unsigned i = 0; i < sizeof(emptyId); i++) {
+		upd765Write(&f, &d, emptyId[i]);
+	}
+	for (unsigned i = 0; i < 20; i++) {
+		upd765Run(&f, &d, ARQ_DISK_TURN / 2);
+	}
+	check("an ID from it is waited for", upd765Status(&f) & 0xD0, 0x50);
+	d.disk[1] = arqDiskOpen(image, sizeof(image));
+	upd765Changed(&f, &d);
+	for (unsigned i = 0; i < 4; i++) {
+		upd765Run(&f, &d, ARQ_DISK_TURN / 2);
+	}
+	check("until there's a disk", upd765Status(&f) & 0xD0, 0xD0);
+	arqDiskClose(d.disk[1]);
+	d.disk[1] = NULL;
+	d.wired = false;
+	arqDiskClose(d.disk[0]);
+	d.disk[0] = NULL;
 	// A spoilt state, its head far behind the disk: what ends there takes no time, and the other drive's seek goes on
 	// at its own pace
 	open();

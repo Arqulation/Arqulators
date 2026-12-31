@@ -48,8 +48,13 @@ static bool absent(const struct Upd765* f, const struct Upd765Drives* d) {
 	return d->four && (f->command[1] & 2);
 }
 
-static bool ready(const struct Upd765* f, const struct Upd765Drives* d, unsigned drive) {
+// A disk turns in the drive, at its speed
+static bool turns(const struct Upd765* f, const struct Upd765Drives* d, unsigned drive) {
 	return f->spinning >= READY_TIME && d->heads[drive] && d->disk[drive];
+}
+
+static bool ready(const struct Upd765* f, const struct Upd765Drives* d, unsigned drive) {
+	return d->wired ? d->heads[drive] != 0 : turns(f, d, drive);
 }
 
 // A drive with one head has it whatever the chip asks for
@@ -688,7 +693,7 @@ static void execute(struct Upd765* f, const struct Upd765Drives* d) {
 		f->load = f->command[2] >> 1;
 		return;
 	case 0x04:
-		f->st3 = absent(f, d) ? f->command[1] & 7 : (uint8_t) ((f->command[1] & 7) | (d->heads[n] > 1 ? 0x08 : 0) |
+		f->st3 = absent(f, d) ? f->command[1] & 7 : (uint8_t) ((f->command[1] & 7) | (d->heads[n] > 1 && (d->disk[n] || !d->wired) ? 0x08 : 0) |
 			(d->heads[n] && !f->drives[n].cylinder ? 0x10 : 0) | (ready(f, d, n) ? 0x20 : 0) | (d->heads[n] && (d->protect[n] || !d->disk[n]) ? 0x40 : 0));
 		f->result[0] = f->st3;
 		tell(f, 1);
@@ -904,7 +909,7 @@ void upd765Run(struct Upd765* f, const struct Upd765Drives* d, uint32_t time) {
 		if (f->phase == PHASE_EXECUTION) {
 			if (!ready(f, d, unit(f))) {
 				finish(f, ST0_ABNORMAL | ST0_NOT_READY);
-			} else {
+			} else if (turns(f, d, unit(f))) {
 				part = runTransfer(f, d, part);
 				f->given |= f->request != REQUEST_NONE;
 				f->loaded = ticks(f, d, 16u * (f->unload ? f->unload : 16));
