@@ -2655,7 +2655,7 @@ static bool coreInputEvent(const SDL_Event* event) {
 			return true;
 		}
 		bool const over = mouseOverPicture(event->button.x, event->button.y);
-		if (down && over && event->button.button == SDL_BUTTON_LEFT && app.loaded && !app.menuOpen && !netRunning() &&
+		if (down && over && event->button.button == SDL_BUTTON_LEFT && app.loaded && !app.menuOpen &&
 		    askedLately(mouseAsked) && SDL_SetRelativeMouseMode(SDL_TRUE) == 0) {
 			mouseCaptured = true;
 			mouseButtons = (uint8_t) (mouseButtons & ~bit);
