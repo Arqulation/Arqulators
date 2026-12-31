@@ -73,18 +73,14 @@ static Uint32 typingUntil;
 static bool typing;
 
 // With the core's keyboard at the top of the picture, all that's the other way up.
+static Uint32 topUntil;
+
+void touchTypingAtTop(void) {
+	topUntil = SDL_GetTicks() + TYPING_MS;
+}
+
 static bool keysAtTop(int width, int height) {
-	if (!typing || width <= height) {
-		return false;
-	}
-	static char const end[] = "_osk_place";
-	for (int i = 0; i < optionCount; ++i) {
-		size_t const length = options[i].key ? strlen(options[i].key) : 0;
-		if (length >= sizeof(end) - 1 && !strcmp(options[i].key + length - (sizeof(end) - 1), end)) {
-			return options[i].value && !strcmp(options[i].value, "top");
-		}
-	}
-	return false;
+	return typing && width > height && topUntil && !SDL_TICKS_PASSED(SDL_GetTicks(), topUntil);
 }
 
 void touchTyping(void) {

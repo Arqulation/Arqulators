@@ -1372,6 +1372,10 @@ static int16_t inputState(unsigned port, unsigned device, unsigned index, unsign
 		uint16_t const bits = netRunning() ? netInput(port, id) : localButtons(port);
 		return (bits >> id) & 1;
 	}
+	if (device == RETRO_DEVICE_KEYBOARD && index == OSK_OPEN_INDEX && id == OSK_TOP_KEY) {
+		touchTypingAtTop();
+		return 0;
+	}
 	if (device == RETRO_DEVICE_KEYBOARD && index == OSK_OPEN_INDEX && id == OSK_OPEN_KEY) {
 		oskAsked = polls ? polls : 1;
 		return netRunning() && netTogether ? netKey(id) : oskPressed();

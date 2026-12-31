@@ -496,6 +496,8 @@ bool motionRead(int sensor, float out[3]);
 void touchUpdate(void);
 // The core has its keyboard on the picture this frame, so the controls keep off it.
 void touchTyping(void);
+// It's at the top of the picture.
+void touchTypingAtTop(void);
 // Whether the device is played by touch alone: Android with no controller connected.
 bool touchOnly(void);
 bool touchEvent(const SDL_Event* event);
