@@ -49,13 +49,13 @@ struct Upd765 {
 	uint32_t wait;              // until the head is down, or the next byte is written
 	uint32_t loaded;            // how long the head stays down
 	struct ArqDiskAt at;
-	uint32_t left;              // bytes of the field to come
+	uint32_t left;              // bytes of the field to come, and before the first, nanoseconds until the chip has set itself up
 	uint32_t moved;             // bytes of it the CPU has had, or given
 	uint32_t cells;             // cells since the last ID, looking for its data
 	uint32_t written;           // where the cells in chunk go
 	uint16_t shift, crc, chunkBytes, segmentLeft;
 	uint8_t motor, phase, step, mode;
-	uint8_t command[9], given, wanted;
+	uint8_t command[9], given, wanted;  // given: its bytes so far, and while it's carried out, whether the chip has set itself up
 	uint8_t result[7], results, told;
 	uint8_t st0, st1, st2, st3;
 	uint8_t stepRate, unload, load;

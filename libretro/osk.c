@@ -209,6 +209,10 @@ static unsigned handStep(unsigned page, unsigned side, unsigned at, unsigned way
 	return at;
 }
 
+static bool isLatched(unsigned key) {
+	return s.latched[key / 8] >> (key % 8) & 1;
+}
+
 static void updateHands(unsigned buttons, unsigned pressed) {
 	unsigned const page = s.page;
 	for (unsigned side = 0; side < 2; side++) {
@@ -226,6 +230,12 @@ static void updateHands(unsigned buttons, unsigned pressed) {
 		unsigned const moving = ways & ~(unsigned) s.handWays[side] ? ways & ~(unsigned) s.handWays[side] : ways;
 		s.handWays[side] = (uint8_t) ways;
 		if (step || (pressed & trigger)) {
+			unsigned const from = s.cursor[page];
+			if (!s.hands && firstKey[page] + from < OSK_KEYS_MOST && isLatched(firstKey[page] + from)) {
+				// (A key the D-pad's highlight holds is its half's thumb's from here, for the same button to let go)
+				struct Place const k = placeOf(page, from);
+				s.hand[k.start + k.end > ACROSS] = (uint8_t) from;
+			}
 			s.hands = 1;
 			if (step) {
 				s.hand[side] = (uint8_t) handStep(page, side, s.hand[side], moving);
@@ -309,10 +319,6 @@ unsigned oskButtons(retro_input_state_t state, unsigned port, bool toggle) {
 		held |= ways << (stick ? OSK_RIGHT_STICK : OSK_LEFT_STICK);
 	}
 	return held;
-}
-
-static bool isLatched(unsigned key) {
-	return s.latched[key / 8] >> (key % 8) & 1;
 }
 
 void oskUpdate(unsigned buttons) {
@@ -624,6 +630,7 @@ struct Canvas {
 // How much of the picture the keys hide, in percent, and what each of the two layers there (the panel, then
 // a key on it) covers of what is under it, of 256
 static unsigned opacity = 75, layer = 128;
+enum { HIGHLIGHT = 164 };   // of 256: how much a highlight's color covers of its key
 
 void oskOpacity(unsigned percent) {
 	opacity = percent < 100 ? percent : 100;
@@ -634,8 +641,8 @@ void oskOpacity(unsigned percent) {
 	}
 }
 
-// Fills over the picture, which shows through as much as the layer lets it
-static void shade(const struct Canvas* c, int x0, int y0, int x1, int y1, uint16_t color) {
+// Fills over what is there, which shows through but for `layer` of 256
+static void shade(const struct Canvas* c, int x0, int y0, int x1, int y1, uint16_t color, unsigned layer) {
 	uint32_t const r = color >> 11, g = color >> 5 & 63, b = color & 31, rest = 256 - layer;
 	uint32_t const r8 = r << 3 | r >> 2, g8 = g << 2 | g >> 4, b8 = b << 3 | b >> 2;
 	for (int y = y0 * c->sy; y < y1 * c->sy; y++) {
@@ -694,18 +701,28 @@ struct Layout {
 };
 enum { TITLE_HEIGHT = 9 };
 
+static bool squarePixels;
+
+void oskSquarePixels(bool square) {
+	squarePixels = square;
+}
+
 static struct Layout layoutOn(unsigned frameWidth, unsigned frameHeight) {
 	// (As many times larger as the picture is than a small one's 256 by 240)
 	struct Layout l = { .sx = (int) (frameWidth + 32) / 256, .sy = (int) (frameHeight + 80) / 240 };
 	l.sx = l.sx ? l.sx : 1;
 	l.sy = l.sy ? l.sy : 1;
+	if (squarePixels) {
+		l.sx = l.sy = l.sx < l.sy ? l.sx : l.sy;
+	}
 	l.width = (int) frameWidth / l.sx;
 	l.height = (int) frameHeight / l.sy;
 	unsigned const page = s.page, n = keysOn(page);
-	// The widest row from edge to edge, but no unit wider than 30 pixels
+	// The widest row from edge to edge, but no unit wider than 30 pixels, or 40 on a wide picture's square ones
 	int const units = pageWidth(page, NULL);
 	int const rows = keyAt(page, n - 1)->row + 1;
-	l.span = l.width - 4 < 30 * units ? l.width - 4 : 30 * units;
+	int const widest = squarePixels ? 40 : 30;
+	l.span = l.width - 4 < widest * units ? l.width - 4 : widest * units;
 	// The rows as high as leaves two fifths of the picture clear, from 24 down to 12 for the big letters;
 	// lower than that only when 12 would cover more than two thirds
 	bool anyBig = false;
@@ -745,6 +762,16 @@ static unsigned keyTouched(int x, int y) {
 	return NONE;
 }
 
+// A highlight's color over a key's own, as one layer: what color that is, and how much it covers
+static uint16_t tinted(uint16_t color, unsigned* covers) {
+	unsigned const key = *covers * (256 - HIGHLIGHT) / 256, all = key + HIGHLIGHT;
+	unsigned const r = ((FACE >> 11) * key + (color >> 11) * HIGHLIGHT) / all;
+	unsigned const g = ((FACE >> 5 & 63) * key + (color >> 5 & 63) * HIGHLIGHT) / all;
+	unsigned const b = ((FACE & 31) * key + (color & 31) * HIGHLIGHT) / all;
+	*covers = all;
+	return (uint16_t) (r << 11 | g << 5 | b);
+}
+
 static unsigned draw(uint16_t* frame, uint32_t* frame32, unsigned frameStride, unsigned frameWidth, unsigned frameHeight) {
 	drawnWidth = frameWidth;
 	drawnHeight = frameHeight;
@@ -758,7 +785,7 @@ static unsigned draw(uint16_t* frame, uint32_t* frame32, unsigned frameStride, u
 	unsigned const n = keysOn(page);
 	// (To the frame's very edges, an odd pixel over included)
 	struct Canvas const whole = { frame, frame32, c.stride, 1, 1 };
-	shade(&whole, 0, top * c.sy, (int) frameWidth, (int) frameHeight, PANEL);
+	shade(&whole, 0, top * c.sy, (int) frameWidth, (int) frameHeight, PANEL, layer);
 	// The title, which of how many pages, and what the buttons do, as many as fit
 	char title[40];
 	size_t length = strlen(pages[page]->title);
@@ -816,7 +843,14 @@ static unsigned draw(uint16_t* frame, uint32_t* frame32, unsigned frameStride, u
 		fill(&c, x0, y1 - thick, x1, y1, edge);
 		fill(&c, x0, y0 + thick, x0 + thick, y1 - thick, edge);
 		fill(&c, x1 - thick, y0 + thick, x1, y1 - thick, edge);
-		(face == FACE ? shade : fill)(&c, x0 + thick, y0 + thick, x1 - thick, y1 - thick, face);
+		// (A highlight tints the key within its solid edge; only a press fills it)
+		if (face == WHITE) {
+			fill(&c, x0 + thick, y0 + thick, x1 - thick, y1 - thick, face);
+		} else {
+			unsigned covers = layer;
+			uint16_t const color = face == FACE ? face : tinted(face, &covers);
+			shade(&c, x0 + thick, y0 + thick, x1 - thick, y1 - thick, color, covers);
+		}
 		char label[LABEL_SIZE];
 		labelIn(label, k->label, layerShown);
 		bool const large = rowHeight >= 12 && fitsBig(label, x1 - x0);

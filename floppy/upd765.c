@@ -649,6 +649,9 @@ static void seek(struct Upd765* f, const struct Upd765Drives* d, bool recalibrat
 	}
 	drive->st0 = (uint8_t) (ST0_SEEK_END | (f->command[1] & 3));
 	drive->target = recalibrate ? 0 : f->command[2];
+	if (!recalibrate) {
+		f->result[3] = drive->target;   // (for a READ ID that reads none)
+	}
 	drive->steps = recalibrate ? 77 : (uint8_t) (drive->target > drive->present ? drive->target - drive->present : drive->present - drive->target);
 	if (recalibrate) {
 		drive->present = 77;
@@ -688,6 +691,10 @@ static void senseInterrupt(struct Upd765* f) {
 	tell(f, 1);
 }
 
+// How long after a command the status tells of its execution. NEC gives no figure. A CPC loader first looks 51 microseconds after
+// its read command and waits for the bit to be off, and some +3 ones wait for it to be on, with time to spare before the first byte.
+enum { SETUP_CLOCKS = 256 };
+
 static void execute(struct Upd765* f, const struct Upd765Drives* d) {
 	static const uint8_t modes[32] = {
 		[0x02] = MODE_READ_TRACK, [0x05] = MODE_WRITE, [0x06] = MODE_READ, [0x09] = MODE_WRITE, [0x0A] = MODE_READ_ID, [0x0C] = MODE_READ,
@@ -713,6 +720,12 @@ static void execute(struct Upd765* f, const struct Upd765Drives* d) {
 	default: break;
 	}
 	f->st1 = f->st2 = 0;
+	f->left = (uint32_t) (SETUP_CLOCKS * 1000000000ull / (d->clock ? d->clock : 4000000));
+	if (code == 0x0A) {
+		// It names no sector, so when it reads no ID it tells the last one told, with the cylinder of any seek done since. Not of
+		// a seek the drive wasn't ready for: some CPC loaders seek and read IDs until one has the cylinder they want, to wait for it
+		memcpy(f->command + ID_C, f->result + 3, 4);
+	}
 	transfer(f, d, modes[code]);
 	if (absent(f, d) || !ready(f, d, n)) {
 		finish(f, ST0_ABNORMAL | ST0_NOT_READY);
@@ -766,7 +779,8 @@ uint8_t upd765Status(const struct Upd765* f) {
 	switch (f->phase) {
 	case PHASE_COMMAND: return (uint8_t) (0x80 | (f->given ? 0x10 : 0) | seeking);
 	case PHASE_RESULT: return (uint8_t) (0xD0 | seeking);
-	default: return (uint8_t) (0x30 | (f->request ? 0x80 : 0) | (f->request == REQUEST_WRITE ? 0 : 0x40) | seeking);
+	// The bit for execution comes on a little after the command, once the chip has set itself up
+	default: return (uint8_t) (0x10 | (f->given ? 0x20 : 0) | (f->request ? 0x80 : 0) | (f->request == REQUEST_WRITE ? 0 : 0x40) | seeking);
 	}
 }
 
@@ -893,6 +907,14 @@ static uint32_t cellsFor(const struct Upd765* f, const struct Upd765Drives* d) {
 }
 
 void upd765Run(struct Upd765* f, const struct Upd765Drives* d, uint32_t time) {
+	if (f->phase == PHASE_EXECUTION && !f->given) {
+		if (f->step == STEP_DATA) {
+			f->given = 1;  // (a state from before this was kept, whose left is bytes)
+		} else {
+			f->left -= f->left < time ? f->left : time;
+			f->given = !f->left;
+		}
+	}
 	time += f->high ? time / 5 : 0;
 	while (time) {
 		// Never past more than one index hole at once
@@ -906,6 +928,7 @@ void upd765Run(struct Upd765* f, const struct Upd765Drives* d, uint32_t time) {
 				finish(f, ST0_ABNORMAL | ST0_NOT_READY);
 			} else if (d->disk[unit(f)]) {      // (else no index hole comes by either, and it waits until it's reset)
 				part = runTransfer(f, d, part);
+				f->given |= f->request != REQUEST_NONE;
 				f->loaded = ticks(f, d, 16u * (f->unload ? f->unload : 16));
 			}
 		} else {

@@ -12,7 +12,8 @@
 //
 //   V810JIT_NAME(x)         x with the machine's prefix
 //   V810JIT_BUS             the machine's type
-//   V810JIT_ENV             the name of the environment variable that turns it off with 0. With STATS, SMALL and DUMP
+//   V810JIT_ENV             the name of the environment variable that turns it off with 0, and with 2 has it make
+//                           operations where it could make code. With STATS, SMALL and DUMP
 //                           after it: 1 tells what it did, 1 gives it little code memory, a folder gets each block's code
 //   V810JIT_CPU(m)          its struct V810*
 //   V810JIT_SLOT(m)         its struct Jit*, as a place to keep it: NULL without one
@@ -248,19 +249,36 @@ static void freeBlock(struct Block* b) {
 	free(b);
 }
 
-static void setLookup(struct Jit* j, uint32_t pc, void* code) {
+// Where a JMP looks for a block. It has any address, also one whose top bits make it look like another's key: with the
+// cache off it looks for an odd number, and blocks for after a load or a store, where no JMP goes, aren't there.
+static bool jumpKey(uint32_t key, uint32_t* look) {
+	uint32_t const variant = (key ^ pcOf(key)) >> 28;
+	*look = key | (variant == VARIANT_UNCACHED);
+	return !variant || variant == VARIANT_UNCACHED;
+}
+
+// What's in a place where no block is: a number that's looked for in another place
+static uint32_t nowhere(uint32_t place) {
+	return place ? 1 : 3;
+}
+
+static void setLookup(struct Jit* j, uint32_t key, void* code) {
+	uint32_t pc;
+	if (!jumpKey(key, &pc)) {
+		return;
+	}
 	struct Lookup* const l = &j->lookup[lookupAt(pc)];
 	if (code) {
 		l->pc = pc;
 		l->code = code;
 	} else if (l->pc == pc) {
-		l->pc = 1; // no address
+		l->pc = nowhere(lookupAt(pc));
 		l->code = NULL;
 	}
 }
 
 static void markPages(struct Jit* j, const struct Block* b) {
-	for (uint32_t a = (b->pc - V810JIT_RAM_AT) >> V810JIT_PAGE; a <= (b->end - 1 - V810JIT_RAM_AT) >> V810JIT_PAGE; a++) {
+	for (uint32_t a = (b->pc - V810JIT_RAM_AT) >> V810JIT_PAGE; a <= (b->seen - 1 - V810JIT_RAM_AT) >> V810JIT_PAGE; a++) {
 		j->map[a] = 1;
 	}
 }
@@ -269,7 +287,7 @@ static bool addPages(struct Jit* j, struct Block* b) {
 	if (!inRam(b->pc)) {
 		return true;
 	}
-	for (uint32_t p = (b->pc - V810JIT_RAM_AT) >> 10; p <= (b->end - 1 - V810JIT_RAM_AT) >> 10; p++) {
+	for (uint32_t p = (b->pc - V810JIT_RAM_AT) >> 10; p <= (b->seen - 1 - V810JIT_RAM_AT) >> 10; p++) {
 		struct PageNode* const n = malloc(sizeof *n);
 		if (!n) {
 			return false;
@@ -293,7 +311,7 @@ static void removeBlock(struct Jit* j, struct Block* b) {
 	}
 	for (struct Link* l = b->incoming; l; l = l->next) {
 		l->to = NULL;
-		backendLink(l->site, l->stub);
+		linkTo(j, l->site, l->stub);
 	}
 	b->incoming = NULL;
 	for (unsigned n = 0; n < b->outs; n++) {
@@ -307,11 +325,11 @@ static void removeBlock(struct Jit* j, struct Block* b) {
 				*at = l->next;
 			}
 			l->to = NULL;
-			backendLink(l->site, l->stub);
+			linkTo(j, l->site, l->stub);
 		}
 	}
 	if (inRam(b->pc) && !b->careful) {
-		for (uint32_t p = (b->pc - V810JIT_RAM_AT) >> 10; p <= (b->end - 1 - V810JIT_RAM_AT) >> 10; p++) {
+		for (uint32_t p = (b->pc - V810JIT_RAM_AT) >> 10; p <= (b->seen - 1 - V810JIT_RAM_AT) >> 10; p++) {
 			for (struct PageNode** at = &j->pages[p]; *at; at = &(*at)->next) {
 				if ((*at)->block == b) {
 					struct PageNode* const gone = *at;
@@ -321,10 +339,10 @@ static void removeBlock(struct Jit* j, struct Block* b) {
 				}
 			}
 		}
-		for (uint32_t a = (b->pc - V810JIT_RAM_AT) >> V810JIT_PAGE; a <= (b->end - 1 - V810JIT_RAM_AT) >> V810JIT_PAGE; a++) {
+		for (uint32_t a = (b->pc - V810JIT_RAM_AT) >> V810JIT_PAGE; a <= (b->seen - 1 - V810JIT_RAM_AT) >> V810JIT_PAGE; a++) {
 			j->map[a] = 0;
 		}
-		for (uint32_t p = (b->pc - V810JIT_RAM_AT) >> 10; p <= (b->end - 1 - V810JIT_RAM_AT) >> 10; p++) {
+		for (uint32_t p = (b->pc - V810JIT_RAM_AT) >> 10; p <= (b->seen - 1 - V810JIT_RAM_AT) >> 10; p++) {
 			for (const struct PageNode* n = j->pages[p]; n; n = n->next) {
 				markPages(j, n->block);
 			}
@@ -415,7 +433,7 @@ static void flush(struct Jit* j) {
 	}
 	memset(j->map, 0, sizeof j->map);
 	for (unsigned n = 0; n < 1u << LOOKUP_BITS; n++) {
-		j->lookup[n] = (struct Lookup) { .pc = 1 };
+		j->lookup[n] = (struct Lookup) { .pc = nowhere(n) };
 	}
 	j->linkCount = j->linkSpare = 0;
 	j->used = 1;
@@ -468,7 +486,7 @@ static struct Block* compile(struct Jit* j, uint32_t key, bool careful) {
 	bool const uncached = (key ^ pc) >> 28 & VARIANT_UNCACHED;
 	// The same code as before, come back
 	for (struct Block* b = *hashOf(j, key); b && !careful; b = b->hashNext) {
-		if (b->key == key && !b->valid && !b->careful && !memcmp(b->bytes, programAt(f, pc), b->end - pc) && b->idle == among(j->idle, b->backAt) &&
+		if (b->key == key && !b->valid && !b->careful && !memcmp(b->bytes, programAt(f, pc), b->seen - pc) && b->idle == among(j->idle, b->backAt) &&
 			(j->trap < b->pc || j->trap >= b->end)) {
 			b->valid = true;
 			j->live[b->stretch] += b->size;
@@ -563,6 +581,7 @@ static struct Block* compile(struct Jit* j, uint32_t key, bool careful) {
 	b->before = (variant == 1) | (variant > 1 ? variant - 1 : 0) << 8;
 #endif
 	b->end = at;
+	b->seen = !ended && V810JIT_SPACE(f, at) >= 2 ? at + 2 : at;
 	b->careful = careful;
 	b->uncached = uncached;
 	b->miss = (uint8_t) perWord;
@@ -584,19 +603,19 @@ static struct Block* compile(struct Jit* j, uint32_t key, bool careful) {
 		}
 #endif
 	}
-	b->bytes = malloc(at - pc);
-	b->out = calloc(links + 2, sizeof *b->out);
+	b->bytes = malloc(b->seen - pc);
+	b->out = calloc((links + 2) * EITHER(j, 1, 2), sizeof *b->out); // (operations have a block's instructions twice)
 	if (!b->bytes || !b->out) {
 		free(b->bytes);
 		free(b->out);
 		free(b);
 		return NULL;
 	}
-	memcpy(b->bytes, programAt(f, pc), at - pc);
+	memcpy(b->bytes, programAt(f, pc), b->seen - pc);
 	for (unsigned tries = 0; ; tries++) {
 		const uint8_t* const hot = j->hot;
 		const uint8_t* const cold = j->cold;
-		if (j->hotEnd - hot >= HOT_ROOM && j->coldEnd - cold >= COLD_ROOM && backendCompile(j, b, in, count, most)) {
+		if (j->hotEnd - hot >= HOT_ROOM && j->coldEnd - cold >= COLD_ROOM && EITHER(j, backendCompile(j, b, in, count, most), opsCompile(j, b, in, count, most))) {
 			b->size = (uint32_t) ((j->hot - hot) + (j->cold - cold));
 			break;
 		}
@@ -646,7 +665,7 @@ void V810JIT_NAME(Written)(V810JIT_BUS* f, uint32_t address, unsigned size) {
 	for (struct PageNode* n = j->pages[(address - V810JIT_RAM_AT) >> 10], *next; n; n = next) {
 		next = n->next;
 		struct Block* const b = n->block;
-		if (address < b->end && address + size > b->pc && memcmp(b->bytes, V810JIT_RAM(f) + (b->pc - V810JIT_RAM_AT), b->end - b->pc)) {
+		if (address < b->seen && address + size > b->pc && memcmp(b->bytes, V810JIT_RAM(f) + (b->pc - V810JIT_RAM_AT), b->seen - b->pc)) {
 			removeBlock(j, b);
 			j->killed = true;
 		}
@@ -660,7 +679,7 @@ void V810JIT_NAME(StateLoaded)(V810JIT_BUS* f) {
 	}
 	for (unsigned n = 0; n < j->used; n++) {
 		for (struct Block* b = j->in[n]; b; b = b->stretchNext) {
-			if (b->valid && !b->careful && inRam(b->pc) && memcmp(b->bytes, V810JIT_RAM(f) + (b->pc - V810JIT_RAM_AT), b->end - b->pc)) {
+			if (b->valid && !b->careful && inRam(b->pc) && memcmp(b->bytes, V810JIT_RAM(f) + (b->pc - V810JIT_RAM_AT), b->seen - b->pc)) {
 				removeBlock(j, b);
 			}
 		}
@@ -684,7 +703,11 @@ static uint64_t settle(struct Jit* j) {
 	return (uint64_t) leave << 32;
 }
 
-static uint64_t jitHelpLoad(V810JIT_BUS* f, uint32_t a, uint32_t kind) {
+// What compiled code calls. Operations call them too, by name: without this they'd be inlined there, and what they
+// call themselves no longer in them, which made the recompiler up to 4% slower
+#define HELPER __attribute__((noinline))
+
+static HELPER uint64_t jitHelpLoad(V810JIT_BUS* f, uint32_t a, uint32_t kind) {
 	struct Jit* const j = V810JIT_SLOT(f);
 #ifdef V810_OWN_BUS
 	unsigned const variant = kind >> 4;
@@ -697,7 +720,7 @@ static uint64_t jitHelpLoad(V810JIT_BUS* f, uint32_t a, uint32_t kind) {
 	return v | settle(j);
 }
 
-static uint64_t jitHelpStore(V810JIT_BUS* f, uint32_t a, uint64_t kindAndValue) {
+static HELPER uint64_t jitHelpStore(V810JIT_BUS* f, uint32_t a, uint64_t kindAndValue) {
 	struct Jit* const j = V810JIT_SLOT(f);
 	unsigned const kind = (unsigned) (kindAndValue >> 32);
 	j->helped[V810JIT_KINDS + kind]++;
@@ -706,7 +729,7 @@ static uint64_t jitHelpStore(V810JIT_BUS* f, uint32_t a, uint64_t kindAndValue) 
 	return settle(j);
 }
 
-static uint64_t jitHelpWritten(V810JIT_BUS* f, uint32_t a, uint32_t size) {
+static HELPER uint64_t jitHelpWritten(V810JIT_BUS* f, uint32_t a, uint32_t size) {
 	struct Jit* const j = V810JIT_SLOT(f);
 	V810JIT_CPU(f)->clock += j->h.info & 0xFFFF;
 	V810JIT_NAME(Written)(f, a, size);
@@ -717,7 +740,7 @@ static uint64_t jitHelpWritten(V810JIT_BUS* f, uint32_t a, uint32_t size) {
 // A word of program that the cache hasn't. ahead: the clocks from where compiled code would leave, which is before the
 // instruction, to when the word is asked for. If something would be due before the block can go on, it's left to the
 // exact processor with nothing done.
-static uint64_t jitHelpMiss(V810JIT_BUS* f, uint32_t a, uint32_t ahead) {
+static HELPER uint64_t jitHelpMiss(V810JIT_BUS* f, uint32_t a, uint32_t ahead) {
 	struct Jit* const j = V810JIT_SLOT(f);
 	struct V810* const c = V810JIT_CPU(f);
 	int32_t const pending = j->h.info & 0xFFFF, need = (int32_t) (j->h.info >> 16);
@@ -742,7 +765,7 @@ static uint64_t jitHelpMiss(V810JIT_BUS* f, uint32_t a, uint32_t ahead) {
 #ifdef V810JIT_PROGRAM
 // The fetches of a run (setRuns), or none of them if something would be due before the block can go on. The run's own
 // clocks are the block's.
-static uint64_t jitHelpRun(V810JIT_BUS* f, uint32_t a, uint64_t run) {
+static HELPER uint64_t jitHelpRun(V810JIT_BUS* f, uint32_t a, uint64_t run) {
 	struct Jit* const j = V810JIT_SLOT(f);
 	struct V810* const c = V810JIT_CPU(f);
 	int32_t const pending = j->h.info & 0xFFFF, need = (int32_t) (j->h.info >> 16);
@@ -760,7 +783,7 @@ static uint64_t jitHelpRun(V810JIT_BUS* f, uint32_t a, uint64_t run) {
 }
 
 // A branch on a condition is taken, with the cache off
-static uint64_t jitHelpJumped(V810JIT_BUS* f, uint32_t a, uint32_t none) {
+static HELPER uint64_t jitHelpJumped(V810JIT_BUS* f, uint32_t a, uint32_t none) {
 	struct Jit* const j = V810JIT_SLOT(f);
 	struct V810* const c = V810JIT_CPU(f);
 	int32_t const pending = j->h.info & 0xFFFF;
@@ -775,24 +798,24 @@ static uint64_t jitHelpJumped(V810JIT_BUS* f, uint32_t a, uint32_t none) {
 #endif
 
 // One instruction that isn't compiled
-static uint64_t jitHelpStep(V810JIT_BUS* f, uint32_t pc, uint32_t next) {
+static HELPER uint64_t jitHelpStep(V810JIT_BUS* f, uint32_t pc, uint32_t next) {
 	struct Jit* const j = V810JIT_SLOT(f);
 	struct V810* const c = V810JIT_CPU(f);
 	c->clock += j->h.info & 0xFFFF;
 	c->pc = pc;
-	c->psw = (c->psw & ~15u) | backendPsw(j->h.flags);
+	c->psw = (c->psw & ~15u) | pswOf(j, j->h.flags);
 	c->loaded = false;
 	c->stored = 0;
 #ifdef V810_OWN_BUS
 	V810JIT_SET_BEFORE(f, j->h.after);
 #endif
 	V810JIT_STEP(f);
-	j->h.flags = backendFlags(c->psw);
+	j->h.flags = flagsOf(j, c->psw);
 	uint64_t const leave = settle(j);
 	if (leave) {
 		return leave;
 	}
-	return c->pc != next ? j->h.room -= j->h.info & 0xFFFF, UINT64_C(1) << 32 : 0;
+	return c->pc != next || oddFlags(j, c->psw) ? j->h.room -= j->h.info & 0xFFFF, UINT64_C(1) << 32 : 0;
 }
 
 // Has every block that ends in a loop's branch compiled again: one may lead into the loop, and others start inside it,
@@ -807,10 +830,10 @@ static void compileLoopAgain(struct Jit* j, uint32_t at, bool idle) {
 	}
 }
 
-static uint64_t jitHelpAgain(V810JIT_BUS* f, uint32_t from) {
+static HELPER uint64_t jitHelpAgain(V810JIT_BUS* f, uint32_t from) {
 	struct Jit* const j = V810JIT_SLOT(f);
 	struct V810* const c = V810JIT_CPU(f);
-	c->psw = (c->psw & ~15u) | backendPsw(j->h.flags);
+	c->psw = (c->psw & ~15u) | pswOf(j, j->h.flags);
 	c->loaded = false;
 	c->stored = 0;
 #ifdef V810_OWN_BUS
@@ -901,7 +924,7 @@ bool V810JIT_NAME(Run)(V810JIT_BUS* f) {
 	if (c->adtre != j->trap) {
 		moveTrap(j, c->adtre);
 	}
-	if (c->halted || c->dead || (c->psw & V810_AE && pc == c->adtre) || !V810JIT_SOURCE(f, pc) || V810JIT_WANTED(f)) {
+	if (c->halted || c->dead || (c->psw & V810_AE && pc == c->adtre) || !V810JIT_SOURCE(f, pc) || V810JIT_WANTED(f) || oddFlags(j, c->psw)) {
 		j->refused[c->halted ? 0 : c->psw & V810_AE ? 6 : !V810JIT_SOURCE(f, pc) ? 7 : 2]++;
 		return false;
 	}
@@ -912,8 +935,10 @@ bool V810JIT_NAME(Run)(V810JIT_BUS* f) {
 	}
 #endif
 	uint32_t const key = KEY_NOW(f, c, pc);
-	struct Lookup const* const l = &j->lookup[lookupAt(key)];
-	void* code = l->pc == key ? l->code : NULL;
+	uint32_t look;
+	bool const looks = jumpKey(key, &look);
+	struct Lookup const* const l = &j->lookup[lookupAt(look)];
+	void* code = looks && l->pc == look ? l->code : NULL;
 	if (!code) {
 		struct Block* b = find(j, key);
 		if (!b) {
@@ -938,14 +963,14 @@ bool V810JIT_NAME(Run)(V810JIT_BUS* f) {
 		j->killed = false;
 		j->h.limit = V810JIT_LIMIT(f);
 		j->h.room = V810JIT_LIMIT(f) - c->clock;
-		j->h.flags = backendFlags(c->psw);
+		j->h.flags = flagsOf(j, c->psw);
 		j->h.link = j->h.raw = 0;
 		j->entries++;
 		j->enter(j->map, code);
 		c->clock = (int32_t) ((uint32_t) j->h.limit - (uint32_t) j->h.room);
 		if (!j->h.raw) {
 			c->pc = j->h.pc;
-			c->psw = (c->psw & ~15u) | backendPsw(j->h.flags);
+			c->psw = (c->psw & ~15u) | pswOf(j, j->h.flags);
 #ifdef V810_OWN_BUS
 			V810JIT_SET_BEFORE(f, j->h.after);
 #else
@@ -978,7 +1003,7 @@ bool V810JIT_NAME(Run)(V810JIT_BUS* f) {
 			way->to = to;
 			way->next = to->incoming;
 			to->incoming = way;
-			backendLink(way->site, to->entry);
+			linkTo(j, way->site, to->entry);
 		}
 		code = to->entry;
 		if (c->clock >= V810JIT_LIMIT(f)) {
@@ -1004,7 +1029,7 @@ bool V810JIT_NAME(Run)(V810JIT_BUS* f) {
 		if (twin) {
 			b->twin = twin;
 			twin->twin = b;
-			backendLink(b->late, twin->entry);
+			linkTo(j, b->late, twin->entry);
 			return true; // to go into it
 		}
 	}
@@ -1031,7 +1056,16 @@ bool V810JIT_NAME(Init)(V810JIT_BUS* f) {
 	for (unsigned n = 0; n < 64; n++) {
 		j->idle[n] = j->notIdle[n] = 1;
 	}
+#if V810JIT_OPS
+	bool ready = false;
+#if V810JIT_NATIVE
+	ready = j->lookup && !(set && *set == '2') && backendInit(j);
+#endif
+	j->ops = !ready;
+	if (!j->lookup || (!ready && !opsInit(j))) {
+#else
 	if (!j->lookup || !backendInit(j)) {
+#endif
 		free(j->lookup);
 		free(j);
 		return false;
@@ -1067,13 +1101,25 @@ void V810JIT_NAME(Free)(V810JIT_BUS* f) {
 		fprintf(stderr, "\n");
 	}
 	flush(j);
-	backendFree(j);
+#if V810JIT_NATIVE
+	if (!j->ops) {
+		backendFree(j);
+	}
+#endif
+	if (j->ops) {
+		free(j->code);
+	}
 	free(j->links);
 	free(j->lookup);
 	free(j);
 	V810JIT_SLOT(f) = NULL;
 }
 
+#if V810JIT_NATIVE
 #include "v810jit-a64.inc"
+#endif
+#if V810JIT_OPS
+#include "v810ops.inc"
+#endif
 
 #endif

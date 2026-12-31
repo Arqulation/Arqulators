@@ -407,6 +407,13 @@ target_link_libraries(gbstatefuzz arqulators-gb)
 add_test(NAME gb-states COMMAND gbstatefuzz 1 1000)
 add_test(NAME gb-states-jit COMMAND gbstatefuzz 1 1000 jit)
 
+# Two of the Game Boy's recompiler, block interpreter and interpreter side by side on a game
+# (tests/gbcorecmp.c); run by hand, there being no game here to run it on.
+add_executable(gbcorecmp gbcorecmp.c)
+set_target_properties(gbcorecmp PROPERTIES C_STANDARD 11)
+target_compile_options(gbcorecmp PRIVATE -Wall -Wextra -O2)
+target_link_libraries(gbcorecmp arqulators-gb)
+
 # Save states for the CPUs from elsewhere (a file, a netplay host): the Z80, 68000, 6502, ARM, SH-2,
 # MCS-48, V30MZ and TLCS-900/H given spoilt states, each brought into range by its Loaded (the SH-2's in
 # sh2StateAction), which must change nothing in a state the CPU saved itself (tests/cpustatefuzz.c).

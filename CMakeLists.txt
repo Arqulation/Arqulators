@@ -432,7 +432,8 @@ set_target_properties(arqulators-atapi PROPERTIES C_STANDARD 11 POSITION_INDEPEN
 target_compile_options(arqulators-atapi PRIVATE -O2 -Wall -Wextra)
 
 # arqGB, the Game Boy and Game Boy Color: arqGBA's, and the Super Game Boy's in arqSNES.
-file(GLOB ARQULATORS_GB_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/gb/*.c ${CMAKE_CURRENT_SOURCE_DIR}/gb/x64/*.c ${CMAKE_CURRENT_SOURCE_DIR}/gb/a64/*.c ${CMAKE_CURRENT_SOURCE_DIR}/gb/a32/*.c)
+file(GLOB ARQULATORS_GB_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/gb/*.c ${CMAKE_CURRENT_SOURCE_DIR}/gb/x64/*.c ${CMAKE_CURRENT_SOURCE_DIR}/gb/a64/*.c ${CMAKE_CURRENT_SOURCE_DIR}/gb/a32/*.c
+	${CMAKE_CURRENT_SOURCE_DIR}/gb/ops/*.c)
 add_library(arqulators-gb STATIC EXCLUDE_FROM_ALL ${ARQULATORS_GB_SOURCES})
 target_include_directories(arqulators-gb PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/gb)
 target_include_directories(arqulators-gb PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/emit)

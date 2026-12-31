@@ -4,7 +4,7 @@
  * Licensed under the GNU General Public License, version 2 or (at your option) any later version: see LICENSE. */
 #include "../jit-internal.h"
 
-#if GB_JIT_BACKEND && defined(__aarch64__)
+#if GB_JIT_NATIVE && defined(__aarch64__)
 
 #include "a64/emit.h"
 #include "codemem.h"
@@ -55,7 +55,7 @@ static void flushCode(void* start, void* end) {
 }
 
 // Points the branch at site somewhere else. This is how blocks are linked.
-void gbBackendPatchJump(uint8_t* site, const void* target) {
+static void backendPatchJump(uint8_t* site, const void* target) {
 	codeMemWrite();
 	patchBranch(site, target);
 	codeMemRun();
@@ -363,7 +363,7 @@ static uint8_t* emitMemRoutine(struct Jit* jit, struct Emitter* e, int kind) {
 	return start;
 }
 
-bool gbBackendInit(struct Jit* jit) {
+static bool backendInit(struct Jit* jit) {
 	struct Emitter e = { .start = jit->codeNext, .p = jit->codeNext, .end = jit->codeEnd };
 	jit->spillRoutine = e.p;
 	emitSpill(&e);
@@ -1659,5 +1659,7 @@ static bool compileInStretch(struct Jit* jit, struct Block* block, struct Inst* 
 	jit->coldNext = e->p;
 	return true;
 }
+
+const struct GbJitBackend gbNativeBackend = { backendInit, backendCompile, backendPatchJump, backendReset };
 
 #endif

@@ -419,9 +419,9 @@ static void emptyEntry(struct Jit* jit, struct LookupEntry* entry) {
 }
 
 // Points jumps into a block that is going away back at their stubs, which look the target up.
-static void unlinkIncoming(struct Block* block) {
+static void unlinkIncoming(struct Jit* jit, struct Block* block) {
 	for (struct Link* link = block->incoming; link; link = link->nextIncoming) {
-		gbBackendPatchJump(link->site, link->stub);
+		jit->backend->patchJump(link->site, link->stub);
 		link->to = NULL;
 	}
 	block->incoming = NULL;
@@ -429,13 +429,13 @@ static void unlinkIncoming(struct Block* block) {
 
 // Also takes a block that is going away off the lists of the blocks it jumps to, its exits pointed
 // back at their stubs so that a revived block links afresh.
-static void removeOutgoing(struct Block* block) {
+static void removeOutgoing(struct Jit* jit, struct Block* block) {
 	for (int i = 0; i < block->outCount; ++i) {
 		struct Link* link = &block->out[i];
 		if (!link->to) {
 			continue;
 		}
-		gbBackendPatchJump(link->site, link->stub);
+		jit->backend->patchJump(link->site, link->stub);
 		struct Link** prev = &link->to->incoming;
 		while (*prev && *prev != link) {
 			prev = &(*prev)->nextIncoming;
@@ -454,8 +454,8 @@ static void removeBlock(struct Jit* jit, struct Block* block) {
 		return;
 	}
 	block->valid = false;
-	unlinkIncoming(block);
-	removeOutgoing(block);
+	unlinkIncoming(jit, block);
+	removeOutgoing(jit, block);
 	if (block->twin) {
 		removeBlock(jit, block->twin);
 		block->twin->parent = NULL;
@@ -829,7 +829,7 @@ void gbJitFlush(struct GB* gb) {
 	jit->flushRequested = false;
 	jit->coldLeft = 0;
 	noteMap(jit);
-	gbBackendReset(jit);
+	jit->backend->reset(jit);
 }
 
 // EI is compiled when the instruction after it is in the same block (gbJitHelperEi), compiled as
@@ -948,7 +948,7 @@ static struct Block* compileBlock(struct GB* gb, uint32_t key, struct Block* par
 		block->entries = calloc(count, sizeof(*block->entries));
 	}
 	block->idleHead = !careful && gbJitIsIdleHead(jit, key);
-	if (!gbBackendCompile(jit, block, insts, count)) {
+	if (!jit->backend->compile(jit, block, insts, count)) {
 		free(block->entries);
 		free(block);
 		*full = true;
@@ -1037,7 +1037,7 @@ static void linkExit(struct Jit* jit, struct Link* link, struct Block* target) {
 	link->to = target;
 	link->nextIncoming = target->incoming;
 	target->incoming = link;
-	gbBackendPatchJump(link->site, link->careful ? target->entries[link->index] : target->entry);
+	jit->backend->patchJump(link->site, link->careful ? target->entries[link->index] : target->entry);
 }
 
 // Called from compiled code.
@@ -1947,6 +1947,39 @@ static void printStats(const struct Jit* jit) {
 	        (unsigned long long) jit->hramCompiles);
 }
 
+static const struct GbJitBackend* chooseBackend(const struct Jit* jit) {
+#if GB_JIT_NATIVE
+	if (jit->executable && jit->gb->jitBlocks != GB_BLOCKS_ALWAYS) {
+		return &gbNativeBackend;
+	}
+#endif
+	(void) jit;
+	return &gbOpsBackend;
+}
+
+// Lays the empty code memory out for the backend to use, what its blocks share first.
+static void startBackend(struct Jit* jit) {
+	jit->backend = chooseBackend(jit);
+	jit->codeNext = jit->code;
+	codeMemWrite();
+	jit->backend->init(jit);
+	codeMemRun();
+	// Blocks start on a slot's boundary past the shared routines.
+	jit->codeStart = jit->code + (((size_t) (jit->codeNext - jit->code) + JIT_SLOT - 1) & ~(size_t) (JIT_SLOT - 1));
+	jit->codeNext = jit->codeStart;
+	emptyLookup(jit);
+	jit->backend->reset(jit);
+}
+
+void gbJitSetBlocks(struct GB* gb, enum GBBlocks when) {
+	gb->jitBlocks = (uint8_t) when;
+	if (gb->jit && gb->jit->backend != chooseBackend(gb->jit)) {
+		gbJitFlush(gb);
+		startBackend(gb->jit);
+		gbJitStateLoaded(gb);
+	}
+}
+
 bool gbJitInit(struct GB* gb) {
 	readDebugSettings();
 	if (gb->jit) {
@@ -1958,7 +1991,14 @@ bool gbJitInit(struct GB* gb) {
 	}
 	jit->gb = gb;
 	jit->codeSize = CODE_SIZE;
-	void* code = mmap(NULL, jit->codeSize, PROT_READ | PROT_WRITE | PROT_EXEC, CODEMEM_FLAGS, -1, 0);
+	void* code = MAP_FAILED;
+#if GB_JIT_NATIVE
+	code = mmap(NULL, jit->codeSize, PROT_READ | PROT_WRITE | PROT_EXEC, CODEMEM_FLAGS, -1, 0);
+	jit->executable = code != MAP_FAILED;
+#endif
+	if (!jit->executable && gb->jitBlocks != GB_BLOCKS_NEVER) {
+		code = mmap(NULL, jit->codeSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	}
 	jit->lookup = malloc(LOOKUP_SIZE * sizeof(*jit->lookup));
 	jit->markCap = (int) (jit->codeSize >> 20) * MARKS_PER_MIB;
 	jit->marks = calloc((size_t) jit->markCap, sizeof(*jit->marks));
@@ -1979,15 +2019,8 @@ bool gbJitInit(struct GB* gb) {
 	gb->jitCode = jit->codeMap;
 	notePageKeys(gb);
 	gb->jitInterpret = false;
-	codeMemWrite();
-	gbBackendInit(jit);
-	codeMemRun();
-	// Blocks start on a slot's boundary past the shared routines.
-	jit->codeStart = jit->code + (((size_t) (jit->codeNext - jit->code) + JIT_SLOT - 1) & ~(size_t) (JIT_SLOT - 1));
-	jit->codeNext = jit->codeStart;
-	emptyLookup(jit);
+	startBackend(jit);
 	noteMap(jit);
-	gbBackendReset(jit);
 	gbJitStateLoaded(gb);
 	return true;
 }

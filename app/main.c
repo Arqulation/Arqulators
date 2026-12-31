@@ -2598,6 +2598,10 @@ static bool typingEvent(const SDL_Event* event) {
 		return false;
 	}
 	if (!SDL_IsTextInputActive()) {
+#ifdef __ANDROID__
+		// Only for a real keyboard's text: Android's own keys would come up over the game.
+		SDL_SetHint(SDL_HINT_ENABLE_SCREEN_KEYBOARD, "0");
+#endif
 		SDL_StartTextInput();
 	}
 	switch (event->type) {

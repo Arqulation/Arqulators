@@ -158,6 +158,7 @@ struct Sector {
 	bool noise;                  // all of its data is weak (but its first bytes, in FM)
 	bool cut;                    // its data runs on into whatever comes next on the track
 	uint32_t after;              // bytes stored past its end: the gap after it
+	const uint8_t* gap2;         // the 22 bytes between its ID and its data, where they're known
 };
 
 static uint32_t sectorCells(const struct Sector* s, uint32_t gap3) {
@@ -225,6 +226,28 @@ static void cutLong(struct Sector* sectors, unsigned count, uint32_t room) {
 	}
 }
 
+// A protected track of short sectors whose IDs give longer sizes: each one's data, as it was read, goes on through the next
+// sectors. On the track goes what comes before the next one's ID, found in the data, so the IDs are as far apart as they were.
+static void cutNested(struct Sector* sectors, unsigned count) {
+	for (unsigned i = 0; i + 1 < count; i++) {
+		struct Sector* const s = &sectors[i];
+		for (uint32_t b = 12; s->data && b + 8 <= s->size; b++) {
+			if (isId(s->data + b, &sectors[i + 1])) {
+				// (The gap after that ID may have something written in it, which this one's CRC covers)
+				static const uint8_t mark[3] = { 0xA1, 0xA1, 0xA1 };
+				uint32_t const gap = b + 10, data = gap + 22 + 12;
+				if (data + 3 <= s->size && !memcmp(s->data + data, mark, 3)) {
+					sectors[i + 1].gap2 = s->data + gap;
+				}
+				s->size = b - 12;
+				s->copies = 1;
+				s->after = 0;
+				s->cut = true;
+			}
+		}
+	}
+}
+
 static bool ibmTrack(struct ArqDiskTrack* t, struct Sector* sectors, unsigned count, uint32_t gap3, uint32_t turn) {
 	enum { HEADER = 16 * (80 + 12 + 4 + 50), SHORT = 16 * 10 };
 	// What's stored past a sector's end may go on through the next one's ID, which is laid down on its own
@@ -247,6 +270,10 @@ static bool ibmTrack(struct ArqDiskTrack* t, struct Sector* sectors, unsigned co
 		}
 	}
 	uint32_t need = trackCells(sectors, count, gap3);
+	if (need + SHORT > turn) {
+		cutNested(sectors, count);
+		need = trackCells(sectors, count, gap3);
+	}
 	if (count && sectors[count - 1].data && need + SHORT > turn) {
 		// What's stored past the last sector may go on through the index hole, into the track's start
 		struct Sector* const last = &sectors[count - 1];
@@ -282,7 +309,9 @@ static bool ibmTrack(struct ArqDiskTrack* t, struct Sector* sectors, unsigned co
 			mfm(&w, s->id[b]);
 		}
 		endCrc(&w, s->badId);
-		fill(&w, 0x4E, 22);
+		for (int b = 0; b < 22; b++) {
+			mfm(&w, s->gap2 ? s->gap2[b] : 0x4E);
+		}
 		if (!s->data) {
 			fill(&w, 0x4E, gap3);
 			continue;

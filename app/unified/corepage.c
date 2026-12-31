@@ -47,8 +47,10 @@ struct Build {
 };
 static struct Build have[CORES_MAX];
 
-// What an update check found, for the cores whose digest is another.
+// What an update check found, for the cores whose digest is another, and where each file is.
+enum { URL_SIZE = 512 };
 static struct Build newer[CORES_MAX];
+static char newerUrl[CORES_MAX][URL_SIZE];
 
 // The work: none, running, or done.
 enum { IDLE, RUNNING, DONE };
@@ -200,14 +202,8 @@ static bool ask(const struct Core* core, int channel, struct Build* build, char*
 	return found || fail(channel == NIGHTLY ? "its nightly has no build for this device" : "its release has no build for this device", core);
 }
 
-static bool fetch(const struct Core* core, int channel) {
-	struct Build build;
-	char url[512], zip[FILE_SIZE], fresh[FILE_SIZE], path[FILE_SIZE], inside[FILE_SIZE + 80];
-	if (!ask(core, channel, &build, url, sizeof(url))) {
-		return false;
-	}
-	corePath(zip, sizeof(zip), core, ".zip");
-	corePath(fresh, sizeof(fresh), core, ".new");
+// Downloads a build's file, and checks it's the one GitHub lists.
+static bool download(const struct Core* core, const struct Build* build, const char* url, const char* zip) {
 	if (httpDownload(url, zip) != 200) {
 		unlink(zip);
 		return fail("the download failed", core);
@@ -219,9 +215,37 @@ static bool fetch(const struct Core* core, int channel) {
 		arqSha256Hex(packed, size, digest);
 	}
 	free(packed);
-	if (strcmp(digest, build.digest)) {
+	if (strcmp(digest, build->digest)) {
 		unlink(zip);
 		return fail("the download is damaged", core);
+	}
+	return true;
+}
+
+static bool hasNewer(int i) {
+	return newer[i].digest[0] && have[i].digest[0] && newer[i].channel == have[i].channel && strcmp(newer[i].digest, have[i].digest);
+}
+
+static bool fetch(const struct Core* core, int channel) {
+	struct Build build;
+	char url[URL_SIZE], zip[FILE_SIZE], fresh[FILE_SIZE], path[FILE_SIZE], inside[FILE_SIZE + 80];
+	corePath(zip, sizeof(zip), core, ".zip");
+	corePath(fresh, sizeof(fresh), core, ".new");
+	// GitHub answers 60 questions an hour, two for each emulator if an update asked again what the check
+	// just did. Only when that file has since been replaced is it asked.
+	int const i = indexOf(core);
+	bool got = false;
+	if (hasNewer(i) && newer[i].channel == channel) {
+		build = newer[i];
+		got = download(core, &build, newerUrl[i], zip);
+	}
+	if (!got) {
+		char before[sizeof(problem)];
+		memcpy(before, problem, sizeof(before));
+		if (!ask(core, channel, &build, url, sizeof(url)) || !download(core, &build, url, zip)) {
+			return false;
+		}
+		memcpy(problem, before, sizeof(before));
 	}
 	void* data = NULL;
 	int64_t length = 0;
@@ -259,9 +283,10 @@ static int work(void* unused) {
 		const struct Core* const core = &cores[jobs[i].core];
 		if (checking) {
 			struct Build build;
-			char url[512];
+			char url[URL_SIZE];
 			if (ask(core, jobs[i].channel, &build, url, sizeof(url))) {
 				newer[jobs[i].core] = build;
+				memcpy(newerUrl[jobs[i].core], url, sizeof(url));
 				++jobsDone;
 			}
 		} else {
@@ -297,10 +322,6 @@ static void start(bool check) {
 		return;
 	}
 	SDL_DetachThread(thread);
-}
-
-static bool hasNewer(int i) {
-	return newer[i].digest[0] && have[i].digest[0] && newer[i].channel == have[i].channel && strcmp(newer[i].digest, have[i].digest);
 }
 
 // "2.7", or a nightly's day.
