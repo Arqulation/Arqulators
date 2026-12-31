@@ -28,6 +28,7 @@
 //   V810_UNCACHED(m, c, a)     adds the clocks of having the halfword of program at a, with the cache off
 //   V810_JUMP_CLOCKS(m, c)     what a branch that's taken or a jump takes
 //   V810_SYSTEM_CLOCKS         what LDSR and STSR take
+//   V810_PIR                   the processor's own number, which programs can read (0x8100 unless given)
 //   V810_MORE(m, c, op, low)   for a V810 with instructions of its own: asked about opcodes 16, 1B and 1E (low is 0),
 //                              and about every 3E first (low is the second halfword). True if it was one: then
 //                              it did it, and moved c->pc and c->clock on.
@@ -53,6 +54,9 @@
 #define V810_SYSTEM_CLOCKS 1
 #endif
 
+#ifndef V810_PIR
+#define V810_PIR 0x8100
+#endif
 #ifndef V810_AGAIN
 #define V810_AGAIN(m, c, from) ((void) 0)
 #endif
@@ -443,7 +447,7 @@ static uint32_t V810_NAME(StoreSystem)(const struct V810* c, unsigned n) {
 	case 3: return c->fepsw;
 	case 4: return c->ecr;
 	case 5: return c->psw;
-	case 6: return 0x8100;
+	case 6: return V810_PIR;
 	case 7: return 0xE0;
 	case 24: return c->chcw;
 	case 25: return c->adtre;

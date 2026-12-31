@@ -72,6 +72,21 @@ enum { TYPING_MS = 250 };
 static Uint32 typingUntil;
 static bool typing;
 
+// With the core's keyboard at the top of the picture, all that's the other way up.
+static bool keysAtTop(int width, int height) {
+	if (!typing || width <= height) {
+		return false;
+	}
+	static char const end[] = "_osk_place";
+	for (int i = 0; i < optionCount; ++i) {
+		size_t const length = options[i].key ? strlen(options[i].key) : 0;
+		if (length >= sizeof(end) - 1 && !strcmp(options[i].key + length - (sizeof(end) - 1), end)) {
+			return options[i].value && !strcmp(options[i].value, "top");
+		}
+	}
+	return false;
+}
+
 void touchTyping(void) {
 	typingUntil = SDL_GetTicks() + TYPING_MS;
 }
@@ -108,6 +123,11 @@ static int layout(struct Control out[CONTROLS], int width, int height) {
 		} else if (b == SDL_CONTROLLER_BUTTON_BACK || b == SDL_CONTROLLER_BUTTON_START || b == SDL_CONTROLLER_BUTTON_LEFTSTICK ||
 		           b == SDL_CONTROLLER_BUTTON_RIGHTSTICK) {
 			out[i].y = under + 0.12f * s;
+		}
+	}
+	if (keysAtTop(width, height)) {
+		for (int i = 0; i < CONTROLS; ++i) {
+			out[i].y = height - out[i].y;
 		}
 	}
 	return CONTROLS;
@@ -328,8 +348,8 @@ bool touchEvent(const SDL_Event* event) {
 	}
 	// The top middle, between the shoulder buttons: a tap shows the menu button, and another while
 	// it shows opens the menu.
-	float const s = (float) SDL_min(width, height);
-	if (event->type == SDL_FINGERDOWN && y < 0.16f * s && x > 0.34f * s && x < width - 0.34f * s) {
+	float const s = (float) SDL_min(width, height), in = keysAtTop(width, height) ? height - y : y;
+	if (event->type == SDL_FINGERDOWN && in < 0.16f * s && x > 0.34f * s && x < width - 0.34f * s) {
 		if (SDL_TICKS_PASSED(SDL_GetTicks(), menuShownUntil)) {
 			menuShownUntil = SDL_GetTicks() + MENU_SHOWN_MS;
 		} else {
@@ -537,7 +557,7 @@ void touchDraw(void) {
 			}
 			float const in = (float) (now - (menuShownUntil - MENU_SHOWN_MS)) / MENU_SLIDE_MS, out = (float) (menuShownUntil - now) / MENU_SLIDE_MS;
 			float const t = 1 - SDL_min(1.0f, SDL_min(in, out)), eased = t * t * t;
-			float const size = c->w * 1.4f, y = c->y - eased * (c->y + size);
+			float const size = c->w * 1.4f, y = keysAtTop(width, height) ? c->y + eased * (height - c->y + size) : c->y - eased * (c->y + size);
 			drawShape(c->x, y, size, size, up, edge, e);
 			for (int k = -1; k <= 1; ++k) {
 				fillRectF(c->x - c->w * 0.34f, y + k * c->h * 0.25f - c->h * 0.055f, c->w * 0.68f, c->h * 0.11f, text);
