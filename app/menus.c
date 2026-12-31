@@ -100,6 +100,15 @@ static bool gameFile(const char* name) {
 	return false;
 }
 
+// Load Game's help, with the archives that the app lists: a disc too big to unpack into memory has none.
+static const char* loadGameHelp(void) {
+	bool const zip = gameFile(".zip"), sevenZip = gameFile(".7z");
+	return zip && sevenZip ? "Finds a game in your folders; zip and 7z archives open too."
+	     : zip ? "Finds a game in your folders; zip archives open too."
+	     : sevenZip ? "Finds a game in your folders; 7z archives open too."
+	     : "Finds a game in your folders.";
+}
+
 static bool listedGame(const char* name) {
 #ifdef APP_UNIFIED
 	// A system's folder lists what its emulator opens: not a disc's tracks, which are another's cartridges.
@@ -1667,7 +1676,9 @@ static void choosePortDevice(int port, int delta) {
 	}
 	settings.portDevices[port] = types[wrap(at, delta ? delta : 1, (int) count)].id;
 	settingsWrite();
-	if (app.loaded) {
+	if (netKeepsPorts()) {
+		osd("The new device is plugged in when the session ends");
+	} else if (app.loaded) {
 		portDevicesGive();
 	}
 }
@@ -2589,7 +2600,7 @@ static void generalTab(void) {
 		helpFor("The games played lately, newest first.");
 	}
 	addItem("Load Game...", openBrowser, 0);
-	helpFor("Finds a game in your folders; zip and 7z archives open too.");
+	helpFor(loadGameHelp());
 	addTogether();
 #ifdef APP_UNIFIED
 	addCores();
@@ -2618,7 +2629,7 @@ static void gameTab(void) {
 	if (!app.loaded) {
 		addInfo("No game loaded", "");
 		addItem("Load Game...", openBrowser, 0);
-		helpFor("Finds a game in your folders; zip and 7z archives open too.");
+		helpFor(loadGameHelp());
 		return;
 	}
 	addHeader(app.gameName);

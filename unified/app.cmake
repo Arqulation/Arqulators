@@ -9,7 +9,7 @@
 set(APP_ID arqulators)
 set(APP_NAME Arqulators)
 set(APP_WORDMARK ARQULATORS)
-set(APP_ACCENT Blue)
+set(APP_ACCENT White)
 set(APP_JAVA_PACKAGE org.arqulators.app)
 set(APP_JAVA_CLASS Arqulators)
 set(APP_VERSION 0.1)

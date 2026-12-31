@@ -123,6 +123,8 @@ bool chunkRoom(bool move);
 extern int32_t Turn;
 extern bool Lean;
 extern bool Ic;
+// Fast and Turbo: how a CPU goes on hangs on nothing a saved state doesn't hold, such as what was compiled before.
+#define STEADY (SH2_MODE == SH2_MODE_FAST || SH2_MODE == SH2_MODE_TURBO)
 extern const int32_t* NextEvent;
 extern const uint8_t* Decode;
 extern uint64_t StatBlocks, StatRuns, StatInstrs, StatFlushes, StatBytes, StatHotBytes, StatDrops;

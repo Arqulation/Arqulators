@@ -6,7 +6,8 @@
 # Licensed under the GNU General Public License, version 2 or (at your option) any later version: see LICENSE.
 
 # package.sh [emulator]: makes build-appimage/<name>-x86_64.AppImage and <name>-aarch64.AppImage
-# from what build.sh built, with the emulator's app/icon.png.
+# from what build.sh built, with the emulator's app/icon.png, and the
+# licenses of the app's fonts and those its app.cmake lists in usr/share/licenses.
 set -e
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "${1:-$here/../../..}" && pwd)
@@ -18,12 +19,19 @@ cmake -DDESCRIPTOR="$app/app.cmake" -DOUT="$out/app.sh" -P "$here/../describe.cm
 . "$out/app.sh"
 cmake -DDESCRIPTOR="$app/app.cmake" -DIN="$here/app.desktop.in" -DOUT="$out/$APP_ID.desktop" -P "$here/../describe.cmake"
 cp "$([ "$app" = "$root" ] && echo "$root/app" || echo "$app")/icon.png" "$out/$APP_ID.png"
+rm -rf "$out/licenses"
+mkdir -p "$out/licenses"
+cp "$here/../../LICENSES/OFL-1.1.txt" "$out/licenses/"
+for file in $APP_LICENSES; do
+	cp "$app/$file" "$out/licenses/"
+done
 docker build -q -t arqulators-appimage "$here" > /dev/null
 docker run --rm -u "$(id -u):$(id -g)" -v "$out:/out" -w /out -e APP_ID="$APP_ID" -e APP_NAME="$APP_NAME" arqulators-appimage sh -c '
 	set -e
 	for arch in x86_64 aarch64; do
 		rm -rf AppDir-$arch
-		mkdir -p AppDir-$arch/usr/bin AppDir-$arch/usr/share/applications AppDir-$arch/usr/share/icons/hicolor/256x256/apps
+		mkdir -p AppDir-$arch/usr/bin AppDir-$arch/usr/share/applications AppDir-$arch/usr/share/icons/hicolor/256x256/apps AppDir-$arch/usr/share/licenses
+		cp -r licenses AppDir-$arch/usr/share/licenses/$APP_ID
 		cp $arch/$APP_ID AppDir-$arch/usr/bin/
 		cp $APP_ID.desktop AppDir-$arch/usr/share/applications/
 		cp $APP_ID.png AppDir-$arch/usr/share/icons/hicolor/256x256/apps/

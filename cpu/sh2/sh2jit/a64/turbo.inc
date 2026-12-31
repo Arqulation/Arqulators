@@ -2,7 +2,9 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  *
- * Turbo's compiled code with the SH-2's registers in AArch64 registers (backend.c includes this).
+ * Turbo's compiled code with the SH-2's registers in AArch64 registers (backend.c includes this). Fast's
+ * has the registers the same way, and its register instructions; its memory accesses and timing are
+ * backend.c's.
  *
  * Within a block, a register the code uses is loaded once and written back where something else may
  * look at it: before a helper that needs it, at an exit, at the other CPU's turn and where the block
@@ -23,7 +25,7 @@ static const uint32_t GuestOff[GUESTS] = {
 	OFF(GBR), OFF(PR), OFF(MACH), OFF(MACL), OFF(SR), 0,
 };
 
-// The registers given out, the last two only in a block that doesn't read its instructions as it runs
+// The registers given out, RPAGE and RSNAP only in a block that doesn't read its instructions as it runs
 // (their address, and whether one had changed). x0-x2, x9-x12, x15-x17 and x30 stay free for the code
 // between.
 #if defined(__x86_64__)
@@ -31,6 +33,13 @@ static const uint8_t RegPool[] = { 3, REP, 4, 5, 6, 7, 8, 13, 14, RPAGE, RSNAP }
 #else
 static const uint8_t RegPool[] = { 3, 4, 5, 6, 7, 8, 13, 14, REP, RPAGE, RSNAP };
 #endif
+
+// Those of them that aren't free in this block. (Fast's code looks for exceptions and changed instructions at
+// each boundary.)
+static uint32_t regsHeld(bool noFetch)
+{
+	return Lean && noFetch ? 0 : 1u << RPAGE | 1u << RSNAP | (Lean ? 0 : 1u << REP);
+}
 
 // (R0 is the first field of struct Sh2.)
 static int guestAt(uint32_t off)
@@ -131,6 +140,13 @@ static unsigned regsKeep(struct Ctx* x)
 	return x->nsnaps++;
 }
 
+// After regsStore, before a helper: what they were in is given up, constants stay known.
+static void regsDrop(struct Regs* r)
+{
+	memset(r->host, -1, sizeof(r->host));
+	r->dirty = 0;
+}
+
 // ---- On the main path
 
 static void hostFree(struct Ctx* x, unsigned g)
@@ -174,8 +190,8 @@ static int hostFor(struct Ctx* x, unsigned g)
 			taken |= 1u << r->host[i];
 		}
 	}
-	const unsigned pool = sizeof(RegPool) - (x->noFetch ? 0 : 2);
-	for (unsigned i = 0; i < pool; i++) {
+	taken |= regsHeld(x->noFetch);
+	for (unsigned i = 0; i < sizeof(RegPool); i++) {
 		if (!(taken & (1u << RegPool[i]))) {
 			return r->host[g] = (int8_t) RegPool[i];
 		}
@@ -352,13 +368,12 @@ static void regsTo(struct Ctx* x, const struct Regs* to)
 // keeping them: those in a register there stay in it, and constants get one if there is one.
 static void regsLoop(struct Regs* r, bool noFetch)
 {
-	const unsigned pool = sizeof(RegPool) - (noFetch ? 0 : 2);
-	uint32_t taken = 0;
+	uint32_t taken = regsHeld(noFetch);
 	for (unsigned g = 0; g < GUESTS; g++) {
 		taken |= r->host[g] >= 0 ? 1u << r->host[g] : 0;
 	}
 	for (unsigned g = 0; g < GUESTS; g++) {
-		for (unsigned i = 0; r->host[g] < 0 && (r->known >> g & 1) && i < pool; i++) {
+		for (unsigned i = 0; r->host[g] < 0 && (r->known >> g & 1) && i < sizeof(RegPool); i++) {
 			if (!(taken >> RegPool[i] & 1)) {
 				r->host[g] = (int8_t) RegPool[i];
 				taken |= 1u << RegPool[i];
@@ -538,7 +553,7 @@ static a64ins* turboSlow(struct Ctx* x, const void* fn, a64ins* const* from, uns
 // Whether a constant address is in the RAM read and written in line.
 static bool turboPlain(uint32_t A, unsigned size)
 {
-	return (A >> 25) == 3 && !(A & (size - 1)) && !SH2_RAM_CACHED(A);
+	return SH2_JIT_RAM_AT(A) && !(A & (size - 1)) && !SH2_RAM_CACHED(A);
 }
 
 static const void* turboFn(unsigned size, bool write, bool data)
@@ -558,11 +573,11 @@ static const void* turboFn(unsigned size, bool write, bool data)
 static a64ins* turboRange(struct Ctx* x, unsigned size, bool write, int ea)
 {
 	struct A64* const e = &x->e;
-	a64_eor_w_imm(e, 9, ea, 0x06000000);
+	a64_eor_w_imm(e, 9, ea, SH2_JIT_RAM_BASE);
 #ifdef SH2_RAM_CACHED_PAGE
 	if (!write) {
 		a64_ubfm_w(e, 10, 9, 8, SH2_JIT_RAM_BITS - 1);
-		a64_tst_w_imm(e, 9, 0xFE000000 | (size - 1));
+		a64_tst_w_imm(e, 9, ~0u << SH2_JIT_RAM_AREA | (size - 1));
 		a64_ccmp_w_imm(e, 10, SH2_RAM_CACHED_PAGE, 4, A64_EQ);
 		a64ins* const slow = (a64_bcond)(e, A64_EQ);
 		a64_ubfm_w(e, 9, 9, 0, SH2_JIT_RAM_BITS - 1);
@@ -570,7 +585,7 @@ static a64ins* turboRange(struct Ctx* x, unsigned size, bool write, int ea)
 	}
 #endif
 	(void) write;
-	a64_tst_w_imm(e, 9, 0xFE000000 | (size - 1));
+	a64_tst_w_imm(e, 9, ~0u << SH2_JIT_RAM_AREA | (size - 1));
 	a64ins* const slow = (a64_bcond)(e, A64_NE);
 	a64_ubfm_w(e, 9, 9, 0, SH2_JIT_RAM_BITS - 1);
 	return slow;

@@ -412,8 +412,30 @@ target_link_libraries(gbstatefuzz arqulators-gb)
 add_test(NAME gb-states COMMAND gbstatefuzz 1 1000)
 add_test(NAME gb-states-jit COMMAND gbstatefuzz 1 1000 jit)
 
+# Two of the Game Boy's recompiler, block interpreter and interpreter side by side on a game
+# (tests/gbcorecmp.c); run by hand, there being no game here to run it on.
+add_executable(gbcorecmp gbcorecmp.c)
+set_target_properties(gbcorecmp PROPERTIES C_STANDARD 11)
+target_compile_options(gbcorecmp PRIVATE -Wall -Wextra -O2)
+target_link_libraries(gbcorecmp arqulators-gb)
+
+# The V25 (cpu/nec) beside the V30MZ (cpu/v30), another author's, on the instructions both have: a million random
+# ones from random registers and memory (tests/necfuzz.c).
+add_executable(necfuzz necfuzz.c)
+set_target_properties(necfuzz PROPERTIES C_STANDARD 11)
+target_compile_options(necfuzz PRIVATE -Wall -Wextra -Wno-unused-function -O1)
+target_link_libraries(necfuzz arqulators-nec arqulators-v30)
+add_test(NAME nec-v30 COMMAND necfuzz 1 1000000)
+
+# The 6809 (cpu/m6809) against what Motorola's manuals say of its instructions, their clocks and its interrupts.
+add_executable(m6809test m6809test.c)
+set_target_properties(m6809test PROPERTIES C_STANDARD 11)
+target_compile_options(m6809test PRIVATE -Wall -Wextra -O1)
+target_link_libraries(m6809test arqulators-m6809)
+add_test(NAME m6809 COMMAND m6809test)
+
 # Save states for the CPUs from elsewhere (a file, a netplay host): the Z80, 68000, 6502, ARM, SH-2,
-# MCS-48, V30MZ, TLCS-900/H and 68EC020 given spoilt states, each brought into range by its Loaded (the SH-2's in
+# MCS-48, V30MZ, TLCS-900/H, 68EC020 and uPD7810 given spoilt states, each brought into range by its Loaded (the SH-2's in
 # sh2StateAction), which must change nothing in a state the CPU saved itself (tests/cpustatefuzz.c).
 # Built with -fsanitize=address,undefined in CMAKE_C_FLAGS it also stops at a read past a table, a
 # bool that is neither 0 nor 1, a time that overflows, or a shift or read the random code makes that
@@ -426,7 +448,7 @@ set_target_properties(cpustatefuzz PROPERTIES C_STANDARD 11)
 target_compile_options(cpustatefuzz PRIVATE -Wall -Wextra -Wno-unused-function -O1)
 target_include_directories(cpustatefuzz PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/cpustatefuzz-sh2)
 target_link_libraries(cpustatefuzz arqulators-z80 arqulators-m68k arqulators-m6502 arqulators-arm arqulators-sh2
-	arqulators-mcs48 arqulators-v30 arqulators-tlcs900 arqulators-m68020)
+	arqulators-mcs48 arqulators-v30 arqulators-tlcs900 arqulators-m68020 arqulators-upd7810)
 add_test(NAME cpu-states COMMAND cpustatefuzz 1 300)
 
 # Disc images made to break disc/'s readers (tests/discfuzz.c): too many files in a cue sheet, a track
@@ -445,6 +467,22 @@ add_executable(lhatest lhatest.c)
 set_target_properties(lhatest PROPERTIES C_STANDARD 11)
 target_link_libraries(lhatest arqulators-lha)
 add_test(NAME lha COMMAND lhatest)
+
+# A .gdi and a .cdi in a .7z and a .zip, opened each way (tests/gdarchive.c).
+add_executable(gdarchive gdarchive.c ${CMAKE_CURRENT_SOURCE_DIR}/../disc/gdimage.c)
+set_target_properties(gdarchive PROPERTIES C_STANDARD 11)
+target_compile_options(gdarchive PRIVATE -Wall -Wextra -O1)
+target_link_libraries(gdarchive arqulators-disc)
+file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/gdarchive-files)
+add_test(NAME gd-archives COMMAND gdarchive ${CMAKE_CURRENT_BINARY_DIR}/gdarchive-files)
+
+# Whether a file out of a .zip is what was put in (tests/zipcheck.c).
+add_executable(zipcheck zipcheck.c ${CMAKE_CURRENT_SOURCE_DIR}/../app/zipcheck.c)
+set_target_properties(zipcheck PROPERTIES C_STANDARD 11)
+target_compile_options(zipcheck PRIVATE -Wall -Wextra -O1)
+target_link_libraries(zipcheck arqulators-archive)
+file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/zipcheck-files)
+add_test(NAME zip-damage COMMAND zipcheck ${CMAKE_CURRENT_BINARY_DIR}/zipcheck-files)
 
 # xdelta patches (tests/xdeltafuzz.c): made by xdelta3 3.0.11 from LICENSE, with each compression it
 # reads, applied and compared, then spoilt.

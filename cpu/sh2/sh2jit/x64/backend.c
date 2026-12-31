@@ -63,6 +63,10 @@ static const void* const Helpers[] = {
 	sh2JitFetchWord,
 };
 #define NHELPERS (sizeof(Helpers) / sizeof(Helpers[0]))
+static bool isTurboWrite(const void* fn)
+{
+	return fn == (const void*) sh2TurboWrite8 || fn == (const void*) sh2TurboWrite16 || fn == (const void*) sh2TurboWrite32;
+}
 static uint8_t* StubHelper[2][NHELPERS];
 // Turbo's count and wait loop rounds (sh2JitCount, sh2JitPoll): back with the limit it had.
 static uint8_t* StubRound[2][3];
@@ -358,8 +362,8 @@ void backendStubs(void)
 	toMiss[nMiss++] = xJcc(e, CC_E, NULL);
 	xStoreI(e, 4, CPU_AT(jit_drop), 0);
 	xJmpR(e, RAX);
-	if (Lean) {
-		// (Turbo: a block not in the table, which holds one a slot, is found or compiled from here: leaving
+	if (STEADY) {
+		// (Fast and Turbo: a block not in the table, which holds one a slot, is found or compiled from here: leaving
 		// for it would end the turn early, and so the timing would hang on what had run before.)
 		for (unsigned i = 0; i < nMiss; i++) {
 			patchHere(e, toMiss[i]);
@@ -443,10 +447,10 @@ void backendStubs(void)
 		StubExitMem[w] = e->p;
 		emitWriteBack(e, w);
 		toExit[nExit++] = xJmp(e, NULL);
-		// LinkMiss: the same for a link whose block the table doesn't hold. (Turbo: the Dispatch stub finds or
+		// LinkMiss: the same for a link whose block the table doesn't hold. (Fast and Turbo: the Dispatch stub finds or
 		// compiles it.)
 		StubLinkMiss[w] = StubExitMem[w];
-		if (Lean) {
+		if (STEADY) {
 			StubLinkMiss[w] = e->p;
 			emitWriteBack(e, w);
 			xJmp(e, StubDispatch);
@@ -464,6 +468,15 @@ void backendStubs(void)
 			xCmov(e, CC_G, 4, RAX, R(RCX));
 			xStore(e, 4, M(RDX, 0), RAX);
 			xStoreI(e, 4, CPU_AT(jit_held), 0);
+		}
+		if (STEADY) {
+			xAluI(e, X_CMP, 4, CPU_AT(jit_drop), 0);
+			uint8_t* const none = xJcc(e, CC_E, NULL);
+			xMovRR(e, 8, RDI, RC);
+			xLoad(e, 8, RSI, CPU_AT(jit_back));
+			xMovI64(e, RAX, (uint64_t) (uintptr_t) dropStands);
+			xCallR(e, RAX);
+			patchHere(e, none);
 		}
 		emitReload(e, w);
 		xLoad(e, 4, RSNAP, CPU_AT(jit_snap));
@@ -676,14 +689,34 @@ void backendStubs(void)
 			emitWriteBack(e, w);
 			xMovRR(e, 8, RDI, RC);
 			callC(e, Helpers[h]);
+			if (STEADY) {
+				xAluI(e, X_CMP, 4, CPU_AT(jit_drop), 0);
+				uint8_t* const none = xJcc(e, CC_E, NULL);
+				xLoad(e, 8, RSI, M(RSP, 0));
+				xPush(e, RAX);  // (which aligns the stack)
+				xMovRR(e, 8, RDI, RC);
+				xMovI64(e, RAX, (uint64_t) (uintptr_t) dropStands);
+				xCallR(e, RAX);
+				xPop(e, RAX);
+				patchHere(e, none);
+			}
 			xMovRR(e, 4, RDI, RAX);
 			emitReload(e, w);
 			if (Lean) {
 				// (Turbo's code doesn't wait for a register's load or the pipeline, but what went
 				// through the bus or a chip takes its time: the timestamp on to where the access ends.)
+				// (Not a write of the RAM's over compiled code: it takes what one in line does.)
+				uint8_t* plain = NULL;
+				if (isTurboWrite(Helpers[h])) {
+					xTest(e, 4, R(RDI), RDI);
+					plain = xJcc(e, CC_NE, NULL);
+				}
 				xLoad(e, 4, RCX, CPU_AT(MA_until));
 				xAluRR(e, X_CMP, 4, R(RTS), RCX);
 				xCmov(e, CC_L, 4, RTS, R(RCX));
+				if (plain) {
+					patchHere(e, plain);
+				}
 			}
 			xMovRR(e, 4, RAX, RDI);
 			xRet(e);
@@ -1352,19 +1385,19 @@ static void callHelperCold(struct Ctx* x, const void* fn, uint8_t* const* from, 
 	patchTo(back, x->e.p);
 }
 
-// eax = (esi's bits 31-25 == 3, the RAM) with its alignment for size; then compared with 3.
+// eax = esi's bits from SH2_JIT_RAM_AREA up with its alignment for size; then compared with the RAM's.
 // A page each CPU reads through its own cache goes through the helper's (cachedPageCheck).
 static uint8_t* ramCheck(struct Ctx* x, unsigned size)
 {
 	struct Emitter* e = &x->e;
 	xMovRR(e, 4, RAX, RSI);
 	if (size == 1) {
-		xShiftI(e, X_SHR, 4, R(RAX), 25);
+		xShiftI(e, X_SHR, 4, R(RAX), SH2_JIT_RAM_AREA);
 	} else {
-		xShiftI(e, X_ROR, 4, R(RAX), 25);
-		xAluI(e, X_AND, 4, R(RAX), size == 4 ? 0x1FF : 0xFF);
+		xShiftI(e, X_ROR, 4, R(RAX), SH2_JIT_RAM_AREA);
+		xAluI(e, X_AND, 4, R(RAX), (1 << (32 - SH2_JIT_RAM_AREA + (size == 4 ? 2 : 1))) - 1);
 	}
-	xAluI(e, X_CMP, 4, R(RAX), 3);
+	xAluI(e, X_CMP, 4, R(RAX), SH2_JIT_RAM_BASE >> SH2_JIT_RAM_AREA);
 	return xJcc(e, CC_NE, NULL);
 }
 
@@ -2179,7 +2212,7 @@ static void fetchDynamic(struct Ctx* x, bool forceFill)
 	xTestI(e, 4, R(RDI), SH2_FETCH_OWN);
 	uint8_t* const own = xJcc(e, CC_E, NULL);
 #endif
-	xMovI64(e, RAX, (uintptr_t) SH7095_FastMap);
+	xMovI64(e, RAX, (uintptr_t) SH2_FETCH_TABLE);
 	xMovRR(e, 4, RCX, RDI);
 	xShiftI(e, X_SHR, 4, R(RCX), SH7095_EXT_MAP_GRAN_BITS);
 	xLoad(e, 8, RAX, MI(RAX, RCX, 8, 0));
