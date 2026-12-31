@@ -100,6 +100,10 @@ static bool gameFile(const char* name) {
 	return false;
 }
 
+bool uiGameFile(const char* name) {
+	return gameFile(name);
+}
+
 // Load Game's help, with the archives that the app lists: a disc too big to unpack into memory has none.
 static const char* loadGameHelp(void) {
 	bool const zip = gameFile(".zip"), sevenZip = gameFile(".7z");

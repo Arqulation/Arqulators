@@ -36,6 +36,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include <zlib.h>
+#include <file/file_path.h>
 
 #ifdef __ANDROID__
 #include <jni.h>
@@ -1025,9 +1026,71 @@ static void resetSync(void) {
 	memset(roll.ownChecks, 0xFF, sizeof(roll.ownChecks));
 }
 
-// The loaded game's CRC, to see that every device has the same game.
+// The CRC of a game's file that the core reads itself, as RetroArch has it; 0, unknown, for a disc's image, which would
+// take long to read, for one in an archive, and for what else is big.
+static uint32_t fileCrc(const char* path) {
+	static char known[PATH_SIZE];
+	static struct stat then;
+	static uint32_t crc;
+	static const char* const discs[] = { ".cue", ".ccd", ".mds", ".toc", ".m3u", ".chd", ".iso", ".img", ".pbp", ".gdi", ".cdi", ".ecm", ".cso" };
+	const char* const dot = strrchr(baseName(path), '.');
+	for (size_t i = 0; dot && i < sizeof(discs) / sizeof(*discs); ++i) {
+		if (!strcasecmp(dot, discs[i])) {
+			return 0;
+		}
+	}
+	struct stat info;
+	if (path_is_compressed_file(path) || stat(path, &info) || !S_ISREG(info.st_mode) || info.st_size > 64 << 20) {
+		return 0;
+	}
+	if (!strcmp(known, path) && then.st_size == info.st_size && then.st_mtime == info.st_mtime) {
+		return crc;
+	}
+	FILE* const f = fopen(path, "rb");
+	if (!f) {
+		return 0;
+	}
+	crc = 0;
+	uint8_t part[16384];
+	for (size_t n; (n = fread(part, 1, sizeof(part), f)) > 0;) {
+		crc = (uint32_t) crc32(crc, part, (uInt) n);
+	}
+	fclose(f);
+	snprintf(known, sizeof(known), "%s", path);
+	then = info;
+	return crc;
+}
+
+// The loaded game's CRC, to see that every device has the same game; 0 when it isn't known.
 static uint32_t gameCrc(void) {
-	return app.gameData ? (uint32_t) crc32(0, app.gameData, (uInt) app.gameSize) : 0;
+	return app.gameData ? (uint32_t) crc32(0, app.gameData, (uInt) app.gameSize)
+	     : app.loaded && !app.noCartridge ? fileCrc(app.gamePath) : 0;
+}
+
+// Whether a host's CRC settles that the loaded game is another: not for a file the core reads itself, which it may
+// write to as well (a disk), nor when the host's isn't known.
+static bool anotherByCrc(uint32_t crc) {
+	return app.gameData && crc && gameCrc() != crc;
+}
+
+// How long a file's name is without its extension.
+static size_t stemLength(const char* name) {
+	const char* const dot = strrchr(name, '.');
+	return dot && dot != name ? (size_t) (dot - name) : strlen(name);
+}
+
+// Whether the loaded game is the host's: by its CRC, or, when that can't tell, by its name without the extension, since
+// a .cue and a .chd may be the same disc. With neither, the player's word for it.
+static bool isHostGame(const char* stem, uint32_t crc) {
+	if (!app.loaded || anotherByCrc(crc)) {
+		return false;
+	}
+	const char* const own = baseName(app.gamePath);
+	uint32_t const ownCrc = gameCrc();
+	if (crc && ownCrc == crc) {
+		return true;
+	}
+	return stem[0] ? stemLength(own) == strlen(stem) && !strncmp(own, stem, strlen(stem)) : !crc || !ownCrc;
 }
 
 // Together takes up to the core's link players, Off four and Separate two.
@@ -1569,13 +1632,12 @@ static void cantJoin(int why, const char* game) {
 	sendTo(&connections[0], MSG_CANT_JOIN, message, 1 + length);
 }
 
-// The host's game, beside this device's game or in the game list's folder. The host gives a file's
-// name, never a path.
+// A file found by the host's name for its game, or chosen by the player. The host gives a file's name, never a path.
 static bool tryHostGame(const char* path, uint32_t crc) {
 	loadingForSession = true;
 	bool const loaded = access(path, R_OK) == 0 && loadGame(path);
 	loadingForSession = false;
-	return loaded && gameCrc() == crc;
+	return loaded && !anotherByCrc(crc);
 }
 
 // The host's game by its name in a folder, or in its subfolders depth levels down.
@@ -1603,7 +1665,37 @@ static bool findHostGame(const char* folder, const char* name, uint32_t crc, int
 	return found;
 }
 
+// The same by its name without the extension, as RetroArch names it.
+static bool findHostStem(const char* folder, const char* stem, uint32_t crc, int depth) {
+	DIR* const entries = folder[0] ? opendir(folder) : NULL;
+	struct dirent* entry;
+	bool found = false;
+	while (entries && !found && (entry = readdir(entries))) {
+		char path[FILE_SIZE];
+		snprintf(path, sizeof(path), "%s/%s", folder, entry->d_name);
+		const char* const dot = strrchr(entry->d_name, '.');
+		size_t const length = dot ? (size_t) (dot - entry->d_name) : strlen(entry->d_name);
+		struct stat info;
+		bool const isFolder = entry->d_type == DT_DIR || (entry->d_type == DT_UNKNOWN && !stat(path, &info) && S_ISDIR(info.st_mode));
+		if (entry->d_name[0] == '.') {
+			continue;
+		}
+		if (isFolder) {
+			found = depth > 0 && findHostStem(path, stem, crc, depth - 1);
+		} else if (length == strlen(stem) && !strncmp(entry->d_name, stem, length) && uiGameFile(entry->d_name)) {
+			found = tryHostGame(path, crc);
+		}
+	}
+	if (entries) {
+		closedir(entries);
+	}
+	return found;
+}
+
 static void clientWelcome(const uint8_t* p, size_t size);
+
+// The player chose this device's copy of the host's game, whatever its name.
+static bool pickedGame;
 
 // A file chosen as the host's game: the welcome goes on if it is.
 static bool pickedHostGame(const char* path) {
@@ -1613,7 +1705,9 @@ static bool pickedHostGame(const char* path) {
 	}
 	uint8_t* const welcome = heldWelcome;
 	heldWelcome = NULL;
+	pickedGame = true;
 	clientWelcome(welcome, heldWelcomeSize);
+	pickedGame = false;
 	free(welcome);
 	return true;
 }
@@ -1627,11 +1721,21 @@ static void heldWelcomeLeft(void) {
 	}
 }
 
-// The host's game: the file of its name beside this device's game, in the game list's folder, the
-// systems' folders, or the Games folder and its subfolders, and only if its CRC is the host's game's.
-// The host gives a file's name, never a path.
-static bool loadHostGame(const char* name, uint32_t crc) {
-	if (strchr(name, '/')) {
+// Looks for the host's game beside this device's game, in the game list's folder, the systems' folders, or the Games
+// folder and its subfolders.
+static bool searchHostGame(bool (*find)(const char*, const char*, uint32_t, int), const char* beside, const char* name, uint32_t crc) {
+	bool found = find(beside, name, crc, 0) || find(settings.directory, name, crc, 0);
+	for (int c = 0; c < CONSOLES && !found; ++c) {
+		found = find(consoleDirectories[c], name, crc, 1);
+	}
+	return found || find(gamesDirectory, name, crc, 2);
+}
+
+// The host's game by its file's name, if that's known, or by its name without the extension. For a core that's given its
+// game's data, the CRC has to be the host's too.
+static bool loadHostGame(const char* name, const char* stem, uint32_t crc) {
+	// (a host gives a name, never a path)
+	if (strchr(stem, '/') || (name && strchr(name, '/'))) {
 		return false;
 	}
 	char own[PATH_SIZE], beside[PATH_SIZE];
@@ -1639,11 +1743,8 @@ static bool loadHostGame(const char* name, uint32_t crc) {
 	snprintf(beside, sizeof(beside), "%s", app.gamePath);
 	char* const slash = strrchr(beside, '/');
 	*(slash ? slash : beside) = '\0';
-	bool found = findHostGame(beside, name, crc, 0) || findHostGame(settings.directory, name, crc, 0);
-	for (int c = 0; c < CONSOLES && !found; ++c) {
-		found = findHostGame(consoleDirectories[c], name, crc, 1);
-	}
-	found = found || findHostGame(gamesDirectory, name, crc, 2);
+	bool const found = (name && name[0] && searchHostGame(findHostGame, beside, name, crc)) ||
+	                   (stem[0] && searchHostGame(findHostStem, beside, stem, crc));
 	// None was the host's: this device's own game again, not a file of that name it tried.
 	if (!found && app.loaded && strcmp(app.gamePath, own)) {
 		loadingForSession = true;
@@ -1686,7 +1787,9 @@ static void clientWelcome(const uint8_t* p, size_t size) {
 		netStop();
 		return;
 	}
-	if (netTogether && gameCrc() != get32(p + 4) && !loadHostGame(game, get32(p + 4))) {
+	char stem[NAME_SIZE];
+	snprintf(stem, sizeof(stem), "%.*s", (int) stemLength(game), game);
+	if (netTogether && !pickedGame && !isHostGame(stem, get32(p + 4)) && !loadHostGame(game, stem, get32(p + 4))) {
 		// Not found by its name: the player can choose their copy, under another name.
 		heldWelcome = malloc(size);
 		if (heldWelcome) {
@@ -2648,7 +2751,7 @@ static bool raHostHandle(struct Connection* c, uint32_t command, const uint8_t* 
 		}
 		const char* const why = raInfoDiffers(p);
 		uint32_t const crc = getBe32(p);
-		if (why || (netTogether && crc && gameCrc() && crc != gameCrc())) {
+		if (why || (netTogether && anotherByCrc(crc))) {
 			osd("Netplay: %s can't join from RetroArch: they run %s", c->nickname, why ? why : "another game, or another copy of it");
 			return false;
 		}
@@ -2829,58 +2932,6 @@ static void raJoinChecks(void) {
 	}
 }
 
-// The host's game: the file of RetroArch's name for it (no extension) in the folders the host's game
-// is looked for in, with its CRC.
-static bool raFindGame(const char* folder, const char* stem, uint32_t crc, int depth) {
-	DIR* const entries = folder[0] ? opendir(folder) : NULL;
-	struct dirent* entry;
-	bool found = false;
-	while (entries && !found && (entry = readdir(entries))) {
-		char path[FILE_SIZE];
-		snprintf(path, sizeof(path), "%s/%s", folder, entry->d_name);
-		const char* const dot = strrchr(entry->d_name, '.');
-		size_t const length = dot ? (size_t) (dot - entry->d_name) : strlen(entry->d_name);
-		struct stat info;
-		bool const isFolder = entry->d_type == DT_DIR || (entry->d_type == DT_UNKNOWN && !stat(path, &info) && S_ISDIR(info.st_mode));
-		if (entry->d_name[0] == '.') {
-			continue;
-		}
-		if (isFolder) {
-			found = depth > 0 && raFindGame(path, stem, crc, depth - 1);
-		} else if (length == strlen(stem) && !strncmp(entry->d_name, stem, length)) {
-			found = tryHostGame(path, crc);
-		}
-	}
-	if (entries) {
-		closedir(entries);
-	}
-	return found;
-}
-
-static bool raLoadHostGame(const char* stem, uint32_t crc) {
-	if (!stem[0] || strchr(stem, '/')) {
-		return false;
-	}
-	char own[PATH_SIZE], beside[PATH_SIZE];
-	snprintf(own, sizeof(own), "%s", app.loaded ? app.gamePath : "");
-	snprintf(beside, sizeof(beside), "%s", app.gamePath);
-	char* const slash = strrchr(beside, '/');
-	*(slash ? slash : beside) = '\0';
-	bool found = raFindGame(beside, stem, crc, 0) || raFindGame(settings.directory, stem, crc, 0);
-	for (int c = 0; c < CONSOLES && !found; ++c) {
-		found = raFindGame(consoleDirectories[c], stem, crc, 1);
-	}
-	found = found || raFindGame(gamesDirectory, stem, crc, 2);
-	if (!found && app.loaded && strcmp(app.gamePath, own)) {
-		loadingForSession = true;
-		if (!*own || !loadGame(own)) {
-			unloadGame();
-		}
-		loadingForSession = false;
-	}
-	return found;
-}
-
 // This device's INFO, once its game is the host's: then the host's sync comes.
 static void raJoinInfoDone(void) {
 	struct Connection* const c = &connections[0];
@@ -2941,7 +2992,7 @@ static void raJoinInfo(const uint8_t* p, size_t size) {
 		}
 	}
 	raJoin.hostCrc = getBe32(p);
-	if (netTogether && raJoin.hostCrc && gameCrc() != raJoin.hostCrc && !raLoadHostGame(raJoin.game, raJoin.hostCrc)) {
+	if (netTogether && !isHostGame(raJoin.game, raJoin.hostCrc) && !loadHostGame(NULL, raJoin.game, raJoin.hostCrc)) {
 		raJoin.pickingGame = true;
 		connections[0].raStage = STAGE_GAME;
 		osd("Netplay: choose your copy of the RetroArch host's game");

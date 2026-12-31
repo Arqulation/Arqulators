@@ -529,6 +529,8 @@ void uiRecreateTextures(void);
 void uiOpenMenu(void);
 void uiPickGame(const char* title, const char* wanted, bool (*picked)(const char* path));
 bool uiPickingGame(void);
+// Whether the game list shows files of this name's kind.
+bool uiGameFile(const char* name);
 void uiCloseMenu(void);
 // Closes the game, the menu open on General.
 void uiCloseGame(void);
