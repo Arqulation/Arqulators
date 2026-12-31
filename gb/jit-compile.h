@@ -139,16 +139,6 @@ enum {
 	R_BIT_L = 64,
 };
 
-// Where a load in a waiting loop reads: an address in the instruction, or one in BC, DE, HL or
-// FF00 plus C.
-enum {
-	IDLE_FIXED,
-	IDLE_BC,
-	IDLE_DE,
-	IDLE_HL,
-	IDLE_HIGH_C,
-};
-
 // The register of an instruction's three-bit field (B C D E H L (HL) A); 0 for (HL).
 static uint8_t regBit(int field) {
 	static const uint8_t bits[8] = { R_BIT_B, R_BIT_C, R_BIT_D, R_BIT_E, R_BIT_H, R_BIT_L, 0, R_BIT_A };

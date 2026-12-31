@@ -51,9 +51,11 @@ static void want(const char* what, const char* got, const char* wanted) {
 // A pad with some buttons held, by libretro's numbers, and two fingers
 static unsigned padHeld;
 static int fingers[2][3];
+static bool openKey;
 static int16_t input(unsigned port, unsigned device, unsigned index, unsigned id) {
 	(void) port;
 	if (device == RETRO_DEVICE_JOYPAD) return padHeld >> id & 1;
+	if (device == RETRO_DEVICE_KEYBOARD) return openKey && index == OSK_OPEN_INDEX && id == OSK_OPEN_KEY;
 	if (device != RETRO_DEVICE_POINTER || index > 1) return 0;
 	return (int16_t) (id == RETRO_DEVICE_ID_POINTER_PRESSED ? fingers[index][0] : fingers[index][id == RETRO_DEVICE_ID_POINTER_X ? 1 : 2]);
 }
@@ -88,7 +90,25 @@ static void picture(const char* folder, const char* name, unsigned w, unsigned h
 int main(int argc, char** argv) {
 	unsigned const LR = OSK_RIGHT << OSK_LEFT_STICK, RL = OSK_LEFT << OSK_RIGHT_STICK, RU = OSK_UP << OSK_RIGHT_STICK;
 	uint8_t state[OSK_STATE_SIZE], again[OSK_STATE_SIZE];
+	// The frontend's own key opens and closes it, and does nothing on a console without a keyboard
+	oskUse(NULL, 0);
+	openKey = true;
+	want("key without a keyboard", oskButtons(input, 0, false) ? "pressed" : "", "");
 	oskUse(both, 2);
+	padDown(0);
+	padDown(0);
+	want("opened by the key", oskOpen() ? "open" : "closed", "open");
+	openKey = false;
+	padDown(0);
+	want("typing after the key", padDown(1u << RETRO_DEVICE_ID_JOYPAD_L2), "S ");
+	padDown(0);
+	openKey = true;
+	padDown(0);
+	want("closed by the key", oskOpen() ? "open" : "closed", "closed");
+	want("the game's pad kept while it's held", oskTakesPad() ? "taken" : "given", "taken");
+	openKey = false;
+	padDown(0);
+	want("the game's pad back", oskTakesPad() ? "taken" : "given", "given");
 	toggle();
 	// Each trigger types its own thumb's key, both at once too
 	want("left home", held(OSK_LEFT_PRESS), "S ");
@@ -148,6 +168,15 @@ int main(int argc, char** argv) {
 	want("page 2", held(OSK_RIGHT_PRESS), "G 1 "); held(0);
 	held(OSK_LATCH); held(LR); held(0); held(RL << 1 | OSK_DOWN << OSK_RIGHT_STICK); held(0);
 	if (argc > 1) picture(argv[1], "keypad", 160, 192), picture(argv[1], "keypad", 320, 240);
+	// A key held with the D-pad is under its half's thumb once the thumbs type, for the same button to let go
+	oskUse(NULL, 0); oskUse(both, 2); toggle();
+	for (int i = 0; i < 3; i++) { held(OSK_DOWN); held(0); }
+	held(OSK_LATCH);
+	want("held with the D-pad", held(0), "SHIFT ");
+	want("a thumb types with it", held(OSK_RIGHT_PRESS), "K SHIFT "); held(0); held(OSK_LATCH);
+	want("and it is let go", held(0), "");
+	held(OSK_LATCH);
+	want("then the thumb's own is held", held(0), "K "); held(OSK_LATCH); held(0);
 	// Version 1's state: open, page 1, on its key 5, one latched
 	oskUse(NULL, 0); oskUse(both, 2);
 	uint8_t old[OSK_STATE_SIZE] = { 'O', 'S', 'K', 1, 1, 0, 0, 0, 0xFF, 0, 0, 5 };
@@ -180,14 +209,72 @@ int main(int argc, char** argv) {
 	unsigned const first = oskDraw(frame, 256, 256, 192);
 	finger(0, 20, 192 - 25, 256, 192); finger(1, 128, 192 - 8, 256, 192);
 	want("two fingers", padDown(0), "SHIFT SPACE ");
+	fingers[1][0] = 0; padDown(0);
 	finger(1, 128, (int) first - 4, 256, 192);
 	want("a finger off the keys", padDown(0), "SHIFT ");
 	fingers[0][0] = fingers[1][0] = 0;
 	want("fingers lifted", padDown(0), "");
+	// A finger drawn across the keys holds the one it came down on, also over a state loaded on the way; one that
+	// came down off the keys types none
+	finger(0, 20, 192 - 25, 256, 192);
+	want("a finger comes down", padDown(0), "SHIFT ");
+	for (int x = 40; x < 250; x += 15) {
+		finger(0, x, 192 - 25 - x / 8, 256, 192);
+		want("a finger drawn across", padDown(0), "SHIFT ");
+		if (x == 100) { oskSave(state); fingers[0][0] = 0; padDown(0); oskLoad(state, sizeof(state)); }
+	}
+	fingers[0][0] = 0;
+	want("a drawn finger lifted", padDown(0), "");
+	finger(0, 128, (int) first - 4, 256, 192); padDown(0); finger(0, 128, 192 - 8, 256, 192);
+	want("a finger drawn onto the keys", padDown(0), "");
+	fingers[0][0] = 0; padDown(0);
+	finger(0, 128, 192 - 8, 256, 192);
+	want("and down again on one", padDown(0), "SPACE ");
+	// The second counted as the first once that one lifts
+	finger(0, 20, 192 - 25, 256, 192); fingers[1][0] = 0; fingers[0][0] = 0; padDown(0);
+	finger(0, 20, 192 - 25, 256, 192); finger(1, 128, 192 - 8, 256, 192); padDown(0);
+	finger(0, 128, 192 - 8, 256, 192); fingers[1][0] = 0;
+	want("the other finger stays", padDown(0), "SPACE ");
+	fingers[0][0] = 0; padDown(0);
 	// The last key of a row reaches the right edge
 	finger(0, 252, (int) first + 14, 256, 192);
 	want("a finger at the right edge", padDown(0), "BS ");
 	fingers[0][0] = 0; padDown(0);
+	// Two taps on Shift hold it, also over a state between them, and a third lets it go; one tap doesn't, nor two
+	// far apart, nor one that typed
+	int const sx = 20, sy = 192 - 25;
+	finger(0, sx, sy, 256, 192); padDown(0); fingers[0][0] = 0; want("one tap", padDown(0), "");
+	oskSave(state); padDown(0); oskLoad(state, sizeof(state)); oskSave(again);
+	if (memcmp(state, again, sizeof(state))) { printf("a tap's state changed\n"); failures++; }
+	finger(0, sx, sy, 256, 192); padDown(0); fingers[0][0] = 0; want("two taps", padDown(0), "SHIFT ");
+	finger(0, 128, 192 - 8, 256, 192); want("a key with it held", padDown(0), "SHIFT SPACE ");
+	fingers[0][0] = 0; want("still held", padDown(0), "SHIFT ");
+	finger(0, sx, sy, 256, 192); padDown(0); fingers[0][0] = 0; want("a third tap", padDown(0), "");
+	for (int i = 0; i < 40; i++) padDown(0);
+	finger(0, sx, sy, 256, 192); padDown(0); fingers[0][0] = 0; for (int i = 0; i < 30; i++) padDown(0);
+	finger(0, sx, sy, 256, 192); padDown(0); fingers[0][0] = 0; want("two slow taps", padDown(0), "");
+	for (int i = 0; i < 40; i++) padDown(0);
+	finger(0, sx, sy, 256, 192); padDown(0); finger(1, 128, 192 - 8, 256, 192); padDown(0);
+	fingers[0][0] = fingers[1][0] = 0; padDown(0);
+	finger(0, sx, sy, 256, 192); padDown(0); fingers[0][0] = 0; want("a Shift that typed is no tap", padDown(0), "");
+	for (int i = 0; i < 40; i++) padDown(0);
+	finger(0, 128, 192 - 8, 256, 192); padDown(0); fingers[0][0] = 0; padDown(0);
+	finger(0, 128, 192 - 8, 256, 192); padDown(0); fingers[0][0] = 0; want("two taps on Space", padDown(0), "");
+	// At the top: it returns the first row under it, which stays the picture's, and fingers find the keys there
+	oskAtTop(true);
+	for (unsigned i = 0; i < 256 * 192; i++) frame[i] = 0x1234;
+	unsigned const under = oskDraw(frame, 256, 256, 192);
+	if (under != 192 - first || frame[under * 256] != 0x1234 || frame[(under - 1) * 256] == 0x1234 || frame[0] == 0x1234) {
+		printf("at the top: %u rows, not %u\n", under, 192 - first);
+		failures++;
+	}
+	finger(0, 128, (int) under - 8, 256, 192); want("a finger at the top", padDown(0), "SPACE ");
+	finger(0, 128, 192 - 8, 256, 192); want("a finger under it", padDown(0), "SPACE ");
+	fingers[0][0] = 0; padDown(0);
+	finger(0, 128, 192 - 8, 256, 192); want("a finger down under it", padDown(0), "");
+	fingers[0][0] = 0; padDown(0);
+	if (argc > 1) picture(argv[1], "top", 256, 192);
+	oskAtTop(false);
 	// The picture shows through the panel, unless the keys are to hide it all
 	static uint16_t light[256 * 192], dark[256 * 192];
 	for (unsigned through = 0; through < 2; through++) {
@@ -197,7 +284,7 @@ int main(int argc, char** argv) {
 		bool const same = !memcmp(light + first * 256, dark + first * 256, (192 - first) * 256 * sizeof(*light));
 		if (same == (through != 0)) { printf("opacity: the picture %s\n", through ? "is hidden" : "shows"); failures++; }
 	}
-	// The PC keyboard: held by libretro's codes; its 32-bit picture the same as the 16-bit one
+	// The PC keyboard: held by libretro's codes; its 32-bit picture the 16-bit one's, to a step of rounding
 	static const struct OskPage* const pc[] = { &oskPcKeyboard, &oskPcNumbers };
 	oskUse(NULL, 0); oskUse(pc, 2); toggle();
 	held(OSK_LEFT_PRESS | OSK_ERASE);
@@ -208,9 +295,25 @@ int main(int argc, char** argv) {
 	if (oskDraw32(wide, 322, 321, 241) != top || top < 80 || top > 200) { printf("the panel's top: %u\n", top); failures++; }
 	for (unsigned i = 0; i < 322 * 241; i++) {
 		bool const inside = i / 322 >= top && i % 322 < 321;
-		if ((wide[i] >> 24 == 0xFF) != inside || (wide[i] >> 19 & 31) != narrow[i] >> 11 || (wide[i] >> 10 & 63) != (narrow[i] >> 5 & 63)) { printf("pixel %u: %x %x\n", i, wide[i], narrow[i]); failures++; break; }
+		if ((wide[i] >> 24 == 0xFF) != inside || abs((int) (wide[i] >> 19 & 31) - (narrow[i] >> 11)) > 1 || abs((int) (wide[i] >> 10 & 63) - (narrow[i] >> 5 & 63)) > 1) { printf("pixel %u: %x %x\n", i, wide[i], narrow[i]); failures++; break; }
 	}
 	if (argc > 1) { held(0); picture(argv[1], "pc", 320, 240); picture(argv[1], "pc", 640, 480); held(OSK_NEXT); held(0); picture(argv[1], "pcnum", 320, 240); picture(argv[1], "pc2", 256, 224); }
+	// 480 by 272: of double width for narrow pixels, not where they are square; a finger finds the key it is on in both
+	static uint16_t panel[480 * 272];
+	oskUse(NULL, 0); oskUse(pc, 2); toggle();
+	for (unsigned square = 0; square < 2; square++) {
+		oskSquarePixels(square != 0);
+		memset(panel, 0, sizeof(panel));
+		unsigned const from = oskDraw(panel, 480, 480, 272);
+		bool doubled = true;
+		for (unsigned i = from * 480; i < 480 * 272; i += 2) doubled = doubled && panel[i] == panel[i + 1];
+		if (doubled == (square != 0)) { printf("square pixels %u: letters %s\n", square, doubled ? "of double width" : "not doubled"); failures++; }
+		finger(0, 470, (int) from + 14, 480, 272); padDown(0);
+		if (!oskHeld(OSK_PC, RETROK_DELETE)) { printf("square pixels %u, a finger at the right edge: %s\n", square, down); failures++; }
+		fingers[0][0] = 0; padDown(0);
+		if (argc > 1) picture(argv[1], square ? "pcsquare" : "pcnarrow", 480, 272);
+	}
+	oskSquarePixels(false);
 	// Shift held shows its labels, as a keyboard with those alone looks; the other Shift its own, and one without any the plain
 	static const struct OskKey layers[] = { KEY("SHIFT\n\1", 0, 0, 4), KEY("SYM\n\2", 0, 4, 4), KEY("1\n!", 0, 8, 2), KEY("6\n\3\n&", 0, 10, 2), KEY("A\n\nDEL", 0, 12, 4), KEY("B", 0, 16, 2) },
 		said[3][6] = { { KEY("SHIFT", 0, 0, 4), KEY("SYM", 0, 4, 4), KEY("1", 0, 8, 2), KEY("6", 0, 10, 2), KEY("A", 0, 12, 4), KEY("B", 0, 16, 2) },

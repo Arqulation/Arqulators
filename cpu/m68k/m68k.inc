@@ -16,6 +16,9 @@
 //   M68K_WRITE(upper, lower, address, data)
 //   M68K_LOCKABLE                            whether TAS can write (its bus lock works)
 // and may define:
+//   M68K_ADDRESS_MASK                        the address lines the processor brings out: 24 of them without it;
+//                                            0xffffffff for the core of Motorola's DragonBalls, whose chip
+//                                            selects see all 32
 //   M68K_FETCH(address)                      a word of the program from its bus, where that isn't M68K_READ
 //   M68K_IACK(level)                         the clock moved on by its interrupt acknowledge cycle (without
 //                                            it, 14 clocks: ares's, for the Mega Drive's autovectors)
@@ -42,6 +45,10 @@
 // runs the core on random memory and ctest checks its hash.
 
 #include <string.h>
+
+#ifndef M68K_ADDRESS_MASK
+#define M68K_ADDRESS_MASK 0xffffffu
+#endif
 
 typedef i8 s8;
 typedef i16 s16;
@@ -183,7 +190,7 @@ ALWAYS void m_writeSR(u32 sr) {
 	m68k.r.t = BIT(sr, 15);
 }
 
-// memory.cpp: internal accesses as bus accesses. A1-A23 go to the bus; a word drives both /UDS and
+// memory.cpp: internal accesses as bus accesses. A1-A23 (or M68K_ADDRESS_MASK) go to the bus; a word drives both /UDS and
 // /LDS; a byte drives /UDS at an even address (D8-D15) and /LDS at an odd one (D0-D7).
 
 ALWAYS void m_idle(u32 clocks) {
@@ -195,11 +202,11 @@ ALWAYS void m_wait(u32 clocks) {
 }
 
 ALWAYS u16 m_bus(bool upper, bool lower, u32 address) {
-	return M68K_READ(upper, lower, (address & 0xffffff), 0);
+	return M68K_READ(upper, lower, (address & M68K_ADDRESS_MASK), 0);
 }
 
 ALWAYS void m_busWrite(bool upper, bool lower, u32 address, u32 data) {
-	M68K_WRITE(upper, lower, (address & 0xffffff), ((u16) data));
+	M68K_WRITE(upper, lower, (address & M68K_ADDRESS_MASK), ((u16) data));
 }
 
 #ifdef M68K_ADDRESS_ERROR
@@ -268,7 +275,7 @@ ALWAYS u16 m_prefetch(void) {
 #endif
 	m68k.r.ir = m68k.r.irc;
 #ifdef M68K_FETCH
-	m68k.r.irc = M68K_FETCH((m68k.r.pc & ~1u) & 0xffffff);
+	m68k.r.irc = M68K_FETCH((m68k.r.pc & ~1u) & M68K_ADDRESS_MASK);
 #else
 	m68k.r.irc = m_bus(1, 1, m68k.r.pc & ~1u);
 #endif

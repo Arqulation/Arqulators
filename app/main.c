@@ -14,6 +14,8 @@
 #include "migrate.h"
 #include "patch.h"
 #include "files.h"
+#include "zipcheck.h"
+#include "osk.h"
 
 #include <dirent.h>
 #include <math.h>
@@ -116,6 +118,8 @@ static int16_t frameSound[2 * 4096];
 static size_t frameSoundCount;
 static uint16_t rumbleStrength[PORTS][2];
 static bool coreFastForward;
+#define DISC_KINDS "cue|cdi|gdi|ccd|mds|chd|iso|ecm"
+static char readByCore[256];   // the kinds of file the core reads itself, though it's given others' contents: ext|ext
 // A save's memory as last written, to write it only when it changes: the game's save and its clock's,
 // or each memory of the files loaded together.
 enum { SAVES = 8 };
@@ -628,6 +632,17 @@ static bool environment(unsigned command, void* data) {
 		}
 		return true;
 	}
+	case RETRO_ENVIRONMENT_SET_CONTENT_INFO_OVERRIDE:
+		if (data) {
+			readByCore[0] = '\0';
+			for (const struct retro_system_content_info_override* o = data; o->extensions; o++) {
+				if (o->need_fullpath) {
+					size_t const n = strlen(readByCore);
+					snprintf(readByCore + n, sizeof(readByCore) - n, "%s%s", n ? "|" : "", o->extensions);
+				}
+			}
+		}
+		return true;
 	case RETRO_ENVIRONMENT_GET_DISK_CONTROL_INTERFACE_VERSION:
 		*(unsigned*) data = 1;
 		return true;
@@ -825,7 +840,26 @@ static void audioSample(int16_t left, int16_t right) {
 	audioBatch(frame, 1);
 }
 
+// The core's on-screen keyboard is there while the core asks for the key that opens it, each time it reads the
+// controls or nearly; the key is held until oskUntil.
+enum { OSK_HELD_MS = 100, OSK_POLLS = 4 };
+static unsigned polls, oskAsked;
+static Uint32 oskUntil;
+
 static void inputPoll(void) {
+	++polls;
+}
+
+bool coreKeyboard(void) {
+	return app.loaded && oskAsked && polls - oskAsked < OSK_POLLS && netCarriesKeyboard();
+}
+
+void coreKeyboardToggle(void) {
+	oskUntil = SDL_GetTicks() + OSK_HELD_MS;
+}
+
+static bool oskPressed(void) {
+	return oskUntil && !SDL_TICKS_PASSED(SDL_GetTicks(), oskUntil) && !app.menuOpen;
 }
 
 // What a controller's face buttons say: Xbox letters, A at the bottom; Nintendo's, A on the right;
@@ -1155,7 +1189,7 @@ static uint16_t readButtons(unsigned port) {
 	for (int id = 0; id < BUTTONS; ++id) {
 		bool held = !(padBit(settings.pad[id]) & heldBack[port]) && padHeld(app.pads[port], settings.pad[id]);
 		held |= !(padBit(settings.padAlt[id]) & heldBack[port]) && padHeld(app.pads[port], settings.padAlt[id]);
-		held |= port == 0 && !app.typing && settings.keys[id] && keys[settings.keys[id]];
+		held |= port == 0 && (!app.typing || APP_KEYS_TYPING) && settings.keys[id] && keys[settings.keys[id]];
 		bits |= held << id;
 	}
 	return bits;
@@ -1177,15 +1211,39 @@ uint16_t localButtons(unsigned port) {
 	return buttonsNow[port];
 }
 
-// The keyboard's keys and the mouse as the core reads them; neither in netplay, which doesn't carry
-// them. The mouse plays the game once a click on the picture captures it while the core reads one,
+const uint16_t netKeys[NET_KEYS] = {
+	0, RETROK_BACKSPACE, RETROK_TAB, 10, RETROK_CLEAR, RETROK_RETURN, RETROK_PAUSE, RETROK_ESCAPE, RETROK_SPACE, RETROK_EXCLAIM,
+	RETROK_QUOTEDBL, RETROK_HASH, RETROK_DOLLAR, RETROK_AMPERSAND, RETROK_QUOTE, RETROK_LEFTPAREN, RETROK_RIGHTPAREN,
+	RETROK_ASTERISK, RETROK_PLUS, RETROK_COMMA, RETROK_MINUS, RETROK_PERIOD, RETROK_SLASH, RETROK_0, RETROK_1, RETROK_2, RETROK_3,
+	RETROK_4, RETROK_5, RETROK_6, RETROK_7, RETROK_8, RETROK_9, RETROK_COLON, RETROK_SEMICOLON, RETROK_LESS, RETROK_EQUALS,
+	RETROK_GREATER, RETROK_QUESTION, RETROK_AT, RETROK_LEFTBRACKET, RETROK_BACKSLASH, RETROK_RIGHTBRACKET, RETROK_CARET,
+	RETROK_UNDERSCORE, RETROK_BACKQUOTE, RETROK_a, RETROK_b, RETROK_c, RETROK_d, RETROK_e, RETROK_f, RETROK_g, RETROK_h, RETROK_i,
+	RETROK_j, RETROK_k, RETROK_l, RETROK_m, RETROK_n, RETROK_o, RETROK_p, RETROK_q, RETROK_r, RETROK_s, RETROK_t, RETROK_u, RETROK_v,
+	RETROK_w, RETROK_x, RETROK_y, RETROK_z, RETROK_DELETE, RETROK_KP0, RETROK_KP1, RETROK_KP2, RETROK_KP3, RETROK_KP4, RETROK_KP5,
+	RETROK_KP6, RETROK_KP7, RETROK_KP8, RETROK_KP9, RETROK_KP_PERIOD, RETROK_KP_DIVIDE, RETROK_KP_MULTIPLY, RETROK_KP_MINUS,
+	RETROK_KP_PLUS, RETROK_KP_ENTER, RETROK_KP_EQUALS, RETROK_UP, RETROK_DOWN, RETROK_RIGHT, RETROK_LEFT, RETROK_INSERT, RETROK_HOME,
+	RETROK_END, RETROK_PAGEUP, RETROK_PAGEDOWN, RETROK_F1, RETROK_F2, RETROK_F3, RETROK_F4, RETROK_F5, RETROK_F6, RETROK_F7,
+	RETROK_F8, RETROK_F9, RETROK_F10, RETROK_F11, RETROK_F12, RETROK_F13, RETROK_F14, RETROK_F15, RETROK_NUMLOCK, RETROK_CAPSLOCK,
+	RETROK_SCROLLOCK, RETROK_RSHIFT, RETROK_LSHIFT, RETROK_RCTRL, RETROK_LCTRL, RETROK_RALT, RETROK_LALT, RETROK_RMETA, RETROK_LMETA,
+	RETROK_LSUPER, RETROK_RSUPER, RETROK_MODE, RETROK_COMPOSE, RETROK_HELP, RETROK_PRINT, RETROK_SYSREQ, RETROK_BREAK, RETROK_MENU,
+	RETROK_POWER, RETROK_EURO, RETROK_UNDO,
+};
+
+// The keyboard's keys and the mouse as the core reads them, in netplay every player's; a light gun isn't
+// carried there. The mouse plays the game once a click on the picture captures it while the core reads one,
 // until the menu opens; a light gun points where the mouse is over the picture.
 static bool keysHeld[RETROK_LAST];
 static bool mouseCaptured, mouseSeen;
 static int mouseMoved[2], mouseFrame[2];
 static float mouseAt[2];
 static uint8_t mouseButtons;
-static Uint32 mouseAsked, gunAsked, sticksAsked, pointerAsked;
+static Uint32 mouseAsked, gunAsked, sticksAsked, pointerAsked, keysAsked;
+
+// Whether the core finds a key held. A core that also takes keys as they're pressed has them switched between typing
+// and the buttons; while they're the buttons it finds none.
+static bool ownKey(unsigned id) {
+	return id < RETROK_LAST && keysHeld[id] && (app.typing || !app.keyboard);
+}
 
 static bool askedLately(Uint32 at) {
 	return at && SDL_GetTicks() - at < 1000;
@@ -1199,9 +1257,8 @@ static void mouseFree(void) {
 	mouseMoved[0] = mouseMoved[1] = 0;
 }
 
-static int16_t mouseState(unsigned id) {
-	mouseAsked = SDL_GetTicks();
-	if (!mouseCaptured || app.menuOpen || netRunning()) {
+static int16_t ownMouse(unsigned id) {
+	if (!mouseCaptured || app.menuOpen) {
 		return 0;
 	}
 	switch (id) {
@@ -1246,7 +1303,7 @@ int16_t localStick(unsigned port, unsigned index, unsigned id) {
 		int push[2] = { 0, 0 };
 		for (int i = 0; i < 2; ++i) {
 			int const row = at + i;
-			push[i] = port == 0 && !app.typing && settings.keys[row] && keys[settings.keys[row]] ? 32767 : 0;
+			push[i] = port == 0 && (!app.typing || APP_KEYS_TYPING) && settings.keys[row] && keys[settings.keys[row]] ? 32767 : 0;
 			int const bindings[2] = { settings.pad[row], settings.padAlt[row] };
 			for (int b = 0; b < 2; ++b) {
 				int const binding = bindings[b];
@@ -1288,6 +1345,21 @@ void localPad(unsigned port, struct NetPad* out) {
 		out->pointer[0] = (int16_t) x;
 		out->pointer[1] = (int16_t) y;
 	}
+	for (unsigned i = 1; i < NET_KEYS && !app.menuOpen; ++i) {
+		bool const down = netKeys[i] == OSK_OPEN_KEY ? port == 0 && oskPressed() : askedLately(keysAsked) && ownKey(netKeys[i]);
+		out->keys[i / 32] |= (uint32_t) down << i % 32;
+	}
+	if (askedLately(mouseAsked)) {
+		out->mouse[0] = ownMouse(RETRO_DEVICE_ID_MOUSE_X);
+		out->mouse[1] = ownMouse(RETRO_DEVICE_ID_MOUSE_Y);
+		for (unsigned id = RETRO_DEVICE_ID_MOUSE_LEFT; id <= RETRO_DEVICE_ID_MOUSE_MIDDLE; ++id) {
+			out->mouseButtons |= (uint16_t) ((ownMouse(id) != 0) << id);
+		}
+	}
+}
+
+void localPadsTaken(void) {
+	mouseFrame[0] = mouseFrame[1] = 0;
 }
 
 // The controls the core reads: netplay's for each player when connected.
@@ -1300,11 +1372,17 @@ static int16_t inputState(unsigned port, unsigned device, unsigned index, unsign
 		uint16_t const bits = netRunning() ? netInput(port, id) : localButtons(port);
 		return (bits >> id) & 1;
 	}
+	if (device == RETRO_DEVICE_KEYBOARD && index == OSK_OPEN_INDEX && id == OSK_OPEN_KEY) {
+		oskAsked = polls ? polls : 1;
+		return netRunning() && netTogether ? netKey(id) : oskPressed();
+	}
 	if (device == RETRO_DEVICE_KEYBOARD) {
-		return id < RETROK_LAST && keysHeld[id] && !app.menuOpen && !netRunning();
+		keysAsked = SDL_GetTicks();
+		return netRunning() && netTogether ? netKey(id) : ownKey(id) && !app.menuOpen;
 	}
 	if (device == RETRO_DEVICE_MOUSE) {
-		return mouseState(id);
+		mouseAsked = SDL_GetTicks();
+		return netRunning() && netTogether ? netMouse(port, id) : ownMouse(id);
 	}
 	if (device == RETRO_DEVICE_LIGHTGUN) {
 		return gunState(id);
@@ -1313,6 +1391,9 @@ static int16_t inputState(unsigned port, unsigned device, unsigned index, unsign
 	if (device == RETRO_DEVICE_ANALOG && index <= RETRO_DEVICE_INDEX_ANALOG_RIGHT && id <= RETRO_DEVICE_ID_ANALOG_Y) {
 		sticksAsked = SDL_GetTicks();
 		return netRunning() ? netStick(port, index, id) : localStick(port, index, id);
+	}
+	if (device == RETRO_DEVICE_POINTER && index == 1) {
+		touchTyping();
 	}
 	// (A second finger, for typing on a core's keyboard, only out of netplay, which doesn't carry it)
 	if (device == RETRO_DEVICE_POINTER && (index == 0 || (index == 1 && !netRunning()))) {
@@ -1616,6 +1697,8 @@ void unloadGame(void) {
 	gameSettingsEnd();
 	app.keyboard = NULL;
 	app.typing = false;
+	oskAsked = 0;
+	oskUntil = 0;
 	mouseFree();
 	haveDiscs = false;
 	memset(&discs, 0, sizeof(discs));
@@ -1685,6 +1768,8 @@ static void* readContent(const char* path, char named[PATH_SIZE * 2], size_t* si
 	void* const data = readGame(named, size);
 	if (!data) {
 		osd("Can't read %s", path);
+	} else if (zipDamaged(named, data, *size)) {
+		osd("%s is damaged: the game may not work", strrchr(path, '/') ? strrchr(path, '/') + 1 : path);
 	}
 	return data;
 }
@@ -1779,6 +1864,23 @@ static bool gameStarted(const char* path, const char* name, void* data, size_t s
 	return true;
 }
 
+static bool archiveHas(const char* path, const char* kinds) {
+	struct string_list* const list = file_archive_get_file_list(path, kinds);
+	bool const has = list && list->size;
+	string_list_free(list);
+	return has;
+}
+
+// Whether the core reads this file itself: a disc's image, too big to read here. An archive is one when the core
+// says so of its kind, but with a game for APP_ARCHIVED in it that game is read here, for its patches. (A disc's
+// tracks can be named as a game is, .bin)
+static bool readsItself(const char* path) {
+	struct string_list* const kinds = string_split(readByCore, "|");
+	bool const is = kinds && string_list_find_elem(kinds, path_get_extension(path));
+	string_list_free(kinds);
+	return is && (!path_is_compressed_file(path) || archiveHas(path, DISC_KINDS) || !archiveHas(path, APP_ARCHIVED));
+}
+
 // Loads a game, or the first game in an archive, with its save, cheats and achievements, and its
 // state when Auto Save State is on.
 bool loadGame(const char* path) {
@@ -1798,9 +1900,9 @@ bool loadGame(const char* path) {
 	// an archive's included when it takes them
 	struct retro_system_info info;
 	retro_get_system_info(&info);
-	if (info.need_fullpath) {
+	if (info.need_fullpath || readsItself(path)) {
 		snprintf(named, sizeof(named), "%s", path);
-		if (path_is_compressed_file(path) && !info.block_extract) {
+		if (info.need_fullpath && path_is_compressed_file(path) && !info.block_extract) {
 			data = unpackContent(path, named, &size, &patches, patchName);
 			if (!data) {
 				return false;
@@ -2271,8 +2373,10 @@ void resetGame(void) {
 // One frame of the game as it should run now: through netplay, rewinding, with run-ahead, or plainly.
 void runFrames(void) {
 	// The mouse's moves since the last frame are this frame's, run again as it is for run-ahead.
-	mouseFrame[0] = mouseMoved[0];
-	mouseFrame[1] = mouseMoved[1];
+	// Together, a call may run two frames or none, so they add up until a frame takes them.
+	bool const kept = netRunning() && netTogether;
+	mouseFrame[0] = (kept ? mouseFrame[0] : 0) + mouseMoved[0];
+	mouseFrame[1] = (kept ? mouseFrame[1] : 0) + mouseMoved[1];
 	mouseMoved[0] = mouseMoved[1] = 0;
 	hwBegin();
 	if (netRunning()) {
@@ -2557,7 +2661,7 @@ static bool coreInputEvent(const SDL_Event* event) {
 			return true;
 		}
 		bool const over = mouseOverPicture(event->button.x, event->button.y);
-		if (down && over && event->button.button == SDL_BUTTON_LEFT && app.loaded && !app.menuOpen && !netRunning() &&
+		if (down && over && event->button.button == SDL_BUTTON_LEFT && app.loaded && !app.menuOpen &&
 		    askedLately(mouseAsked) && SDL_SetRelativeMouseMode(SDL_TRUE) == 0) {
 			mouseCaptured = true;
 			mouseButtons = (uint8_t) (mouseButtons & ~bit);
@@ -2598,8 +2702,15 @@ static bool typingEvent(const SDL_Event* event) {
 		return false;
 	}
 	if (!SDL_IsTextInputActive()) {
+#ifdef __ANDROID__
+		// Only for a real keyboard's text: Android's own keys would come up over the game.
+		SDL_SetHint(SDL_HINT_ENABLE_SCREEN_KEYBOARD, "0");
+#endif
 		SDL_StartTextInput();
 	}
+	// In a session where every device runs every console, a core told its keys this way would be told on this device alone.
+	// The keys a core asks for go through netplay.
+	bool const alone = netRunning() && netTogether;
 	switch (event->type) {
 	case SDL_KEYDOWN:
 	case SDL_KEYUP:
@@ -2615,14 +2726,14 @@ static bool typingEvent(const SDL_Event* event) {
 		if (event->type == SDL_KEYDOWN) {
 			typedWith = event->key.keysym.mod;
 		}
-		if (!event->key.repeat) {
+		if (!event->key.repeat && !alone) {
 			app.keyboard(event->type == SDL_KEYDOWN, retroKey(event->key.keysym.sym), 0, retroModifiers(event->key.keysym.mod));
 		}
 		return true;
 	case SDL_TEXTINPUT: {
 		// Text comes after the key press that typed it, with that press's modifiers
 		uint32_t const character = firstCharacter(event->text.text);
-		if (character) {
+		if (character && !alone) {
 			app.keyboard(true, RETROK_UNKNOWN, character, retroModifiers(typedWith));
 		}
 		return true;
@@ -2957,7 +3068,7 @@ int main(int argc, char** argv) {
 		if (benchmark) app.fastForward = false;
 		app.rewinding = settings.rewind && app.states && !cheevosHardcore() && !netRunning() && actionHeld(ACT_REWIND);
 		memset(buttonsRead, 0, sizeof(buttonsRead));
-		if (mouseCaptured && (app.menuOpen || !app.loaded || netRunning() || (!app.paused && !askedLately(mouseAsked)))) {
+		if (mouseCaptured && (app.menuOpen || !app.loaded || (!app.paused && !askedLately(mouseAsked)))) {
 			mouseFree();
 		}
 		cheevosIdle();

@@ -69,6 +69,7 @@ static uint8_t* StubExit;
 static uint8_t* StubDispatch;
 static uint8_t* StubExitLazy[2];  // r3: the boundary's state writer
 static uint8_t* StubExitMem[2];
+static uint8_t* StubLinkMiss[2];
 static uint8_t* StubSwitch[2];    // r3: the state writer or 0, lr: where to go on
 static uint8_t* StubBoundary[2];  // a boundary's slow path: r3 the state writer or 0, lr its compare
 static uint8_t* StubResume[2];
@@ -86,7 +87,7 @@ static uint8_t* StubIcTry[2];
 static const void* const Helpers[] = {
 	sh2JitRead8, sh2JitRead16, sh2JitRead32, sh2JitRead16I, sh2JitRead32I,
 	sh2JitWrite8, sh2JitWrite16, sh2JitWrite32, sh2JitMacL, sh2JitLdcSr, sh2JitMacW, sh2JitFetch, sh2JitFetchIf, sh2JitStale,
-	sh2JitMacLSum, sh2JitCount,
+	sh2JitMacLSum, sh2JitCount, sh2TurboWrite8, sh2TurboWrite16, sh2TurboWrite32,
 #ifdef SH2_POLL_PORTS
 	sh2JitPoll,
 #endif
@@ -96,6 +97,10 @@ static const void* const Helpers[] = {
 	sh2JitFetchWord,
 };
 #define NHELPERS (sizeof(Helpers) / sizeof(Helpers[0]))
+static bool isTurboWrite(const void* fn)
+{
+	return fn == (const void*) sh2TurboWrite8 || fn == (const void*) sh2TurboWrite16 || fn == (const void*) sh2TurboWrite32;
+}
 static uint8_t* StubHelper[2][NHELPERS];
 
 // ---- Instructions
@@ -329,6 +334,8 @@ void backendStubs(void)
 
 	// Dispatch: into the block for r4's state (written in memory), else Exit.
 	StubDispatch = e->p;
+	uint8_t* toMiss[4];
+	unsigned nMiss = 0;
 	ldf(e, 0, RC, OFF(PC));
 	lsrI(e, 1, 0, 1);
 	dprs(e, D_EOR, 1, 1, 0, S_LSR, 17);
@@ -338,15 +345,15 @@ void backendStubs(void)
 	dprs(e, D_ADD, 2, 2, 1, S_LSL, 5);
 	aLdr(e, 1, 2, offsetof(struct Entry, pc));
 	cmpR(e, 1, 0);
-	toExit[nExit++] = bc(e, C_NE);
+	toMiss[nMiss++] = bc(e, C_NE);
 	aLdr(e, 1, 2, offsetof(struct Entry, pipe_id));
 	ldf(e, 12, RC, OFF(Pipe_ID));
 	cmpR(e, 1, 12);
-	toExit[nExit++] = bc(e, C_NE);
+	toMiss[nMiss++] = bc(e, C_NE);
 	aLdr(e, 1, 2, offsetof(struct Entry, pipe_if));
 	ldf(e, 12, RC, OFF(Pipe_IF));
 	cmpR(e, 1, 12);
-	toExit[nExit++] = bc(e, C_NE);
+	toMiss[nMiss++] = bc(e, C_NE);
 	ldf(e, 1, RC, OFF(timestamp));
 	ldf(e, 12, RC, OFF(FRT_WDT_NextTS));
 	cmpR(e, 1, 12);
@@ -360,10 +367,27 @@ void backendStubs(void)
 	}
 	aLdr(e, 12, 2, offsetof(struct Entry, code));
 	aDpI(e, C_AL, D_CMP, true, 0, 12, 0);
-	toExit[nExit++] = bc(e, C_EQ);
+	toMiss[nMiss++] = bc(e, C_EQ);
 	aMovI(e, 1, 0);
 	stf(e, 1, RC, OFF(jit_drop));
 	aBx(e, 12);
+	if (STEADY) {
+		// (Fast and Turbo: a block not in the table, which holds one a slot, is found or compiled from here:
+		// leaving for it would end the turn early, and so the timing would hang on what had run before.)
+		for (unsigned i = 0; i < nMiss; i++) {
+			patchHere(e, toMiss[i]);
+		}
+		aAddI(e, 0, RC, -BIAS, 2);
+		movAbs(e, 12, (uintptr_t) dispatchMiss);
+		aBlx(e, 12);
+		aDpI(e, C_AL, D_CMP, true, 0, 0, 0);
+		toExit[nExit++] = bc(e, C_EQ);
+		aBx(e, 0);
+	} else {
+		for (unsigned i = 0; i < nMiss; i++) {
+			toExit[nExit++] = toMiss[i];
+		}
+	}
 
 	// IcWay.
 	{
@@ -431,6 +455,16 @@ void backendStubs(void)
 			aMovI(e, 0, 0);
 			stf(e, 0, RC, OFF(jit_held));
 		}
+		if (STEADY) {
+			ldf(e, 1, RC, OFF(jit_drop));
+			aDpI(e, C_AL, D_CMP, true, 0, 1, 0);
+			uint8_t* const none = bc(e, C_EQ);
+			aAddI(e, 0, RC, -BIAS, 12);
+			ldf(e, 1, RC, OFF(jit_back));
+			movAbs(e, 12, (uintptr_t) dropStands);
+			aBlx(e, 12);
+			patchHere(e, none);
+		}
 		emitReload(e, w);
 		ldf(e, RSNAP, RC, OFF(jit_snap));
 		ldf(e, LR, RC, OFF(jit_back));
@@ -449,6 +483,14 @@ void backendStubs(void)
 		StubExitMem[w] = e->p;
 		writeBackRegs(e, w);
 		toExit[nExit++] = bc(e, C_AL);
+		// LinkMiss: the same for a link whose block the table doesn't hold. (Fast and Turbo: the Dispatch stub
+		// finds or compiles it.)
+		StubLinkMiss[w] = StubExitMem[w];
+		if (STEADY) {
+			StubLinkMiss[w] = e->p;
+			writeBackRegs(e, w);
+			branchTo(e, C_AL, StubDispatch);
+		}
 		// Switch: this CPU noted (registers written back, snapshot, state writer, where to go on) and
 		// resumable through StubResume, then on where the other left off. The master's other: or into
 		// its block (Dispatch); the slave's: or, the master not in native code, C.
@@ -600,14 +642,35 @@ void backendStubs(void)
 			aAddI(e, 0, RC, -BIAS, 12);
 			movAbs(e, 12, (uintptr_t) Helpers[h]);
 			aBlx(e, 12);
+			if (STEADY) {
+				ldf(e, 1, RC, OFF(jit_drop));
+				aDpI(e, C_AL, D_CMP, true, 0, 1, 0);
+				uint8_t* const none = bc(e, C_EQ);
+				aPush(e, 0x3);  // r0, r1
+				aLdr(e, 1, SP, 12);
+				aAddI(e, 0, RC, -BIAS, 12);
+				movAbs(e, 12, (uintptr_t) dropStands);
+				aBlx(e, 12);
+				aPop(e, 0x3);
+				patchHere(e, none);
+			}
 			aMov(e, 3, 0);
 			emitReload(e, w);
 			if (Lean) {
 				// (Turbo's code doesn't wait for a register's load or the pipeline, but what went
 				// through the bus or a chip takes its time: the timestamp on to where the access ends.)
+				// (Not a write of the RAM's over compiled code: it takes what one in line does.)
+				uint8_t* plain = NULL;
+				if (isTurboWrite(Helpers[h])) {
+					aDpI(e, C_AL, D_CMP, true, 0, 3, 0);
+					plain = bc(e, C_NE);
+				}
 				ldf(e, 12, RC, OFF(MA_until));
 				cmpR(e, RTS, 12);
 				movC(e, C_LT, RTS, 12);
+				if (plain) {
+					patchHere(e, plain);
+				}
 			}
 			aMov(e, 0, 3);
 			aPop(e, 0x8002);  // r1, pc
@@ -1189,7 +1252,7 @@ static void emitThunksCold(struct Ctx* x)
 	// The block's memory-state exits.
 	uint8_t* memTramp = e->p;
 	x->memTramp = memTramp;
-	branchTo(e, C_AL, StubExitMem[x->which]);
+	branchTo(e, C_AL, StubLinkMiss[x->which]);
 	for (unsigned i = 0; i < x->nmemExits; i++) {
 		patch(x->memExits[i], memTramp);
 	}
@@ -1369,12 +1432,12 @@ static uint8_t* cachedPageCheck(struct Ctx* x)
 #endif
 }
 
-// ea (r1) in 0x06000000-0x07FFFFFF and aligned for its size: the flags EQ.
+// ea (r1) in the RAM (0x06000000-0x07FFFFFF) and aligned for its size: the flags EQ.
 static void ramCheck(struct Ctx* x, unsigned size)
 {
 	struct Emitter* e = &x->e;
-	lsrI(e, 3, 1, 25);
-	aDpI(e, C_AL, D_CMP, true, 0, 3, 3);
+	lsrI(e, 3, 1, SH2_JIT_RAM_AREA);
+	aDpI(e, C_AL, D_CMP, true, 0, 3, SH2_JIT_RAM_BASE >> SH2_JIT_RAM_AREA);
 	if (size > 1) {
 		aDpI(e, C_EQ, D_TST, true, 0, 1, size - 1);
 	}
@@ -1500,11 +1563,10 @@ static void emitWbRead(struct Ctx* x, unsigned n, unsigned size)
 // MemWriteN(ea in r1, value in r2)
 static void emitWrite(struct Ctx* x, unsigned size)
 {
-	const void* const fn = size == 1 ? (const void*) sh2JitWrite8 : size == 2 ? (const void*) sh2JitWrite16 : (const void*) sh2JitWrite32;
 	if (Lean) {
-		emitRamAccess(x, size, true, fn);
+		emitRamAccess(x, size, true, size == 1 ? (const void*) sh2TurboWrite8 : size == 2 ? (const void*) sh2TurboWrite16 : (const void*) sh2TurboWrite32);
 	} else {
-		callHelper(x, fn);
+		callHelper(x, size == 1 ? (const void*) sh2JitWrite8 : size == 2 ? (const void*) sh2JitWrite16 : (const void*) sh2JitWrite32);
 	}
 }
 
@@ -2159,7 +2221,7 @@ static void fetchDynamic(struct Ctx* x, bool forceFill)
 	tstI(e, 1, SH2_FETCH_OWN, 0);
 	uint8_t* const own = bc(e, C_EQ);
 #endif
-	movAbs(e, 12, (uintptr_t) SH7095_FastMap);
+	movAbs(e, 12, (uintptr_t) SH2_FETCH_TABLE);
 	lsrI(e, 0, 1, SH7095_EXT_MAP_GRAN_BITS);
 	aMemR(e, true, false, 12, 12, 0, 2);
 	aMemHR(e, true, H_HALF, RFW, 12, 1);

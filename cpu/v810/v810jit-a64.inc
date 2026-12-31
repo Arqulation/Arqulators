@@ -488,7 +488,7 @@ static void stubs(struct Jit* j, struct A64* e) {
 	for (unsigned uncached = 0; uncached < 2; uncached++) {
 		*(uncached ? &stubDispatchUncached : &stubDispatch) = BYTES(e->p);
 		if (uncached) {
-			a64_eor_w_imm(e, W0, W0, (uint32_t) VARIANT_UNCACHED << 28);
+			a64_eor_w_imm(e, W0, W0, JUMP_UNCACHED);
 		}
 		a64_lsr_w_imm(e, W1, W0, 1);
 		a64_lsr_w_imm(e, W2, W0, 17);
@@ -503,7 +503,7 @@ static void stubs(struct Jit* j, struct A64* e) {
 		a64_br(e, W2);
 		emitTo(none, e->p);
 		if (uncached) {
-			a64_eor_w_imm(e, W0, W0, (uint32_t) VARIANT_UNCACHED << 28);
+			a64_eor_w_imm(e, W0, W0, JUMP_UNCACHED);
 		}
 		a64_mov_w_imm(e, W1, AFTER_JUMP);
 		emitGo(e, stubExit);

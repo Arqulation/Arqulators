@@ -26,7 +26,8 @@ static void tables(void) {
 }
 
 int32_t ymf262Volume(unsigned attenuation) {
-	return power[attenuation & 255] >> (attenuation >> 8);
+	// The sawtooth and an envelope come to more than 31 halvings, which C can't shift by
+	return attenuation < 0x2000 ? power[attenuation & 255] >> (attenuation >> 8) : 0;
 }
 
 unsigned ymf262Turn(unsigned rate, uint32_t clock) {

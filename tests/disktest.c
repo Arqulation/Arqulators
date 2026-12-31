@@ -375,6 +375,37 @@ static void speedlock(void) {
 	}
 }
 
+// The older kind of .dsk with one track size in its header, that of its first track alone: the next is longer, the last like the first
+static void oldSizes(void) {
+	enum { SMALL = 0x100 + 9 * 512, LARGE = 0x100 + 5 * 1024, SIZE = 0x100 + SMALL + 2 * LARGE + SMALL };
+	uint8_t* const image = noise(SIZE);
+	memset(image, 0, 0x100);
+	memcpy(image, "MV - CPCEMU Disk-File\r\nDisk-Info\r\n", 34);
+	image[0x30] = 4, image[0x31] = 1, image[0x33] = SMALL >> 8;
+	uint8_t* b = image + 0x100;
+	const uint8_t* firsts[4];
+	for (unsigned t = 0; t < 4; t++) {
+		bool const large = t == 1 || t == 2;
+		memset(b, 0, 0x100);
+		memcpy(b, "Track-Info\r\n", 12);
+		b[0x10] = (uint8_t) t, b[0x14] = large ? 3 : 2, b[0x15] = large ? 5 : 9, b[0x16] = 0x4E;
+		for (unsigned i = 0; i < b[0x15]; i++) {
+			uint8_t* const e = b + 0x18 + 8 * i;
+			e[0] = (uint8_t) t, e[2] = (uint8_t) (i + 1), e[3] = b[0x14];
+		}
+		firsts[t] = b + 0x100;
+		b += large ? LARGE : SMALL;
+	}
+	struct ArqDisk* const d = arqDiskOpen(image, SIZE);
+	for (unsigned t = 0; t < 4; t++) {
+		uint32_t const size = t == 1 || t == 2 ? 1024 : 512, last = t == 1 || t == 2 ? 5 : 9;
+		struct Found const f = find(arqDiskTrack(d, t, 0), (uint8_t) last, size, 1);
+		check("a track of its own size", f.idGood && f.dataGood && !memcmp(f.bytes, firsts[t] + (last - 1) * size, size), 1);
+	}
+	arqDiskClose(d);
+	free(image);
+}
+
 static void longSectors(void) {
 	enum { SIZE = 0x100 + 0x2400 };
 	for (int inside = 0; inside < 2; inside++) {
@@ -403,6 +434,71 @@ static void longSectors(void) {
 		arqDiskClose(d);
 		free(image);
 	}
+}
+
+static uint32_t putCrc(uint8_t* p, uint32_t n, const uint8_t* from, uint32_t size);
+
+// Sixteen short sectors whose IDs give longer and longer sizes, each read on through the next ones: their IDs are as far apart on
+// the track as they were
+static void nestedSectors(void) {
+	enum { APART = 390, DATA = 128 * 63, SIZE = 0x100 + 0x100 + DATA + 10 * 128 };
+	uint8_t* const image = calloc(1, SIZE);
+	uint8_t* const turn = malloc(16 * APART + 4096);
+	memset(turn, 0x4E, 16 * APART + 4096);
+	for (int i = 0; i < 16; i++) {
+		uint8_t const id[8] = { 0xA1, 0xA1, 0xA1, 0xFE, (uint8_t) i, (uint8_t) i, (uint8_t) i, (uint8_t) i };
+		memcpy(turn + i * APART, id, 8);
+		// (with a name in the gap after it)
+		uint32_t n = putCrc(turn, (uint32_t) (i * APART + 8), id + 3, 5);
+		memcpy(turn + n + 8, " GAP  ", 6);
+		memset(turn + n + 22, 0, 12);
+		memset(turn + n + 34, 0xA1, 3);
+		turn[n + 37] = 0xFB;
+	}
+	memcpy(image, "EXTENDED CPC DSK File\r\nDisk-Info\r\n", 34);
+	image[0x30] = 1, image[0x31] = 1, image[0x34] = (SIZE - 0x100 + 0xFF) >> 8;
+	uint8_t* const t = image + 0x100;
+	memcpy(t, "Track-Info\r\n", 12);
+	t[0x15] = 16, t[0x16] = 78;
+	uint8_t* to = t + 0x100;
+	for (int i = 0; i < 16; i++) {
+		uint32_t const size = i < 6 ? 128u << i : 128;
+		uint8_t* const e = t + 0x18 + 8 * i;
+		e[0] = e[1] = e[2] = e[3] = (uint8_t) i;
+		e[4] = e[5] = i ? 0x20 : 0;
+		e[6] = (uint8_t) size, e[7] = (uint8_t) (size >> 8);
+		memcpy(to, turn + i * APART + 48, size);
+		to += size;
+	}
+	struct ArqDisk* const d = arqDiskOpen(image, SIZE);
+	const struct ArqDiskTrack* const track = arqDiskTrack(d, 0, 0);
+	check("nested sectors' track is a turn long", track->count <= 100000, 1);
+	uint32_t count, last = 0;
+	uint8_t* const bits = readBits(track, 1, &count);
+	int ids = 0, apart = 0, close = 0;
+	for (uint32_t n = 0; n < track->count; n++) {
+		if (cells(bits, n) == 0x4489 && cells(bits, n + 16) == 0x4489 && cells(bits, n + 32) == 0x4489 && byteAt(bits, n + 48) == 0xFE) {
+			check("the next ID", byteAt(bits, n + 96), ids);
+			apart += ids > 2 && ids < 7 && n - last == APART * 16;
+			close += ids && n - last < 16 * 200;
+			last = n;
+			ids++;
+		}
+	}
+	check("sixteen IDs", ids, 16);
+	check("those inside another's data are where they were", apart, 4);
+	check("none is too near the one before", close, 0);
+	// 512 bytes, through the next one's ID, gap and data
+	struct Found const through = find(track, 2, 512, 1);
+	int differ = 0;
+	for (int i = 0; i < 512; i++) {
+		differ += through.bytes[i] != turn[2 * APART + 48 + i] && (i < APART - 60 || i >= APART - 48);
+	}
+	check("one reads on through the next as it did", through.idGood && through.data ? differ : -1, 0);
+	free(bits);
+	arqDiskClose(d);
+	free(turn);
+	free(image);
 }
 
 // An .ipf of two tracks, made as the format's description has them: a track of blocks with a sector each, and one
@@ -2520,7 +2616,9 @@ int main(void) {
 	cpcDisk();
 	manySectors();
 	speedlock();
+	oldSizes();
 	longSectors();
+	nestedSectors();
 	ipfDisk();
 	writes();
 	pieces();

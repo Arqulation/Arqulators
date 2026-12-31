@@ -94,6 +94,12 @@ int main(void) {
 	PLAYS("direct", false, "1:9 1:9x2 ", TZX, 0x15, 9, 0, 0, 0, 3, 1, 0, 0, 0xC0);
 	PLAYS("loop", false, "0:7x3 1:3500 ", TZX, 0x24, 3, 0, 0x12, 7, 0, 1, 0, 0x25);
 	PLAYS("jump over a tone", false, "0:7 1:9 ", TZX, 0x12, 7, 0, 1, 0, 0x23, 2, 0, 0x12, 8, 0, 1, 0, 0x12, 9, 0, 1, 0);
+	// Tones of 8 and 9 called in turn, then 7; the tape jumps over them to its end
+	PLAYS("calls", false, "0:9 1:8 0:7 1:3500 ", TZX, 0x26, 2, 0, 6, 0, 4, 0, 0x12, 7, 0, 1, 0, 0x23, 5, 0,
+		0x22, 0x12, 8, 0, 1, 0, 0x27, 0x12, 9, 0, 1, 0, 0x27);
+	PLAYS("a jump in what's called, and a call in a loop", false, "0:8x2 0:7 1:3500 ", TZX, 0x24, 2, 0, 0x26, 1, 0, 4, 0, 0x25,
+		0x12, 7, 0, 1, 0, 0x23, 4, 0, 0x23, 2, 0, 0x12, 9, 0, 1, 0, 0x12, 8, 0, 1, 0, 0x27);
+	PLAYS("a call to nowhere", false, "0:7 1:3500 ", TZX, 0x26, 1, 0, 99, 0, 0x12, 7, 0, 1, 0);
 	PLAYS("stop", false, "0:7 1:3500 S 0:7 1:3500 ", TZX, 0x12, 7, 0, 1, 0, 0x20, 0, 0, 0x12, 7, 0, 1, 0);
 	PLAYS("stop if 48K, on one", true, "0:7 1:3500 S 0:7 1:3500 ", TZX, 0x12, 7, 0, 1, 0, 0x2A, 0, 0, 0, 0, 0x12, 7, 0, 1, 0);
 	PLAYS("stop if 48K, on another", false, "0:7x2 ", TZX, 0x12, 7, 0, 1, 0, 0x2A, 0, 0, 0, 0, 0x12, 7, 0, 1, 0);
@@ -174,6 +180,21 @@ int main(void) {
 		check("a Commodore's clocks a second", c ? c->hz : 0, speeds[i].hz);
 		check("where a Commodore's tape plays", c ? arqTapePlays(c, 0) : 9, 0);
 		arqTapeClose(c);
+	}
+
+	// A tone, a jump over the next to a third, then a jump back to the start and a fourth: the one back is passed over
+	{
+		static const uint8_t image[] = { TZX, 0x12, 7, 0, 1, 0, 0x23, 2, 0, 0x12, 8, 0, 1, 0, 0x12, 9, 0, 1, 0, 0x23, 0xFC, 0xFF, 0x12, 6, 0, 1, 0 };
+		static const uint32_t plays[] = { 0, 3, 2, 3, 5, 5, 6 };
+		struct ArqTape* const c = arqTapeOpen(image, sizeof(image));
+		for (uint32_t i = 0; i < sizeof(plays) / sizeof(*plays); i++) {
+			check("where a tape with jumps plays", c ? arqTapePlays(c, i) : 99, plays[i]);
+		}
+		arqTapeClose(c);
+		static const uint8_t back[] = { TZX, 0x23, 2, 0, 0x12, 7, 0, 1, 0, 0x23, 0xFF, 0xFF };
+		struct ArqTape* const d = arqTapeOpen(back, sizeof(back));
+		check("a tape whose sound is only jumped back to opens", d != NULL, true);
+		arqTapeClose(d);
 	}
 
 	// An MSX's: a byte is a 0, its bits from the lowest and two 1s; the mark is found anywhere

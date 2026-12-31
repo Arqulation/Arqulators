@@ -26,6 +26,11 @@ void gbJitSetInterpreter(struct GB* gb, bool interpret) {
 	(void) interpret;
 }
 
+void gbJitSetBlocks(struct GB* gb, enum GBBlocks when) {
+	(void) gb;
+	(void) when;
+}
+
 void gbJitFlush(struct GB* gb) {
 	(void) gb;
 }

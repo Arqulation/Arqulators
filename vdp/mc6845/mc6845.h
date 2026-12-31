@@ -60,7 +60,7 @@ struct Mc6845 {
 	uint16_t next;           // and the one after it
 	// The pins, during this character
 	uint16_t ma;
-	uint8_t de, hsync, vsync, cursor;
+	uint8_t de, hsync, vsync, cursor;   // (hsync is 2 where UMC's ended and began again within the character)
 };
 
 void mc6845Power(struct Mc6845* c, unsigned type);
@@ -538,8 +538,14 @@ static inline void mc6845Step(struct Mc6845* c) {
 	// A length of 0 is 16 on Motorola's and Amstrad's, and none on the others
 	bool const reached = c->column == c->regs[2] && (c->regs[3] & 15 || c->type >= MC6845_MC6845);
 	if (c->type < MC6845_AMS40489 ? reached && !c->hsync : c->matched & 4) {
-		c->hsync = 1;
-		c->hsyncCount = 0;
+		if (!held || c->hsync) {
+			c->hsync = 1;
+			c->hsyncCount = 0;
+		} else if (c->type != MC6845_HD6845S) {
+			// One ends where another would begin: Hitachi's gives none, and on the others the first goes on, its count too,
+			// so with one in every character it never ends
+			c->hsync = c->type == MC6845_UM6845R ? 2 : 1;
+		}
 	}
 	if (motorola && c->hsync) {
 		if (!c->column) {

@@ -13,6 +13,26 @@
 set(ARQULATORS_APP_DIR ${CMAKE_CURRENT_LIST_DIR} CACHE INTERNAL "")
 set(ARQULATORS_DEPS_DIR ${CMAKE_CURRENT_LIST_DIR}/../deps CACHE INTERNAL "")
 
+# Stops when the core's .info names a kind of file that the descriptor's APP_EXTENSIONS lacks: the app would open it, but its game
+# list wouldn't show it. A kind left out on purpose goes into APP_UNLISTED.
+function(arqulators_check_extensions INFO)
+	file(STRINGS ${INFO} line REGEX "^ *supported_extensions *=")
+	string(REGEX REPLACE "^[^\"]*\"([^\"]*)\".*" "\\1" kinds "${line}")
+	string(TOLOWER "${kinds}" kinds)
+	string(REPLACE "|" ";" kinds "${kinds}")
+	string(TOLOWER "${APP_EXTENSIONS};${APP_UNLISTED}" known)
+	set(missing "")
+	foreach(kind IN LISTS kinds)
+		if(NOT "${kind}" IN_LIST known)
+			string(APPEND missing " ${kind}")
+		endif()
+	endforeach()
+	if(missing)
+		message(FATAL_ERROR "${APP_NAME}'s game list doesn't show files that its core opens:${missing}. "
+			"Add them to APP_EXTENSIONS in its app.cmake, or to APP_UNLISTED when that's meant.")
+	endif()
+endfunction()
+
 function(arqulators_app TARGET)
 	cmake_parse_arguments(ARG "" "DESCRIPTOR;ARCHIVE;VULKAN_INCLUDE_DIR" "SOURCES;INCLUDES;LIBS" ${ARGN})
 	set(app ${ARQULATORS_APP_DIR})
@@ -54,6 +74,10 @@ function(arqulators_app TARGET)
 
 	# The descriptor's values, its lists as C initializers, into app-info.h.
 	include(${ARG_DESCRIPTOR})
+	set(info ${CMAKE_SOURCE_DIR}/libretro/${APP_ID}_libretro.info)
+	if(EXISTS ${info})
+		arqulators_check_extensions(${info})
+	endif()
 	string(REPLACE "." "/" APP_JAVA_PATH ${APP_JAVA_PACKAGE})
 	list(TRANSFORM APP_EXTENSIONS PREPEND "\".")
 	list(TRANSFORM APP_EXTENSIONS APPEND "\"")
@@ -88,15 +112,14 @@ function(arqulators_app TARGET)
 	list(TRANSFORM APP_KEYS REPLACE "^NONE$" "UNKNOWN")
 	list(TRANSFORM APP_KEYS PREPEND "SDL_SCANCODE_")
 	list(JOIN APP_KEYS ", " APP_KEY_LIST)
-	if(NOT APP_BUTTON_NAMES)
-		set(APP_BUTTON_NAMES B "Turbo B" Select Start Up Down Left Right A "Turbo A" L R L2 R2 L3 R3
-			"Left Stick Up" "Left Stick Down" "Left Stick Left" "Left Stick Right"
-			"Right Stick Up" "Right Stick Down" "Right Stick Left" "Right Stick Right")
+	# ON for a computer whose keyboard has keys to spare for the buttons: they play them while it types, too.
+	if(APP_KEYS_TYPING)
+		set(APP_KEYS_TYPING 1)
+	else()
+		set(APP_KEYS_TYPING 0)
 	endif()
-	# The face buttons and shoulders first, then the turbo buttons and extra shoulders.
-	if(NOT APP_BUTTON_ORDER)
-		set(APP_BUTTON_ORDER 8 0 10 11 3 2 4 5 6 7 9 1 12 13 14 15)
-	endif()
+	include(${app}/buttons.cmake)
+	arqulators_buttons()
 	list(JOIN APP_BUTTON_ORDER ", " APP_BUTTON_ORDER_LIST)
 	# A controller's default bindings (APP_PAD) and alternates (APP_PAD_ALT), when the emulator gives
 	# them, as places (SOUTH, EAST, WEST, NORTH), other buttons, triggers and stick directions.

@@ -11,7 +11,7 @@
 
 // The unpacking backend of archive.h (from arqPSX). A zipped disc: its files unpacked into a folder
 // of their own (made for it, removed with unpackRemove), and the disc image among them to open (an
-// .m3u's first, then a .cue, .ccd, .mds, .chd, .pbp, .ecm or .iso). The files' size unpacked, for
+// .m3u's first, then a .cue, .ccd, .mds, .chd, .pbp, .gdi, .cdi, .ecm or .iso). The files' size unpacked, for
 // seeing whether they fit somewhere first.
 bool unpackSize(const char* zip, uint64_t* size);
 // A game in a .zip or .7z read into memory, with a zero after it, for a core that reads a cartridge's

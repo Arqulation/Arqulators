@@ -417,14 +417,27 @@ void swapPlayers(int a, int b);
 const char* playerPadName(int port);
 uint16_t localButtons(unsigned port);
 // A player's controls for a frame as netplay carries them: the buttons, and while the core reads them,
-// both sticks (left x and y, right x and y) and a touch on the picture (player 1's on each device).
+// both sticks (left x and y, right x and y), a touch on the picture (player 1's on each device), the keyboard's keys and the
+// mouse. A device's keyboard and mouse are those of each of its players: the core asks for the port that has one.
 struct NetPad {
 	uint16_t buttons;
 	int16_t sticks[4];
 	int16_t pointer[2];
 	bool touching;
+	uint32_t keys[5];       // a bit for each of netKeys
+	int16_t mouse[2];       // moved in this frame
+	uint16_t mouseButtons;  // a bit for each RETRO_DEVICE_ID_MOUSE
 };
 void localPad(unsigned port, struct NetPad* out);
+// Once every player of this device has the frame's controls: the mouse's moves are used up
+void localPadsTaken(void);
+// The core's own on-screen keyboard (libretro/osk.h): whether the running game has one that this device's player
+// may open, and opening or closing it, as if by a key held for a moment.
+bool coreKeyboard(void);
+void coreKeyboardToggle(void);
+// The keys netplay carries, by their bit (0 is none): in the order of RetroArch's protocol, whose keyboard port is these words
+#define NET_KEYS 137
+extern const uint16_t netKeys[NET_KEYS];
 // A stick of this device's controller for a player, as the core reads it outside netplay.
 int16_t localStick(unsigned port, unsigned index, unsigned id);
 
@@ -481,6 +494,8 @@ bool motionRead(int sensor, float out[3]);
 // The On-Screen Controls (touch.c): attached or detached as wanted when the controllers change, a
 // touch, and drawn over the game.
 void touchUpdate(void);
+// The core has its keyboard on the picture this frame, so the controls keep off it.
+void touchTyping(void);
 // Whether the device is played by touch alone: Android with no controller connected.
 bool touchOnly(void);
 bool touchEvent(const SDL_Event* event);
@@ -514,6 +529,8 @@ void uiRecreateTextures(void);
 void uiOpenMenu(void);
 void uiPickGame(const char* title, const char* wanted, bool (*picked)(const char* path));
 bool uiPickingGame(void);
+// Whether the game list shows files of this name's kind.
+bool uiGameFile(const char* name);
 void uiCloseMenu(void);
 // Closes the game, the menu open on General.
 void uiCloseGame(void);
@@ -638,10 +655,16 @@ bool netOwnAddress(char out[64]);
 // A player's name in the session, and whether they play on this device.
 const char* netPlayerName(int player);
 bool netPlayerHere(int player);
+bool netCarriesKeyboard(void);
 uint16_t netInput(unsigned port, unsigned id);
 // A player's stick and touch for the frame running, as for netInput.
 int16_t netStick(unsigned port, unsigned index, unsigned id);
 bool netPointer(unsigned port, int* x, int* y);
+// Whether any player holds a key (RETROK), and a player's mouse (RETRO_DEVICE_ID_MOUSE), Together
+bool netKey(unsigned id);
+int16_t netMouse(unsigned port, unsigned id);
+// Together, every device runs with the host's port devices as they were: a new choice waits for the session's end
+bool netKeepsPorts(void);
 bool netRollingBack(void);
 void netInit(void);
 

@@ -54,7 +54,7 @@ void sh2CodeChanged(void)
 // A state loaded: compiled code over RAM words it changed goes, as for a write; the rest stays.
 void sh2CodeLoaded(const uint16_t* before, const uint16_t* now)
 {
-	sh2CodeLoadedAt(0x06000000, before, now);
+	sh2CodeLoadedAt(SH2_JIT_RAM_BASE, before, now);
 }
 
 void sh2CodeLoadedAt(uint32_t A, const uint16_t* before, const uint16_t* now)
@@ -183,6 +183,33 @@ static bool placeKept(struct Sh2* c)
 	return true;
 }
 
+#if SH2JIT_A64
+#define FAST (!Lean && SH2_MODE == SH2_MODE_FAST)
+
+// Fast: the same for either CPU, back in C for an event, a timer or the other's turn. What it does there is the
+// same in the block it left as in one compiled from where it is, which there would be for nearly every
+// instruction: the copies crowd the caches. (Not with an exception pending: the block takes it that there's none.)
+static bool fastPlaceKept(struct Sh2* c)
+{
+	void* const at = c->jit_again;
+	c->jit_again = NULL;
+	if (!at || (c->jit_drop && !dropStands(c, at)) || c->EPending || (c->Pipe_ID & 0x80FF0000) || c->timestamp != c->jit_again_ts || c->PC != c->jit_again_pc || c->Pipe_ID != c->jit_again_id || c->Pipe_IF != c->jit_again_if) {
+		return false;
+	}
+	// (The run loop's calls each run an instruction at least, and a block from its start does; the way back looks
+	// at the limit first.)
+	if (c == &CPU[0] ? SH7095_mem_timestamp >= *c->jit_next_event || c->timestamp >= c->jit_turn_until || c->DMA_PenaltyKludgeAccum : c->timestamp >= CPU[0].timestamp) {
+		return false;
+	}
+	c->jit_back = at;
+	WordCpu = c;
+	return true;
+}
+#else
+#define FAST false
+#define fastPlaceKept(c) false
+#endif
+
 // The slave's catch-up when it has no native code to go on with (from the master's Switch stub):
 // interpreter steps as the run loop does, until it catches up (0) or there's a block for its state
 // (1, then into it through Dispatch), or it goes on in the one it left (2).
@@ -204,7 +231,7 @@ int SlaveCatchUp(void)
 			break;
 		}
 		if (s->timestamp < s->FRT_WDT_NextTS) {
-			if (Lean && placeKept(s)) {
+			if ((Lean && placeKept(s)) || (FAST && fastPlaceKept(s))) {
 				return 2;
 			}
 			if (lookupOrCompile(s, 1, false)) {
@@ -323,11 +350,16 @@ struct Blk {
 	uint8_t nmarks, which;
 	bool live, noFetch;
 	bool byCpu;       // taken out by an SH-2's write
+	uint32_t frame;   // the one it was compiled or taken back in (FrameNo)
 	int32_t next;     // the next block in its key's list
 	const jitins* cold;  // its code out of line: a block's follows those of the blocks before
 };
 enum { BLKS = 1 << 17, BLK_HEADS = 1 << 14, SRC_POOL = 1 << 21, MEMBERS = 1 << 19, REGION_BITS = 6, REGIONS = SH2_CODE_SPAN >> REGION_BITS };
 static struct Blk Blks[BLKS];
+static uint32_t FrameNo;
+// Fast and Turbo: the 256 bytes (as sh2CodeSmc has them) an SH-2 has written other code over, ever.
+static bool SmcSeen[SH2_CODE_SPAN >> 8];
+static uint32_t SmcList[SH2_CODE_SPAN >> 8], SmcCount;
 static int32_t BlkCount, BlkHeads[BLK_HEADS];
 static uint32_t SrcPool[SRC_POOL], SrcUsed;
 // By 64 bytes of the RAM: the code-map blocks with a word there.
@@ -349,15 +381,15 @@ static unsigned cacheLine(uint32_t A)
 	return ((A >> 10) & 3) << 6 | ((A >> 4) & 0x3F);
 }
 
-// Turbo: the cartridge's ROM (sh2config.h SH2_JIT_ROM), which no write reaches: code from it is compiled as it
-// stands. (The machine calls sh2CodeChanged() if it changes it all the same.)
+// Code that no write reaches, compiled as it stands: what sh2config.h names so (SH2_CODE_STILL), and Turbo's from
+// the cartridge's ROM (SH2_JIT_ROM). (The machine calls sh2CodeChanged() if it changes it all the same.)
 bool codeFixed(uint32_t A)
 {
 #ifdef SH2_JIT_ROM
-	return Lean && A < 0x40000000 && (A & 0x1FFFFFFF) - SH2_JIT_ROM < SH2_JIT_ROM_SIZE;
+	return SH2_CODE_STILL(A) || (Lean && A < 0x40000000 && (A & 0x1FFFFFFF) - SH2_JIT_ROM < SH2_JIT_ROM_SIZE);
 #else
 	(void) A;
-	return false;
+	return SH2_CODE_STILL(A);
 #endif
 }
 
@@ -371,7 +403,7 @@ bool codeKnown(uint32_t A, uint32_t n)
 // The same of a literal, read in no more time than the ROM's in the cache.
 bool literalKnown(uint32_t L)
 {
-	return ((L >> 25) == 3 && !SH2_RAM_CACHED(L) && !smcNear(L, 4)) || (L < 0x20000000 && codeFixed(L) && codeFixed(L + 2));
+	return (SH2_JIT_RAM_AT(L) && !SH2_RAM_CACHED(L) && !smcNear(L, 4)) || (L < 0x20000000 && codeFixed(L) && codeFixed(L + 2));
 }
 
 static void cacheWord(unsigned which, uint32_t a)
@@ -517,6 +549,7 @@ void blockKeep(unsigned which, const struct Sh2* c, uint32_t lo, uint32_t hi, co
 	b->live = true;
 	b->noFetch = noFetch;
 	b->byCpu = false;
+	b->frame = FrameNo;
 	for (uint32_t a = lo; a <= hi; a += 2) {
 		SrcPool[SrcUsed++] = wordAt(a);
 	}
@@ -541,7 +574,8 @@ void blockKeep(unsigned which, const struct Sh2* c, uint32_t lo, uint32_t hi, co
 static void blkKill(struct Blk* b, bool cpu)
 {
 	b->live = false;
-	b->byCpu = cpu;
+	// (Fast and Turbo count what this frame ran alone: a CPU that has just loaded a state has no other blocks.)
+	b->byCpu = cpu && (!STEADY || b->frame == FrameNo);
 	struct Entry* en = &Table[b->which][TABLE_INDEX(b->pc)];
 	if (en->code == b->code) {
 		en->code = NULL;
@@ -604,7 +638,7 @@ void jumpSeen(struct Sh2* c, uint32_t target)
 // Whether the code map keeps count of the code at A: the RAM's, and Turbo's from sh2config.h's other places.
 bool codeKept(uint32_t A)
 {
-	return SH2_JIT_IN_RAM(A) || (Lean && (A >> 29) <= 1 && SH2_CODE_PLACE(A & 0x07FFFFFF));
+	return SH2_JIT_KEPT(A) || (Lean && (A >> 29) <= 1 && SH2_CODE_PLACE(A & 0x07FFFFFF));
 }
 
 // Whether a block from A0 is compiled without comparing its instructions with memory as it runs.
@@ -651,14 +685,16 @@ static void cacheKill(unsigned which, unsigned line, unsigned words)
 	}
 }
 
-// Turbo, compiled code written over (jit_drop): whether the block with its code out of line at `at` still stands,
-// the CPU going on in it then.
+// Fast and Turbo, compiled code written over (jit_drop): whether the block with its code at `at` still stands, the
+// CPU going on in it then. Asked as soon as it's back in its code, before anything looks at jit_drop: a write over
+// other blocks, which a CPU that has just loaded a state wouldn't have, changes nothing then.
 bool dropStands(struct Sh2* c, const void* at)
 {
 	int32_t lo = 0, hi = BlkCount;
+	const bool cold = (size_t) ((const jitins*) at - CodeBlocks) % CHUNK_UNITS >= CHUNK_UNITS / 2;
 	while (lo < hi) {
 		const int32_t mid = (lo + hi) / 2;
-		if ((const void*) Blks[mid].cold <= at) {
+		if ((cold ? (const void*) Blks[mid].cold : (const void*) Blks[mid].code) <= at) {
 			lo = mid + 1;
 		} else {
 			hi = mid;
@@ -671,11 +707,57 @@ bool dropStands(struct Sh2* c, const void* at)
 	return true;
 }
 
+// The blocks noFetchAt() would have asked about these 256 bytes for go. (All of those compiled without the compare.)
+static bool smcDrop(uint32_t r)
+{
+	const uint32_t from = r << 8 >= BLOCK_MAX * 2 + 8 ? (r << 8) - (BLOCK_MAX * 2 + 8) : 0;
+	bool any = false;
+	for (uint32_t g = from >> REGION_BITS; g <= ((r << 8) + 255) >> REGION_BITS; g++) {
+		for (int32_t m = RegionHeads[g]; m >= 0; m = Members[m].next) {
+			struct Blk* const b = &Blks[Members[m].blk];
+			const uint32_t lo = sh2CodeOff(b->lo);
+			if (b->live && !codeFixed(b->lo) && lo >> 8 <= r && (lo + BLOCK_MAX * 2 + 8) >> 8 >= r) {
+				blkKill(b, false);
+				blkCount(b, -1);
+				any = true;
+			}
+		}
+	}
+	return any;
+}
+
+// An SH-2 wrote other instructions over a block and they run: code that changes itself, by 256 bytes
+// as sh2CodeSmc counts it.
+static void smcAdd(uint32_t at)
+{
+	const uint32_t r = sh2CodeOff(at) >> 8;
+	sh2CodeSmc[r] += sh2CodeSmc[r] < 255;
+	if (!STEADY) {
+		return;
+	}
+	if (!SmcSeen[r]) {
+		SmcSeen[r] = true;
+		SmcList[SmcCount++] = r;
+	}
+	// (The blocks from before would go on without the compare, and only a CPU that had been running has them.)
+	if (sh2CodeSmc[r] == SH2_CODE_SMC && smcDrop(r)) {
+		CPU[0].jit_drop = CPU[1].jit_drop = 1;
+	}
+}
+
 // (The code that compares its instructions with memory as it runs takes other times than the rest, and what a page
 // has counted isn't in the states. The compiled code itself stays, to be found again.)
 void sh2CodeReplay(void)
 {
-	if (!Lean || !CodeRewritten) {
+	if (!STEADY) {
+		return;
+	}
+	FrameNo++;
+	// (Where code changes itself each frame starts without blocks, as it would after a state is loaded.)
+	for (uint32_t i = 0; i < SmcCount; i++) {
+		smcDrop(SmcList[i]);
+	}
+	if (!CodeRewritten) {
 		return;
 	}
 	CodeRewritten = false;
@@ -689,31 +771,43 @@ void sh2CodeReplay(void)
 	}
 }
 
+// Whether memory still has the block's instructions; if not, *at: near the first that differs.
+static bool blkSame(const struct Blk* b, uint32_t* at)
+{
+	const uint32_t* src = &SrcPool[b->src];
+	bool same = true;
+	for (uint32_t a = b->lo; same && a <= b->hi; a += 2) {
+		same = *src++ == wordAt(a);
+	}
+	*at = b->lo;
+	for (unsigned k = 0; same && k < b->nmarks; k++, src += 2) {
+		same = src[1] == wordAt(src[0]);
+		*at = same || !codeFixed(*at) ? *at : src[0];
+	}
+	return same;
+}
+
 // A kept block for this CPU's state whose instructions are unchanged (NULL: none).
 static void* blockAgain(const struct Sh2* c, unsigned which, void** fast)
 {
+	uint32_t at;
+	// (Counted first in Fast and Turbo: an older block that fits again would hide it.)
+	for (int32_t i = STEADY ? BlkHeads[BLK_HASH(which, c->PC)] : -1; i >= 0; i = Blks[i].next) {
+		struct Blk* b = &Blks[i];
+		if (b->byCpu && b->which == which && b->pc == c->PC && b->pid == c->Pipe_ID && b->pif == c->Pipe_IF && !blkSame(b, &at)) {
+			b->byCpu = false;
+			smcAdd(at);
+		}
+	}
 	for (int32_t i = BlkHeads[BLK_HASH(which, c->PC)]; i >= 0; i = Blks[i].next) {
 		struct Blk* b = &Blks[i];
 		if (b->which != which || b->pc != c->PC || b->pid != c->Pipe_ID || b->pif != c->Pipe_IF || b->noFetch != noFetchAt(b->lo)) {
 			continue;
 		}
-		const uint32_t* src = &SrcPool[b->src];
-		bool same = true;
-		for (uint32_t a = b->lo; same && a <= b->hi; a += 2) {
-			same = *src++ == wordAt(a);
-		}
-		uint32_t at = b->lo;
-		for (unsigned k = 0; same && k < b->nmarks; k++, src += 2) {
-			same = src[1] == wordAt(src[0]);
-			at = same || !codeFixed(at) ? at : src[0];
-		}
-		if (!same) {
-			// (An SH-2 wrote other instructions over it and they run: code that changes itself, by
-			// 256 bytes as sh2CodeSmc counts it.)
+		if (!blkSame(b, &at)) {
 			if (b->byCpu) {
 				b->byCpu = false;
-				uint8_t* const n = &sh2CodeSmc[sh2CodeOff(at) >> 8];
-				*n += *n < 255;
+				smcAdd(at);
 			}
 			continue;
 		}
@@ -721,6 +815,7 @@ static void* blockAgain(const struct Sh2* c, unsigned which, void** fast)
 			blkCount(b, 1);
 		}
 		b->live = true;
+		b->frame = FrameNo;
 		*fast = b->fast;
 		return b->code;
 	}
@@ -752,8 +847,9 @@ void sh2JitInit(const int32_t* next_event_ts)
 	}
 	Turn = SH2_TURN();
 	Lean = SH2_MODE == SH2_MODE_TURBO;
-	// Lean blocks don't time like the interpreter: compiled on first sight, a loaded state runs the same.
-	Threshold = Lean ? 1 : 2;
+	// Fast's and Turbo's blocks don't time quite like the interpreter: compiled on first sight, a loaded state
+	// runs the same.
+	Threshold = STEADY ? 1 : 2;
 	Ic = SH2_MODE == SH2_MODE_BALANCED;
 	sh2CodeDrop = dropCode;
 	sh2CodeKill = codeKill;
@@ -861,7 +957,8 @@ uintptr_t wordHost(unsigned which, uint32_t A)
 
 uint16_t wordAt(uint32_t A)
 {
-	return *(const uint16_t*) wordHost(WordCpu->which, A);
+	const uint16_t w = *(const uint16_t*) wordHost(WordCpu->which, A);
+	return (A >> 29) == 6 ? SH2_FETCH_ARRAY(WordCpu, A, w) : w;
 }
 
 // Code from plain memory (sh2config.h SH2_CODE, read through SH2_FETCH_MAP), cached or
@@ -1795,7 +1892,7 @@ bool sh2SpinStays(struct Sh2* c, int32_t until)
 	if (!s) {
 		return false;
 	}
-	bool there = c->timestamp >= SpinLeftTs && c->timestamp - SpinLeftTs < 32 && !c->EPending && until < c->FRT_WDT_NextTS && !c->jit_drop && !c->DMA_PenaltyKludgeAccum;
+	bool there = c->timestamp >= SpinLeftTs && c->timestamp - SpinLeftTs < 32 && !c->EPending && until < c->FRT_WDT_NextTS && (!c->jit_drop || (c->jit_again && dropStands(c, c->jit_again))) && !c->DMA_PenaltyKludgeAccum;
 	if (there) {
 		there = false;
 		for (unsigned i = 0; i < s->pieces; i++) {
@@ -1887,6 +1984,27 @@ static void noteInterp(const struct Sh2* c)
 	}
 }
 
+// The compiled code's room started over.
+static void codeFlush(void)
+{
+	StatFlushes++;
+	CPU[0].jit_again = CPU[1].jit_again = NULL;
+	chunkAt(CodeBlocks);
+	tablesClear();
+	codeMapClear();
+	linksReset();
+	blocksReset();
+}
+
+// (When it's full hangs on all that was compiled before. In mid-frame a CPU would lose its place in its block, or
+// leave its turn for the room.)
+void sh2JitFrameStart(void)
+{
+	if (sh2JitOn && STEADY && (ColdEnd > Code + CODE_SIZE / sizeof(jitins) / 4 * 3 || BlkCount > BLKS / 4 * 3 || SrcUsed > SRC_POOL / 4 * 3 || MemberCount > MEMBERS / 4 * 3 || LinkCount > LINKS / 4 * 3)) {
+		codeFlush();
+	}
+}
+
 // The entry for this CPU's state with native code, compiling it the second time the state comes
 // up (mayFlush: the code buffer may be started over, never while native code is running).
 struct Entry* lookupOrCompile(struct Sh2* c, unsigned which, bool mayFlush)
@@ -1923,13 +2041,7 @@ struct Entry* lookupOrCompile(struct Sh2* c, unsigned which, bool mayFlush)
 		en->code = blockAgain(c, which, &fast);
 		if (!en->code) {
 			if (!chunkRoom(true)) {
-				StatFlushes++;
-				CPU[0].jit_again = CPU[1].jit_again = NULL;
-				chunkAt(CodeBlocks);
-				tablesClear();
-				codeMapClear();
-				linksReset();
-				blocksReset();
+				codeFlush();
 			}
 			codeMemWrite();
 			en->code = backendCompile(c, which, &fast);
@@ -1963,8 +2075,8 @@ static __attribute__((cold, noinline)) void turboPending(struct Sh2* c)
 extern void* ResumeStub[2];
 #endif
 
-#if SH2JIT_A64 || SH2JIT_X64
-// Turbo, from the Dispatch stub: where to go in the block for this CPU's state, which the table doesn't hold
+#if SH2JIT_A64 || SH2JIT_X64 || SH2JIT_A32
+// Fast and Turbo, from the Dispatch stub: where to go in the block for this CPU's state, which the table doesn't hold
 // (NULL: out to the run loop).
 void* dispatchMiss(struct Sh2* c)
 {
@@ -1972,11 +2084,11 @@ void* dispatchMiss(struct Sh2* c)
 		return NULL;
 	}
 #if SH2JIT_A64
-	if (c->EPending) {
+	if (Lean && c->EPending) {
 		return NULL;
 	}
 	const struct Entry* const en = lookupOrCompile(c, c->which, false);
-	return !en ? NULL : en->fast ? en->fast : en->code;
+	return !en ? NULL : Lean && en->fast ? en->fast : en->code;
 #else
 	// (Into it as Dispatch goes into one the table has: by its way in from C, whatever is pending.)
 	const struct Entry* const en = lookupOrCompile(c, c->which, false);
@@ -2016,6 +2128,13 @@ static inline __attribute__((always_inline)) bool jitRun(struct Sh2* c, unsigned
 		}
 		StatRuns++;
 		EnterStub(c, code);
+		return true;
+	}
+#endif
+#if SH2JIT_A64
+	if (!turbo && FAST && c->jit_again && fastPlaceKept(c)) {
+		StatRuns++;
+		EnterStub(c, ResumeStub[which]);
 		return true;
 	}
 #endif
@@ -2076,7 +2195,7 @@ void sh2JitSettle(struct Sh2* c)
 			((void (*)(struct Sh2*, uint32_t)) c->jit_mat)(c, c->jit_snap);
 #endif
 		}
-		if (Lean && c == &CPU[1]) {
+		if (FAST || (Lean && c == &CPU[1])) {
 			// (Its place kept, as the Exit stub does.)
 			c->jit_again = c->jit_back;
 			c->jit_again_pc = c->PC;
@@ -2091,6 +2210,10 @@ void sh2JitSettle(struct Sh2* c)
 #else
 
 void sh2CodeReplay(void)
+{
+}
+
+void sh2JitFrameStart(void)
 {
 }
 

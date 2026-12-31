@@ -637,6 +637,8 @@ struct GB {
 	bool jitLeave;
 	// The interpreter runs though the recompiler is there (gbJitSetInterpreter).
 	bool jitInterpret;
+	// When the block interpreter runs (enum GBBlocks, gbJitSetBlocks).
+	uint8_t jitBlocks;
 	// Counts gbRunEvents calls, so compiled code can tell that events ran; and a waiting loop's last
 	// time round, as arqGBA keeps it: the block key its way back left, r14d when it started,
 	// eventRuns, the time compiled code counted up to, and the PPU's next step.
@@ -790,7 +792,7 @@ void gbCpuStepProbe(struct GB*);
 uint32_t gbCpuRunOutside(struct GB*, uint32_t until, bool first);
 
 // The recompiler (jit.c, laid out as arqGBA's). A frontend turns it on after gbLoad with gbJitInit
-// (false when this host has no backend; the interpreter then runs) and off with gbJitDeinit before
+// (false when this host has no backend, or won't run code and gbJitSetBlocks wasn't used; the interpreter then runs) and off with gbJitDeinit before
 // the console is loaded again or let go: gbLoad clears the console, the recompiler's pointer with it.
 struct Jit;
 struct Link;
@@ -800,6 +802,15 @@ void gbJitDeinit(struct GB*);
 void gbJitRunLoop(struct GB*, uint32_t until);
 // Runs the interpreter instead of compiled code, or goes back to compiled code.
 void gbJitSetInterpreter(struct GB*, bool);
+// Whether the block interpreter (ops/: the recompiler's blocks as operations C runs) takes compiled
+// code's place: never, where the host won't run code made for it, or always. Never, unless a frontend
+// says otherwise after gbLoad; before gbJitInit for the second to count.
+enum GBBlocks {
+	GB_BLOCKS_NEVER,
+	GB_BLOCKS_FALLBACK,
+	GB_BLOCKS_ALWAYS,
+};
+void gbJitSetBlocks(struct GB*, enum GBBlocks when);
 // Throws all compiled code away: the ROM changed.
 void gbJitFlush(struct GB*);
 // The console was reset or a state loaded: what the run loop kept of where the CPU was is dropped.

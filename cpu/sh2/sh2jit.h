@@ -37,10 +37,12 @@ uint32_t sh2JitRead32I(struct Sh2* c, uint32_t A);
 void sh2JitWrite8(struct Sh2* c, uint32_t A, uint32_t V);
 void sh2JitWrite16(struct Sh2* c, uint32_t A, uint32_t V);
 void sh2JitWrite32(struct Sh2* c, uint32_t A, uint32_t V);
-// The same for Turbo.
-void sh2TurboWrite8(struct Sh2* c, uint32_t A, uint32_t V);
-void sh2TurboWrite16(struct Sh2* c, uint32_t A, uint32_t V);
-void sh2TurboWrite32(struct Sh2* c, uint32_t A, uint32_t V);
+// The same for Turbo: 1 for a write that took the time of one in line.
+uint32_t sh2TurboWrite8(struct Sh2* c, uint32_t A, uint32_t V);
+uint32_t sh2TurboWrite16(struct Sh2* c, uint32_t A, uint32_t V);
+uint32_t sh2TurboWrite32(struct Sh2* c, uint32_t A, uint32_t V);
+// Fast and Turbo, no compiled code running: with little room left for it, all of it goes now, not in mid-frame.
+void sh2JitFrameStart(void);
 void sh2JitMacL(struct Sh2* c, uint32_t nm);
 void sh2JitMacLSum(struct Sh2* c, uint32_t m1, uint32_t m0);
 void sh2JitMacW(struct Sh2* c, uint32_t nm);

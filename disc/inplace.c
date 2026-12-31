@@ -86,7 +86,11 @@ static uint64_t rd64(const uint8_t* p) { return rd32(p) | (uint64_t) rd32(p + 4)
 
 struct InPlaceFile* inPlaceFileOpen(const char* path)
 {
-	FILE* f = arqFopen(path, "rb");
+	return inPlaceFileFrom(arqFopen(path, "rb"));
+}
+
+struct InPlaceFile* inPlaceFileFrom(FILE* f)
+{
 	if (!f) {
 		return NULL;
 	}
