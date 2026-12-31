@@ -1239,6 +1239,12 @@ static float mouseAt[2];
 static uint8_t mouseButtons;
 static Uint32 mouseAsked, gunAsked, sticksAsked, pointerAsked, keysAsked;
 
+// Whether the core finds a key held. A core that also takes keys as they're pressed has them switched between typing
+// and the buttons; while they're the buttons it finds none.
+static bool ownKey(unsigned id) {
+	return id < RETROK_LAST && keysHeld[id] && (app.typing || !app.keyboard);
+}
+
 static bool askedLately(Uint32 at) {
 	return at && SDL_GetTicks() - at < 1000;
 }
@@ -1340,7 +1346,7 @@ void localPad(unsigned port, struct NetPad* out) {
 		out->pointer[1] = (int16_t) y;
 	}
 	for (unsigned i = 1; i < NET_KEYS && !app.menuOpen; ++i) {
-		bool const down = netKeys[i] == OSK_OPEN_KEY ? port == 0 && oskPressed() : askedLately(keysAsked) && keysHeld[netKeys[i]];
+		bool const down = netKeys[i] == OSK_OPEN_KEY ? port == 0 && oskPressed() : askedLately(keysAsked) && ownKey(netKeys[i]);
 		out->keys[i / 32] |= (uint32_t) down << i % 32;
 	}
 	if (askedLately(mouseAsked)) {
@@ -1372,7 +1378,7 @@ static int16_t inputState(unsigned port, unsigned device, unsigned index, unsign
 	}
 	if (device == RETRO_DEVICE_KEYBOARD) {
 		keysAsked = SDL_GetTicks();
-		return netRunning() && netTogether ? netKey(id) : id < RETROK_LAST && keysHeld[id] && !app.menuOpen;
+		return netRunning() && netTogether ? netKey(id) : ownKey(id) && !app.menuOpen;
 	}
 	if (device == RETRO_DEVICE_MOUSE) {
 		mouseAsked = SDL_GetTicks();
