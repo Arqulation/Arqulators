@@ -536,7 +536,7 @@ static bool x86jSegment_(void) {
 	uint32_t const s = f->at, selector = f->data & 0xffff;
 	bool const local = selector & 4;
 	uint32_t at = (local ? x86.ldt : x86.gdt) + (selector & 0xfff8);
-	if (x86.cr0 & X86_PE && !(selector & 0xfffc) && s != X86_CS) {
+	if (x86.cr0 & X86_PE && !(selector & 0xfffc) && s != X86_CS && s != X86_SS) {
 		x86pNoSegment_(s, selector);
 		x86jTook_(s, selector);
 		return false;
@@ -565,6 +565,16 @@ static bool x86jSegment_(void) {
 			return true;
 		}
 		f->selector[s] = x86.s[s] = (uint16_t) ((selector & 0xfffc) | x86.cpl);
+		return false;
+	}
+	if (s == X86_SS) {
+		if (!(selector & 0xfffc) || !x86pIsStack_(d.access) || level != x86.cpl || (selector & 3) != x86.cpl || !(d.access & X86P_PRESENT) || !(d.access & X86P_ACCESSED)) {
+			return true;
+		}
+		// (How wide its pointer is may change too, so the view is looked for by everything)
+		x86eCache_(s, selector, &d);
+		f->selector[s] = selector;
+		x86j_.turned = s;
 		return false;
 	}
 	if (!x86pIsReadable_(d.access) || (!x86pIsOpen_(d.access) && (level < x86.cpl || level < (selector & 3))) || !(d.access & X86P_PRESENT) || !(d.access & X86P_ACCESSED)) {
@@ -1535,6 +1545,8 @@ static void x86jReadImm_(struct X86jInst* i, struct X86jReader* r, unsigned n) {
 	i->imm = x86jNextSigned_(r, n);
 }
 // What the checks of protected mode take
+// (SS is always a block's last: no interrupt comes before the instruction after it, which is known where the next block is found)
+static bool x86jLoadsStack_(void) { return !(j_.mode & J_IN_REAL) || (x86jClass_(j_.mode, X86_SS) & 3) != J_NOWHERE; }
 static void x86jLoadsFor_(struct X86jInst* i) { i->cost = (uint16_t) (i->cost + (j_.mode & J_IN_REAL ? 0 : j_.mode & J_LATER ? 6 : 15)); }
 
 static enum X86jShape x86jRead1_(struct X86jInst* i, uint32_t ip, uint32_t at) {
@@ -1672,10 +1684,11 @@ static enum X86jShape x86jRead1_(struct X86jInst* i, uint32_t ip, uint32_t at) {
 			break;
 		case 0x58 ... 0x5f: x86jClocks_(i, 4, 1); break;
 		case 0x06: case 0x0e: case 0x16: case 0x1e: x86jClocks_(i, 2, 3); break;
-		case 0x07: case 0x1f:
-			if (!x86jLoads_(op >> 3)) {
+		case 0x07: case 0x17: case 0x1f:
+			if (op == 0x17 ? !x86jLoadsStack_() : !x86jLoads_(op >> 3)) {
 				return J_ENDS;
 			}
+			shape = op == 0x17 ? J_JUMPS : J_GOES;
 			x86jClocks_(i, 7, 3);
 			x86jLoadsFor_(i);
 			break;
@@ -1692,9 +1705,10 @@ static enum X86jShape x86jRead1_(struct X86jInst* i, uint32_t ip, uint32_t at) {
 			x86jReadModRm_(i, &r);
 			i->n = 2;
 			need = X86_READABLE;
-			if (i->reg > X86_GS || !x86jLoads_(i->reg)) {
+			if (i->reg > X86_GS || (i->reg == X86_SS ? !x86jLoadsStack_() : !x86jLoads_(i->reg))) {
 				return J_ENDS;
 			}
+			shape = i->reg == X86_SS ? J_JUMPS : J_GOES;
 			x86jTime_(i, 2, 5, 3, 3);
 			x86jLoadsFor_(i);
 			break;
@@ -2422,6 +2436,13 @@ static void x86jTimes_(const struct X86jInst* i, struct X86jPlace by, bool timed
 	x86jSet_(i->reg, 4, J_T2);
 }
 
+static void x86jLeaveAt_(uint32_t ip, uint32_t pipe, enum X86jReason why) {
+	if (x86jPentium_()) {
+		jStoreI(offsetof(struct X86jFrame, pipe), 4, pipe);
+	}
+	jStoreI(offsetof(struct X86jFrame, ip), 4, ip);
+	jLeave(why);
+}
 static void x86jEmit1_(const struct X86jInst* i) {
 	uint32_t const op = i->op;
 	unsigned const n = i->n, size = i->size;
@@ -2456,10 +2477,15 @@ static void x86jEmit1_(const struct X86jInst* i) {
 		x86jMoveStack_(-size);
 		break;
 	}
-	case 0x07: case 0x1f: case 0x1a1: case 0x1a9:
+	case 0x07: case 0x17: case 0x1f: case 0x1a1: case 0x1a9:
 		x86jLoad_(J_T2, x86jStack_(0, 2), 2, true);
 		x86jSelect_(op < 0x100 ? op >> 3 : op & 8 ? X86_GS : X86_FS, J_T2);
 		x86jMoveStack_(size);
+		if (op == 0x17) {
+			x86jDone_();
+			x86jLeaveAt_(j_.next, j_.pipes[j_.count], J_MOVED);
+			break;
+		}
 		x86jMoved_();
 		break;
 	case 0x8c: case 0x100: case 0x101:
@@ -2477,6 +2503,11 @@ static void x86jEmit1_(const struct X86jInst* i) {
 			x86jGet_(J_T2, i->rm, 2);
 		}
 		x86jSelect_(i->reg, J_T2);
+		if (i->reg == X86_SS) {
+			x86jDone_();
+			x86jLeaveAt_(j_.next, j_.pipes[j_.count], J_MOVED);
+			break;
+		}
 		x86jMoved_();
 		break;
 	case 0x8f:
@@ -3061,13 +3092,6 @@ static void x86jEmit1_(const struct X86jInst* i) {
 	}
 }
 
-static void x86jLeaveAt_(uint32_t ip, uint32_t pipe, enum X86jReason why) {
-	if (x86jPentium_()) {
-		jStoreI(offsetof(struct X86jFrame, pipe), 4, pipe);
-	}
-	jStoreI(offsetof(struct X86jFrame, ip), 4, ip);
-	jLeave(why);
-}
 static void x86jColds_(void) {
 	for (unsigned k = 0; k < j_.colds; k++) {
 		struct X86jCold* const c = &j_.cold[k];
@@ -3680,6 +3704,16 @@ static void x86jNextView_(void) {
 	}
 }
 
+// Compiled when it has been come to often enough
+static int32_t x86jNew_(uint32_t ip, uint32_t at) {
+	uint8_t* const seen = &x86j_.seen[(ip ^ x86.base[X86_CS] ^ x86j_.view << 7) & 0xffff];
+	if (*seen < X86J_AFTER) {
+		++*seen;
+		return -1;
+	}
+	return x86jCompile_(ip, at);
+}
+
 // From a block to the next for as long as there is one, and why it ended; 0 when nothing was done
 static int x86jBlocks_(void) {
 	struct X86jFrame* const f = x86jFrame_;
@@ -3698,12 +3732,7 @@ static int x86jBlocks_(void) {
 	}
 	int32_t index = x86jFindBlock_(x86.ip, at);
 	if (index < 0) {
-		uint8_t* const seen = &x86j_.seen[(x86.ip ^ x86.base[X86_CS] ^ x86j_.view << 7) & 0xffff];
-		if (*seen < X86J_AFTER) {
-			++*seen;
-			return 0;
-		}
-		index = x86jCompile_(x86.ip, at);
+		index = x86jNew_(x86.ip, at);
 		if (index < 0) {
 			return 0;
 		}
@@ -3728,7 +3757,10 @@ static int x86jBlocks_(void) {
 	f->left = x86j_.from;
 	f->pipe = 0;
 	enum X86jReason why;
+	bool waits = false;
 	for (;;) {
+		uint32_t const ip = x86j_.blocks[index].ip;
+		int32_t const left = f->left;
 		struct X86jBlock const* const b = &x86j_.blocks[index];
 		if (b->view < X86J_VIEWS) {
 			f->lookup[b->ip & (X86J_LOOKUP - 1)] = (struct X86jEntry) { b->ip, b->view, (uintptr_t) b->checked };
@@ -3758,8 +3790,17 @@ static int x86jBlocks_(void) {
 				memcpy(x86j_.about, f->base, sizeof(f->base));
 			}
 		}
+		// (After one that did nothing the instruction after a load of SS is still to come)
+		waits = waits && f->ip == ip && f->left == left;
 		if (why == J_MOVED) {
-			x86jNextView_();
+			if (x86j_.views[x86j_.view].mode & J_IN_REAL) {
+				waits = true;
+			} else if (x86j_.turned == X86_SS) {
+				waits = true;
+				x86jView_();
+			} else {
+				x86jNextView_();
+			}
 			why = J_LOOK;
 		}
 		if (why > J_LOOK || !x86jWhere_(f->ip, &at)) {
@@ -3770,6 +3811,9 @@ static int x86jBlocks_(void) {
 			break;
 		}
 		index = x86jFindBlock_(f->ip, at);
+		if (index < 0 && waits) {
+			index = x86jNew_(f->ip, at);         // (what comes after a load of SS is never come to from elsewhere)
+		}
 		if (index < 0 || x86j_.blocks[index].none) {
 			break;
 		}
@@ -3783,6 +3827,7 @@ static int x86jBlocks_(void) {
 	memcpy(x86.r, f->r, sizeof(f->r));
 	x86.flags = f->flags;
 	x86.ip = f->ip;
+	x86.inhibit = waits;
 	x86j_.done += (unsigned) (x86j_.from - f->left);
 	x86pSpend_((unsigned) (x86j_.from - f->left));
 	return (int) why;
