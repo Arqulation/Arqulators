@@ -1268,9 +1268,34 @@ static bool nibCutStart(const uint8_t* b, uint8_t* out) {
 // nothing. One maker's loader reads sector 1 twice and wants what's behind it to differ, as there's a patch that nobody wrote
 static const uint32_t nibLost[] = { 0xC02D5D60, 0x390133E7, 0x6883FBA4, 0xEDDB82C8, 0x7B92D1AD, 0xF448354E };
 
+// And of track 40: the dump stopped after a few sectors, and has nothing or an earlier track from there. In the first two all sectors are as
+// formatting leaves them, and one maker's loader wants what's behind the last
+static const uint32_t nibStopped[] = { 0x25F84F00, 0x239E3201, 0x6B9D98F9 };
+
 // Tracks known to have lost the fifth byte of some syncs, the same way: one maker's loader times 40 syncs in a row there, and wants all of them
 // as long as the DOS makes them
 static const uint32_t nibShortened[] = { 0x33C0F77E, 0xB1613E20 };
+
+// A track that's one block and sync all round has the block twice in the file, and what wrote the file started in the middle of hearing the
+// first: where the second begins with the same byte and is longer, that's the whole one. A protection reads all of it
+static bool nibCutKey(const uint8_t* b, uint8_t* out) {
+	enum { SYNC = 2048, MORE = 4 };  // (the last few bytes can be heard another way each time)
+	uint32_t first = 0, second = 0, end = 0;
+	while (first + 1 < NIB_TRACK && !(b[first] == 0xFF && b[first + 1] == 0xFF)) {
+		first++;
+	}
+	for (second = first; second < NIB_TRACK && b[second] == 0xFF; second++) {
+	}
+	for (end = second; end + 1 < NIB_TRACK && !(b[end] == 0xFF && b[end + 1] == 0xFF); end++) {
+	}
+	if (!first || second - first < SYNC || end + 1 >= NIB_TRACK || b[0] != b[second] || b[0] == b[1] || end - second <= first + MORE) {
+		return false;
+	}
+	memcpy(out, b, NIB_TRACK);
+	memset(out, 0xFF, second);
+	memcpy(out, b + second, end - second);
+	return true;
+}
 
 // So many bytes, a multiple of four, as GCR
 static void nibWrite(uint8_t* to, const uint8_t* from, uint32_t bytes) {
@@ -1326,17 +1351,22 @@ static bool nibReread(const uint8_t* b, uint8_t* mended) {
 
 static bool nibIsLost(const uint8_t* b) { return nibKnown(b, nibLost, sizeof(nibLost)); }
 
-// Such a track with its sectors in place again: those the file still has, sector 1 as formatting leaves it with the patch behind it, and the
-// others the same way if that's what all the rest are. If they aren't, what was in them isn't known: they've a header only
+// Such a track with its sectors in place again: those the file still has, sector 1 of track 32 as formatting leaves it with the patch behind it,
+// and the others the same way if that's what all the rest are. If they aren't, what was in them isn't known: they've a header only
 static bool nibMend(const uint8_t* b, uint8_t* mended) {
-	enum { TRACK = 32, SECTORS = 17, HEADER = 10, DATA = 325, SYNC = 5, GAP = 9, EACH = SYNC + HEADER + GAP + SYNC + DATA + 13, TURN = 6253 };
+	enum { SECTORS = 17, HEADER = 10, DATA = 325, SYNC = 5, GAP = 9 };
 	static const uint8_t patch[] = { 0x08, 0x03, 0x60, 0x11, 0x41, 0x81, 0x80, 0x10 };
-	if (!nibIsLost(b)) {
+	static const uint8_t last[] = { 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x56, 0x56, 0x56, 0x56, 0x56, 0x56, 0x56, 0x57 };
+	bool const stopped = nibKnown(b, nibStopped, sizeof(nibStopped));
+	if (!stopped && !nibIsLost(b)) {
 		return false;
 	}
-	uint8_t plain[260] = { 7, 0x4B }, empty[DATA];
-	memset(plain + 2, 1, 255);
-	plain[257] = 0x4B ^ 1;
+	unsigned const track = stopped ? 40 : 32, turn = stopped ? 7142 : 6253, each = SYNC + HEADER + GAP + SYNC + DATA + (stopped ? GAP : 13);
+	uint8_t plain[260] = { 7 }, empty[DATA];
+	if (!stopped) {
+		memset(plain + 1, 1, 256);
+		plain[1] = 0x4B, plain[257] = 0x4B ^ 1;
+	}
 	nibWrite(empty, plain, sizeof(plain));
 	const uint8_t* has[SECTORS] = { NULL };
 	uint8_t name[2] = { 0, 0 };
@@ -1353,28 +1383,32 @@ static bool nibMend(const uint8_t* b, uint8_t* mended) {
 			uint32_t const pair = (uint32_t) (b[n + 5] << 16 | b[n + 6] << 8 | b[n + 7]) >> (14 - i * 10);
 			name[i] = (uint8_t) (NIBBLES[pair >> 5 & 31] << 4 | NIBBLES[pair & 31]);
 		}
-		if ((header & 0xFF) == TRACK && !has[sector] && nibBlock(b, &at, NIB_TRACK) >= DATA && nibGood(b + at, DATA)) {
+		// (nothing may follow the last one before the dump stopped)
+		if ((header & 0xFF) == track && !has[sector] && (nibBlock(b, &at, NIB_TRACK) >= DATA || stopped) && at + DATA < NIB_TRACK && nibGood(b + at, DATA)) {
 			has[sector] = b + at;
 			kept++, plains += !memcmp(b + at, empty, DATA - 4);
 		}
 	}
-	memset(mended, 0x55, TURN);
+	memset(mended, 0x55, turn);
 	for (unsigned n = 0; n < SECTORS; n++) {
-		uint8_t* const to = mended + n * EACH;
-		uint8_t const header[8] = { 8, (uint8_t) (n ^ TRACK ^ name[0] ^ name[1]), (uint8_t) n, TRACK, name[0], name[1], 0x0F, 0x0F };
+		uint8_t* const to = mended + n * each;
+		uint8_t const header[8] = { 8, (uint8_t) (n ^ track ^ name[0] ^ name[1]), (uint8_t) n, (uint8_t) track, name[0], name[1], 0x0F, 0x0F };
 		nibWrite(to, header, sizeof(header));
 		memset(to + HEADER + GAP, 0xFF, SYNC);
-		const uint8_t* const data = n == 1 || (!has[n] && kept && plains == kept) ? empty : has[n];
+		const uint8_t* const data = (n == 1 && !stopped) || (!has[n] && kept && plains == kept) ? empty : has[n];
 		uint8_t* const block = to + HEADER + GAP + SYNC;
 		if (data) {
 			memcpy(block, data, DATA);
 		}
-		if (n == 1) {
+		if (n == 1 && !stopped) {
 			memcpy(block + DATA, patch, sizeof(patch));
 		}
-		memset(n + 1 < SECTORS ? to + EACH - SYNC : mended + TURN - SYNC, 0xFF, SYNC);
+		if (n + 1 == SECTORS && stopped && kept && plains == kept) {
+			memcpy(block + DATA, last, sizeof(last));
+		}
+		memset(n + 1 < SECTORS ? to + each - SYNC : mended + turn - SYNC, 0xFF, SYNC);
 	}
-	memcpy(mended + TURN, mended, NIB_TRACK - TURN);
+	memcpy(mended + turn, mended, NIB_TRACK - turn);
 	return true;
 }
 
@@ -1393,7 +1427,7 @@ static bool nibTrack(const uint8_t* file, size_t size, unsigned half, struct Arq
 	uint8_t real[NIB_TRACK], mended[NIB_TRACK], synced[NIB_TRACK];
 	bool const shortened = nibKnown(b, nibShortened, sizeof(nibShortened));
 	b = nibMend(b, mended) || nibReread(b, mended) ? mended : b;
-	b = nibMissedSyncs(b, synced) || nibCutStart(b, synced) ? synced : b;
+	b = nibMissedSyncs(b, synced) || nibCutStart(b, synced) || nibCutKey(b, synced) ? synced : b;
 	if (speed == 2) {
 		nibLongSyncs(b, real);
 		b = real;

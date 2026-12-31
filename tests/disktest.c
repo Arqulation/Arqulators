@@ -2140,6 +2140,80 @@ static void nibMisreadTrack(void) {
 	}
 }
 
+// A track known by its CRC to have nothing after its first sectors has all of them again: with data and what a loader wants behind the last if
+// those it has are as formatting leaves them, and else with a header only. One cell more or less in it, and it stays what the file has
+static void nibCutOffTrack(void) {
+	enum { TRACK = 8192, SECTORS = 17, BEHIND = 332 * 8 };
+	static uint8_t nib[256 + TRACK];
+	for (unsigned test = 0; test < 3; test++) {
+		memset(nib, 0, sizeof(nib));
+		memcpy(nib, "MNIB-1541-RAW\1\0\0", 16);
+		nib[16] = 80, nib[17] = 2;
+		uint8_t* const b = nib + 256;
+		dosSector(b + 100, 40, 11, 3);
+		b[300] ^= test == 2 ? 0xF0 : 0;
+		fitCrc(b, TRACK, 0x239E3201);
+		check("the cut track is the one that's known", arqCrc32(b, TRACK), 0x239E3201);
+		b[TRACK - 1] ^= test == 1;
+		struct ArqDisk* const disk = arqDiskOpenCommodore(nib, sizeof(nib));
+		const struct ArqDiskTrack* const t = disk ? arqDiskTrack(disk, 78, 0) : NULL;
+		uint32_t headers = 0, blocks = 0, marks = 0;
+		for (uint32_t k = 0, ones = 0; t && k < t->count + 60; k++) {
+			uint32_t const at = k % t->count, bit = t->cells[at >> 3] >> (~at & 7) & 1;
+			if (!bit && ones >= 10 && k >= 40) {
+				uint32_t first = 0, last = 0;
+				for (unsigned i = 0; i < BEHIND + 24; i++) {
+					uint32_t const next = (at + i) % t->count, cell = t->cells[next >> 3] >> (~next & 7) & 1;
+					first = i < 10 ? first << 1 | cell : first;
+					last = last << 1 | cell;
+				}
+				headers += first == 0x149, blocks += first == 0x157;
+				marks += first == 0x157 && (last & 0xFFFFFF) == 0x565656;
+			}
+			ones = bit ? ones + 1 : 0;
+		}
+		check("a cut track has all of its sectors again", test != 1 ? headers >= SECTORS && headers <= SECTORS + 1 : headers < 3, 1);
+		check("with their data if that's known", !test ? blocks == SECTORS : blocks < 3, 1);
+		check("and one has the maker's bytes behind it", marks, !test);
+		arqDiskClose(disk);
+	}
+}
+
+// A track that's one block and sync: the file begins with the rest of the block, which is whole the second time only. That's the one that counts,
+// unless it isn't longer
+static void nibCutKeyTrack(void) {
+	enum { TRACK = 8192, TURN = 7400, KEY = 250, LEFT = 170 };
+	static uint8_t nib[256 + TRACK];
+	for (unsigned test = 0; test < 2; test++) {
+		memset(nib, 0, 256);
+		memcpy(nib, "MNIB-1541-RAW\1\0\0", 16);
+		nib[16] = 72, nib[17] = 2;
+		uint8_t* const b = nib + 256;
+		memset(b, 0xFF, TRACK);
+		for (unsigned n = 0; n < KEY; n++) {
+			uint8_t const byte = !n ? 0x6B : (uint8_t) (n % 7 & 1 ? 0xB5 : 0xD2 + n % 3);
+			b[TURN + n] = byte;
+			if (n < (test ? KEY : LEFT)) {
+				b[n] = n < 3 || test ? byte : 0x6D;
+			}
+		}
+		struct ArqDisk* const disk = arqDiskOpenCommodore(nib, sizeof(nib));
+		const struct ArqDiskTrack* const t = disk ? arqDiskTrack(disk, 70, 0) : NULL;
+		uint32_t longest = 0, ones = 0, same = 0;
+		for (uint32_t k = 0; t && k < t->count * 2; k++) {
+			uint32_t const at = k % t->count, bit = t->cells[at >> 3] >> (~at & 7) & 1;
+			if (!bit && ones > 1000) {
+				for (same = 0; same < KEY * 8 && (t->cells[(at + same) % t->count >> 3] >> (~((at + same) % t->count) & 7) & 1) == (b[TURN + same / 8] >> (~same & 7) & 1); same++) {
+				}
+			}
+			ones = bit ? ones + 1 : 0, longest = ones > longest ? ones : longest;
+		}
+		check("the whole key is the one on the track", same, KEY * 8);
+		check("and the rest is sync", longest > 50000, 1);
+		arqDiskClose(disk);
+	}
+}
+
 // A track known by its CRC to have lost most of its sectors has all of them again, with the ones it still had and a weak patch behind sector 1.
 // One cell more or less in it, or the same on another track, and it stays what the file has. (Its last four bytes are made to fit.)
 static void nibLostTrack(void) {
@@ -2461,6 +2535,8 @@ int main(void) {
 	nibFillers();
 	nibLostTrack();
 	nibMisreadTrack();
+	nibCutOffTrack();
+	nibCutKeyTrack();
 	nibHugeSync();
 	nibOwnMarks();
 	nibBlankInside();
