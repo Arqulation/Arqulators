@@ -389,8 +389,20 @@ enum { WAVE_UNIT = 8, WAVE_HEADER = 20 };
 // the one that other tapes of that format have, both in the file's units. Their loader draws as it loads, and reads the longer ones wrong
 static const struct { uint32_t crc; uint8_t is, was; } wavesCleaned[] = { { 0x4D7FFB38, 36, 34 } };
 
+// Files whose program hangs when its loading ends in one part of the screen, for it starts with an interrupt on that it can't answer. A tape
+// player's motor made that a matter of luck, but a file ends in the same place each time. By the same CRC: where a pause is, and how many
+// clocks are added to it
+static const struct { uint32_t crc, at, more; } pausesLonger[] = { { 0xA2C619D9, 410072, 6552 } };
+
 static void mendWaves(struct ArqTape* t) {
 	uint32_t const crc = arqCrc32(t->file, t->size);
+	for (unsigned n = 0; n < sizeof(pausesLonger) / sizeof(*pausesLonger); n++) {
+		uint8_t* const p = t->file + pausesLonger[n].at;
+		if (pausesLonger[n].crc == crc && pausesLonger[n].at + 4 <= t->size && !p[0]) {
+			uint32_t const clocks = le(p + 1, 3) + pausesLonger[n].more;
+			p[1] = (uint8_t) clocks, p[2] = (uint8_t) (clocks >> 8), p[3] = (uint8_t) (clocks >> 16);
+		}
+	}
 	for (unsigned n = 0; n < sizeof(wavesCleaned) / sizeof(*wavesCleaned); n++) {
 		for (size_t at = WAVE_HEADER; wavesCleaned[n].crc == crc && at < t->size; at += t->file[at] ? 1 : 4) {
 			if (t->file[at] == wavesCleaned[n].is) {
