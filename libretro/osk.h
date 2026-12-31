@@ -118,6 +118,8 @@ void oskSquarePixels(bool square);
 // keep out of the keys' way. oskDraw then returns the first row under the keypad, 0 when it's
 // closed, and every pixel above that row is drawn.
 void oskAtTop(bool top);
+// Whether it's there now, by the option or moved: what the row oskDraw returns means
+bool oskIsAtTop(void);
 // Draws the keypad over the bottom of a frame (RGB565, or XRGB8888 with its top byte 0xFF; its rows stride
 // pixels apart) and returns the first row it covers, height when it's closed. The picture shows through, so
 // the frame has to be drawn anew each time; a core whose picture is on the GPU sets oskOpacity(100), when every

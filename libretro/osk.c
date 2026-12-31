@@ -56,6 +56,10 @@ static bool isAtTop(void) {
 	return atTop != (s.moved != 0);
 }
 
+bool oskIsAtTop(void) {
+	return isAtTop();
+}
+
 static void closed(void) {
 	memset(&s, 0, sizeof(s));
 	s.pressing = s.handPressing[0] = s.handPressing[1] = NONE;
