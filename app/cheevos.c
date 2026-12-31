@@ -14,6 +14,9 @@
 #include <dlfcn.h>
 #include <stdlib.h>
 #include <string.h>
+#include <file/archive_file.h>
+#include <file/file_path.h>
+#include <lists/string_list.h>
 #ifdef __ANDROID__
 #include <jni.h>
 #endif
@@ -476,6 +479,25 @@ void cheevosLogout(void) {
 	status[0] = '\0';
 }
 
+// The hash of a disc in an archive that the core reads itself, where a disc's is its sheet's as a file: the same as unpacked
+static bool hashSheet(char hash[33], uint32_t console) {
+	static const char* const sheets[] = { "cue", "gdi", "ccd", "mds" };
+	bool done = false;
+	for (int i = 0; i < 4 && !done && !appHooks.cheevosCdreader && path_is_compressed_file(app.gamePath); i++) {
+		struct string_list* const list = file_archive_get_file_list(app.gamePath, sheets[i]);
+		if (list && list->size) {
+			char named[sizeof(app.gamePath) * 2];
+			snprintf(named, sizeof(named), "%s#%s", app.gamePath, list->elems[0].data);
+			size_t size = 0;
+			void* const data = readGame(named, &size);
+			done = data && rc_hash_generate_from_buffer(hash, console, data, size);
+			free(data);
+		}
+		string_list_free(list);
+	}
+	return done;
+}
+
 // The loaded game's achievements, found by the hash of its file, when logged in.
 void cheevosLoadGame(void) {
 	if (!client || (!rc_client_get_user_info(client) && !settings.cheevosToken[0])) {
@@ -491,7 +513,7 @@ void cheevosLoadGame(void) {
 			!rc_hash_generate_from_buffer(hash, console, app.gameData, app.gameSize)) {
 			return;
 		}
-	} else {
+	} else if (!hashSheet(hash, console)) {
 		// A core reading its game's file itself (a disc): the file is hashed, read as the core reads it
 		if (appHooks.cheevosCdreader) {
 			rc_hash_init_custom_cdreader(appHooks.cheevosCdreader);
