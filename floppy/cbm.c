@@ -1295,6 +1295,35 @@ static bool nibKnown(const uint8_t* b, const uint32_t* list, size_t size) {
 	return known;
 }
 
+// A track known to have a cell or two misread in three of its four copies of one pattern, 512 times CC AD. A protection wants a whole one, with
+// no sync to begin at, and gives up after a few turns
+static const uint32_t nibMisread[] = { 0x45F0DEEB };
+
+// Such a track with each pair of bytes amid that pattern as the others there are
+static bool nibReread(const uint8_t* b, uint8_t* mended) {
+	enum { PAIR = 16, BESIDE = 64 };
+	uint64_t const pattern = 0xCCADCCADCCADCCADu;
+	if (!nibKnown(b, nibMisread, sizeof(nibMisread))) {
+		return false;
+	}
+	memcpy(mended, b, NIB_TRACK);
+	uint64_t before = 0, after = 0;
+	for (uint32_t n = 0; n < NIB_TRACK * 8; n++) {
+		after = after << 1 | bitOf(b, n);
+		if (n >= BESIDE + PAIR) {
+			before = before << 1 | bitOf(b, n - BESIDE - PAIR);
+		}
+		if (n >= 2 * BESIDE + PAIR && before == pattern && after == pattern) {
+			for (uint32_t i = 0; i < PAIR; i++) {
+				uint32_t const at = n - BESIDE - PAIR + 1 + i;
+				uint8_t const bit = (uint8_t) (0x80 >> (at & 7));
+				mended[at / 8] = (uint8_t) (pattern >> (PAIR - 1 - i) & 1 ? mended[at / 8] | bit : mended[at / 8] & ~bit);
+			}
+		}
+	}
+	return true;
+}
+
 static bool nibIsLost(const uint8_t* b) { return nibKnown(b, nibLost, sizeof(nibLost)); }
 
 // Such a track with its sectors in place again: those the file still has, sector 1 as formatting leaves it with the patch behind it, and the
@@ -1363,7 +1392,7 @@ static bool nibTrack(const uint8_t* file, size_t size, unsigned half, struct Arq
 	}
 	uint8_t real[NIB_TRACK], mended[NIB_TRACK], synced[NIB_TRACK];
 	bool const shortened = nibKnown(b, nibShortened, sizeof(nibShortened));
-	b = nibMend(b, mended) ? mended : b;
+	b = nibMend(b, mended) || nibReread(b, mended) ? mended : b;
 	b = nibMissedSyncs(b, synced) || nibCutStart(b, synced) ? synced : b;
 	if (speed == 2) {
 		nibLongSyncs(b, real);

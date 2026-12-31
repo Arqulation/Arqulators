@@ -2111,6 +2111,35 @@ static void fitCrc(uint8_t* b, uint32_t size, uint32_t wanted) {
 	}
 }
 
+// A track known by its CRC to have a pair of bytes misread amid a pattern of 512 has them as the others are. One cell more or less in it, and
+// it stays what the file has
+static void nibMisreadTrack(void) {
+	enum { TRACK = 8192, WRONG = 700 };
+	static uint8_t nib[256 + TRACK];
+	for (unsigned test = 0; test < 2; test++) {
+		memset(nib, 0, sizeof(nib));
+		memcpy(nib, "MNIB-1541-RAW\1\0\0", 16);
+		nib[16] = 4, nib[17] = 1;
+		uint8_t* const b = nib + 256;
+		for (unsigned n = 0; n < TRACK; n++) {
+			b[n] = n % 1654 < 600 ? 0xD7 : n & 1 ? 0xAD : 0xCC;
+		}
+		b[WRONG] = 0xFC;
+		fitCrc(b, TRACK, 0x45F0DEEB);
+		check("the misread track is the one that's known", arqCrc32(b, TRACK), 0x45F0DEEB);
+		b[TRACK - 1] ^= (uint8_t) test;
+		struct ArqDisk* const disk = arqDiskOpenCommodore(nib, sizeof(nib));
+		const struct ArqDiskTrack* const t = disk ? arqDiskTrack(disk, 2, 0) : NULL;
+		uint32_t wrong = 0, last = 0;
+		for (uint32_t n = 0; t && n < t->count; n++) {
+			last = last << 1 | (t->cells[n >> 3] >> (~n & 7) & 1);
+			wrong += last == 0xCCADFCAD;
+		}
+		check(test ? "a misread pair nobody knows of stays" : "a misread pair is as the others are", t ? wrong : 99, test);
+		arqDiskClose(disk);
+	}
+}
+
 // A track known by its CRC to have lost most of its sectors has all of them again, with the ones it still had and a weak patch behind sector 1.
 // One cell more or less in it, or the same on another track, and it stays what the file has. (Its last four bytes are made to fit.)
 static void nibLostTrack(void) {
@@ -2431,6 +2460,7 @@ int main(void) {
 	nibOwnHeader();
 	nibFillers();
 	nibLostTrack();
+	nibMisreadTrack();
 	nibHugeSync();
 	nibOwnMarks();
 	nibBlankInside();
