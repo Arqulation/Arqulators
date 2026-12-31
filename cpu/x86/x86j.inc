@@ -60,6 +60,7 @@ enum {
 	X86J_ROOM = 48 << 10,
 #endif
 	X86J_AFTER = 6,                  // times a place is come to before it is compiled
+	X86J_LOOSE = 4,                  // fields of a block that are read when it runs
 	X86J_UNSTABLE = 24,              // times an instruction is rewritten before it is left to the interpreter
 };
 // Registers as the backends know them: the program's eight, three to work with, and the flags' operands (a, b, a result, a step's result)
@@ -104,7 +105,7 @@ struct X86jBlock {
 	uint32_t ip, view, at, size;              // where it starts, in what the code segment and the mode were (with what the pipes do above X86J_VIEWS), by its physical address, and its bytes
 	uint8_t *checked, *entry, *stale;         // (checked: from another page, first whether this one is still where it was)
 	int32_t hash, page[2];                    // the next in each list
-	struct { uint16_t at, size; } loose[4];   // the fields that aren't in the code
+	struct { uint16_t at, size; } loose[X86J_LOOSE];   // the fields that aren't in the code
 	uint16_t cost;
 	uint8_t looseCount;
 	bool dead, none;                          // (none: its first instruction is the interpreter's)
@@ -3404,8 +3405,12 @@ static int32_t x86jCompile_(uint32_t ip, uint32_t start) {
 		}
 		// The bytes that change: an operand can be read when it runs, but not an opcode
 		bool const plain = i->immSize && shape != J_JUMPS && !(i->op == 0x69 || i->op == 0x6b) && !((i->op == 0xc6 || i->op == 0xc7) && !i->memory);
-		i->looseImm = plain && x86jRewrites_(at + i->immAt, i->immSize) > 1 && b.looseCount < 3;
-		i->looseDisp = i->dispSize && x86jRewrites_(at + i->dispAt, i->dispSize) > 1 && b.looseCount < 3;
+		i->looseImm = plain && x86jRewrites_(at + i->immAt, i->immSize) > 1;
+		i->looseDisp = i->dispSize && x86jRewrites_(at + i->dispAt, i->dispSize) > 1;
+		if (b.looseCount + i->looseImm + i->looseDisp > X86J_LOOSE) {
+			shape = J_GOES;        // (the next block has room for them)
+			break;
+		}
 		unsigned most = 0;
 		for (unsigned n = 0; n < i->length; n++) {
 			if (!(i->looseImm && n - i->immAt < i->immSize) && !(i->looseDisp && n - i->dispAt < i->dispSize)) {
