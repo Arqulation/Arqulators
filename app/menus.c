@@ -1676,7 +1676,9 @@ static void choosePortDevice(int port, int delta) {
 	}
 	settings.portDevices[port] = types[wrap(at, delta ? delta : 1, (int) count)].id;
 	settingsWrite();
-	if (app.loaded) {
+	if (netKeepsPorts()) {
+		osd("The new device is plugged in when the session ends");
+	} else if (app.loaded) {
 		portDevicesGive();
 	}
 }

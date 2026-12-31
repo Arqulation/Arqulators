@@ -51,10 +51,11 @@ enum {
 	CHECK_FRAMES = 180,
 	CHECKS = 8,
 	MESSAGE_MOST = 32 << 20,
-	VERSION = 4,
+	VERSION = 5,
 	// A frame's controls in MSG_INPUT: buttons, four stick axes, the touch's x and y, and whether it
-	// touches.
-	PAD_BYTES = 15,
+	// touches; the keys' five words, and the mouse's x, y and buttons.
+	PAD_BYTES = 41,
+	WELCOME_BYTES = 13 + PORTS * 4,
 };
 
 enum Message {
@@ -99,6 +100,10 @@ struct Connection {
 	bool turnedAway;
 	bool wantsState;
 	char nickname[32];
+	// When the system was last asked about it, what it had sent again by then, and since when nothing has been answered.
+	Uint32 lookedAt, unansweredAt;
+	uint32_t sentAgain;
+	bool unanswered;
 	uint8_t* in;
 	size_t inSize, inCap;
 	uint8_t* out;
@@ -501,6 +506,15 @@ bool netPacketInterface(const struct retro_netpacket_callback* callback) {
 	return true;
 }
 
+// The ports' devices aren't this device's own settings, which are given at the session's end.
+static bool portsChanged;
+
+bool netKeepsPorts(void) {
+	bool const keeps = netMode != NET_OFF && netTogether;
+	portsChanged |= keeps;
+	return keeps;
+}
+
 // Starts the core's link cable session as this player; false if the core has no link cable.
 static bool startPackets(void) {
 	if (!packets) {
@@ -530,12 +544,19 @@ static struct NetPad inputFor(int player, int frame) {
 	if (frame <= roll.known[player]) {
 		return roll.pads[player][frame % RING];
 	}
-	return roll.known[player] >= roll.joined[player] ? roll.pads[player][roll.known[player] % RING] : none;
+	if (roll.known[player] < roll.joined[player]) {
+		return none;
+	}
+	// What was held is taken to be held on; a move is over
+	struct NetPad guess = roll.pads[player][roll.known[player] % RING];
+	guess.mouse[0] = guess.mouse[1] = 0;
+	return guess;
 }
 
 static bool samePad(const struct NetPad* a, const struct NetPad* b) {
 	return a->buttons == b->buttons && !memcmp(a->sticks, b->sticks, sizeof(a->sticks)) && a->touching == b->touching &&
-	       (!a->touching || !memcmp(a->pointer, b->pointer, sizeof(a->pointer)));
+	       (!a->touching || !memcmp(a->pointer, b->pointer, sizeof(a->pointer))) && !memcmp(a->keys, b->keys, sizeof(a->keys)) &&
+	       !memcmp(a->mouse, b->mouse, sizeof(a->mouse)) && a->mouseButtons == b->mouseButtons;
 }
 
 static void putPad(uint8_t* p, const struct NetPad* pad) {
@@ -546,6 +567,12 @@ static void putPad(uint8_t* p, const struct NetPad* pad) {
 	put16(p + 10, (uint16_t) pad->pointer[0]);
 	put16(p + 12, (uint16_t) pad->pointer[1]);
 	p[14] = pad->touching;
+	for (int i = 0; i < 5; ++i) {
+		put32(p + 15 + i * 4, pad->keys[i]);
+	}
+	put16(p + 35, (uint16_t) pad->mouse[0]);
+	put16(p + 37, (uint16_t) pad->mouse[1]);
+	put16(p + 39, pad->mouseButtons);
 }
 
 static struct NetPad getPad(const uint8_t* p) {
@@ -560,6 +587,12 @@ static struct NetPad getPad(const uint8_t* p) {
 		pad.pointer[0] = (int16_t) get16(p + 10);
 		pad.pointer[1] = (int16_t) get16(p + 12);
 	}
+	for (int i = 0; i < 5; ++i) {
+		pad.keys[i] = get32(p + 15 + i * 4);
+	}
+	pad.mouse[0] = (int16_t) get16(p + 35);
+	pad.mouse[1] = (int16_t) get16(p + 37);
+	pad.mouseButtons = (uint16_t) get16(p + 39);
 	return pad;
 }
 
@@ -755,6 +788,9 @@ static void advance(int avEnable) {
 				}
 			}
 		}
+		if (k == selfCount - 1) {
+			localPadsTaken();
+		}
 		if (from <= roll.known[player] && !toRetroArch) {
 			sendInputs(player, from, roll.known[player], netMode == NET_JOINED ? &connections[0] : NULL);
 		}
@@ -888,18 +924,44 @@ static void togetherFrame(void) {
 }
 
 // What a frame's run reads.
+
+static bool withRetroArch(void) {
+	return raSession() || (netMode == NET_JOINED && connections[0].ra);
+}
+
+// The port a device is read from. RetroArch answers for one a port doesn't have from the first port that does, and its
+// players' consoles have to be given the same.
+static unsigned readPort(unsigned port, unsigned device) {
+	if (!withRetroArch() || (raDevice((int) port) & RETRO_DEVICE_MASK) == device) {
+		return port;
+	}
+	for (int p = 0; p < PEERS; ++p) {
+		if ((raDevice(p) & RETRO_DEVICE_MASK) == device) {
+			return (unsigned) p;
+		}
+	}
+	return PEERS;
+}
+
 uint16_t netInput(unsigned port, unsigned id) {
 	(void) id;
 	if (!netTogether) {
 		return localButtons(port);
 	}
-	return port < PEERS ? roll.used[port][roll.running % RING].buttons : 0;
+	if (port >= PEERS) {
+		return 0;
+	}
+	const struct NetPad* const pad = &roll.used[port][roll.running % RING];
+	// There the buttons are the first word of any device
+	unsigned const kind = withRetroArch() ? raDevice((int) port) & RETRO_DEVICE_MASK : RETRO_DEVICE_JOYPAD;
+	return kind == RETRO_DEVICE_MOUSE ? pad->mouseButtons : kind == RETRO_DEVICE_KEYBOARD ? (uint16_t) pad->keys[0] : pad->buttons;
 }
 
 int16_t netStick(unsigned port, unsigned index, unsigned id) {
 	if (!netTogether) {
 		return localStick(port, index, id);
 	}
+	port = readPort(port, RETRO_DEVICE_ANALOG);
 	return port < PEERS && index < 2 && id < 2 ? roll.used[port][roll.running % RING].sticks[index * 2 + id] : 0;
 }
 
@@ -913,6 +975,30 @@ bool netPointer(unsigned port, int* x, int* y) {
 	*x = roll.used[port][roll.running % RING].pointer[0];
 	*y = roll.used[port][roll.running % RING].pointer[1];
 	return true;
+}
+
+// One keyboard that every player types on: most cores ask the first port for it, whoever that is.
+bool netKey(unsigned id) {
+	for (unsigned i = 1; i < NET_KEYS; ++i) {
+		if (netKeys[i] == id) {
+			bool held = false;
+			unsigned const only = withRetroArch() ? readPort(0, RETRO_DEVICE_KEYBOARD) : PEERS;
+			for (unsigned p = 0; p < PEERS; ++p) {
+				held |= (p == only || !withRetroArch()) && roll.used[p][roll.running % RING].keys[i / 32] >> i % 32 & 1;
+			}
+			return held;
+		}
+	}
+	return false;
+}
+
+int16_t netMouse(unsigned port, unsigned id) {
+	port = readPort(port, RETRO_DEVICE_MOUSE);
+	if (port >= PEERS) {
+		return 0;
+	}
+	const struct NetPad* const pad = &roll.used[port][roll.running % RING];
+	return id <= RETRO_DEVICE_ID_MOUSE_Y ? pad->mouse[id] : id < 16 ? pad->mouseButtons >> id & 1 : 0;
 }
 
 // The session.
@@ -976,8 +1062,43 @@ static int listenOn(int family, int port) {
 static void useSocket(struct Connection* c, int fd) {
 	int const yes = 1;
 	setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &yes, sizeof(yes));
+	// Asks a quiet connection's other side whether it's there (see wentSilent)
+	setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, &yes, sizeof(yes));
+	int const idle = 5, between = 3, times = 3;
+	setsockopt(fd, IPPROTO_TCP, TCP_KEEPIDLE, &idle, sizeof(idle));
+	setsockopt(fd, IPPROTO_TCP, TCP_KEEPINTVL, &between, sizeof(between));
+	setsockopt(fd, IPPROTO_TCP, TCP_KEEPCNT, &times, sizeof(times));
 	fcntl(fd, F_SETFL, O_NONBLOCK);
 	c->fd = fd;
+	c->lookedAt = SDL_GetTicks();
+}
+
+// Whether the other side has been gone for 15 seconds: a device that lost its power or its network doesn't close its
+// connection. Asked of the system about once a second. What it sent again, or asked, and got no answer to at all is what
+// counts, since a player whose app is stopped takes nothing in while their system still answers. TCP_USER_TIMEOUT would
+// drop that player too, once what they haven't read is as much as their system holds.
+static bool wentSilent(struct Connection* c) {
+	Uint32 const now = SDL_GetTicks(), since = now - c->lookedAt;
+	if (since < 1000) {
+		return false;
+	}
+	struct tcp_info info;
+	socklen_t size = sizeof(info);
+	memset(&info, 0, sizeof(info));
+	if (getsockopt(c->fd, IPPROTO_TCP, TCP_INFO, &info, &size)) {
+		return false;
+	}
+	bool const sentAgain = info.tcpi_total_retrans != c->sentAgain || info.tcpi_probes;
+	c->lookedAt = now;
+	c->sentAgain = info.tcpi_total_retrans;
+	if (c->unanswered && info.tcpi_last_ack_recv < now - c->unansweredAt) {
+		c->unanswered = false;
+	}
+	if (!c->unanswered && sentAgain && info.tcpi_last_ack_recv > since) {
+		c->unanswered = true;
+		c->unansweredAt = now;
+	}
+	return c->unanswered && now - c->unansweredAt >= 15000;
 }
 
 static int answerOn(void);
@@ -1187,6 +1308,10 @@ void netStop(void) {
 	freeStates();
 	raStopped();
 	restoreOptions();
+	if (portsChanged && app.loaded) {
+		portDevicesGive();
+	}
+	portsChanged = false;
 	if (heldWelcome) {
 		free(heldWelcome);
 		heldWelcome = NULL;
@@ -1358,8 +1483,8 @@ static void hostHello(struct Connection* c, const uint8_t* p, size_t size) {
 	c->count = count;
 	snprintf(c->nickname, sizeof(c->nickname), "%.31s", (const char*) p + 1);
 	// Mode, first player, the number of options, the game's CRC, the firmware's CRC, how many players,
-	// and the game's name, then each option's key and value.
-	size_t length = 13 + strlen(baseName(app.gamePath)) + 1;
+	// each port's device, and the game's name, then each option's key and value.
+	size_t length = WELCOME_BYTES + strlen(baseName(app.gamePath)) + 1;
 	for (int i = 0; i < optionCount; ++i) {
 		length += strlen(options[i].key) + strlen(sessionValue(options[i].key, options[i].value)) + 2;
 	}
@@ -1375,7 +1500,10 @@ static void hostHello(struct Connection* c, const uint8_t* p, size_t size) {
 	const char* firmware;
 	put32(message + 8, firmwareCrc(&firmware));
 	message[12] = (uint8_t) count;
-	char* at = (char*) message + 13;
+	for (int port = 0; port < PORTS; ++port) {
+		put32(message + 13 + port * 4, portDeviceGiven((unsigned) port));
+	}
+	char* at = (char*) message + WELCOME_BYTES;
 	at += sprintf(at, "%s", baseName(app.gamePath)) + 1;
 	for (int i = 0; i < optionCount; ++i) {
 		at += sprintf(at, "%s", options[i].key) + 1;
@@ -1536,8 +1664,8 @@ static const char* takeText(const char** at, const char* end) {
 // host's options are taken; the host's state follows. Separate, the link cable starts.
 static void clientWelcome(const uint8_t* p, size_t size) {
 	const char* const end = (const char*) p + size;
-	const char* at = (const char*) p + 13;
-	const char* const game = size >= 13 ? takeText(&at, end) : NULL;
+	const char* at = (const char*) p + WELCOME_BYTES;
+	const char* const game = size >= WELCOME_BYTES ? takeText(&at, end) : NULL;
 	if (!game || p[1] >= PEERS) {
 		return;
 	}
@@ -1586,6 +1714,14 @@ static void clientWelcome(const uint8_t* p, size_t size) {
 	}
 	connections[0].welcomed = true;
 	if (netTogether) {
+		// The host's devices, in this device's core too
+		for (unsigned port = 0; port < PORTS; ++port) {
+			unsigned const device = get32(p + 13 + port * 4);
+			if (device != portDeviceGiven(port)) {
+				retro_set_controller_port_device(port, device);
+				portsChanged = true;
+			}
+		}
 		resetGame();
 		netGameStarted();
 		// Every device runs every console, so on the same firmware: the host's Nintendo BIOS or boot
@@ -1795,7 +1931,6 @@ static struct {
 	uint32_t hostCrc;
 	char hostNick[32];
 	// The ports whose device the host's sync changed, put back after.
-	unsigned portsChanged;
 	Uint32 pingAt;
 	// From the Join list: the host's game, as RetroArch names it (no extension), to find it by.
 	char game[256];
@@ -1907,7 +2042,7 @@ static int raWords(uint32_t device) {
 }
 
 // What RetroArch carries of a player's controls in a port: the buttons, the sticks only for an analog
-// device, and no touch.
+// device, the keys for a keyboard, the mouse for a mouse, and no touch.
 static void raCarry(struct NetPad* pad, uint32_t device) {
 	unsigned const kind = device & RETRO_DEVICE_MASK;
 	if (kind != RETRO_DEVICE_JOYPAD && kind != RETRO_DEVICE_ANALOG) {
@@ -1918,9 +2053,17 @@ static void raCarry(struct NetPad* pad, uint32_t device) {
 	}
 	pad->touching = false;
 	pad->pointer[0] = pad->pointer[1] = 0;
+	if (kind != RETRO_DEVICE_KEYBOARD) {
+		memset(pad->keys, 0, sizeof(pad->keys));
+	}
+	if (kind != RETRO_DEVICE_MOUSE) {
+		pad->mouse[0] = pad->mouse[1] = 0;
+		pad->mouseButtons = 0;
+	}
 }
 
-// A pad as a device's words: the buttons first, then for an analog device each stick's x and y.
+// A pad as a device's words: the buttons first, then for an analog device each stick's x and y; a mouse's buttons, then its moves;
+// a keyboard's keys.
 static size_t raPutPad(uint8_t* p, uint32_t device, const struct NetPad* pad) {
 	int const words = raWords(device);
 	unsigned const kind = device & RETRO_DEVICE_MASK;
@@ -1932,6 +2075,13 @@ static size_t raPutPad(uint8_t* p, uint32_t device, const struct NetPad* pad) {
 		for (int s = 0; s < 2; ++s) {
 			putBe32(p + 4 + s * 4, (uint16_t) pad->sticks[s * 2] | (uint32_t) (uint16_t) pad->sticks[s * 2 + 1] << 16);
 		}
+	}
+	if (kind == RETRO_DEVICE_MOUSE) {
+		putBe32(p, pad->mouseButtons);
+		putBe32(p + 4, (uint16_t) pad->mouse[0] | (uint32_t) (uint16_t) pad->mouse[1] << 16);
+	}
+	for (int i = 0; i < words && kind == RETRO_DEVICE_KEYBOARD; ++i) {
+		putBe32(p + i * 4, pad->keys[i]);
 	}
 	return (size_t) words * 4;
 }
@@ -1949,6 +2099,15 @@ static struct NetPad raGetPad(const uint8_t* p, uint32_t device) {
 			pad.sticks[s * 2] = (int16_t) (word & 0xFFFF);
 			pad.sticks[s * 2 + 1] = (int16_t) (word >> 16);
 		}
+	}
+	if (kind == RETRO_DEVICE_MOUSE) {
+		uint32_t const moved = getBe32(p + 4);
+		pad.mouseButtons = (uint16_t) getBe32(p);
+		pad.mouse[0] = (int16_t) (moved & 0xFFFF);
+		pad.mouse[1] = (int16_t) (moved >> 16);
+	}
+	for (int i = 0; i < 5 && kind == RETRO_DEVICE_KEYBOARD; ++i) {
+		pad.keys[i] = getBe32(p + i * 4);
 	}
 	return pad;
 }
@@ -2553,6 +2712,13 @@ static struct NetPad raMerge(int port, int frame) {
 			merged = *pad;
 		} else {
 			merged.buttons = (share & RA_SHARE_DIGITAL) == RA_SHARE_XOR ? merged.buttons ^ pad->buttons : merged.buttons | pad->buttons;
+			merged.mouseButtons |= pad->mouseButtons;
+			for (int i = 0; i < 5; ++i) {
+				merged.keys[i] |= pad->keys[i];
+			}
+			for (int i = 0; i < 2; ++i) {
+				merged.mouse[i] = abs(pad->mouse[i]) > abs(merged.mouse[i]) ? pad->mouse[i] : merged.mouse[i];
+			}
 		}
 		for (int b = 0; b < 16; ++b) {
 			votes[b] += pad->buttons >> b & 1;
@@ -2810,7 +2976,7 @@ static void raJoinSync(const uint8_t* p, size_t size) {
 		}
 		if (device != portDeviceGiven((unsigned) port)) {
 			retro_set_controller_port_device((unsigned) port, device);
-			raJoin.portsChanged |= 1u << port;
+			portsChanged = true;
 		}
 	}
 	size_t const sram = size - RA_SYNC_SIZE;
@@ -3326,11 +3492,8 @@ static void raAnswer(void) {
 	}
 }
 
-// The session's end: the ports' own devices back, and RetroArch's sockets closed.
+// The session's end: RetroArch's sockets closed.
 static void raStopped(void) {
-	if (raJoin.portsChanged) {
-		portDevicesGive();
-	}
 	if (raJoin.pickingGame) {
 		uiPickGame(NULL, NULL, NULL);
 	}
@@ -3609,7 +3772,7 @@ static void pump(void) {
 			continue;
 		}
 		flushOne(c);
-		if (c->fd >= 0 && !readFrom(c) && netMode != NET_OFF) {
+		if (c->fd >= 0 && (!readFrom(c) || wentSilent(c)) && netMode != NET_OFF) {
 			if (netMode == NET_JOINED) {
 				osd("Netplay: the host left");
 				netStop();

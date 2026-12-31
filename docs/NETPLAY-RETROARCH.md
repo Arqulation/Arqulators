@@ -126,7 +126,7 @@ for the host's state once, until it comes. `STALL`, `PAUSE` and `RESUME` hold th
 **Devices.** RetroArch's `INPUT` carries each port as its device class has it: a joypad 1 word (the
 RetroPad buttons, which are the app's), analog 3 words (buttons, then each stick's x and y), mouse and
 light gun 2, keyboard 5. The app's sticks go only with an analog port (or a protocol 8 analog joypad),
-and touch never goes; in a session with RetroArch the app's own pads carry exactly that much, so every
+the keys only with a keyboard port, the mouse only with a mouse port, and touch and light guns never go; in a session with RetroArch the app's own pads carry exactly that much, so every
 device runs the same frames. A port the core gives no device list is a joypad.
 
 **Core options.** RetroArch's protocol carries no core options, while the app's own host sends its
