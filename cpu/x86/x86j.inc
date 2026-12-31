@@ -243,6 +243,10 @@ static void x86jKind_(const struct X86jFlags* f) {
 		jStoreI(offsetof(struct X86jFrame, kind) + 2, 2, kind >> 16);
 	}
 }
+// Those that whoever came before left, known when it runs
+static void x86jEither_(void) {
+	j_.flags = (struct X86jFlags) { .kind = J_DYNAMIC, .n = 1, .step = J_STEP_DYNAMIC, .stepSize = 1, .a = x86jOwn_(J_A), .b = x86jOwn_(J_B), .r = x86jOwn_(J_R), .s = x86jOwn_(J_S) };
+}
 static void x86jHeld_(void) { j_.flags = (struct X86jFlags) { .kind = J_HELD, .n = 1, .stepSize = 1 }; }
 
 // Works out the flags from what the frame has (called from compiled code, and after it)
@@ -2312,14 +2316,31 @@ static void x86jShiftCl_(const struct X86jInst* i) {
 	static uint8_t const kinds[] = { J_SHLED, J_SHRED, J_SHLED, J_SARED }, ops[] = { J_SHL, J_SHR, J_SHL, J_SAR };
 	unsigned const n = i->n, which = i->reg & 3;
 	jAndI(J_T2, X86_CX, 31);
-	x86jBailIf_(jBranchI(J_EQ, J_T2, 0));     // (the flags stay)
-	int const address = i->memory ? x86jBoth_(x86jAddress_(i, n), n) : 0;
-	jMov(J_B, J_T2);
-	if (i->memory) {
-		jRawLoad(J_A, address, n);
-	} else {
+	if (!i->memory) {
+		// By nothing, as for the first of the VGA's planes, the flags stay: so what they are from is left for whoever comes next, either way
+		x86jPark_(&j_.flags);
+		x86jKind_(&j_.flags);
+		uint8_t* const none = jBranchI(J_EQ, J_T2, 0);
+		x86jEither_();
+		jMov(J_B, J_T2);
 		jMov(J_A, x86jGet_(J_A, i->rm, n));
+		if (which == 3 && n < 4) {
+			jExtend(J_R, J_A, n, true);
+		}
+		jShift((enum X86jOp) ops[which], J_R, which == 3 && n < 4 ? J_R : J_A, J_B);
+		if (n < 4) {
+			jExtend(J_R, J_R, n, false);
+		}
+		struct X86jFlags const f = { .kind = kinds[which], .n = (uint8_t) n, .stepSize = 1, .a = x86jOwn_(J_A), .b = x86jOwn_(J_B), .r = x86jOwn_(J_R) };
+		x86jKind_(&f);
+		x86jSet_(i->rm, n, J_R);
+		jHere(none);
+		return;
 	}
+	x86jBailIf_(jBranchI(J_EQ, J_T2, 0));     // (the flags stay)
+	int const address = x86jBoth_(x86jAddress_(i, n), n);
+	jMov(J_B, J_T2);
+	jRawLoad(J_A, address, n);
 	int from = J_A;
 	if (which == 3 && n < 4) {
 		jExtend(J_R, J_A, n, true);
@@ -2330,11 +2351,7 @@ static void x86jShiftCl_(const struct X86jInst* i) {
 		jExtend(J_R, J_R, n, false);
 	}
 	j_.flags = (struct X86jFlags) { .kind = kinds[which], .n = (uint8_t) n, .stepSize = 1, .a = x86jOwn_(J_A), .b = x86jOwn_(J_B), .r = x86jOwn_(J_R) };
-	if (i->memory) {
-		jRawStore(address, J_R, n);
-	} else {
-		x86jSet_(i->rm, n, J_R);
-	}
+	jRawStore(address, J_R, n);
 }
 
 static void x86jShift1_(const struct X86jInst* i) {
@@ -3396,7 +3413,7 @@ static int32_t x86jCompile_(uint32_t ip, uint32_t start) {
 	}
 	b.entry = j_.e.p;
 	uint8_t* const few = jCharge(j_.cost);
-	j_.flags = (struct X86jFlags) { .kind = J_DYNAMIC, .n = 1, .step = J_STEP_DYNAMIC, .stepSize = 1, .a = x86jOwn_(J_A), .b = x86jOwn_(J_B), .r = x86jOwn_(J_R), .s = x86jOwn_(J_S) };
+	x86jEither_();
 	uint32_t const end = j_.next;
 	for (unsigned k = 0; k < j_.count; k++) {
 		j_.now = k;
