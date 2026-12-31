@@ -498,7 +498,12 @@ void cheevosLoadGame(void) {
 		} else {
 			rc_hash_init_default_cdreader();
 		}
-		if (!rc_hash_generate_from_file(hash, console, app.gamePath)) {
+		// rcheevos takes a PC Engine disc for one by its name, only a .cue, a .chd or an .m3u: the others, and
+		// archives, are given a name it knows, which hooks/cdreader.c takes off again
+		char named[sizeof(app.gamePath) + 4];
+		bool const rename = console == RC_CONSOLE_PC_ENGINE_CD && appHooks.cheevosCdreader;
+		snprintf(named, sizeof(named), "%s%s", app.gamePath, rename ? ".cue" : "");
+		if (!rc_hash_generate_from_file(hash, console, named)) {
 			return;
 		}
 	}
