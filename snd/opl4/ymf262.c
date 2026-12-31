@@ -337,8 +337,12 @@ void ymf262Output(struct Ymf262* y, int32_t out[4]) {
 	if (withDrums) {
 		drums(y, drum);
 	}
-	for (unsigned voice = 0; voice < YMF262_VOICES; voice++) {
+	for (unsigned voice = 0, place = 0; voice < YMF262_VOICES; voice++, place = place < 8 ? place + 1 : 0) {
 		const struct Ymf262Slot* const s = &y->slot[2 * voice];
+		// (Most are silent most of the time. The first three may be heard through others, and drums always are)
+		if (s[0].envelope > QUIET && s[1].envelope > QUIET && !(s->output | s->prior) && place >= 3 && !(withDrums && voice >= 6 && voice < 9)) {
+			continue;
+		}
 		bool const four = voice % 9 < 3 && leader(y, voice + 3) == voice, isDrum = withDrums && voice >= 6 && voice < 9;
 		if (leader(y, voice) != voice || (!isDrum && !sounds(&s[0]) && !sounds(&s[1]) && !(four && (sounds(&s[6]) || sounds(&s[7]))) && !s->output && !s->prior)) {
 			continue;
