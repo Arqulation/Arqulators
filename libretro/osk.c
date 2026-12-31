@@ -35,13 +35,22 @@ static struct {
 	uint8_t hands, hand[2], handPressing[2], handRepeat[2], handWays[2];
 	uint8_t touch[2];
 	uint8_t tapped, tapLeft, used;
+	// Whether it was moved to the other end of the picture from where the option has it
+	uint8_t moved;
 } s;
 
 // Not the state's, as each frame's input makes them anew: whether the D-pad and face buttons are two thumbs', the
 // keys two fingers hold, and the size of the last picture drawn on, which says where the keys are
 static bool padThumbs;
+static enum OskType typeWith;
+// Where the option has it
+static bool atTop;
 static uint8_t touched[2] = { NONE, NONE }, touchedLast[2] = { NONE, NONE };
 static unsigned drawnWidth, drawnHeight;
+
+static bool isAtTop(void) {
+	return atTop != (s.moved != 0);
+}
 
 static void closed(void) {
 	memset(&s, 0, sizeof(s));
@@ -261,16 +270,43 @@ void oskPadThumbs(bool on) {
 	padThumbs = on;
 }
 
+void oskTypeWith(enum OskType buttons) {
+	typeWith = buttons;
+}
+
+// Whether L and R are L2 and R2 and the other way round, from what they are by themselves
+static bool shouldersSwapped(bool thumbs) {
+	return typeWith == (thumbs ? OSK_TYPE_L2_R2 : OSK_TYPE_L_R);
+}
+
+static unsigned shoulder(unsigned id, bool swapped) {
+	switch (swapped ? id : ~0u) {
+	case RETRO_DEVICE_ID_JOYPAD_L: return RETRO_DEVICE_ID_JOYPAD_L2;
+	case RETRO_DEVICE_ID_JOYPAD_R: return RETRO_DEVICE_ID_JOYPAD_R2;
+	case RETRO_DEVICE_ID_JOYPAD_L2: return RETRO_DEVICE_ID_JOYPAD_L;
+	case RETRO_DEVICE_ID_JOYPAD_R2: return RETRO_DEVICE_ID_JOYPAD_R;
+	default: return id;
+	}
+}
+
 static unsigned keyTouched(int x, int y);
+static bool handleTouched(int x, int y);
+
+// A finger that came down on the handle, where another has its key
+enum { HANDLE = 254 };
+static uint8_t keyHeldBy(unsigned finger) {
+	return (uint8_t) (s.touch[finger] > 1 && s.touch[finger] != HANDLE ? s.touch[finger] - 2 : NONE);
+}
 
 // A finger holds the key it came down on until it lifts, wherever it slides, so one drawn across the keys types one.
 static void touches(retro_input_state_t state, unsigned port) {
 	uint8_t under[2] = { 0, 0 };
 	for (unsigned finger = 0; s.open && finger < 2; finger++) {
 		if (state(port, RETRO_DEVICE_POINTER, finger, RETRO_DEVICE_ID_POINTER_PRESSED)) {
-			unsigned const key = keyTouched(state(port, RETRO_DEVICE_POINTER, finger, RETRO_DEVICE_ID_POINTER_X),
-				state(port, RETRO_DEVICE_POINTER, finger, RETRO_DEVICE_ID_POINTER_Y));
-			under[finger] = (uint8_t) (key == NONE ? 1 : key + 2);
+			int const x = state(port, RETRO_DEVICE_POINTER, finger, RETRO_DEVICE_ID_POINTER_X);
+			int const y = state(port, RETRO_DEVICE_POINTER, finger, RETRO_DEVICE_ID_POINTER_Y);
+			unsigned const key = keyTouched(x, y);
+			under[finger] = (uint8_t) (key != NONE ? key + 2 : handleTouched(x, y) ? HANDLE : 1);
 		}
 	}
 	// Some frontends count the second finger as the first once that one lifts: it's still on its own key
@@ -282,7 +318,7 @@ static void touches(retro_input_state_t state, unsigned port) {
 	}
 	for (unsigned finger = 0; finger < 2; finger++) {
 		s.touch[finger] = !under[finger] ? 0 : s.touch[finger] ? s.touch[finger] : under[finger];
-		touched[finger] = (uint8_t) (s.touch[finger] > 1 ? s.touch[finger] - 2 : NONE);
+		touched[finger] = keyHeldBy(finger);
 	}
 }
 
@@ -314,7 +350,7 @@ unsigned oskButtons(retro_input_state_t state, unsigned port, bool toggle) {
 	toggle |= pageCount && state(port, RETRO_DEVICE_KEYBOARD, OSK_OPEN_INDEX, OSK_OPEN_KEY);
 	unsigned held = toggle ? OSK_TOGGLE | OSK_HOLDING : 0u;
 	for (unsigned finger = 0; finger < 2; finger++) {
-		touchedLast[finger] = (uint8_t) (s.touch[finger] > 1 ? s.touch[finger] - 2 : NONE);
+		touchedLast[finger] = keyHeldBy(finger);
 		touched[finger] = NONE;
 	}
 	if (!oskTakesPad()) {
@@ -322,9 +358,16 @@ unsigned oskButtons(retro_input_state_t state, unsigned port, bool toggle) {
 		return held;
 	}
 	touches(state, port);
-	bool const two = padThumbs && s.open && twoHanded(s.page);
+	// (R3 opens it in some cores)
+	if (s.open && ((!toggle && state(port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R3)) || s.touch[0] == HANDLE || s.touch[1] == HANDLE)) {
+		held |= OSK_MOVE;
+	}
+	if (s.open && isAtTop()) {
+		state(port, RETRO_DEVICE_KEYBOARD, OSK_OPEN_INDEX, OSK_TOP_KEY);
+	}
+	bool const two = padThumbs && s.open && twoHanded(s.page), swapped = shouldersSwapped(two);
 	for (unsigned i = 0; two && i < sizeof(thumbs) / sizeof(*thumbs); i++) {
-		held |= state(port, RETRO_DEVICE_JOYPAD, 0, thumbs[i].id) ? thumbs[i].button : 0u;
+		held |= state(port, RETRO_DEVICE_JOYPAD, 0, shoulder(thumbs[i].id, swapped)) ? thumbs[i].button : 0u;
 	}
 	if (padThumbs && s.open) {
 		// (L and R type, so Start turns the pages where there are any)
@@ -334,7 +377,7 @@ unsigned oskButtons(retro_input_state_t state, unsigned port, bool toggle) {
 		if (padThumbs && s.open && pad[i].id == RETRO_DEVICE_ID_JOYPAD_START) {
 			continue;
 		}
-		held |= state(port, RETRO_DEVICE_JOYPAD, 0, pad[i].id) ? pad[i].button : 0u;
+		held |= state(port, RETRO_DEVICE_JOYPAD, 0, shoulder(pad[i].id, swapped)) ? pad[i].button : 0u;
 	}
 	for (unsigned stick = 0; stick < 2; stick++) {
 		unsigned const index = stick ? RETRO_DEVICE_INDEX_ANALOG_RIGHT : RETRO_DEVICE_INDEX_ANALOG_LEFT;
@@ -353,7 +396,7 @@ unsigned oskButtons(retro_input_state_t state, unsigned port, bool toggle) {
 // Shift, Ctrl and the like, which do something with other keys: by their labels, as the cores name them
 static bool isModifier(unsigned key) {
 	static const char* const names[] = { "SHIFT", "SHF", "CTRL", "CONTROL", "ALT", "ALTG", "FN", "FUNC", "FUNCTION", "GRAPH", "GRPH", "CODE",
-		"SYM", "SYMBOL", "META", "GUI", "C=", "AMIGA" };
+		"SYM", "SYMBOL", "META", "GUI", "C=", "AMIGA", "OPT1", "OPT2" };
 	for (unsigned page = 0; page < pageCount; page++) {
 		if (key < firstKey[page] || key >= firstKey[page + 1]) {
 			continue;
@@ -433,6 +476,9 @@ void oskUpdate(unsigned buttons) {
 		s.tapped = s.tapLeft = s.used = 0;
 		s.swallow = 1;
 		return;
+	}
+	if (pressed & OSK_MOVE) {
+		s.moved = !s.moved;
 	}
 	if (pressed & (OSK_PREVIOUS | OSK_NEXT)) {
 		s.page = (uint8_t) ((s.page + pageCount + ((pressed & OSK_NEXT) ? 1u : pageCount - 1u)) % pageCount);
@@ -584,7 +630,7 @@ void oskSave(uint8_t* out) {
 	memcpy(out, magic, sizeof(magic));
 	uint8_t* p = out + sizeof(magic);
 	// The fingers' are in bits that were always 0: the second's halves here, and the first's above the highlights
-	*p++ = (uint8_t) (s.open | s.hands << 1 | s.used << 2 | (s.touch[1] & 15) << 4);
+	*p++ = (uint8_t) (s.open | s.hands << 1 | s.used << 2 | s.moved << 3 | (s.touch[1] & 15) << 4);
 	*p++ = (uint8_t) (s.page | (s.touch[1] >> 4) << 4);
 	*p++ = (uint8_t) (s.swallow | s.handWays[0] << 4);
 	*p++ = (uint8_t) (s.repeat | s.handWays[1] << 4);
@@ -618,6 +664,7 @@ void oskLoad(const uint8_t* in, size_t size) {
 	unsigned const page = sticks ? p[1] & 15u : p[1];
 	s.page = (uint8_t) (page < pageCount ? page : 0);
 	s.used = sticks && (p[0] & 4);
+	s.moved = sticks && (p[0] & 8);
 	uint8_t const tapped = p[4];
 	s.touch[1] = sticks ? (uint8_t) (p[0] >> 4 | (p[1] & 0xF0)) : 0;
 	s.swallow = sticks ? p[2] & 1 : p[2] != 0;
@@ -634,7 +681,7 @@ void oskLoad(const uint8_t* in, size_t size) {
 		s.touch[0] |= sticks ? (uint8_t) ((p[i] >> 7) << i) : 0;
 	}
 	for (unsigned finger = 0; finger < 2; finger++) {
-		s.touch[finger] = s.open && s.touch[finger] < total + 2 ? s.touch[finger] : 0;
+		s.touch[finger] = s.open && (s.touch[finger] < total + 2 || s.touch[finger] == HANDLE) ? s.touch[finger] : 0;
 	}
 	p += OSK_PAGES_MOST;
 	for (unsigned key = 0; key < total; key++) {
@@ -807,7 +854,7 @@ struct Layout {
 };
 enum { TITLE_HEIGHT = 9 };
 
-static bool squarePixels, atTop;
+static bool squarePixels;
 
 void oskAtTop(bool top) {
 	atTop = top;
@@ -850,7 +897,7 @@ static struct Layout layoutOn(unsigned frameWidth, unsigned frameHeight) {
 	}
 	int const panelHeight = TITLE_HEIGHT + rows * l.rowHeight + 2;
 	l.left = (l.width - l.span) / 2;
-	l.top = l.height - panelHeight > 0 && !atTop ? l.height - panelHeight : 0;
+	l.top = l.height - panelHeight > 0 && !isAtTop() ? l.height - panelHeight : 0;
 	l.bottom = l.top + panelHeight < l.height ? l.top + panelHeight : l.height;
 	return l;
 }
@@ -873,6 +920,19 @@ static unsigned keyTouched(int x, int y) {
 	return NONE;
 }
 
+// The handle in the title's right corner, which moves the keypad to the picture's other end: a finger has more room
+// than what's drawn, out over the picture
+enum { HANDLE_WIDTH = 17, HANDLE_REACH = 36, HANDLE_OUT = 14 };
+static bool handleTouched(int x, int y) {
+	if (!drawnWidth || !drawnHeight) {
+		return false;
+	}
+	struct Layout const l = layoutOn(drawnWidth, drawnHeight);
+	int const px = (int) ((int64_t) (x + 0x7FFF) * (int) drawnWidth / 0xFFFF) / l.sx;
+	int const py = (int) ((int64_t) (y + 0x7FFF) * (int) drawnHeight / 0xFFFF) / l.sy;
+	return px >= l.width - HANDLE_REACH && py < l.top + TITLE_HEIGHT && py >= l.top - HANDLE_OUT;
+}
+
 // A highlight's color over a key's own, as one layer: what color that is, and how much it covers
 static uint16_t tinted(uint16_t color, unsigned* covers) {
 	unsigned const key = *covers * (256 - HIGHLIGHT) / 256, all = key + HIGHLIGHT;
@@ -887,7 +947,7 @@ static unsigned draw(uint16_t* frame, uint32_t* frame32, unsigned frameStride, u
 	drawnWidth = frameWidth;
 	drawnHeight = frameHeight;
 	if (!s.open || !pageCount) {
-		return atTop ? 0 : frameHeight;
+		return isAtTop() ? 0 : frameHeight;
 	}
 	struct Layout const l = layoutOn(frameWidth, frameHeight);
 	struct Canvas const c = { frame, frame32, (int) frameStride, l.sx, l.sy };
@@ -915,20 +975,27 @@ static unsigned draw(uint16_t* frame, uint32_t* frame32, unsigned frameStride, u
 		text(&c, x, top + 2, title, false, WHITE);
 	}
 	x += textWidth(title, false) + 9;
-	bool const thumbs = twoHanded(page);
+	bool const thumbs = twoHanded(page), swapped = shouldersSwapped(padThumbs && thumbs);
 	const char* const enter = pages[page]->enter ? "START:ENTER" : NULL;
 	const char* const buttons[] = {
-		thumbs ? "L2 R2:TYPE" : "A:TYPE", pageCount > 1 ? "L R:PAGE" : NULL, "Y:HOLD", pages[page]->erase ? "X:DELETE" : NULL, enter,
+		thumbs ? (swapped ? "L R:TYPE" : "L2 R2:TYPE") : "A:TYPE", pageCount > 1 ? (swapped ? "L2 R2:PAGE" : "L R:PAGE") : NULL, "Y:HOLD", pages[page]->erase ? "X:DELETE" : NULL, enter,
 	};
 	const char* const byThumbs[] = {
-		"L R:TYPE", pageCount > 1 ? "START:PAGE" : enter, "R2:HOLD", pages[page]->erase ? "L2:DELETE" : NULL, NULL,
+		swapped ? "L2 R2:TYPE" : "L R:TYPE", pageCount > 1 ? "START:PAGE" : enter, swapped ? "R:HOLD" : "R2:HOLD", pages[page]->erase ? (swapped ? "L:DELETE" : "L2:DELETE") : NULL, NULL,
 	};
 	const char* const* const hints = padThumbs && thumbs ? byThumbs : buttons;
 	for (unsigned i = 0; i < sizeof(buttons) / sizeof(*buttons); i++) {
-		if (hints[i] && x + textWidth(hints[i], false) <= width - 2) {
+		if (hints[i] && x + textWidth(hints[i], false) <= width - 2 - HANDLE_WIDTH) {
 			text(&c, x, top + 2, hints[i], false, SOFT);
 			x += textWidth(hints[i], false) + 7;
 		}
+	}
+	bool const moving = s.touch[0] == HANDLE || s.touch[1] == HANDLE;
+	fill(&c, width - HANDLE_WIDTH, top, width - 1, top + TITLE_HEIGHT - 1, moving ? WHITE : EDGE);
+	int const middle = width - HANDLE_WIDTH / 2 - 1;
+	for (int i = 0; i < 4; i++) {
+		int const y = top + 2 + (isAtTop() ? 3 - i : i);
+		fill(&c, middle - i, y, middle + i + 1, y + 1, moving ? BLACK : WHITE);
 	}
 	unsigned const layerShown = layerHeld();
 	for (unsigned i = 0; i < n; i++) {
@@ -975,7 +1042,7 @@ static unsigned draw(uint16_t* frame, uint32_t* frame32, unsigned frameStride, u
 		int const w = textWidth(label, large), h = large ? 7 : 5;
 		text(&c, x0 + (x1 - x0 - w) / 2, y0 + (rowHeight - 1 - h) / 2, label, large, face == FACE ? WHITE : BLACK);
 	}
-	return (unsigned) (atTop ? end : top * c.sy);
+	return (unsigned) (isAtTop() ? end : top * c.sy);
 }
 
 unsigned oskDraw(uint16_t* frame, unsigned stride, unsigned width, unsigned height) {

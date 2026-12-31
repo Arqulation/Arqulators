@@ -202,6 +202,17 @@ int main(int argc, char** argv) {
 	padDown(Y); padDown(0);
 	want("Y is left", padDown(R), "O "); padDown(0);
 	want("L2 deletes", padDown(L2), "BS "); padDown(0);
+	// The two pairs the other way round, and back
+	oskTypeWith(OSK_TYPE_L2_R2);
+	want("R2 types", padDown(1u << RETRO_DEVICE_ID_JOYPAD_R2), "O "); padDown(0);
+	want("L deletes", padDown(L), "BS "); padDown(0);
+	oskPadThumbs(false);
+	want("R2 types with sticks", padDown(1u << RETRO_DEVICE_ID_JOYPAD_R2), "O "); padDown(0);
+	oskTypeWith(OSK_TYPE_L_R);
+	want("R types with sticks", padDown(R), "O "); padDown(0);
+	oskPadThumbs(true);
+	want("R types on the buttons", padDown(R), "O "); padDown(0);
+	oskTypeWith(OSK_TYPE_AUTO);
 	want("Start enters", padDown(START), "RETURN "); padDown(0);
 	if (argc > 1) picture(argv[1], "buttons", 256, 192);
 	oskPadThumbs(false);
@@ -275,6 +286,20 @@ int main(int argc, char** argv) {
 	fingers[0][0] = 0; padDown(0);
 	if (argc > 1) picture(argv[1], "top", 256, 192);
 	oskAtTop(false);
+	// The handle and R3 move it to the other end; a finger near the handle over the picture has it too, and one drawn
+	// off it moves it once. The state keeps where it is.
+	finger(0, 250, (int) first - 8, 256, 192); want("a finger on the handle", padDown(0), "");
+	padDown(0); padDown(0);
+	if (oskDraw(frame, 256, 256, 192) != under) { printf("the handle didn't move it to the top\n"); failures++; }
+	if (argc > 1) picture(argv[1], "handle", 256, 192);
+	oskSave(state); fingers[0][0] = 0; padDown(0);
+	padDown(1u << RETRO_DEVICE_ID_JOYPAD_R3); padDown(0);
+	if (oskDraw(frame, 256, 256, 192) != first) { printf("R3 didn't move it back\n"); failures++; }
+	oskLoad(state, sizeof(state)); oskSave(again);
+	if (memcmp(state, again, sizeof(state)) || oskDraw(frame, 256, 256, 192) != under) { printf("the state lost its place\n"); failures++; }
+	padDown(0); fingers[0][0] = 0; padDown(0);
+	finger(0, 250, 4, 256, 192); padDown(0); fingers[0][0] = 0; padDown(0);
+	if (oskDraw(frame, 256, 256, 192) != first) { printf("the handle at the top didn't move it back\n"); failures++; }
 	// The picture shows through the panel, unless the keys are to hide it all
 	static uint16_t light[256 * 192], dark[256 * 192];
 	for (unsigned through = 0; through < 2; through++) {
