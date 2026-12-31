@@ -14,6 +14,7 @@
 #include "migrate.h"
 #include "patch.h"
 #include "files.h"
+#include "zipcheck.h"
 
 #include <dirent.h>
 #include <math.h>
@@ -1734,6 +1735,8 @@ static void* readContent(const char* path, char named[PATH_SIZE * 2], size_t* si
 	void* const data = readGame(named, size);
 	if (!data) {
 		osd("Can't read %s", path);
+	} else if (zipDamaged(named, data, *size)) {
+		osd("%s is damaged: the game may not work", strrchr(path, '/') ? strrchr(path, '/') + 1 : path);
 	}
 	return data;
 }

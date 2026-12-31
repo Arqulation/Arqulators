@@ -468,6 +468,14 @@ target_link_libraries(gdarchive arqulators-disc)
 file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/gdarchive-files)
 add_test(NAME gd-archives COMMAND gdarchive ${CMAKE_CURRENT_BINARY_DIR}/gdarchive-files)
 
+# Whether a file out of a .zip is what was put in (tests/zipcheck.c).
+add_executable(zipcheck zipcheck.c ${CMAKE_CURRENT_SOURCE_DIR}/../app/zipcheck.c)
+set_target_properties(zipcheck PROPERTIES C_STANDARD 11)
+target_compile_options(zipcheck PRIVATE -Wall -Wextra -O1)
+target_link_libraries(zipcheck arqulators-archive)
+file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/zipcheck-files)
+add_test(NAME zip-damage COMMAND zipcheck ${CMAKE_CURRENT_BINARY_DIR}/zipcheck-files)
+
 # xdelta patches (tests/xdeltafuzz.c): made by xdelta3 3.0.11 from LICENSE, with each compression it
 # reads, applied and compared, then spoilt.
 add_executable(xdeltafuzz xdeltafuzz.c)
