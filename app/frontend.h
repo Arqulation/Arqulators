@@ -481,6 +481,8 @@ bool motionRead(int sensor, float out[3]);
 // The On-Screen Controls (touch.c): attached or detached as wanted when the controllers change, a
 // touch, and drawn over the game.
 void touchUpdate(void);
+// The core has its keyboard on the picture this frame, so the controls keep off it.
+void touchTyping(void);
 // Whether the device is played by touch alone: Android with no controller connected.
 bool touchOnly(void);
 bool touchEvent(const SDL_Event* event);

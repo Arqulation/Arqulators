@@ -1314,6 +1314,9 @@ static int16_t inputState(unsigned port, unsigned device, unsigned index, unsign
 		sticksAsked = SDL_GetTicks();
 		return netRunning() ? netStick(port, index, id) : localStick(port, index, id);
 	}
+	if (device == RETRO_DEVICE_POINTER && index == 1) {
+		touchTyping();
+	}
 	// (A second finger, for typing on a core's keyboard, only out of netplay, which doesn't carry it)
 	if (device == RETRO_DEVICE_POINTER && (index == 0 || (index == 1 && !netRunning()))) {
 		pointerAsked = SDL_GetTicks();
