@@ -15,6 +15,7 @@
 #include "patch.h"
 #include "files.h"
 #include "zipcheck.h"
+#include "osk.h"
 
 #include <dirent.h>
 #include <math.h>
@@ -839,7 +840,26 @@ static void audioSample(int16_t left, int16_t right) {
 	audioBatch(frame, 1);
 }
 
+// The core's on-screen keyboard is there while the core asks for the key that opens it, each time it reads the
+// controls or nearly; the key is held until oskUntil.
+enum { OSK_HELD_MS = 100, OSK_POLLS = 4 };
+static unsigned polls, oskAsked;
+static Uint32 oskUntil;
+
 static void inputPoll(void) {
+	++polls;
+}
+
+bool coreKeyboard(void) {
+	return app.loaded && oskAsked && polls - oskAsked < OSK_POLLS && netCarriesKeyboard();
+}
+
+void coreKeyboardToggle(void) {
+	oskUntil = SDL_GetTicks() + OSK_HELD_MS;
+}
+
+static bool oskPressed(void) {
+	return oskUntil && !SDL_TICKS_PASSED(SDL_GetTicks(), oskUntil) && !app.menuOpen;
 }
 
 // What a controller's face buttons say: Xbox letters, A at the bottom; Nintendo's, A on the right;
@@ -1319,8 +1339,9 @@ void localPad(unsigned port, struct NetPad* out) {
 		out->pointer[0] = (int16_t) x;
 		out->pointer[1] = (int16_t) y;
 	}
-	for (unsigned i = 1; i < NET_KEYS && askedLately(keysAsked) && !app.menuOpen; ++i) {
-		out->keys[i / 32] |= (uint32_t) keysHeld[netKeys[i]] << i % 32;
+	for (unsigned i = 1; i < NET_KEYS && !app.menuOpen; ++i) {
+		bool const down = netKeys[i] == OSK_OPEN_KEY ? port == 0 && oskPressed() : askedLately(keysAsked) && keysHeld[netKeys[i]];
+		out->keys[i / 32] |= (uint32_t) down << i % 32;
 	}
 	if (askedLately(mouseAsked)) {
 		out->mouse[0] = ownMouse(RETRO_DEVICE_ID_MOUSE_X);
@@ -1344,6 +1365,10 @@ static int16_t inputState(unsigned port, unsigned device, unsigned index, unsign
 	if (device == RETRO_DEVICE_JOYPAD && id < BUTTONS) {
 		uint16_t const bits = netRunning() ? netInput(port, id) : localButtons(port);
 		return (bits >> id) & 1;
+	}
+	if (device == RETRO_DEVICE_KEYBOARD && index == OSK_OPEN_INDEX && id == OSK_OPEN_KEY) {
+		oskAsked = polls ? polls : 1;
+		return netRunning() && netTogether ? netKey(id) : oskPressed();
 	}
 	if (device == RETRO_DEVICE_KEYBOARD) {
 		keysAsked = SDL_GetTicks();
@@ -1666,6 +1691,8 @@ void unloadGame(void) {
 	gameSettingsEnd();
 	app.keyboard = NULL;
 	app.typing = false;
+	oskAsked = 0;
+	oskUntil = 0;
 	mouseFree();
 	haveDiscs = false;
 	memset(&discs, 0, sizeof(discs));
@@ -2628,7 +2655,7 @@ static bool coreInputEvent(const SDL_Event* event) {
 			return true;
 		}
 		bool const over = mouseOverPicture(event->button.x, event->button.y);
-		if (down && over && event->button.button == SDL_BUTTON_LEFT && app.loaded && !app.menuOpen && !netRunning() &&
+		if (down && over && event->button.button == SDL_BUTTON_LEFT && app.loaded && !app.menuOpen &&
 		    askedLately(mouseAsked) && SDL_SetRelativeMouseMode(SDL_TRUE) == 0) {
 			mouseCaptured = true;
 			mouseButtons = (uint8_t) (mouseButtons & ~bit);

@@ -282,6 +282,7 @@ unsigned oskButtons(retro_input_state_t state, unsigned port, bool toggle) {
 		{ RETRO_DEVICE_ID_JOYPAD_L, OSK_LEFT_PRESS }, { RETRO_DEVICE_ID_JOYPAD_R, OSK_RIGHT_PRESS },
 		{ RETRO_DEVICE_ID_JOYPAD_L2, OSK_ERASE }, { RETRO_DEVICE_ID_JOYPAD_R2, OSK_LATCH },
 	};
+	toggle |= pageCount && state(port, RETRO_DEVICE_KEYBOARD, OSK_OPEN_INDEX, OSK_OPEN_KEY);
 	unsigned held = toggle ? OSK_TOGGLE | OSK_HOLDING : 0u;
 	touched[0] = touched[1] = NONE;
 	if (!oskTakesPad()) {

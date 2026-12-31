@@ -35,7 +35,7 @@ bool zipDamaged(const char* path, const void* data, size_t size) {
 		size_t const length = strlen(entry.current_file_path);
 		if (state.type == ARCHIVE_TRANSFER_ITERATE && length && entry.current_file_path[length - 1] != '/' &&
 		    entry.current_file_path[length - 1] != '\\' && strstr(entry.current_file_path, inside + 1)) {
-			damaged = entry.size != size || crc32_z(0, data, size) != entry.crc;
+			damaged = entry.size != size || crc32(0, data, (uInt) size) != entry.crc;   // (Android has no crc32_z)
 			break;
 		}
 	}

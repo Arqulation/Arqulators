@@ -84,6 +84,10 @@ stricter, as a different version or game desyncs at once:
   in the game's folder, the game list's folder, each system's folder and the Games folder, and only
   takes a file whose CRC is the host's; otherwise it asks the player to choose their copy, as for the
   app's own host.
+- For a core that reads its game's file itself, the app takes the file's CRC, as RetroArch does, but gives 0,
+  unknown, for a disc's image, an archive and a file over 64 MiB, which RetroArch reads through. Such a core
+  may write to its file (a disk), and a `.cue` and a `.chd` can be the same disc, so there a CRC that differs
+  doesn't settle it: the same name without the extension is the same game, and so is the copy the player chose.
 
 **SYNC** is the frame the session is at, the client's number, each port's device, each port's share mode
 and clients (a bitmap by client number), the client's name, and the game's save. The host is client 0;

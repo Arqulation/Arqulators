@@ -63,6 +63,11 @@ enum {
 enum { OSK_PC = 0xFF };
 extern const struct OskPage oskPcKeyboard, oskPcNumbers;
 
+// The key a frontend of ours opens and closes it with, from its menu or a button on a touch screen: a key no machine
+// has, asked for with index 1, by which that frontend knows that there's a keyboard to open. (Others take no notice
+// of a key's index: a player with this key can open it too.) oskButtons asks for it.
+enum { OSK_OPEN_KEY = RETROK_EURO, OSK_OPEN_INDEX = 1 };
+
 enum { OSK_PAGES_MOST = 8, OSK_KEYS_MOST = 128, OSK_STATE_SIZE = 40 };
 
 // The console's pages (none for a console without a keypad); the keypad starts closed unless the pages

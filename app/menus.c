@@ -100,6 +100,10 @@ static bool gameFile(const char* name) {
 	return false;
 }
 
+bool uiGameFile(const char* name) {
+	return gameFile(name);
+}
+
 // Load Game's help, with the archives that the app lists: a disc too big to unpack into memory has none.
 static const char* loadGameHelp(void) {
 	bool const zip = gameFile(".zip"), sevenZip = gameFile(".7z");
@@ -1568,7 +1572,9 @@ static void padRows(bool alt) {
 	if (APP_STICK_KEYS) {
 		addHeader("Sticks");
 		for (int i = BUTTONS; i < KEYS; ++i) {
-			padRow(i, alt);
+			if (buttonNames[i]) {
+				padRow(i, alt);
+			}
 		}
 	}
 }
@@ -1621,7 +1627,9 @@ static void keyControlsMenu(void) {
 	if (APP_STICK_KEYS) {
 		addHeader("Sticks");
 		for (int i = BUTTONS; i < KEYS; ++i) {
-			addChoice(buttonNames[i], scancodeName(settings.keys[i]), bind, i);
+			if (buttonNames[i]) {
+				addChoice(buttonNames[i], scancodeName(settings.keys[i]), bind, i);
+			}
 		}
 	}
 	addHeader("Hotkeys");
@@ -2624,6 +2632,13 @@ static void ownSettings(int keep, int delta) {
 	}
 }
 
+static void openKeyboard(int argument, int delta) {
+	if (!delta) {
+		resume(argument, 0);
+		coreKeyboardToggle();
+	}
+}
+
 static void gameTab(void) {
 	char text[32];
 	if (!app.loaded) {
@@ -2636,6 +2651,10 @@ static void gameTab(void) {
 	asGame();
 	addItem("Resume", resume, 0);
 	helpFor("Back to the game.");
+	if (coreKeyboard()) {
+		addItem("On-Screen Keyboard", openKeyboard, 0);
+		helpFor("Back to the game, with the machine's keyboard or keypad opened over the picture, or closed if it's open.");
+	}
 	if (app.states) {
 		snprintf(text, sizeof(text), stateExists(app.slot) ? "%d" : "%d \xC2\xB7 Empty", app.slot);
 		addValue("State Slot", text, stateSlot, 0);

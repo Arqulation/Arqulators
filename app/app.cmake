@@ -118,15 +118,8 @@ function(arqulators_app TARGET)
 	else()
 		set(APP_KEYS_TYPING 0)
 	endif()
-	if(NOT APP_BUTTON_NAMES)
-		set(APP_BUTTON_NAMES B "Turbo B" Select Start Up Down Left Right A "Turbo A" L R L2 R2 L3 R3
-			"Left Stick Up" "Left Stick Down" "Left Stick Left" "Left Stick Right"
-			"Right Stick Up" "Right Stick Down" "Right Stick Left" "Right Stick Right")
-	endif()
-	# The face buttons and shoulders first, then the turbo buttons and extra shoulders.
-	if(NOT APP_BUTTON_ORDER)
-		set(APP_BUTTON_ORDER 8 0 10 11 3 2 4 5 6 7 9 1 12 13 14 15)
-	endif()
+	include(${app}/buttons.cmake)
+	arqulators_buttons()
 	list(JOIN APP_BUTTON_ORDER ", " APP_BUTTON_ORDER_LIST)
 	# A controller's default bindings (APP_PAD) and alternates (APP_PAD_ALT), when the emulator gives
 	# them, as places (SOUTH, EAST, WEST, NORTH), other buttons, triggers and stick directions.
