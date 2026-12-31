@@ -13,6 +13,26 @@
 set(ARQULATORS_APP_DIR ${CMAKE_CURRENT_LIST_DIR} CACHE INTERNAL "")
 set(ARQULATORS_DEPS_DIR ${CMAKE_CURRENT_LIST_DIR}/../deps CACHE INTERNAL "")
 
+# Stops when the core's .info names a kind of file that the descriptor's APP_EXTENSIONS lacks: the app would open it, but its game
+# list wouldn't show it. A kind left out on purpose goes into APP_UNLISTED.
+function(arqulators_check_extensions INFO)
+	file(STRINGS ${INFO} line REGEX "^ *supported_extensions *=")
+	string(REGEX REPLACE "^[^\"]*\"([^\"]*)\".*" "\\1" kinds "${line}")
+	string(TOLOWER "${kinds}" kinds)
+	string(REPLACE "|" ";" kinds "${kinds}")
+	string(TOLOWER "${APP_EXTENSIONS};${APP_UNLISTED}" known)
+	set(missing "")
+	foreach(kind IN LISTS kinds)
+		if(NOT "${kind}" IN_LIST known)
+			string(APPEND missing " ${kind}")
+		endif()
+	endforeach()
+	if(missing)
+		message(FATAL_ERROR "${APP_NAME}'s game list doesn't show files that its core opens:${missing}. "
+			"Add them to APP_EXTENSIONS in its app.cmake, or to APP_UNLISTED when that's meant.")
+	endif()
+endfunction()
+
 function(arqulators_app TARGET)
 	cmake_parse_arguments(ARG "" "DESCRIPTOR;ARCHIVE;VULKAN_INCLUDE_DIR" "SOURCES;INCLUDES;LIBS" ${ARGN})
 	set(app ${ARQULATORS_APP_DIR})
@@ -54,6 +74,10 @@ function(arqulators_app TARGET)
 
 	# The descriptor's values, its lists as C initializers, into app-info.h.
 	include(${ARG_DESCRIPTOR})
+	set(info ${CMAKE_SOURCE_DIR}/libretro/${APP_ID}_libretro.info)
+	if(EXISTS ${info})
+		arqulators_check_extensions(${info})
+	endif()
 	string(REPLACE "." "/" APP_JAVA_PATH ${APP_JAVA_PACKAGE})
 	list(TRANSFORM APP_EXTENSIONS PREPEND "\".")
 	list(TRANSFORM APP_EXTENSIONS APPEND "\"")
