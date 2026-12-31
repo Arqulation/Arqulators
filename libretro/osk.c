@@ -987,6 +987,10 @@ static unsigned draw(uint16_t* frame, uint32_t* frame32, unsigned frameStride, u
 	}
 	title[length] = 0;
 	int x = left > 2 ? left : 2;
+	// (Which page, only where the arrow leaves it room)
+	if (pageCount > 1 && x + textWidth(title, false) > width - 2 - HANDLE_WIDTH) {
+		title[length - 4] = 0;
+	}
 	if (x + textWidth(title, false) <= width) {
 		text(&c, x, top + 2, title, false, WHITE);
 	}
