@@ -12,6 +12,8 @@ enum { NONE = 0xFF, REPEAT_DELAY = 15, REPEAT_RATE = 4 };
 enum { STICK_DELAY = 11, STICK_RATE = 4 };
 // The frames from a tap on Shift or the like to a second one, which holds it
 enum { TAP = 18 };
+// The frames the button that opens it has to be up before it counts again: a stick's click bounces
+enum { SETTLE = 12 };
 enum { WAYS = OSK_UP | OSK_DOWN | OSK_LEFT | OSK_RIGHT };
 // A row this long is typed on with two thumbs
 enum { TWO_HANDED = 6 };
@@ -37,6 +39,8 @@ static struct {
 	uint8_t tapped, tapLeft, used;
 	// Whether it was moved to the other end of the picture from where the option has it
 	uint8_t moved;
+	// The frames left of SETTLE
+	uint8_t settling;
 } s;
 
 // Not the state's, as each frame's input makes them anew: whether the D-pad and face buttons are two thumbs', the
@@ -379,7 +383,8 @@ unsigned oskButtons(retro_input_state_t state, unsigned port, bool toggle) {
 		}
 		held |= state(port, RETRO_DEVICE_JOYPAD, 0, shoulder(pad[i].id, swapped)) ? pad[i].button : 0u;
 	}
-	for (unsigned stick = 0; stick < 2; stick++) {
+	// (A stick clicked to open or close it is pushed a little too: that moves nothing)
+	for (unsigned stick = 0; stick < 2 && !toggle && !s.settling; stick++) {
 		unsigned const index = stick ? RETRO_DEVICE_INDEX_ANALOG_RIGHT : RETRO_DEVICE_INDEX_ANALOG_LEFT;
 		int const x = state(port, RETRO_DEVICE_ANALOG, index, RETRO_DEVICE_ID_ANALOG_X);
 		int const y = state(port, RETRO_DEVICE_ANALOG, index, RETRO_DEVICE_ID_ANALOG_Y);
@@ -396,7 +401,8 @@ unsigned oskButtons(retro_input_state_t state, unsigned port, bool toggle) {
 // Shift, Ctrl and the like, which do something with other keys: by their labels, as the cores name them
 static bool isModifier(unsigned key) {
 	static const char* const names[] = { "SHIFT", "SHF", "CTRL", "CONTROL", "ALT", "ALTG", "FN", "FUNC", "FUNCTION", "GRAPH", "GRPH", "CODE",
-		"SYM", "SYMBOL", "META", "GUI", "C=", "AMIGA", "OPT1", "OPT2" };
+		"SYM", "SYMBOL", "META", "GUI", "C=", "AMIGA", "OPT1", "OPT2",
+		"CTR", "CTL", "CNTL", "RPT" };
 	for (unsigned page = 0; page < pageCount; page++) {
 		if (key < firstKey[page] || key >= firstKey[page + 1]) {
 			continue;
@@ -453,8 +459,12 @@ static void taps(const uint8_t before[3]) {
 
 void oskUpdate(unsigned buttons) {
 	uint8_t const before[3] = { s.pressing, s.handPressing[0], s.handPressing[1] };
-	unsigned const pressed = buttons & ~(unsigned) s.held;
+	unsigned pressed = buttons & ~(unsigned) s.held;
 	s.held = (uint16_t) buttons;
+	if (s.settling) {
+		pressed &= ~(unsigned) OSK_TOGGLE;
+	}
+	s.settling = (uint8_t) ((buttons & OSK_TOGGLE) ? SETTLE : s.settling ? s.settling - 1 : 0);
 	if (!s.open) {
 		if (s.swallow && !buttons) {
 			s.swallow = 0;
@@ -631,8 +641,8 @@ void oskSave(uint8_t* out) {
 	uint8_t* p = out + sizeof(magic);
 	// The fingers' are in bits that were always 0: the second's halves here, and the first's above the highlights
 	*p++ = (uint8_t) (s.open | s.hands << 1 | s.used << 2 | s.moved << 3 | (s.touch[1] & 15) << 4);
-	*p++ = (uint8_t) (s.page | (s.touch[1] >> 4) << 4);
-	*p++ = (uint8_t) (s.swallow | s.handWays[0] << 4);
+	*p++ = (uint8_t) (s.page | (s.settling & 1) << 3 | (s.touch[1] >> 4) << 4);
+	*p++ = (uint8_t) (s.swallow | (s.settling >> 1) << 1 | s.handWays[0] << 4);
 	*p++ = (uint8_t) (s.repeat | s.handWays[1] << 4);
 	// (A tap is kept where no key pressed is)
 	*p++ = s.tapLeft ? (uint8_t) (128 + s.tapped) : s.pressing;
@@ -661,7 +671,9 @@ void oskLoad(const uint8_t* in, size_t size) {
 	unsigned const total = firstKey[pageCount];
 	s.open = sticks ? p[0] & 1 : p[0] != 0;
 	s.hands = sticks && (p[0] & 2);
-	unsigned const page = sticks ? p[1] & 15u : p[1];
+	unsigned const page = sticks ? p[1] & 7u : p[1];
+	unsigned const settling = sticks ? (p[1] >> 3 & 1u) | (p[2] & 14u) : 0;
+	s.settling = (uint8_t) (settling <= SETTLE ? settling : SETTLE);
 	s.page = (uint8_t) (page < pageCount ? page : 0);
 	s.used = sticks && (p[0] & 4);
 	s.moved = sticks && (p[0] & 8);

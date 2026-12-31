@@ -66,7 +66,11 @@ static void finger(unsigned which, int x, int y, int width, int height) {
 	fingers[which][2] = (2 * y + 1) * 0x7FFF / height - 0x7FFF;
 }
 
-static void toggle(void) { oskUpdate(0); oskUpdate(OSK_TOGGLE); oskUpdate(0); }
+static void toggle(void) {
+	for (int i = 0; i < 12; i++) oskUpdate(0);
+	oskUpdate(OSK_TOGGLE);
+	for (int i = 0; i < 12; i++) oskUpdate(0);
+}
 
 static void picture(const char* folder, const char* name, unsigned w, unsigned h) {
 	uint16_t* const frame = malloc(w * h * 2);
@@ -102,6 +106,7 @@ int main(int argc, char** argv) {
 	padDown(0);
 	want("typing after the key", padDown(1u << RETRO_DEVICE_ID_JOYPAD_L2), "S ");
 	padDown(0);
+	for (int i = 0; i < 12; i++) padDown(0);
 	openKey = true;
 	padDown(0);
 	want("closed by the key", oskOpen() ? "open" : "closed", "closed");
@@ -300,6 +305,16 @@ int main(int argc, char** argv) {
 	padDown(0); fingers[0][0] = 0; padDown(0);
 	finger(0, 250, 4, 256, 192); padDown(0); fingers[0][0] = 0; padDown(0);
 	if (oskDraw(frame, 256, 256, 192) != first) { printf("the handle at the top didn't move it back\n"); failures++; }
+	// The click that closes it bounces; it stays closed, and a later one opens it
+	bool const was = oskOpen();
+	oskUpdate(0); oskUpdate(OSK_TOGGLE); oskUpdate(0); oskUpdate(OSK_TOGGLE); oskUpdate(OSK_TOGGLE); oskUpdate(0); oskUpdate(0);
+	oskSave(state); oskLoad(state, sizeof(state)); oskSave(again);
+	if (memcmp(state, again, sizeof(state))) { printf("a click's state changed\n"); failures++; }
+	oskUpdate(OSK_TOGGLE);
+	if (!was || oskOpen()) { printf("a bouncing click opened it again\n"); failures++; }
+	for (int i = 0; i < 12; i++) oskUpdate(0);
+	toggle();
+	if (!oskOpen()) { printf("the next click didn't open it\n"); failures++; }
 	// The picture shows through the panel, unless the keys are to hide it all
 	static uint16_t light[256 * 192], dark[256 * 192];
 	for (unsigned through = 0; through < 2; through++) {
