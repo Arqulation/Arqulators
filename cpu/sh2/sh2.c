@@ -3251,6 +3251,7 @@ NO_INLINE void sh2JitWrite32(struct Sh2* c, uint32_t A, uint32_t V)
 
 // Turbo's writes the long way. One of the RAM comes here where compiled code was taken from: it takes the time
 // one in line does (none), or a state loaded, with other code compiled, would play on differently.
+// (sh2TurboWrite8() to 32() give 1 for these: the way back leaves the timestamp alone then.)
 static INLINE bool turboCodeWrite(struct Sh2* c, uint32_t A, uint32_t V, unsigned size)
 {
 #ifdef SH2_JIT_RAM
@@ -3282,25 +3283,31 @@ static INLINE bool turboCodeWrite(struct Sh2* c, uint32_t A, uint32_t V, unsigne
 #endif
 }
 
-void sh2TurboWrite8(struct Sh2* c, uint32_t A, uint32_t V)
+uint32_t sh2TurboWrite8(struct Sh2* c, uint32_t A, uint32_t V)
 {
-	if (!turboCodeWrite(c, A, V, 1)) {
-		sh2JitWrite8(c, A, V);
+	if (turboCodeWrite(c, A, V, 1)) {
+		return 1;
 	}
+	sh2JitWrite8(c, A, V);
+	return 0;
 }
 
-void sh2TurboWrite16(struct Sh2* c, uint32_t A, uint32_t V)
+uint32_t sh2TurboWrite16(struct Sh2* c, uint32_t A, uint32_t V)
 {
-	if (!turboCodeWrite(c, A, V, 2)) {
-		sh2JitWrite16(c, A, V);
+	if (turboCodeWrite(c, A, V, 2)) {
+		return 1;
 	}
+	sh2JitWrite16(c, A, V);
+	return 0;
 }
 
-void sh2TurboWrite32(struct Sh2* c, uint32_t A, uint32_t V)
+uint32_t sh2TurboWrite32(struct Sh2* c, uint32_t A, uint32_t V)
 {
-	if (!turboCodeWrite(c, A, V, 4)) {
-		sh2JitWrite32(c, A, V);
+	if (turboCodeWrite(c, A, V, 4)) {
+		return 1;
 	}
+	sh2JitWrite32(c, A, V);
+	return 0;
 }
 
 
@@ -4299,12 +4306,12 @@ void sh2SpinSpan(struct Sh2* c, uint32_t lo, uint32_t hi)
 }
 #endif
 
-// Turbo: a frame starts with no wait loop known and the counts to the next tries as they are at power-on. A try
+// Fast and Turbo: a frame starts with no wait loop known and the counts to the next tries as they are at power-on. A try
 // has the interpreter step the CPU, which moves the turns' ends a little, and none of this is in the states: a
 // state loaded would play on differently.
 void sh2FrameStart(void)
 {
-	if (SH2_MODE != SH2_MODE_TURBO) {
+	if (SH2_MODE != SH2_MODE_TURBO && SH2_MODE != SH2_MODE_FAST) {
 		return;
 	}
 	IDLE_HOOK(&CPU[0]);
@@ -4313,7 +4320,9 @@ void sh2FrameStart(void)
 	JitLastPC[0] = JitLastPC[1] = 0;
 	MasterAway = 0;
 	IdleTick = 1;
-	CPU[1].jit_again = NULL;
+	CPU[0].jit_again = CPU[1].jit_again = NULL;
+	sh2CodeReplay();
+	sh2JitFrameStart();
 #ifdef SH2_PARKS
 	sh2SpinLeave();
 #endif

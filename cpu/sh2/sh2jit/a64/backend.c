@@ -99,10 +99,14 @@ static const void* const Helpers[] = {
 	sh2JitFetchWord,
 };
 #define NHELPERS (sizeof(Helpers) / sizeof(Helpers[0]))
+static bool isTurboWrite(const void* fn)
+{
+	return fn == (const void*) sh2TurboWrite8 || fn == (const void*) sh2TurboWrite16 || fn == (const void*) sh2TurboWrite32;
+}
 static bool isWriteHelper(const void* fn)
 {
 	return fn == (const void*) sh2JitWrite8 || fn == (const void*) sh2JitWrite16 || fn == (const void*) sh2JitWrite32 || fn == (const void*) sh2JitTas ||
-	       fn == (const void*) sh2TurboWrite8 || fn == (const void*) sh2TurboWrite16 || fn == (const void*) sh2TurboWrite32;
+	       isTurboWrite(fn);
 }
 static a64ins* StubHelper[2][NHELPERS];
 // Turbo's count and wait loop rounds (sh2JitCount, sh2JitPoll): back with the limit it had.
@@ -415,8 +419,8 @@ void backendStubs(void)
 		a64_csel_x(e, 13, 14, 13, A64_NE);
 	}
 	a64_br(e, 13);
-	if (Lean && !Ic) {
-		// (Turbo: a block not in the table, which holds one a slot, is found or compiled from here: leaving
+	if (STEADY) {
+		// (Fast and Turbo: a block not in the table, which holds one a slot, is found or compiled from here: leaving
 		// for it would end the turn early, and so the timing would hang on what had run before.)
 		for (unsigned i = 0; i < nMiss; i++) {
 			a64_patch(toMiss[i], e->p);
@@ -512,6 +516,15 @@ void backendStubs(void)
 		}
 		// (From C: the bus time is as it left it.)
 		ResumeStub[w] = e->p;
+		if (STEADY) {
+			a64_ldr_w(e, 10, RC, OFF(jit_drop));
+			a64ins* const none = a64_cbz_w(e, 10);
+			a64_mov_x(e, 0, RC);
+			a64_ldr_x(e, 1, RC, OFF(jit_back));
+			a64_mov_x_imm(e, 16, (uintptr_t) dropStands);
+			a64_call_c(e, 16);
+			a64_patch(none, e->p);
+		}
 		emitReload(e, w);
 		a64_ldr_w(e, RSNAP, RC, OFF(jit_snap));
 		a64_ldr_x(e, RPAGE, RC, OFF(jit_page));
@@ -559,10 +572,10 @@ void backendStubs(void)
 		StubExitMem[w] = e->p;
 		stubWriteBack(e, w);
 		toExit[nExit++] = a64_b(e);
-		// LinkMiss: the same for a link whose block the table doesn't hold. (Turbo: the Dispatch stub finds or
+		// LinkMiss: the same for a link whose block the table doesn't hold. (Fast and Turbo: the Dispatch stub finds or
 		// compiles it.)
 		StubLinkMiss[w] = StubExitMem[w];
-		if (Lean && !Ic) {
+		if (STEADY) {
 			StubLinkMiss[w] = e->p;
 			stubWriteBack(e, w);
 			a64_patch(a64_b(e), StubDispatch);
@@ -1184,14 +1197,30 @@ void backendStubs(void)
 			a64_mov_x(e, 0, RC);
 			a64_mov_x_imm(e, 16, (uintptr_t) Helpers[h]);
 			a64_call_c(e, 16);
+			if (STEADY) {
+				a64_ldr_w(e, 10, RC, OFF(jit_drop));
+				a64ins* const none = a64_cbz_w(e, 10);
+				a64_ldr_x(e, 1, SP, 8);
+				a64_stp_x_pre(e, 0, 30, SP, -16);
+				a64_mov_x(e, 0, RC);
+				a64_mov_x_imm(e, 16, (uintptr_t) dropStands);
+				a64_call_c(e, 16);
+				a64_ldp_x_post(e, 0, 30, SP, 16);
+				a64_patch(none, e->p);
+			}
 			a64_mov_w(e, 17, 0);
 			emitReload(e, w);
 			if (Lean) {
 				// (Turbo's code doesn't wait for a register's load or the pipeline, but what went
 				// through the bus or a chip takes its time: the timestamp on to where the access ends.)
+				// (Not a write of the RAM's over compiled code: it takes what one in line does.)
+				a64ins* const plain = isTurboWrite(Helpers[h]) ? a64_cbnz_w(e, 17) : NULL;
 				a64_ldr_w(e, 9, RC, OFF(MA_until));
 				a64_cmp_w(e, RTS, 9);
 				a64_csel_w(e, RTS, 9, RTS, A64_LT);
+				if (plain) {
+					a64_patch(plain, e->p);
+				}
 			}
 			a64_mov_w(e, 0, 17);
 			a64_ldp_x_post(e, 29, 30, SP, 16);
