@@ -51,9 +51,11 @@ static void want(const char* what, const char* got, const char* wanted) {
 // A pad with some buttons held, by libretro's numbers, and two fingers
 static unsigned padHeld;
 static int fingers[2][3];
+static bool openKey;
 static int16_t input(unsigned port, unsigned device, unsigned index, unsigned id) {
 	(void) port;
 	if (device == RETRO_DEVICE_JOYPAD) return padHeld >> id & 1;
+	if (device == RETRO_DEVICE_KEYBOARD) return openKey && index == OSK_OPEN_INDEX && id == OSK_OPEN_KEY;
 	if (device != RETRO_DEVICE_POINTER || index > 1) return 0;
 	return (int16_t) (id == RETRO_DEVICE_ID_POINTER_PRESSED ? fingers[index][0] : fingers[index][id == RETRO_DEVICE_ID_POINTER_X ? 1 : 2]);
 }
@@ -88,7 +90,25 @@ static void picture(const char* folder, const char* name, unsigned w, unsigned h
 int main(int argc, char** argv) {
 	unsigned const LR = OSK_RIGHT << OSK_LEFT_STICK, RL = OSK_LEFT << OSK_RIGHT_STICK, RU = OSK_UP << OSK_RIGHT_STICK;
 	uint8_t state[OSK_STATE_SIZE], again[OSK_STATE_SIZE];
+	// The frontend's own key opens and closes it, and does nothing on a console without a keyboard
+	oskUse(NULL, 0);
+	openKey = true;
+	want("key without a keyboard", oskButtons(input, 0, false) ? "pressed" : "", "");
 	oskUse(both, 2);
+	padDown(0);
+	padDown(0);
+	want("opened by the key", oskOpen() ? "open" : "closed", "open");
+	openKey = false;
+	padDown(0);
+	want("typing after the key", padDown(1u << RETRO_DEVICE_ID_JOYPAD_L2), "S ");
+	padDown(0);
+	openKey = true;
+	padDown(0);
+	want("closed by the key", oskOpen() ? "open" : "closed", "closed");
+	want("the game's pad kept while it's held", oskTakesPad() ? "taken" : "given", "taken");
+	openKey = false;
+	padDown(0);
+	want("the game's pad back", oskTakesPad() ? "taken" : "given", "given");
 	toggle();
 	// Each trigger types its own thumb's key, both at once too
 	want("left home", held(OSK_LEFT_PRESS), "S ");

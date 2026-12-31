@@ -977,6 +977,12 @@ bool netPointer(unsigned port, int* x, int* y) {
 	return true;
 }
 
+// Whether the key that opens the core's on-screen keyboard gets to the core from here: that keyboard is the first
+// player's, and RetroArch carries keys only for a player who has a keyboard in place of a controller.
+bool netCarriesKeyboard(void) {
+	return !netRunning() || !netTogether || (!withRetroArch() && netPlayerHere(0));
+}
+
 // One keyboard that every player types on: most cores ask the first port for it, whoever that is.
 bool netKey(unsigned id) {
 	for (unsigned i = 1; i < NET_KEYS; ++i) {

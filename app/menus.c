@@ -2628,6 +2628,13 @@ static void ownSettings(int keep, int delta) {
 	}
 }
 
+static void openKeyboard(int argument, int delta) {
+	if (!delta) {
+		resume(argument, 0);
+		coreKeyboardToggle();
+	}
+}
+
 static void gameTab(void) {
 	char text[32];
 	if (!app.loaded) {
@@ -2640,6 +2647,10 @@ static void gameTab(void) {
 	asGame();
 	addItem("Resume", resume, 0);
 	helpFor("Back to the game.");
+	if (coreKeyboard()) {
+		addItem("On-Screen Keyboard", openKeyboard, 0);
+		helpFor("Back to the game, with the machine's keyboard or keypad opened over the picture, or closed if it's open.");
+	}
 	if (app.states) {
 		snprintf(text, sizeof(text), stateExists(app.slot) ? "%d" : "%d \xC2\xB7 Empty", app.slot);
 		addValue("State Slot", text, stateSlot, 0);

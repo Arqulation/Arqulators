@@ -431,6 +431,10 @@ struct NetPad {
 void localPad(unsigned port, struct NetPad* out);
 // Once every player of this device has the frame's controls: the mouse's moves are used up
 void localPadsTaken(void);
+// The core's own on-screen keyboard (libretro/osk.h): whether the running game has one that this device's player
+// may open, and opening or closing it, as if by a key held for a moment.
+bool coreKeyboard(void);
+void coreKeyboardToggle(void);
 // The keys netplay carries, by their bit (0 is none): in the order of RetroArch's protocol, whose keyboard port is these words
 #define NET_KEYS 137
 extern const uint16_t netKeys[NET_KEYS];
@@ -649,6 +653,7 @@ bool netOwnAddress(char out[64]);
 // A player's name in the session, and whether they play on this device.
 const char* netPlayerName(int player);
 bool netPlayerHere(int player);
+bool netCarriesKeyboard(void);
 uint16_t netInput(unsigned port, unsigned id);
 // A player's stick and touch for the frame running, as for netInput.
 int16_t netStick(unsigned port, unsigned index, unsigned id);

@@ -11,7 +11,8 @@
 // A on the right, B below, X above, Y on the left, L2 above L and R2 above R, the D-pad and the
 // buttons a little below half-way, where thumbs rest, the sticks below them and further in, and L3
 // and R3 in the lower corners. In a window taller than wide they sit a little higher, the sticks
-// clear of Select and Start at the bottom middle. A tap at the top middle shows the menu button on
+// clear of Select and Start at the bottom middle. A button beside the top middle opens the
+// core's own keyboard, while it has one. A tap at the top middle shows the menu button on
 // any touch screen, with the controls or without them.
 
 #include "frontend.h"
@@ -60,7 +61,7 @@ struct Control {
 	float x, y, w, h;
 };
 
-enum { MENU = -1, CONTROLS = 16 };
+enum { MENU = -1, KEYBOARD = -2, CONTROLS = 17 };
 // The menu button slides down from the top after a tap near it, and back up a while later.
 enum { MENU_SHOWN_MS = 3000, MENU_SLIDE_MS = 220 };
 static Uint32 menuShownUntil;
@@ -94,6 +95,7 @@ static int layout(struct Control out[CONTROLS], int width, int height) {
 		{ ROUND, SDL_CONTROLLER_BUTTON_RIGHTSTICK, "R3", width - 0.065f * s, height - 0.065f * s, click, click },
 		{ PILL, SDL_CONTROLLER_BUTTON_BACK, "Select", width / 2.0f - 0.10f * s, height - 0.05f * s, smallW, smallH },
 		{ PILL, SDL_CONTROLLER_BUTTON_START, "Start", width / 2.0f + 0.10f * s, height - 0.05f * s, smallW, smallH },
+		{ PILL, KEYBOARD, NULL, width / 2.0f + 0.13f * s, 0.07f * s, coreKeyboard() ? 0.13f * s : 0, 0.08f * s },
 		{ STICK, 0, NULL, stickX, stickY, stick, stick },
 		{ STICK, 1, NULL, width - stickX, stickY, stick, stick },
 		{ ROUND, MENU, NULL, width / 2.0f, 0.07f * s, 0.06f * s, 0.06f * s },
@@ -134,7 +136,7 @@ static void pressedAt(const struct Control* c, float x, float y, bool out[HELD])
 		}
 		break;
 	case PILL:
-		if (fabsf(dx) < c->w * 0.65f && fabsf(dy) < c->h * 0.62f) {
+		if (c->button >= 0 && fabsf(dx) < c->w * 0.65f && fabsf(dy) < c->h * 0.62f) {
 			out[c->button] = true;
 		}
 		break;
@@ -318,6 +320,12 @@ bool touchEvent(const SDL_Event* event) {
 	float const x = event->tfinger.x * width, y = event->tfinger.y * height;
 	struct Control controls[CONTROLS];
 	layout(controls, width, height);
+	// Beside it, while the core has a keyboard to open, the button for that.
+	struct Control const* const keys = &controls[CONTROLS - 4];
+	if (event->type == SDL_FINGERDOWN && joystick && keys->w && fabsf(x - keys->x) < keys->w * 0.6f && fabsf(y - keys->y) < keys->h * 0.8f) {
+		coreKeyboardToggle();
+		return true;
+	}
 	// The top middle, between the shoulder buttons: a tap shows the menu button, and another while
 	// it shows opens the menu.
 	float const s = (float) SDL_min(width, height);
@@ -534,6 +542,14 @@ void touchDraw(void) {
 			for (int k = -1; k <= 1; ++k) {
 				fillRectF(c->x - c->w * 0.34f, y + k * c->h * 0.25f - c->h * 0.055f, c->w * 0.68f, c->h * 0.11f, text);
 			}
+		} else if (c->button == KEYBOARD) {
+			// Two rows of keys and a space bar.
+			drawShape(c->x, c->y, c->w, c->h, up, edge, e);
+			float const key = c->h * 0.13f, gap = c->h * 0.24f;
+			for (int k = 0; k < 10; ++k) {
+				fillRectF(c->x + (k % 5 - 2) * gap - key / 2, c->y + (k / 5 - 1) * gap - key / 2, key, key, text);
+			}
+			fillRectF(c->x - gap - key / 2, c->y + gap - key / 2, 2 * gap + key, key, text);
 		} else {
 			drawShape(c->x, c->y, c->w, c->h, held[c->button] ? down : up, edge, e);
 			label(c->label, c->x, c->y, (int) (c->h * (c->shape == ROUND && c->label[1] ? 0.4f : c->shape == ROUND ? 0.5f : 0.55f)), text);
