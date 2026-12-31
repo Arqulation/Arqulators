@@ -257,7 +257,8 @@ layout every core's options follow, in RetroArch and in the app alike.
   arqPLUG Mustard
   (Lime, arqMDL's before, stays for a setting saved by its number).
 - `package/`: the build recipes for the AppImages (x86-64 and 64-bit ARM) and the Android APK. They
-  read the emulator's `app.cmake`, so every emulator's builds are made the same way. `package/cores`
+  read the emulator's `app.cmake`, so every emulator's builds are made the same way, with the license files
+  it lists in `APP_LICENSES` (paths from its folder) inside each download. `package/cores`
   builds the libretro cores for both, on Debian 11. `package/toolchain` runs any build in that container
   and copies its ARM compilers out for local use: see [docs/BUILDING.md](docs/BUILDING.md).
 - `floppy/`: floppy disk images (`arqulators-floppy`), for any core with a disk drive: .ipf (written from its

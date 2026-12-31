@@ -5,7 +5,8 @@
 # Licensed under the GNU General Public License, version 2 or (at your option) any later version: see LICENSE.
 
 # An emulator's libretro cores for x86-64 and 64-bit ARM Linux, each zipped with its .info as
-# files/<core>_libretro-<version>-<arch>.zip. Run from the emulator's repository, whose arqulators
+# files/<core>_libretro-<version>-<arch>.zip, and with the license files its app.cmake lists in
+# APP_LICENSES. Run from the emulator's repository, whose arqulators
 # submodule this is, in the container deps.sh sets up (Debian 11, so the cores run on glibc 2.31 and
 # later):
 #
@@ -21,6 +22,12 @@ version=$1
 shift
 root=$PWD
 mkdir -p files
+APP_LICENSES=
+if [ -f app.cmake ]; then
+	cmake -DDESCRIPTOR="$root/app.cmake" -DOUT="$root/files/app.sh" -P "$root/arqulators/package/describe.cmake"
+	. files/app.sh
+	rm files/app.sh
+fi
 for arch in ${ARCHES:-x86_64 aarch64}; do
 	toolchain=() strip=strip
 	if [ "${COMPILER:-gcc}" = clang ]; then
@@ -39,6 +46,6 @@ for arch in ${ARCHES:-x86_64 aarch64}; do
 	for core; do
 		$strip -s "build-$arch/${core}_libretro.so"
 		rm -f "files/${core}_libretro-$version-$arch.zip"
-		zip -j "files/${core}_libretro-$version-$arch.zip" "build-$arch/${core}_libretro.so" "$root/libretro/${core}_libretro.info"
+		zip -j "files/${core}_libretro-$version-$arch.zip" "build-$arch/${core}_libretro.so" "$root/libretro/${core}_libretro.info" $APP_LICENSES
 	done
 done
