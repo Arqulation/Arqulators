@@ -2236,6 +2236,34 @@ static void nibMisreadTrack(void) {
 	}
 }
 
+// A track known by its CRC to have lost one cell has it again, and what follows is a cell later. One cell more or less in it, and it stays
+static void nibLostCell(void) {
+	enum { TRACK = 8192, WHERE = 53380 / 8 };
+	static uint8_t nib[256 + TRACK];
+	for (unsigned test = 0; test < 2; test++) {
+		memset(nib, 0, sizeof(nib));
+		memcpy(nib, "MNIB-1541-RAW\1\0\0", 16);
+		nib[16] = 8, nib[17] = 3;
+		uint8_t* const b = nib + 256;
+		for (unsigned n = 0; n < TRACK; n++) {
+			b[n] = n % 500 < 5 ? 0xFF : n & 1 ? 0xAD : 0xCC;
+		}
+		b[WHERE] = b[WHERE + 1] = 0xB5;
+		fitCrc(b, TRACK, 0x9CD89C98);
+		check("the track that lost a cell is the one that's known", arqCrc32(b, TRACK), 0x9CD89C98);
+		b[TRACK - 1] ^= (uint8_t) test;
+		struct ArqDisk* const disk = arqDiskOpenCommodore(nib, sizeof(nib));
+		const struct ArqDiskTrack* const t = disk ? arqDiskTrack(disk, 6, 0) : NULL;
+		uint32_t whole = 0, last = 0;
+		for (uint32_t n = 0; t && n < t->count; n++) {
+			last = (last << 1 | (t->cells[n >> 3] >> (~n & 7) & 1)) & 0x1FFFF;
+			whole += last == 0x165B5;  // (B5 B5 with a 0 after the first four cells)
+		}
+		check(test ? "a lost cell nobody knows of stays lost" : "a lost cell is back", t ? whole : 99, !test);
+		arqDiskClose(disk);
+	}
+}
+
 // A track known by its CRC to have nothing after its first sectors has all of them again: with data and what a loader wants behind the last if
 // those it has are as formatting leaves them, and else with a header only. One cell more or less in it, and it stays what the file has
 static void nibCutOffTrack(void) {
@@ -2692,6 +2720,7 @@ int main(void) {
 	nibFillers();
 	nibLostTrack();
 	nibMisreadTrack();
+	nibLostCell();
 	nibCutOffTrack();
 	nibCutKeyTrack();
 	nibBeganAgain();

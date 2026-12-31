@@ -1402,6 +1402,22 @@ static bool nibReread(const uint8_t* b, uint8_t* mended) {
 	return true;
 }
 
+// A track that lost one cell in the middle of a sector, by the CRC of its bytes: that's put back. (Its format has a sum over each sector's codes,
+// which all its other ones have right, and of all the places where a 0 or a 1 can go this is the only one that makes it right here too)
+static bool nibLostCell(const uint8_t* b, uint8_t* mended) {
+	enum { CELL = 53380 };
+	static const uint32_t known[] = { 0x9CD89C98 };
+	if (!nibKnown(b, known, sizeof(known))) {
+		return false;
+	}
+	memcpy(mended, b, NIB_TRACK);
+	for (uint32_t n = CELL; n < NIB_TRACK * 8; n++) {
+		uint8_t const bit = (uint8_t) (0x80 >> (n & 7));
+		mended[n >> 3] = (uint8_t) (n > CELL && bitOf(b, n - 1) ? mended[n >> 3] | bit : mended[n >> 3] & ~bit);
+	}
+	return true;
+}
+
 static bool nibIsLost(const uint8_t* b) { return nibKnown(b, nibLost, sizeof(nibLost)); }
 
 // Such a track with its sectors in place again: those the file still has, sector 1 of track 32 as formatting leaves it with the patch behind it,
@@ -1479,7 +1495,7 @@ static bool nibTrack(const uint8_t* file, size_t size, unsigned half, struct Arq
 	}
 	uint8_t real[NIB_TRACK], mended[NIB_TRACK], synced[NIB_TRACK];
 	bool const shortened = nibKnown(b, nibShortened, sizeof(nibShortened));
-	b = nibMend(b, mended) || nibReread(b, mended) ? mended : b;
+	b = nibMend(b, mended) || nibReread(b, mended) || nibLostCell(b, mended) ? mended : b;
 	b = nibMissedSyncs(b, synced) || nibCutStart(b, synced) || nibCutKey(b, synced) || nibBeganAgain(b, speed, synced) ? synced : b;
 	if (speed == 2) {
 		nibLongSyncs(b, real);
