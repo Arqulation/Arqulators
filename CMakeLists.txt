@@ -240,7 +240,7 @@ set_target_properties(arqulators-floppy PROPERTIES C_STANDARD 11 POSITION_INDEPE
 # Cassette images (tape): .tap, .tzx, .cdt, .cas and .uef as the pulses a computer's tape input hears.
 add_library(arqulators-tape STATIC EXCLUDE_FROM_ALL tape/tape.c tape/record.c)
 target_include_directories(arqulators-tape PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/tape)
-target_link_libraries(arqulators-tape PRIVATE ZLIB::ZLIB)
+target_link_libraries(arqulators-tape PRIVATE ZLIB::ZLIB arqulators-common)
 set_target_properties(arqulators-tape PROPERTIES C_STANDARD 11 POSITION_INDEPENDENT_CODE ON)
 
 # The 6526 and 8520 (io/cia)

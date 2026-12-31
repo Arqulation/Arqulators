@@ -2,6 +2,7 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 #include "tape.h"
+#include "crc32.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -384,6 +385,21 @@ static bool readTzx(struct ArqTape* t) {
 // version a 0 is all there is to say that a wave was too long.
 enum { WAVE_UNIT = 8, WAVE_HEADER = 20 };
 
+// Files known to have been cleaned with a wrong length for their fast part's short waves, by the CRC of all of them: the length there, and
+// the one that other tapes of that format have, both in the file's units. Their loader draws as it loads, and reads the longer ones wrong
+static const struct { uint32_t crc; uint8_t is, was; } wavesCleaned[] = { { 0x4D7FFB38, 36, 34 } };
+
+static void mendWaves(struct ArqTape* t) {
+	uint32_t const crc = arqCrc32(t->file, t->size);
+	for (unsigned n = 0; n < sizeof(wavesCleaned) / sizeof(*wavesCleaned); n++) {
+		for (size_t at = WAVE_HEADER; wavesCleaned[n].crc == crc && at < t->size; at += t->file[at] ? 1 : 4) {
+			if (t->file[at] == wavesCleaned[n].is) {
+				t->file[at] = wavesCleaned[n].was;
+			}
+		}
+	}
+}
+
 static bool readWaves(struct ArqTape* t) {
 	// The clocks a second of each computer, PAL and NTSC, from their crystals. (A C16's are its timers', at one speed
 	// whatever the CPU's; PETs and the CBM-II have the same everywhere)
@@ -408,6 +424,7 @@ static bool readWaves(struct ArqTape* t) {
 	}
 	b->at = WAVE_HEADER;
 	b->size = says && says < left ? says : left;
+	mendWaves(t);
 	return true;
 }
 
