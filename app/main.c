@@ -116,6 +116,7 @@ static int16_t frameSound[2 * 4096];
 static size_t frameSoundCount;
 static uint16_t rumbleStrength[PORTS][2];
 static bool coreFastForward;
+#define DISC_KINDS "cue|cdi|gdi|ccd|mds|chd|iso|ecm"
 static char readByCore[256];   // the kinds of file the core reads itself, though it's given others' contents: ext|ext
 // A save's memory as last written, to write it only when it changes: the game's save and its clock's,
 // or each memory of the files loaded together.
@@ -1827,12 +1828,21 @@ static bool gameStarted(const char* path, const char* name, void* data, size_t s
 	return true;
 }
 
-// Whether the core reads this file itself: a disc's image, too big to read here
+static bool archiveHas(const char* path, const char* kinds) {
+	struct string_list* const list = file_archive_get_file_list(path, kinds);
+	bool const has = list && list->size;
+	string_list_free(list);
+	return has;
+}
+
+// Whether the core reads this file itself: a disc's image, too big to read here. An archive is one when the core
+// says so of its kind, but with a game for APP_ARCHIVED in it that game is read here, for its patches. (A disc's
+// tracks can be named as a game is, .bin)
 static bool readsItself(const char* path) {
-	struct string_list* const kinds = path_is_compressed_file(path) ? NULL : string_split(readByCore, "|");
+	struct string_list* const kinds = string_split(readByCore, "|");
 	bool const is = kinds && string_list_find_elem(kinds, path_get_extension(path));
 	string_list_free(kinds);
-	return is;
+	return is && (!path_is_compressed_file(path) || archiveHas(path, DISC_KINDS) || !archiveHas(path, APP_ARCHIVED));
 }
 
 // Loads a game, or the first game in an archive, with its save, cheats and achievements, and its
@@ -1856,7 +1866,7 @@ bool loadGame(const char* path) {
 	retro_get_system_info(&info);
 	if (info.need_fullpath || readsItself(path)) {
 		snprintf(named, sizeof(named), "%s", path);
-		if (path_is_compressed_file(path) && !info.block_extract) {
+		if (info.need_fullpath && path_is_compressed_file(path) && !info.block_extract) {
 			data = unpackContent(path, named, &size, &patches, patchName);
 			if (!data) {
 				return false;
