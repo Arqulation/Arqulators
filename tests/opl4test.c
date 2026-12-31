@@ -210,6 +210,13 @@ int main(void) {
 		CHECK(!ymf278bIrq(&chip));
 	}
 
+	// A wave's sample and its envelope together never come out louder than less attenuation does, up to the most that they add up to
+	bool falls = true;
+	for (unsigned n = 1; n <= 1023 * 8 + 1023 * 4; n++) {
+		falls = falls && ymf262Volume(n) <= ymf262Volume(n - 1);
+	}
+	CHECK(falls && ymf262Volume(0) > 8000 && !ymf262Volume(0x2000));
+
 	// States of any bytes run
 	for (int n = 0; n < 60; n++) {
 		srand((unsigned) n);

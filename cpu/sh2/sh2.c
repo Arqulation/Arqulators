@@ -54,13 +54,6 @@ uint16_t sh2IcArea[1024];
 // tells that code: IDLE_HOOK at the top of each such function.
 enum { IDLE_OFF, IDLE_DETECT, IDLE_ON };
 static unsigned IdleMode[2];
-// SDRAM's clocks: a line read, a write, and from a write to when it takes the next. The Saturn's, unless
-// the machine has its own (sh2config.h).
-#ifndef SH2_SDRAM_READ
-#define SH2_SDRAM_READ 7
-#define SH2_SDRAM_WRITE 2
-#define SH2_SDRAM_RECOVERY 2
-#endif
 #ifdef SH2_SYNC_WRITE
 // 1 where the slave also waits for what it reads there: the master's writes then always let it catch up,
 // or it would miss a value the master writes over within its turn.
@@ -333,6 +326,19 @@ static void DMA_CheckEnterBurstHack(struct Sh2* c)
 
 // ---- Bus state controller and the external bus
 
+// Area 3 has a synchronous DRAM, whose cycles are counted here, and the bus stands idle for a cycle between accesses to different areas and
+// between a read and a write, but where sh2config.h says otherwise. (Its SH2_BUS_CS3 then counts what else there is in area 3.)
+#ifndef SH2_RAM_SYNCHRONOUS
+#define SH2_RAM_SYNCHRONOUS(c) true
+#endif
+#ifndef SH2_BUS_IDLES
+#define SH2_BUS_IDLES true
+#endif
+// Area 0 has a bus of 16 bits, but where sh2config.h says that all of its 32 are there. (SH2_BUS_CS12 then has its accesses, too.)
+#ifndef SH2_CS0_WIDE
+#define SH2_CS0_WIDE false
+#endif
+
 static INLINE void busCs(struct Sh2* c, uint32_t A, uint32_t* DB, unsigned size, bool write, bool burstHax, int32_t* dmaHax)
 {
 	if (A < 0x02000000) {
@@ -348,10 +354,10 @@ static INLINE void BSC_BusWrite(struct Sh2* c, uint32_t A, uint32_t V, unsigned 
 {
 	IdleDirty = 3;
 	uint32_t DB = SH7095_DB;
-	if (!BurstHax) {
+	if (!BurstHax && SH2_BUS_IDLES) {
 		SH7095_mem_timestamp += (SH7095_mem_timestamp == c->BSC.last_mem_time) & c->BSC.last_mem_type;
 	}
-	if (A < 0x02000000) {
+	if (A < 0x02000000 && !SH2_CS0_WIDE) {
 		// CS0, configured as 16-bit
 		if (size == 4) {
 			DB = (DB & 0xFFFF0000) | (V >> 16);
@@ -370,7 +376,7 @@ static INLINE void BSC_BusWrite(struct Sh2* c, uint32_t A, uint32_t V, unsigned 
 		const uint32_t mask = (0xFFFFFFFFu >> ((4 - size) * 8)) << shift;
 		DB = (DB & ~mask) | (V << shift);
 		SH2_BUS_CS3(c, A, &DB, size, true, BurstHax, SH2DMAHax);
-		if (!BurstHax) {
+		if (!BurstHax && SH2_RAM_SYNCHRONOUS(c)) {
 			if (!SH2DMAHax) {
 				if (SH7095_mem_timestamp < c->BSC.sdram_finish_time) {
 					SH7095_mem_timestamp = c->BSC.sdram_finish_time;
@@ -401,10 +407,10 @@ static INLINE uint32_t BSC_BusRead(struct Sh2* c, uint32_t A, unsigned size, boo
 	uint32_t DB = SH7095_DB;
 	uint32_t ret;
 	const uint32_t typeMask = size == 4 ? 0xFFFFFFFF : size == 2 ? 0xFFFF : 0xFF;
-	if (!BurstHax) {
+	if (!BurstHax && SH2_BUS_IDLES) {
 		SH7095_mem_timestamp += (SH7095_mem_timestamp == c->BSC.last_mem_time) & (bool) ((c->BSC.last_mem_addr ^ A) & 0x06000000);
 	}
-	if (A < 0x02000000) {
+	if (A < 0x02000000 && !SH2_CS0_WIDE) {
 		if (size == 4) {
 			SH2_BUS_CS0(c, A, &DB, 2, false, BurstHax, SH2DMAHax);
 			ret = DB << 16;
@@ -417,7 +423,7 @@ static INLINE uint32_t BSC_BusRead(struct Sh2* c, uint32_t A, unsigned size, boo
 	} else if (A >= 0x06000000) {
 		SH2_BUS_CS3(c, A, &DB, size, false, BurstHax, SH2DMAHax);
 		ret = (DB >> (((A & 3) ^ (4 - size)) << 3)) & typeMask;
-		if (!BurstHax) {
+		if (!BurstHax && SH2_RAM_SYNCHRONOUS(c)) {
 			if (!SH2DMAHax) {
 				if (SH7095_mem_timestamp < c->BSC.sdram_finish_time) {
 					SH7095_mem_timestamp = c->BSC.sdram_finish_time;
@@ -3131,6 +3137,9 @@ static __attribute__((cold)) void loadedCheck(struct Sh2* c)
 
 void sh2StateAction(struct Sh2* c, SH2_STATE* sm, bool load)
 {
+	if (load) {
+		c->jit_again = NULL;
+	}
 	IDLE_HOOK(c);
 	// The CPU's state up to its fixed identity (which, event, vector function).
 	if (load) {
@@ -3169,7 +3178,7 @@ uint32_t sh2JitFetch(struct Sh2* c, uint32_t A)
 uint32_t sh2JitFetchWord(struct Sh2* c, uint32_t A)
 {
 	if ((int32_t) A < 0) {
-		return lineRead(c->Cache[(A >> 4) & 0x3F].Data[(A >> 10) & 0x3], A, 2);
+		return SH2_FETCH_ARRAY(c, A, lineRead(c->Cache[(A >> 4) & 0x3F].Data[(A >> 10) & 0x3], A, 2));
 	}
 	return *(const uint16_t*) (SH2_FETCH_MAP(c, A) + A);
 }
@@ -3242,10 +3251,11 @@ NO_INLINE void sh2JitWrite32(struct Sh2* c, uint32_t A, uint32_t V)
 
 // Turbo's writes the long way. One of the RAM comes here where compiled code was taken from: it takes the time
 // one in line does (none), or a state loaded, with other code compiled, would play on differently.
+// (sh2TurboWrite8() to 32() give 1 for these: the way back leaves the timestamp alone then.)
 static INLINE bool turboCodeWrite(struct Sh2* c, uint32_t A, uint32_t V, unsigned size)
 {
 #ifdef SH2_JIT_RAM
-	if ((A >> 25) != 3 || (A & (size - 1)) || c->DMA_PenaltyKludgeAmount) {
+	if (!SH2_JIT_RAM_AT(A) || (A & (size - 1)) || c->DMA_PenaltyKludgeAmount) {
 		return false;
 	}
 #ifdef SH2_RAM_CACHED_PAGE
@@ -3273,25 +3283,31 @@ static INLINE bool turboCodeWrite(struct Sh2* c, uint32_t A, uint32_t V, unsigne
 #endif
 }
 
-void sh2TurboWrite8(struct Sh2* c, uint32_t A, uint32_t V)
+uint32_t sh2TurboWrite8(struct Sh2* c, uint32_t A, uint32_t V)
 {
-	if (!turboCodeWrite(c, A, V, 1)) {
-		sh2JitWrite8(c, A, V);
+	if (turboCodeWrite(c, A, V, 1)) {
+		return 1;
 	}
+	sh2JitWrite8(c, A, V);
+	return 0;
 }
 
-void sh2TurboWrite16(struct Sh2* c, uint32_t A, uint32_t V)
+uint32_t sh2TurboWrite16(struct Sh2* c, uint32_t A, uint32_t V)
 {
-	if (!turboCodeWrite(c, A, V, 2)) {
-		sh2JitWrite16(c, A, V);
+	if (turboCodeWrite(c, A, V, 2)) {
+		return 1;
 	}
+	sh2JitWrite16(c, A, V);
+	return 0;
 }
 
-void sh2TurboWrite32(struct Sh2* c, uint32_t A, uint32_t V)
+uint32_t sh2TurboWrite32(struct Sh2* c, uint32_t A, uint32_t V)
 {
-	if (!turboCodeWrite(c, A, V, 4)) {
-		sh2JitWrite32(c, A, V);
+	if (turboCodeWrite(c, A, V, 4)) {
+		return 1;
 	}
+	sh2JitWrite32(c, A, V);
+	return 0;
 }
 
 
@@ -4211,6 +4227,7 @@ static uint32_t JitLastPC[2];
 static unsigned MasterAway;
 
 #ifdef SH2_QUICK
+bool sh2QuickOn = true;
 static bool haltSkip(struct Sh2* c, int32_t until, bool ticks);
 #ifdef __clang__
 // (Its look for variables used before they're set takes gigabytes over that many labels jumped to by address.)
@@ -4290,12 +4307,12 @@ void sh2SpinSpan(struct Sh2* c, uint32_t lo, uint32_t hi)
 }
 #endif
 
-// Turbo: a frame starts with no wait loop known and the counts to the next tries as they are at power-on. A try
+// Fast and Turbo: a frame starts with no wait loop known and the counts to the next tries as they are at power-on. A try
 // has the interpreter step the CPU, which moves the turns' ends a little, and none of this is in the states: a
 // state loaded would play on differently.
 void sh2FrameStart(void)
 {
-	if (SH2_MODE != SH2_MODE_TURBO) {
+	if (SH2_MODE != SH2_MODE_TURBO && SH2_MODE != SH2_MODE_FAST) {
 		return;
 	}
 	IDLE_HOOK(&CPU[0]);
@@ -4304,7 +4321,9 @@ void sh2FrameStart(void)
 	JitLastPC[0] = JitLastPC[1] = 0;
 	MasterAway = 0;
 	IdleTick = 1;
-	CPU[1].jit_again = NULL;
+	CPU[0].jit_again = CPU[1].jit_again = NULL;
+	sh2CodeReplay();
+	sh2JitFrameStart();
 #ifdef SH2_PARKS
 	sh2SpinLeave();
 #endif
@@ -4546,7 +4565,7 @@ int32_t sh2RunSlice(const int32_t* next_event_ts)
 	TurnIc = SH2_MODE == SH2_MODE_BALANCED;
 	if (!Sync) {
 #ifdef SH2_QUICK
-		if (!sh2JitOn && !TurnIc) {
+		if (!sh2JitOn && sh2QuickOn && !TurnIc) {
 			return quickTurns(next_event_ts, SH2_TURN());
 		}
 #endif

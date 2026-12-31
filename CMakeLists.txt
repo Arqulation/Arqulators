@@ -18,6 +18,10 @@ target_include_directories(arqulators-arm INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/
 add_library(arqulators-m68k INTERFACE)
 target_include_directories(arqulators-m68k INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/cpu/m68k)
 
+# The Motorola 68EC020 (cpu/m68020), the same way: m68020.h has its registers, m68020.inc its instructions.
+add_library(arqulators-m68020 INTERFACE)
+target_include_directories(arqulators-m68020 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/cpu/m68020)
+
 # The Zilog Z80 (cpu/z80), the same way: z80.h has its registers, z80.inc its instructions.
 add_library(arqulators-z80 INTERFACE)
 target_include_directories(arqulators-z80 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/cpu/z80)
@@ -47,6 +51,10 @@ target_include_directories(arqulators-adsp21xx PUBLIC ${CMAKE_CURRENT_SOURCE_DIR
 set_target_properties(arqulators-adsp21xx PROPERTIES C_STANDARD 11 POSITION_INDEPENDENT_CODE ON)
 target_compile_options(arqulators-adsp21xx PRIVATE -Wall -Wextra)
 
+# Motorola's 6809 (cpu/m6809), the same way: m6809.h has its registers, m6809.inc its instructions.
+add_library(arqulators-m6809 INTERFACE)
+target_include_directories(arqulators-m6809 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/cpu/m6809)
+
 # The 65C816 (cpu/w65816), the same way: w65816.h has its registers, w65816.inc its instructions.
 add_library(arqulators-w65816 INTERFACE)
 target_include_directories(arqulators-w65816 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/cpu/w65816)
@@ -60,6 +68,21 @@ target_include_directories(arqulators-mcs48 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR
 # that a machine may have too.
 add_library(arqulators-v810 INTERFACE)
 target_include_directories(arqulators-v810 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/cpu/v810)
+
+# The NEC V60 (cpu/v60), the same way: v60.h has its registers, v60.inc its instructions. The file that
+# includes it is built with -ffp-contract=off.
+add_library(arqulators-v60 INTERFACE)
+target_include_directories(arqulators-v60 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/cpu/v60)
+
+# The NEC V20, V30 and V33, and the V25 and V35 with their timers, DMA and interrupts (cpu/nec), the same way: nec.h has
+# their state, nec.inc their instructions.
+add_library(arqulators-nec INTERFACE)
+target_include_directories(arqulators-nec INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/cpu/nec)
+
+# The NEC uPD7810 family (cpu/upd7810), the same way: upd7810.h has its state, upd7810.inc its instructions, timers,
+# serial channel, converter and interrupts.
+add_library(arqulators-upd7810 INTERFACE)
+target_include_directories(arqulators-upd7810 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/cpu/upd7810)
 
 # The NEC V30MZ (cpu/v30), the same way: v30.h has its registers, v30.inc its instructions.
 add_library(arqulators-v30 INTERFACE)
@@ -141,6 +164,12 @@ target_include_directories(arqulators-msm6295 INTERFACE ${CMAKE_CURRENT_SOURCE_D
 # Namco's C352 (snd/c352), the same way: c352.h has its state, c352.inc its steps.
 add_library(arqulators-c352 INTERFACE)
 target_include_directories(arqulators-c352 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/snd/c352)
+
+# Sega's MultiPCM (snd/multipcm): multipcm.h has its state and its functions, in a source compiled into the
+# emulator.
+add_library(arqulators-multipcm INTERFACE)
+target_include_directories(arqulators-multipcm INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/snd/multipcm)
+target_sources(arqulators-multipcm INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/snd/multipcm/multipcm.c)
 
 # The YM2608 (snd/opna) on the OPN's FM part, without its PSG: a library, whose state is the machine's.
 add_library(arqulators-opna STATIC snd/opna/opna.c snd/opna/deltat.c)

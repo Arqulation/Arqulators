@@ -8,7 +8,8 @@
 # build.sh [emulator]: builds build-android/<name>-arm64.apk in the emulator's folder (by default the
 # one this is a submodule of): SDL2 and its standalone app with the core for arm64-v8a with the NDK,
 # then SDL's Java and the app's, packed and signed with the Android SDK's tools, without Gradle. The
-# icon is the emulator's app/android-res. ANDROID_NDK and ANDROID_HOME say where they are;
+# icon is the emulator's app/android-res; the licenses of the app's fonts and those app.cmake lists are
+# in assets/licenses. ANDROID_NDK and ANDROID_HOME say where they are;
 # SDL2_SOURCE, SDL2's source, else its release is downloaded. The signing key is kept in
 # ~/.android/<id>.keystore (or KEYSTORE), so each build installs over the last.
 set -e
@@ -73,7 +74,12 @@ name="$APP_VERSION-$(git -C "$root" rev-parse --short HEAD)"
 cp "$out/dex/classes.dex" "$out/apk/"
 cp "$out/sdl-$abi/libSDL2.so" "$out/app-$abi/libmain.so" "$out/apk/lib/$abi/"
 "$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip" "$out/apk/lib/$abi/"*.so
-(cd "$out/apk" && zip -q base.apk classes.dex && zip -q -0 base.apk lib/$abi/*.so)
+mkdir -p "$out/apk/assets/licenses"
+cp "$here/../../LICENSES/OFL-1.1.txt" "$out/apk/assets/licenses/"
+for file in $APP_LICENSES; do
+	cp "$root/$file" "$out/apk/assets/licenses/"
+done
+(cd "$out/apk" && zip -q -r base.apk classes.dex assets && zip -q -0 base.apk lib/$abi/*.so)
 "$tools/zipalign" -p -f 4 "$out/apk/base.apk" "$out/apk/aligned.apk"
 key=${KEYSTORE:-$HOME/.android/$APP_ID.keystore}
 if [ ! -f "$key" ]; then

@@ -64,6 +64,16 @@ enum { MENU = -1, CONTROLS = 16 };
 // The menu button slides down from the top after a tap near it, and back up a while later.
 enum { MENU_SHOWN_MS = 3000, MENU_SLIDE_MS = 220 };
 static Uint32 menuShownUntil;
+// While the core has its keyboard on the picture of a wide window, what would cover the keys is away, and Select and Start (one of which
+// often closes it), L3 and R3 are above it; the keyboard is at most three fifths of the picture. Only a keyboard asks for
+// a second finger, and it does so every frame it's open.
+enum { TYPING_MS = 250 };
+static Uint32 typingUntil;
+static bool typing;
+
+void touchTyping(void) {
+	typingUntil = SDL_GetTicks() + TYPING_MS;
+}
 
 static int layout(struct Control out[CONTROLS], int width, int height) {
 	float const s = (float) SDL_min(width, height), lift = height > width ? 0.08f * s : 0;
@@ -89,6 +99,15 @@ static int layout(struct Control out[CONTROLS], int width, int height) {
 		{ ROUND, MENU, NULL, width / 2.0f, 0.07f * s, 0.06f * s, 0.06f * s },
 	};
 	memcpy(out, c, sizeof(c));
+	for (int i = 0; i < CONTROLS && typing && width > height; ++i) {
+		int const b = out[i].button;
+		if (out[i].shape == CROSS || out[i].shape == STICK || (out[i].shape == ROUND && b >= 0 && b <= SDL_CONTROLLER_BUTTON_Y)) {
+			out[i].w = out[i].h = 0;
+		} else if (b == SDL_CONTROLLER_BUTTON_BACK || b == SDL_CONTROLLER_BUTTON_START || b == SDL_CONTROLLER_BUTTON_LEFTSTICK ||
+		           b == SDL_CONTROLLER_BUTTON_RIGHTSTICK) {
+			out[i].y = under + 0.12f * s;
+		}
+	}
 	return CONTROLS;
 }
 
@@ -152,6 +171,14 @@ static void release(void) {
 		for (int b = 0; b < HELD; ++b) {
 			press(b, false);
 		}
+	}
+}
+
+static void typingCheck(void) {
+	bool const open = typingUntil && !SDL_TICKS_PASSED(SDL_GetTicks(), typingUntil);
+	if (open != typing) {   // (what a finger held is somewhere else now)
+		typing = open;
+		release();
 	}
 }
 
@@ -285,6 +312,7 @@ bool touchEvent(const SDL_Event* event) {
 		pointers[0].down = pointers[1].down = false;
 		return false;
 	}
+	typingCheck();
 	int width, height;
 	drawSize(&width, &height);
 	float const x = event->tfinger.x * width, y = event->tfinger.y * height;
@@ -447,6 +475,7 @@ void touchDraw(void) {
 	if (!overGame()) {
 		return;
 	}
+	typingCheck();
 	int width, height;
 	drawSize(&width, &height);
 	struct Control controls[CONTROLS];
@@ -455,7 +484,7 @@ void touchDraw(void) {
 	float const e = SDL_max(1.5f, SDL_min(width, height) * 0.004f);
 	for (int i = 0; i < CONTROLS; ++i) {
 		struct Control const* c = &controls[i];
-		if (!joystick && c->button != MENU) {
+		if (!c->w || (!joystick && c->button != MENU)) {
 			continue;
 		}
 		if (c->shape == CROSS) {
