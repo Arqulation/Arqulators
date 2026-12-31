@@ -671,8 +671,10 @@ void shFuzzDmaEvent(unsigned which, int32_t ts) {
 	shNextAgain();
 }
 
-// As the Saturn's work RAMs: 7 clocks an access on the 16-bit bus, nothing more on the 32-bit one
-// (the SH-2 counts the SDRAM's own).
+// As the Saturn's: 7 clocks an access on the 16-bit bus and 4 in areas 1 and 2; in area 3 nothing more, as
+// the SH-2 counts the SDRAM's own. (No area is free: a DMA between two free places does all its transfers,
+// up to 16 million, at one time, while the bus's idle cycles take the frame's end millions of clocks on. The
+// CPUs' times are then further from 0 than a loaded state's may be.)
 void shFuzzBus(uint32_t A, uint32_t* DB, unsigned size, bool write, int32_t* dmaHax, unsigned width) {
 	uint32_t const a = A & (SH_RAM_BYTES - 1);
 	if (width == 2) {
@@ -693,6 +695,9 @@ void shFuzzBus(uint32_t A, uint32_t* DB, unsigned size, bool write, int32_t* dma
 			ne16_wbo_be16(shFuzzRam, a & ~1u, (uint16_t) v);
 		}
 		return;
+	}
+	if ((A & 0x07FFFFFF) < 0x06000000) {
+		*(dmaHax ? dmaHax : &SH7095_mem_timestamp) += 4;
 	}
 	if (!write) {
 		*DB = ne16_rbo_be32(shFuzzRam, a & ~3u);
