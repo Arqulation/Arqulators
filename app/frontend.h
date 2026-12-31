@@ -416,6 +416,7 @@ void setPadForPort(void);
 void swapPlayers(int a, int b);
 const char* playerPadName(int port);
 uint16_t localButtons(unsigned port);
+void holdBackMenuButtons(void);
 // A player's controls for a frame as netplay carries them: the buttons, and while the core reads them,
 // both sticks (left x and y, right x and y), a touch on the picture (player 1's on each device), the keyboard's keys and the
 // mouse. A device's keyboard and mouse are those of each of its players: the core asks for the port that has one.

@@ -607,6 +607,7 @@ void uiCloseMenu(void) {
 	}
 	// The menus open again where they were left.
 	app.menuOpen = false;
+	holdBackMenuButtons();
 	entry.open = false;
 	capture.open = false;
 	SDL_StopTextInput();
