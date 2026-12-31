@@ -735,7 +735,7 @@ struct Canvas {
 
 // How much of the picture the keys hide, in percent, and what each of the two layers there (the panel, then
 // a key on it) covers of what is under it, of 256
-static unsigned opacity = 75, layer = 128;
+static unsigned opacity = 50, layer = 75;
 enum { HIGHLIGHT = 164 };   // of 256: how much a highlight's color covers of its key
 
 void oskOpacity(unsigned percent) {

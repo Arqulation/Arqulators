@@ -93,7 +93,11 @@ bool oskTakesPad(void);
 void oskForEachDown(void (*press)(const struct OskKey*));
 // Whether a key with this target and code is held
 bool oskHeld(uint8_t target, uint32_t code);
-// How much of the picture the keys hide, in percent: 75 unless set, 100 for keys nothing shows through.
+// How much of the picture the keys hide, in percent: 50 unless set, 100 for keys nothing shows through. The option is
+// <core>_osk_opacity, "Keyboard Opacity", with these values (the default "50").
+#define OSK_OPACITY_VALUES \
+	{ "10", "10%" }, { "20", "20%" }, { "30", "30%" }, { "40", "40%" }, { "50", "50%" }, \
+	{ "60", "60%" }, { "70", "70%" }, { "80", "80%" }, { "90", "90%" }, { "100", "100%" }
 void oskOpacity(unsigned percent);
 // Whether the picture's pixels are square whatever its size, as on a phone or a toy with a panel of its own.
 // Unless set, a picture 480 or more wide but under 400 high is taken for an old computer's, whose pixels are
