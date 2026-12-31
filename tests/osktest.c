@@ -209,14 +209,57 @@ int main(int argc, char** argv) {
 	unsigned const first = oskDraw(frame, 256, 256, 192);
 	finger(0, 20, 192 - 25, 256, 192); finger(1, 128, 192 - 8, 256, 192);
 	want("two fingers", padDown(0), "SHIFT SPACE ");
+	fingers[1][0] = 0; padDown(0);
 	finger(1, 128, (int) first - 4, 256, 192);
 	want("a finger off the keys", padDown(0), "SHIFT ");
 	fingers[0][0] = fingers[1][0] = 0;
 	want("fingers lifted", padDown(0), "");
+	// A finger drawn across the keys holds the one it came down on, also over a state loaded on the way; one that
+	// came down off the keys types none
+	finger(0, 20, 192 - 25, 256, 192);
+	want("a finger comes down", padDown(0), "SHIFT ");
+	for (int x = 40; x < 250; x += 15) {
+		finger(0, x, 192 - 25 - x / 8, 256, 192);
+		want("a finger drawn across", padDown(0), "SHIFT ");
+		if (x == 100) { oskSave(state); fingers[0][0] = 0; padDown(0); oskLoad(state, sizeof(state)); }
+	}
+	fingers[0][0] = 0;
+	want("a drawn finger lifted", padDown(0), "");
+	finger(0, 128, (int) first - 4, 256, 192); padDown(0); finger(0, 128, 192 - 8, 256, 192);
+	want("a finger drawn onto the keys", padDown(0), "");
+	fingers[0][0] = 0; padDown(0);
+	finger(0, 128, 192 - 8, 256, 192);
+	want("and down again on one", padDown(0), "SPACE ");
+	// The second counted as the first once that one lifts
+	finger(0, 20, 192 - 25, 256, 192); fingers[1][0] = 0; fingers[0][0] = 0; padDown(0);
+	finger(0, 20, 192 - 25, 256, 192); finger(1, 128, 192 - 8, 256, 192); padDown(0);
+	finger(0, 128, 192 - 8, 256, 192); fingers[1][0] = 0;
+	want("the other finger stays", padDown(0), "SPACE ");
+	fingers[0][0] = 0; padDown(0);
 	// The last key of a row reaches the right edge
 	finger(0, 252, (int) first + 14, 256, 192);
 	want("a finger at the right edge", padDown(0), "BS ");
 	fingers[0][0] = 0; padDown(0);
+	// Two taps on Shift hold it, also over a state between them, and a third lets it go; one tap doesn't, nor two
+	// far apart, nor one that typed
+	int const sx = 20, sy = 192 - 25;
+	finger(0, sx, sy, 256, 192); padDown(0); fingers[0][0] = 0; want("one tap", padDown(0), "");
+	oskSave(state); padDown(0); oskLoad(state, sizeof(state)); oskSave(again);
+	if (memcmp(state, again, sizeof(state))) { printf("a tap's state changed\n"); failures++; }
+	finger(0, sx, sy, 256, 192); padDown(0); fingers[0][0] = 0; want("two taps", padDown(0), "SHIFT ");
+	finger(0, 128, 192 - 8, 256, 192); want("a key with it held", padDown(0), "SHIFT SPACE ");
+	fingers[0][0] = 0; want("still held", padDown(0), "SHIFT ");
+	finger(0, sx, sy, 256, 192); padDown(0); fingers[0][0] = 0; want("a third tap", padDown(0), "");
+	for (int i = 0; i < 40; i++) padDown(0);
+	finger(0, sx, sy, 256, 192); padDown(0); fingers[0][0] = 0; for (int i = 0; i < 30; i++) padDown(0);
+	finger(0, sx, sy, 256, 192); padDown(0); fingers[0][0] = 0; want("two slow taps", padDown(0), "");
+	for (int i = 0; i < 40; i++) padDown(0);
+	finger(0, sx, sy, 256, 192); padDown(0); finger(1, 128, 192 - 8, 256, 192); padDown(0);
+	fingers[0][0] = fingers[1][0] = 0; padDown(0);
+	finger(0, sx, sy, 256, 192); padDown(0); fingers[0][0] = 0; want("a Shift that typed is no tap", padDown(0), "");
+	for (int i = 0; i < 40; i++) padDown(0);
+	finger(0, 128, 192 - 8, 256, 192); padDown(0); fingers[0][0] = 0; padDown(0);
+	finger(0, 128, 192 - 8, 256, 192); padDown(0); fingers[0][0] = 0; want("two taps on Space", padDown(0), "");
 	// The picture shows through the panel, unless the keys are to hide it all
 	static uint16_t light[256 * 192], dark[256 * 192];
 	for (unsigned through = 0; through < 2; through++) {

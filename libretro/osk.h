@@ -14,6 +14,9 @@
 // Without sticks, oskPadThumbs has two thumbs type on the buttons: the D-pad moves the left highlight and the
 // face buttons the right one, by where they are, and L and R press them. On a touch screen two fingers type on the
 // keys themselves, one holding Shift while the other types.
+// A finger holds the key it came down on until it lifts, wherever it slides. Two taps on Shift, Ctrl or the like,
+// with a finger or a button, hold it, as Y does, and the next lets it go; which keys those are is told by their
+// labels (isModifier in osk.c lists them) and the Shifts' marks.
 // Everything it keeps between frames is in OSK_STATE_SIZE bytes of the save states, so run-ahead, rewind and
 // netplay replay it.
 
