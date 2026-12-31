@@ -1568,7 +1568,9 @@ static void padRows(bool alt) {
 	if (APP_STICK_KEYS) {
 		addHeader("Sticks");
 		for (int i = BUTTONS; i < KEYS; ++i) {
-			padRow(i, alt);
+			if (buttonNames[i]) {
+				padRow(i, alt);
+			}
 		}
 	}
 }
@@ -1621,7 +1623,9 @@ static void keyControlsMenu(void) {
 	if (APP_STICK_KEYS) {
 		addHeader("Sticks");
 		for (int i = BUTTONS; i < KEYS; ++i) {
-			addChoice(buttonNames[i], scancodeName(settings.keys[i]), bind, i);
+			if (buttonNames[i]) {
+				addChoice(buttonNames[i], scancodeName(settings.keys[i]), bind, i);
+			}
 		}
 	}
 	addHeader("Hotkeys");
