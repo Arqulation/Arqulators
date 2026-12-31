@@ -499,6 +499,9 @@ static NO_INLINE uint32_t ExtBusRead(struct Sh2* c, uint32_t A, unsigned size, b
 #ifdef SH2_SYNC_WRITE
 static NO_INLINE void syncSlave(void);
 #endif
+#ifdef SH2_SYNC_SIGNAL
+static NO_INLINE void syncSignal(void);
+#endif
 
 static INLINE uint32_t typeMask(unsigned size)
 {
@@ -535,6 +538,11 @@ static NO_INLINE void ExtBusWrite(struct Sh2* c, uint32_t A, uint32_t V, unsigne
 			syncSlave();
 		}
 	}
+#ifdef SH2_SYNC_SIGNAL
+	else if (UNLIKELY(SH2_SYNC_SIGNAL(A)) && c == &CPU[0]) {
+		syncSignal();
+	}
+#endif
 #endif
 #ifdef SH2_DIRECT_WRITE
 	// (Through the cache too: its line is brought up to date by now, and the bus takes the write the same.)
@@ -4442,6 +4450,24 @@ static NO_INLINE void syncSlave(void)
 	}
 	SH7095_mem_timestamp = MAX(bus, SH7095_mem_timestamp);
 	busy = false;
+}
+#endif
+
+#ifdef SH2_SYNC_SIGNAL
+// The master is about to signal the slave again with its last signal still up (SH2_SYNC_SIGNAL, the machine's): the slave
+// catches up first, also one that's looked at for a wait loop, as it is when a signal has just woken it.
+static NO_INLINE void syncSignal(void)
+{
+	struct Sh2* const s = &CPU[1];
+	if (IdleMode[1] != IDLE_DETECT) {
+		syncSlave();
+	} else if (s->timestamp < CPU[0].timestamp && SH2_TURN()) {
+		sh2JitSettle(s);
+		const int32_t bus = SH7095_mem_timestamp;
+		SH7095_mem_timestamp = s->timestamp;
+		parkAfterMaster(false);
+		SH7095_mem_timestamp = MAX(bus, SH7095_mem_timestamp);
+	}
 }
 #endif
 
