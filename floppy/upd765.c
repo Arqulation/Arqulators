@@ -632,6 +632,7 @@ static void transfer(struct Upd765* f, const struct Upd765Drives* d, unsigned mo
 static void seek(struct Upd765* f, const struct Upd765Drives* d, bool recalibrate) {
 	unsigned const n = unit(f);
 	struct Upd765Drive* const drive = &f->drives[n];
+	bool const moving = drive->steps;
 	f->phase = PHASE_COMMAND;
 	drive->seeking = 1;
 	drive->recalibrating = recalibrate;
@@ -651,7 +652,10 @@ static void seek(struct Upd765* f, const struct Upd765Drives* d, bool recalibrat
 	if (recalibrate) {
 		drive->present = 77;
 	}
-	drive->stepIn = ticks(f, d, 16u - f->stepRate);
+	// The time to the next step runs on through a seek sent during one: a CPC loader sends its seek again and again until it has ended
+	if (!moving) {
+		drive->stepIn = ticks(f, d, 16u - f->stepRate);
+	}
 	if (!drive->steps || (recalibrate && !drive->cylinder)) {
 		drive->steps = 0;
 		drive->present = drive->target;

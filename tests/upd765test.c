@@ -452,6 +452,28 @@ int main(void) {
 	COMMAND(0x0F, 4, 1);
 	COMMAND(0x08);
 	check("there with the other head asked for, which it doesn't tell", result[0] << 8 | result[1], 0x2001);
+	// Sent again each millisecond until it has ended, it takes no longer than sent once
+	unsigned took[2];
+	for (unsigned again = 0; again < 2; again++) {
+		COMMAND(0x0F, 0, 5);
+		for (took[again] = 0; took[again] < 200; took[again]++) {
+			upd765Run(&f, &d, 1000000);
+			COMMAND(0x08);
+			if (result[0] == 0x20) {
+				break;
+			}
+			if (again) {
+				COMMAND(0x0F, 0, 5);
+			}
+		}
+		check("a seek sent again and again gets there", result[1], 5);
+		COMMAND(0x0F, 0, 1);
+		for (int i = 0; i < 100; i++) {
+			upd765Run(&f, &d, 1000000);
+		}
+		COMMAND(0x08);
+	}
+	check("in the same time", took[1] >= took[0] && took[1] <= took[0] + 1, 1);
 	COMMAND(0x46, 0, 1, 0, 0xC3, 2, 0xC3, 0x2A, 0xFF);
 	check("the other track's sector", sector(0, 1, 2), 1);
 	COMMAND(0x46, 0, 0, 0, 0xC3, 2, 0xC3, 0x2A, 0xFF);
