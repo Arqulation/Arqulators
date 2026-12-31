@@ -96,6 +96,7 @@ struct X86jFrame {
 	uint32_t base[6], selector[6];
 	uint32_t last[6][3];                      // where an operand of 1, 2 and 4 bytes may start at most
 	uint32_t pipe;                            // what the Pentium's pipes do, by its number
+	uint32_t system[3];                       // LDTR, TR and CR0 as they were on entering: nothing here changes them
 };
 
 struct X86jBlock {
@@ -108,6 +109,8 @@ struct X86jBlock {
 	bool dead, none;                          // (none: its first instruction is the interpreter's)
 };
 
+enum { J_ABOUT = 6 * 4 * 2 + 6 + 2, X86J_KNOWN = 64 };
+struct X86jKnown { uint8_t about[J_ABOUT]; uint32_t kinds[6], view; };   // (view 0: nothing yet)
 struct X86jView { uint32_t mode, base, limit, lines, cpu, world, next; };   // (world: the first view that differs only in where it starts)
 enum { J_BIG = 1, J_BIG_STACK = 2, J_LATER = 4, J_PAGED = 8, J_USER = 16, J_GUARDED = 32, J_TRUSTED = 64, J_IN_REAL = 128, J_SEGMENTS = 8 };
 // (GUARDED: a supervisor's writes too; TRUSTED: CLI and STI are let; IN_REAL: real mode, as it is after a reset, or with PAGED, which that
@@ -135,8 +138,9 @@ static struct {
 	uint64_t pipes[X86J_PIPES];               // what the Pentium's pipes have been found to do: the first is nothing
 	uint32_t pipeCount;
 	uint16_t pipeNext[X86J_PIPES], pipeHash[1 << 10];
-	uint8_t about[6 * 4 * 2 + 6 + 2];         // the segments the view and the frame are for
+	uint8_t about[J_ABOUT];                   // the segments the view and the frame are for
 	uint32_t kinds[6];                        // and what each is in a view's mode
+	struct X86jKnown known[X86J_KNOWN];       // the same for others there were, by what they are
 	bool real;                                // which was real mode's, or like it
 	uint64_t done;                            // the clocks spent in compiled code so far
 	int32_t from;                             // the clocks there were when `left` was last set
@@ -1578,6 +1582,20 @@ static enum X86jShape x86jRead1_(struct X86jInst* i, uint32_t ip, uint32_t at) {
 			i->less = j_.mode & J_LATER ? 2 : 6;
 			shape = J_JUMPS;
 			break;
+		case 0x100: case 0x101:
+			// SLDT, STR and SMSW, that change nothing but where they write
+			x86jReadModRm_(i, &r);
+			i->n = i->memory ? 2 : (uint8_t) size;
+			need = X86_WRITABLE;
+			if (op & 1 ? i->reg != 4 : i->reg > 1 || j_.mode & J_IN_REAL) {
+				return J_ENDS;
+			}
+			if (op & 1) {
+				x86jTime_(i, 2, 3, 2, 3);
+			} else {
+				x86jTime_(i, 2, 2, 2, 3);
+			}
+			break;
 		case 0x1a0: case 0x1a8: x86jClocks_(i, 2, 3); break;
 		case 0x1a1: case 0x1a9:
 			if (!x86jLoads_(op & 8 ? X86_GS : X86_FS)) {
@@ -2427,8 +2445,8 @@ static void x86jEmit1_(const struct X86jInst* i) {
 		x86jMoveStack_(size);
 		x86jMoved_();
 		break;
-	case 0x8c:
-		jLoadFrame(J_T2, offsetof(struct X86jFrame, selector) + 4 * i->reg);
+	case 0x8c: case 0x100: case 0x101:
+		jLoadFrame(J_T2, op == 0x8c ? offsetof(struct X86jFrame, selector) + 4 * i->reg : offsetof(struct X86jFrame, system) + 4 * (op & 1 ? 2 : i->reg));
 		if (i->memory) {
 			x86jStore_(x86jAddress_(i, 2), J_T2, 2);
 		} else {
@@ -3178,6 +3196,7 @@ static void x86jForget(void) {
 	memset(x86jFrame_->far, 0, X86J_LOOKUP * sizeof(struct X86jEntry));
 	memset(x86j_.viewHash, 0, sizeof(x86j_.viewHash));
 	memset(x86j_.turns, 0, sizeof(x86j_.turns));
+	memset(x86j_.known, 0, sizeof(x86j_.known));
 	x86j_.count = 0;
 	x86j_.viewCount = 1;
 	memset(x86j_.pipeHash, 0, sizeof(x86j_.pipeHash));
@@ -3508,6 +3527,12 @@ static __attribute__((unused)) void x86jEnd(void) {
 	x86jFrame_ = NULL;
 }
 
+static void x86jKnow_(struct X86jKnown* known) {
+	memcpy(known->about, x86j_.about, sizeof(known->about));
+	memcpy(known->kinds, x86j_.kinds, sizeof(known->kinds));
+	known->view = x86j_.view;
+}
+
 // What the code is compiled for: found again only when a segment, the mode or the address lines are others
 // (As memcmp, of whole words: a call to it is felt where a program changes its segments all the time)
 static inline bool x86jAlike_(const void* a, const void* b, unsigned size) {
@@ -3526,10 +3551,9 @@ static bool x86jView_(void) {
 	memcpy(about + 24, x86.limit, 24);
 	// (Put together in a register: read back whole, separate bytes would have to be waited for)
 	uint64_t last = 0;
+	_Static_assert(sizeof(x86.rights) == 6, "six segments");
+	memcpy(&last, x86.rights, 6);
 	uint32_t const x86jCpu = x86.model | (x86ePentium_() ? x86ePrecision_() << 2 : 0);
-	for (unsigned s = 0; s < 6; s++) {
-		last |= (uint64_t) x86.rights[s] << 8 * s;
-	}
 	last |= (uint64_t) (uint8_t) ((x86.cpl == 3) << 1 | (x86.cr0 & X86_PG ? 4 : 0) | (x86.cr0 & X86_WP ? 8 : 0) | (x86.cpl ? 16 : 0) | (x86.cr0 & X86_PE ? 32 : 0)) << 48;
 	last |= (uint64_t) ((X86J_LINES >> 20 & 1) | (x86.flags & X86_VM ? 2 : 0) | ((x86.flags & X86_VM ? 3 : x86.cpl) <= x86pIopl_() ? 4 : 0) | x86jCpu << 3) << 56;
 	memcpy(about + 48, &last, 8);
@@ -3538,6 +3562,25 @@ static bool x86jView_(void) {
 	}
 	struct X86jFrame* const f = x86jFrame_;
 	uint32_t const x86jLines = X86J_LINES;
+	// (A program and its extender go back and forth between the same few)
+	uint64_t parts[sizeof(about) / 8];
+	memcpy(parts, about, sizeof(about));
+	uint64_t mixed = 0;
+	for (unsigned n = 0; n < sizeof(about) / 8; n++) {
+		mixed = (mixed ^ parts[n]) * 0x9e3779b97f4a7c15u;
+		mixed ^= mixed >> 32;
+	}
+	struct X86jKnown* const known = &x86j_.known[mixed & (X86J_KNOWN - 1)];
+	if (known->view && x86jLines == x86j_.lines && x86jAlike_(about, known->about, sizeof(about))) {
+		x86j_.view = known->view;
+		x86j_.real = x86j_.views[known->view].mode & J_IN_REAL;
+		memcpy(x86j_.kinds, known->kinds, sizeof(x86j_.kinds));
+		memcpy(x86j_.about, about, sizeof(about));
+		for (unsigned s = 0; s < 6; s++) {
+			x86jSegmentIs_(s);
+		}
+		return true;
+	}
 	if (x86jLines != x86j_.lines) {
 		x86j_.lines = x86jLines;
 		for (uint32_t page = 0; page < x86j_.pages; page++) {
@@ -3574,6 +3617,7 @@ static bool x86jView_(void) {
 	enum { SAME = offsetof(struct X86jView, world) };
 	if (x86j_.view && x86j_.view < x86j_.viewCount && x86jAlike_(&x86j_.views[x86j_.view], &v, SAME)) {
 		memcpy(x86j_.about, about, sizeof(about));
+		x86jKnow_(known);
 		return true;
 	}
 	uint32_t* const first = &x86j_.viewHash[((v.base >> 4) * 0x9e3779b1u ^ v.mode * 0x85ebca6bu) >> 24];
@@ -3596,6 +3640,7 @@ static bool x86jView_(void) {
 	}
 	x86j_.view = view;
 	memcpy(x86j_.about, about, sizeof(about));
+	x86jKnow_(known);
 	return true;
 }
 
@@ -3660,6 +3705,9 @@ static int x86jBlocks_(void) {
 	for (unsigned n = 0; n < 6; n++) {
 		f->selector[n] = x86.s[n];
 	}
+	f->system[0] = x86.ldtr;
+	f->system[1] = x86.tr;
+	f->system[2] = x86.cr0;
 	f->left = x86j_.from;
 	f->pipe = 0;
 	enum X86jReason why;
