@@ -406,7 +406,7 @@ unsigned oskButtons(retro_input_state_t state, unsigned port, bool toggle) {
 static bool isModifier(unsigned key) {
 	static const char* const names[] = { "SHIFT", "SHF", "CTRL", "CONTROL", "ALT", "ALTG", "FN", "FUNC", "FUNCTION", "GRAPH", "GRPH", "CODE",
 		"SYM", "SYMBOL", "META", "GUI", "C=", "AMIGA", "OPT1", "OPT2",
-		"CTR", "CTL", "CNTL", "RPT" };
+		"CTR", "CTL", "CNTL", "RPT", "OPEN", "SOLID" };
 	for (unsigned page = 0; page < pageCount; page++) {
 		if (key < firstKey[page] || key >= firstKey[page + 1]) {
 			continue;
