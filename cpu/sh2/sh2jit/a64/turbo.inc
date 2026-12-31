@@ -25,7 +25,7 @@ static const uint32_t GuestOff[GUESTS] = {
 	OFF(GBR), OFF(PR), OFF(MACH), OFF(MACL), OFF(SR), 0,
 };
 
-// The registers given out, the last two only in a block that doesn't read its instructions as it runs
+// The registers given out, RPAGE and RSNAP only in a block that doesn't read its instructions as it runs
 // (their address, and whether one had changed). x0-x2, x9-x12, x15-x17 and x30 stay free for the code
 // between.
 #if defined(__x86_64__)
@@ -34,10 +34,11 @@ static const uint8_t RegPool[] = { 3, REP, 4, 5, 6, 7, 8, 13, 14, RPAGE, RSNAP }
 static const uint8_t RegPool[] = { 3, 4, 5, 6, 7, 8, 13, 14, REP, RPAGE, RSNAP };
 #endif
 
-// (Fast's code looks for exceptions and changed instructions at each boundary: not the last three.)
-static unsigned regPool(bool noFetch)
+// Those of them that aren't free in this block. (Fast's code looks for exceptions and changed instructions at
+// each boundary.)
+static uint32_t regsHeld(bool noFetch)
 {
-	return sizeof(RegPool) - (Lean ? (noFetch ? 0 : 2) : 3);
+	return Lean && noFetch ? 0 : 1u << RPAGE | 1u << RSNAP | (Lean ? 0 : 1u << REP);
 }
 
 // (R0 is the first field of struct Sh2.)
@@ -189,8 +190,8 @@ static int hostFor(struct Ctx* x, unsigned g)
 			taken |= 1u << r->host[i];
 		}
 	}
-	const unsigned pool = regPool(x->noFetch);
-	for (unsigned i = 0; i < pool; i++) {
+	taken |= regsHeld(x->noFetch);
+	for (unsigned i = 0; i < sizeof(RegPool); i++) {
 		if (!(taken & (1u << RegPool[i]))) {
 			return r->host[g] = (int8_t) RegPool[i];
 		}
@@ -367,13 +368,12 @@ static void regsTo(struct Ctx* x, const struct Regs* to)
 // keeping them: those in a register there stay in it, and constants get one if there is one.
 static void regsLoop(struct Regs* r, bool noFetch)
 {
-	const unsigned pool = regPool(noFetch);
-	uint32_t taken = 0;
+	uint32_t taken = regsHeld(noFetch);
 	for (unsigned g = 0; g < GUESTS; g++) {
 		taken |= r->host[g] >= 0 ? 1u << r->host[g] : 0;
 	}
 	for (unsigned g = 0; g < GUESTS; g++) {
-		for (unsigned i = 0; r->host[g] < 0 && (r->known >> g & 1) && i < pool; i++) {
+		for (unsigned i = 0; r->host[g] < 0 && (r->known >> g & 1) && i < sizeof(RegPool); i++) {
 			if (!(taken >> RegPool[i] & 1)) {
 				r->host[g] = (int8_t) RegPool[i];
 				taken |= 1u << RegPool[i];
