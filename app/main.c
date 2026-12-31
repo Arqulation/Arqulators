@@ -1167,7 +1167,7 @@ static uint16_t readButtons(unsigned port) {
 	for (int id = 0; id < BUTTONS; ++id) {
 		bool held = !(padBit(settings.pad[id]) & heldBack[port]) && padHeld(app.pads[port], settings.pad[id]);
 		held |= !(padBit(settings.padAlt[id]) & heldBack[port]) && padHeld(app.pads[port], settings.padAlt[id]);
-		held |= port == 0 && !app.typing && settings.keys[id] && keys[settings.keys[id]];
+		held |= port == 0 && (!app.typing || APP_KEYS_TYPING) && settings.keys[id] && keys[settings.keys[id]];
 		bits |= held << id;
 	}
 	return bits;
@@ -1258,7 +1258,7 @@ int16_t localStick(unsigned port, unsigned index, unsigned id) {
 		int push[2] = { 0, 0 };
 		for (int i = 0; i < 2; ++i) {
 			int const row = at + i;
-			push[i] = port == 0 && !app.typing && settings.keys[row] && keys[settings.keys[row]] ? 32767 : 0;
+			push[i] = port == 0 && (!app.typing || APP_KEYS_TYPING) && settings.keys[row] && keys[settings.keys[row]] ? 32767 : 0;
 			int const bindings[2] = { settings.pad[row], settings.padAlt[row] };
 			for (int b = 0; b < 2; ++b) {
 				int const binding = bindings[b];

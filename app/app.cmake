@@ -112,6 +112,12 @@ function(arqulators_app TARGET)
 	list(TRANSFORM APP_KEYS REPLACE "^NONE$" "UNKNOWN")
 	list(TRANSFORM APP_KEYS PREPEND "SDL_SCANCODE_")
 	list(JOIN APP_KEYS ", " APP_KEY_LIST)
+	# ON for a computer whose keyboard has keys to spare for the buttons: they play them while it types, too.
+	if(APP_KEYS_TYPING)
+		set(APP_KEYS_TYPING 1)
+	else()
+		set(APP_KEYS_TYPING 0)
+	endif()
 	if(NOT APP_BUTTON_NAMES)
 		set(APP_BUTTON_NAMES B "Turbo B" Select Start Up Down Left Right A "Turbo A" L R L2 R2 L3 R3
 			"Left Stick Up" "Left Stick Down" "Left Stick Left" "Left Stick Right"
