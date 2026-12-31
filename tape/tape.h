@@ -106,7 +106,8 @@ bool arqTapeByte(const struct ArqTape* tape, struct ArqTapeAt* at, uint8_t* byte
 // How many samples a tape of them has, and the level of one (0 past its end).
 uint32_t arqTapeSamples(const struct ArqTape* tape);
 bool arqTapeSample(const struct ArqTape* tape, uint32_t which);
-// The next block from one on that plays something, or tape->count.
+// The next block from one on that plays something, or tape->count. A jump ahead is followed; one back is passed over, as a
+// tape of several programs has one after each, to its start, and the next program comes after it.
 uint32_t arqTapePlays(const struct ArqTape* tape, uint32_t block);
 // Whether a block is one the Spectrum's ROM can load: whole bytes at about its speed, after a pilot tone.
 bool arqTapeStandard(const struct ArqTapeBlock* block);

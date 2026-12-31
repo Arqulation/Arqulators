@@ -182,6 +182,21 @@ int main(void) {
 		arqTapeClose(c);
 	}
 
+	// A tone, a jump over the next to a third, then a jump back to the start and a fourth: the one back is passed over
+	{
+		static const uint8_t image[] = { TZX, 0x12, 7, 0, 1, 0, 0x23, 2, 0, 0x12, 8, 0, 1, 0, 0x12, 9, 0, 1, 0, 0x23, 0xFC, 0xFF, 0x12, 6, 0, 1, 0 };
+		static const uint32_t plays[] = { 0, 3, 2, 3, 5, 5, 6 };
+		struct ArqTape* const c = arqTapeOpen(image, sizeof(image));
+		for (uint32_t i = 0; i < sizeof(plays) / sizeof(*plays); i++) {
+			check("where a tape with jumps plays", c ? arqTapePlays(c, i) : 99, plays[i]);
+		}
+		arqTapeClose(c);
+		static const uint8_t back[] = { TZX, 0x23, 2, 0, 0x12, 7, 0, 1, 0, 0x23, 0xFF, 0xFF };
+		struct ArqTape* const d = arqTapeOpen(back, sizeof(back));
+		check("a tape whose sound is only jumped back to opens", d != NULL, true);
+		arqTapeClose(d);
+	}
+
 	// An MSX's: a byte is a 0, its bits from the lowest and two 1s; the mark is found anywhere
 #define MARK 0x1F, 0xA6, 0xDE, 0xBA, 0xCC, 0x13, 0x7D, 0x74
 	PLAYS("cas", false, "0:729x32000 0:1458x2 0:729x4 0:1458x14 0:729x8 0:3500 0:3496500 0:729x8000 0:1458x2 0:729x40 0:3500 0:3496500 ",

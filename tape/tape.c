@@ -322,6 +322,11 @@ static bool followCalls(struct ArqTape* t) {
 	return good;
 }
 
+static bool sounds(const struct ArqTapeBlock* b) {
+	return b->kind == ARQ_TAPE_DATA || b->kind == ARQ_TAPE_PULSES || b->kind == ARQ_TAPE_DIRECT || b->kind == ARQ_TAPE_FRAMED ||
+		b->kind == ARQ_TAPE_DECODED || b->kind == ARQ_TAPE_WAVES || b->kind == ARQ_TAPE_HALF_WAVES;
+}
+
 // A .tzx's blocks, read until the first that doesn't fit in the file.
 static bool readTzx(struct ArqTape* t) {
 	uint32_t room = 0;
@@ -454,7 +459,14 @@ static bool readTzx(struct ArqTape* t) {
 		}
 		at += whole;
 	}
-	return followCalls(t) && arqTapePlays(t, 0) < t->count;
+	if (!followCalls(t)) {
+		return false;
+	}
+	bool any = false;
+	for (uint32_t i = 0; i < t->count; i++) {
+		any |= sounds(&t->blocks[i]);
+	}
+	return any;
 }
 
 // Commodore's .tap: a byte a wave, in units of 8 clocks, and a 0 before a longer one's clocks in three bytes. In the first
@@ -899,10 +911,9 @@ void arqTapeSeek(struct ArqTapeAt* at, uint32_t block) {
 }
 
 uint32_t arqTapePlays(const struct ArqTape* t, uint32_t block) {
-	while (block < t->count && t->blocks[block].kind != ARQ_TAPE_DATA && t->blocks[block].kind != ARQ_TAPE_PULSES &&
-		t->blocks[block].kind != ARQ_TAPE_DIRECT && t->blocks[block].kind != ARQ_TAPE_FRAMED && t->blocks[block].kind != ARQ_TAPE_DECODED &&
-		t->blocks[block].kind != ARQ_TAPE_WAVES && t->blocks[block].kind != ARQ_TAPE_HALF_WAVES) {
-		block++;
+	while (block < t->count && !sounds(&t->blocks[block])) {
+		int32_t const to = t->blocks[block].kind == ARQ_TAPE_JUMP ? t->blocks[block].number : -1;
+		block = to > (int64_t) block ? (uint32_t) to : block + 1;
 	}
 	return block < t->count ? block : t->count;
 }
