@@ -55,6 +55,8 @@ enum {
 	OSK_LATCH = 1 << 5, OSK_PREVIOUS = 1 << 6, OSK_NEXT = 1 << 7, OSK_TOGGLE = 1 << 8,
 	// A button of the toggle held (one of the two of a chord): pad 1 isn't the game's again until it's let go
 	OSK_HOLDING = 1 << 9,
+	// R3 or the handle: to the picture's other end
+	OSK_MOVE = 1 << 14,
 	// L2 and R2, X and Start
 	OSK_LEFT_PRESS = 1 << 10, OSK_RIGHT_PRESS = 1 << 11, OSK_ERASE = 1 << 12, OSK_ENTER = 1 << 13,
 	// The left stick's four ways as OSK_UP to OSK_RIGHT, then the right one's
@@ -69,7 +71,9 @@ extern const struct OskPage oskPcKeyboard, oskPcNumbers;
 // The key a frontend of ours opens and closes it with, from its menu or a button on a touch screen: a key no machine
 // has, asked for with index 1, by which that frontend knows that there's a keyboard to open. (Others take no notice
 // of a key's index: a player with this key can open it too.) oskButtons asks for it.
-enum { OSK_OPEN_KEY = RETROK_EURO, OSK_OPEN_INDEX = 1 };
+// With the same index it asks for OSK_TOP_KEY while the keypad is at the top of the picture, for that frontend to know;
+// the answer is of no use.
+enum { OSK_OPEN_KEY = RETROK_EURO, OSK_TOP_KEY = RETROK_UNDO, OSK_OPEN_INDEX = 1 };
 
 enum { OSK_PAGES_MOST = 8, OSK_KEYS_MOST = 128, OSK_STATE_SIZE = 40 };
 
@@ -79,6 +83,11 @@ void oskUse(const struct OskPage* const* pages, unsigned count);
 bool oskHas(void);
 // Whether two thumbs type on the D-pad and the face buttons (an option of the core's; off at first)
 void oskPadThumbs(bool on);
+// Which buttons press the highlighted keys; the other two then do what these did (the pages with sticks; delete and
+// hold with two thumbs on the buttons). Auto is L2 and R2 with sticks, L and R on the buttons. The option is
+// <core>_osk_type, "Keyboard Typing Buttons": auto "Auto" (the default), l_r "L and R" and l2_r2 "L2 and R2".
+enum OskType { OSK_TYPE_AUTO, OSK_TYPE_L_R, OSK_TYPE_L2_R2 };
+void oskTypeWith(enum OskType buttons);
 // Pad port's buttons and sticks, and the fingers on the picture (as last drawn), as oskUpdate takes them;
 // toggle is whether the core's button that opens the keyboard is held. Only the toggle counts while the game
 // has the pad.
@@ -104,8 +113,9 @@ void oskOpacity(unsigned percent);
 // narrow, and gets keys and letters of double width.
 void oskSquarePixels(bool square);
 // Whether it's over the top of the picture, for what a game or a machine shows at the bottom. The option is named
-// <core>_osk_place, "Keyboard Position", with the values bottom (the default) and top: the app looks for that name,
-// to move its touch controls out of the keys' way. oskDraw then returns the first row under the keypad, 0 when it's
+// <core>_osk_place, "Keyboard Position", with the values bottom (the default) and top. The player moves it to the other
+// end with R3 or a finger on the handle in the title's right corner, until the game is closed; the app's touch controls
+// keep out of the keys' way. oskDraw then returns the first row under the keypad, 0 when it's
 // closed, and every pixel above that row is drawn.
 void oskAtTop(bool top);
 // Draws the keypad over the bottom of a frame (RGB565, or XRGB8888 with its top byte 0xFF; its rows stride
