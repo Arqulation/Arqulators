@@ -70,6 +70,7 @@ enum { Exception_Illegal, Exception_DivisionByZero, Exception_BoundsCheck, Excep
 enum {
 	Vector_ResetSP = 0, Vector_ResetPC = 1, Vector_BusError = 2, Vector_AddressError = 3, Vector_IllegalInstruction = 4, Vector_DivisionByZero = 5,
 	Vector_BoundsCheck = 6, Vector_Overflow = 7, Vector_Unprivileged = 8, Vector_Trace = 9, Vector_IllegalLineA = 10, Vector_IllegalLineF = 11,
+	Vector_FormatError = 14,
 	Vector_Spurious = 24, Vector_Level1 = 25, Vector_Level2, Vector_Level3, Vector_Level4, Vector_Level5, Vector_Level6, Vector_Level7,
 	Vector_Trap = 32,
 };
@@ -198,6 +199,18 @@ ALWAYS void m_writeSR(u32 sr) {
 // memory.cpp: internal accesses as bus accesses. A1-A23 (or M68K_ADDRESS_MASK) go to the bus; a word drives both /UDS and
 // /LDS; a byte drives /UDS at an even address (D8-D15) and /LDS at an odd one (D0-D7).
 
+#ifdef M68K_SCC68070
+// The SCC68070's clocks are counted an instruction at a time (m68070.inc)
+ALWAYS void m_idle(u32 clocks) {
+	(void) clocks;
+}
+
+ALWAYS void m_wait(u32 clocks) {
+	(void) clocks;
+}
+
+#include "m68070.inc"
+#else
 ALWAYS void m_idle(u32 clocks) {
 	M68K_IDLE(clocks);
 }
@@ -205,6 +218,13 @@ ALWAYS void m_idle(u32 clocks) {
 ALWAYS void m_wait(u32 clocks) {
 	M68K_WAIT(clocks);
 }
+#endif
+
+#ifdef M68K_SCC68070
+#define M68K_ADDRESS_MASK 0xffffffffu  // the on-chip parts are found by the bits above the 24 on the pins
+#else
+#define M68K_ADDRESS_MASK 0xffffffu
+#endif
 
 ALWAYS u16 m_bus(bool upper, bool lower, u32 address) {
 	return M68K_READ(upper, lower, (address & M68K_ADDRESS_MASK), 0);
@@ -283,6 +303,9 @@ static __attribute__((noinline, cold)) void m_addressError(u32 address, bool rea
 	m68k.r.fault = true;
 	m68k.r.faultAddress = address;
 	m68k.r.faultStatus = (u16) (read << 4 | !instruction << 3 | m68k.r.s << 2 | (program ? 2 : 1));
+#ifdef M68K_SCC68070
+	m68k.r.faultData = 0;
+#endif
 #ifdef M68K_LOOKS
 	m_between = false;
 #endif
@@ -311,6 +334,14 @@ static __attribute__((noinline, cold, unused)) void m68kBusError(u32 address, bo
 	M68K_ADDRESS_ERROR();
 	__builtin_unreachable();
 }
+
+#ifdef M68K_SCC68070
+// The same for the SCC68070, whose frame also has what a write that failed was writing.
+static __attribute__((noinline, cold, unused)) void m68kBusError070(u32 address, bool read, u32 data) {
+	m68k.r.faultData = data;
+	m68kBusError(address, read, false);
+}
+#endif
 #define m_odd(address, read, program) do { if (__builtin_expect((address) & 1, 0)) m_addressError((address), (read), (program)); } while (0)
 #endif
 
@@ -786,6 +817,12 @@ static void m_exception(u32 exception, u32 vector, u32 priority) {
 	}
 	m68k.r.s = 1;
 	m68k.r.t = 0;
+#ifdef M68K_SCC68070
+	// The SCC68070's short frame: a fourth word above the program counter, the format (0000) and the
+	// vector's offset. Table 19's times: 65 clocks for an interrupt, 55 for the others.
+	M68K_IDLE(exception == Exception_Interrupt ? 65 : 55);
+	m_push(Word, vector << 2 & 0x0fff);
+#endif
 	// push pc low (+4 cycles)
 	m_push(Word, pc & 0x0000ffff);
 	if (exception == Exception_Interrupt) {
@@ -821,6 +858,34 @@ static bool m_supervisor(void) {
 	return false;
 }
 
+#ifdef M68K_SCC68070
+// The SCC68070's RTE. The format word is looked at before anything is taken off the stack: 0000 is the
+// short frame of four words, 1111 the long one of 17 that a bus or address error leaves, and any other is
+// a format error (vector 14), taken with the frame still there (Philips's 1985 data sheet, "68070 stack
+// format"). Open: the processor finishes the instruction that faulted from a long frame, running the
+// failed bus cycle again unless the special status word's RR bit was set. Here only the status and the
+// program counter are taken from it, and m_fault stacks the instruction's own address, so a frame that
+// comes back untouched runs the whole instruction again, whatever RR says. Table 18's times: 39 clocks
+// from a short frame, 140 from a long one without the rerun.
+static void m_rte070(void) {
+	if (!m_supervisor()) {
+		return;
+	}
+	u32 format = m_readMem(Word, 0, 0, m68k.r.a[7] + 6) >> 12;
+	if (format != 0 && format != 15) {
+		m_exception(Exception_Illegal, Vector_FormatError, 0);
+		return;
+	}
+	M68K_IDLE(format ? 140 : 39);
+	u32 sr = m_pop(Word);
+	m68k.r.pc = m_pop(Long);
+	m68k.r.a[7] += format ? 2 * 14 : 2;
+	m_writeSR(sr);
+	m_prefetch();
+	m_prefetch();
+}
+#endif
+
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wparentheses"
 #pragma GCC diagnostic ignored "-Wunused-parameter"
@@ -841,6 +906,45 @@ static void m68kInterrupt(u32 vector, u32 priority) {
 // the usual frame go the instruction, the address accessed and what kind of access it was. The program
 // counter saved is the processor's as it stood (the manual: 2 to 10 bytes past the instruction's first
 // word), which is this core's pc - 2 once m_addressError has put it right.
+#ifdef M68K_SCC68070
+// The SCC68070's: the long frame of 17 words (the data sheet's Fig. 13 and 14). From the stack pointer up:
+// the status, the program counter, the format (1111) with the vector's offset, the special status word,
+// the MOVEM mask, two words of internal information, what a failed write was writing (TPD), the address
+// of the failed cycle (TPF), what was read before it (DBIN), the instruction and the prefetched word, and
+// a last internal word. The special status word: bit 13 an instruction fetch, 12 a data fetch, 8 read or
+// write, 2-0 the function code. Guesses, the data sheet being silent: 1 in bit 8 is a read; the program
+// counter is the instruction's own address (see m_rte070); the order the words are written in. Not set:
+// the bits for the size and the half of the access (HB, BY, HW, LC), RM and BM, the MOVEM mask and DBIN.
+static void m_fault(void) {
+	m68k.r.fault = false;
+	m68k.r.faulting = true;
+	m68k.r.stop = false;
+	u32 sr = m_readSR();
+	if (!m68k.r.s) {
+		swap(m68k.r.a[7], m68k.r.sp);
+	}
+	m68k.r.s = 1;
+	m68k.r.t = 0;
+	M68K_IDLE(158);  // Table 19
+	u32 status = m68k.r.faultStatus, vector = status & BusFault ? Vector_BusError : Vector_AddressError;
+	m_push(Word, 0);
+	m_push(Word, m68k.r.irc);
+	m_push(Word, m68k.r.ird);
+	m_push(Long, 0);
+	m_push(Long, m68k.r.faultAddress);
+	m_push(Long, m68k.r.faultData);
+	m_push(Long, 0);
+	m_push(Word, 0);
+	m_push(Word, ((status & 3) == 2 ? 1u << 13 : 1u << 12) | (status & 16) << 4 | (status & 7));
+	m_push(Word, 0xf000 | vector << 2);
+	m_push(Long, m68k.r.faultPc);
+	m_push(Word, sr);
+	m68k.r.pc = m_readMem(Long, 0, 0, vector << 2);
+	m_prefetch();
+	m_prefetch();
+	m68k.r.faulting = false;
+}
+#else
 static void m_fault(void) {
 	m68k.r.fault = false;
 	m68k.r.faulting = true;
@@ -864,6 +968,7 @@ static void m_fault(void) {
 	m68k.r.faulting = false;
 }
 #endif
+#endif
 
 static void m68kInstruction(void) {
 #ifdef M68K_ADDRESS_ERROR
@@ -880,10 +985,20 @@ static void m68kInstruction(void) {
 #ifdef M68K_ADDRESS_ERROR
 		m_startPc = m68k.r.pc;
 #endif
+#if defined(M68K_SCC68070) && defined(M68K_FAULTS)
+		m68k.r.faultPc = m68k.r.pc - 4;
+#endif
+#ifdef M68K_SCC68070
+		M68K_IDLE(m_clocks070(m68k.r.ir));
+#endif
 		m68k.r.ird = m68k.r.ir;
 		m68kExecuteFast(&m68kOps[m68k.r.ird]);
 	} else {
+#ifdef M68K_SCC68070
+		M68K_IDLE(1);
+#else
 		m_wait(1);
+#endif
 	}
 }
 

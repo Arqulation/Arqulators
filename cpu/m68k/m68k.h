@@ -38,6 +38,11 @@ typedef int64_t i64;
 //   M68K_SR_PRIVILEGED   (before m68k.inc) MOVE from SR is privileged, as on the MC68010. Motorola's
 //                        Programmer's Reference Manual lists the MC68EC000 with it; the User's Manual says
 //                        the MC68010 only.
+//   M68K_SCC68070     (before this header) Philips's SCC68070, whose processor runs the MC68000's programs
+//                        but stacks an exception with a format word under the program counter, which RTE
+//                        reads, and a bus or address error (with M68K_FAULTS) as 17 words. Addresses reach
+//                        the bus with all 32 bits, for the machine to find the on-chip parts by. m68k.inc's
+//                        m_rte070 and m_fault say what is done and what is still open.
 //   M68K_SPLIT           (before m68k.inc) each instruction case is a function of its own, reached through
 //                        a table, in place of one function holding all of them. It runs the same code; the
 //                        compiler makes it with a fraction of the memory.
@@ -63,6 +68,10 @@ struct M68000 {
 		bool halt;         // halted by a double fault, until reset
 		u32 faultAddress;  // the address accessed
 		u16 faultStatus;   // bit 4: read, bit 3: in another exception's processing, bits 0-2: the function code
+#ifdef M68K_SCC68070
+		u32 faultData;     // what a write that failed was writing
+		u32 faultPc;       // the address of the instruction being executed
+#endif
 #endif
 	} r;
 };
