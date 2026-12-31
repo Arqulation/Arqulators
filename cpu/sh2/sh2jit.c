@@ -183,7 +183,7 @@ static bool placeKept(struct Sh2* c)
 	return true;
 }
 
-#if defined(__aarch64__)
+#if SH2JIT_A64
 #define FAST (!Lean && SH2_MODE == SH2_MODE_FAST)
 
 // Fast: the same for either CPU, back in C for an event, a timer or the other's turn. What it does there is the
@@ -2047,7 +2047,7 @@ static inline __attribute__((always_inline)) bool jitRun(struct Sh2* c, unsigned
 		return true;
 	}
 #endif
-#if defined(__aarch64__)
+#if SH2JIT_A64
 	if (!turbo && FAST && c->jit_again && fastPlaceKept(c)) {
 		StatRuns++;
 		EnterStub(c, ResumeStub[which]);
