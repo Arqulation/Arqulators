@@ -99,6 +99,11 @@ void oskOpacity(unsigned percent);
 // Unless set, a picture 480 or more wide but under 400 high is taken for an old computer's, whose pixels are
 // narrow, and gets keys and letters of double width.
 void oskSquarePixels(bool square);
+// Whether it's over the top of the picture, for what a game or a machine shows at the bottom. The option is named
+// <core>_osk_place, "Keyboard Position", with the values bottom (the default) and top: the app looks for that name,
+// to move its touch controls out of the keys' way. oskDraw then returns the first row under the keypad, 0 when it's
+// closed, and every pixel above that row is drawn.
+void oskAtTop(bool top);
 // Draws the keypad over the bottom of a frame (RGB565, or XRGB8888 with its top byte 0xFF; its rows stride
 // pixels apart) and returns the first row it covers, height when it's closed. The picture shows through, so
 // the frame has to be drawn anew each time; a core whose picture is on the GPU sets oskOpacity(100), when every

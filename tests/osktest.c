@@ -260,6 +260,21 @@ int main(int argc, char** argv) {
 	for (int i = 0; i < 40; i++) padDown(0);
 	finger(0, 128, 192 - 8, 256, 192); padDown(0); fingers[0][0] = 0; padDown(0);
 	finger(0, 128, 192 - 8, 256, 192); padDown(0); fingers[0][0] = 0; want("two taps on Space", padDown(0), "");
+	// At the top: it returns the first row under it, which stays the picture's, and fingers find the keys there
+	oskAtTop(true);
+	for (unsigned i = 0; i < 256 * 192; i++) frame[i] = 0x1234;
+	unsigned const under = oskDraw(frame, 256, 256, 192);
+	if (under != 192 - first || frame[under * 256] != 0x1234 || frame[(under - 1) * 256] == 0x1234 || frame[0] == 0x1234) {
+		printf("at the top: %u rows, not %u\n", under, 192 - first);
+		failures++;
+	}
+	finger(0, 128, (int) under - 8, 256, 192); want("a finger at the top", padDown(0), "SPACE ");
+	finger(0, 128, 192 - 8, 256, 192); want("a finger under it", padDown(0), "SPACE ");
+	fingers[0][0] = 0; padDown(0);
+	finger(0, 128, 192 - 8, 256, 192); want("a finger down under it", padDown(0), "");
+	fingers[0][0] = 0; padDown(0);
+	if (argc > 1) picture(argv[1], "top", 256, 192);
+	oskAtTop(false);
 	// The picture shows through the panel, unless the keys are to hide it all
 	static uint16_t light[256 * 192], dark[256 * 192];
 	for (unsigned through = 0; through < 2; through++) {

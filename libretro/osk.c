@@ -803,11 +803,15 @@ enum { WHITE = 0xFFFF, BLACK = 0x0000, PANEL = 0x0841, FACE = 0x2967, EDGE = 0x5
 
 // Where the open page's keys are on a picture, in the keyboard's own pixels (sx by sy of the picture's)
 struct Layout {
-	int sx, sy, width, height, span, rowHeight, left, top;
+	int sx, sy, width, height, span, rowHeight, left, top, bottom;
 };
 enum { TITLE_HEIGHT = 9 };
 
-static bool squarePixels;
+static bool squarePixels, atTop;
+
+void oskAtTop(bool top) {
+	atTop = top;
+}
 
 void oskSquarePixels(bool square) {
 	squarePixels = square;
@@ -846,7 +850,8 @@ static struct Layout layoutOn(unsigned frameWidth, unsigned frameHeight) {
 	}
 	int const panelHeight = TITLE_HEIGHT + rows * l.rowHeight + 2;
 	l.left = (l.width - l.span) / 2;
-	l.top = l.height - panelHeight > 0 ? l.height - panelHeight : 0;
+	l.top = l.height - panelHeight > 0 && !atTop ? l.height - panelHeight : 0;
+	l.bottom = l.top + panelHeight < l.height ? l.top + panelHeight : l.height;
 	return l;
 }
 
@@ -882,7 +887,7 @@ static unsigned draw(uint16_t* frame, uint32_t* frame32, unsigned frameStride, u
 	drawnWidth = frameWidth;
 	drawnHeight = frameHeight;
 	if (!s.open || !pageCount) {
-		return frameHeight;
+		return atTop ? 0 : frameHeight;
 	}
 	struct Layout const l = layoutOn(frameWidth, frameHeight);
 	struct Canvas const c = { frame, frame32, (int) frameStride, l.sx, l.sy };
@@ -891,7 +896,8 @@ static unsigned draw(uint16_t* frame, uint32_t* frame32, unsigned frameStride, u
 	unsigned const n = keysOn(page);
 	// (To the frame's very edges, an odd pixel over included)
 	struct Canvas const whole = { frame, frame32, c.stride, 1, 1 };
-	shade(&whole, 0, top * c.sy, (int) frameWidth, (int) frameHeight, PANEL, layer);
+	int const end = l.bottom < height ? l.bottom * c.sy : (int) frameHeight;
+	shade(&whole, 0, top * c.sy, (int) frameWidth, end, PANEL, layer);
 	// The title, which of how many pages, and what the buttons do, as many as fit
 	char title[40];
 	size_t length = strlen(pages[page]->title);
@@ -969,7 +975,7 @@ static unsigned draw(uint16_t* frame, uint32_t* frame32, unsigned frameStride, u
 		int const w = textWidth(label, large), h = large ? 7 : 5;
 		text(&c, x0 + (x1 - x0 - w) / 2, y0 + (rowHeight - 1 - h) / 2, label, large, face == FACE ? WHITE : BLACK);
 	}
-	return (unsigned) (top * c.sy);
+	return (unsigned) (atTop ? end : top * c.sy);
 }
 
 unsigned oskDraw(uint16_t* frame, unsigned stride, unsigned width, unsigned height) {
