@@ -2280,17 +2280,19 @@ static void nibCutOffTrack(void) {
 static void nibCutKeyTrack(void) {
 	enum { TRACK = 8192, TURN = 7400, KEY = 250, LEFT = 170 };
 	static uint8_t nib[256 + TRACK];
-	for (unsigned test = 0; test < 2; test++) {
+	for (unsigned test = 0; test < 4; test++) {
+		// (At speed 1 a byte takes 30 cycles, and the file has one of a sync every 29)
+		unsigned const slow = test >> 1, real = slow ? 30 : 28, turn = slow ? 6890 : TURN;
 		memset(nib, 0, 256);
 		memcpy(nib, "MNIB-1541-RAW\1\0\0", 16);
-		nib[16] = 72, nib[17] = 2;
+		nib[16] = 72, nib[17] = (uint8_t) (2 - slow);
 		uint8_t* const b = nib + 256;
 		memset(b, 0xFF, TRACK);
 		for (unsigned n = 0; n < KEY; n++) {
 			uint8_t const byte = !n ? 0x6B : (uint8_t) (n % 7 & 1 ? 0xB5 : 0xD2 + n % 3);
-			b[TURN + n] = byte;
-			if (n < (test ? KEY : LEFT)) {
-				b[n] = n < 3 || test ? byte : 0x6D;
+			b[turn + n] = byte;
+			if (n < (test & 1 ? KEY : LEFT)) {
+				b[n] = n < 3 || test & 1 ? byte : 0x6D;
 			}
 		}
 		struct ArqDisk* const disk = arqDiskOpenCommodore(nib, sizeof(nib));
@@ -2299,13 +2301,70 @@ static void nibCutKeyTrack(void) {
 		for (uint32_t k = 0; t && k < t->count * 2; k++) {
 			uint32_t const at = k % t->count, bit = t->cells[at >> 3] >> (~at & 7) & 1;
 			if (!bit && ones > 1000) {
-				for (same = 0; same < KEY * 8 && (t->cells[(at + same) % t->count >> 3] >> (~((at + same) % t->count) & 7) & 1) == (b[TURN + same / 8] >> (~same & 7) & 1); same++) {
+				for (same = 0; same < KEY * 8 && (t->cells[(at + same) % t->count >> 3] >> (~((at + same) % t->count) & 7) & 1) == (b[turn + same / 8] >> (~same & 7) & 1); same++) {
 				}
 			}
 			ones = bit ? ones + 1 : 0, longest = ones > longest ? ones : longest;
 		}
 		check("the whole key is the one on the track", same, KEY * 8);
-		check("and the rest is sync", longest > 50000, 1);
+		check("and the rest is sync", longest > (slow ? 48000 : 50000), 1);
+		// (The file has 28 bytes of a sync where there are 27)
+		uint32_t const sync = turn - (test & 1 ? KEY : LEFT);
+		check("and the sync's as long as it was", t ? t->count : 0, (KEY + (sync * (real - 1) + real / 2) / real) * 8);
+		arqDiskClose(disk);
+	}
+}
+
+// The dump program lost its place: sectors 8, 1 to 7, then all from 0 on as far as the file goes. The turn is that last run and room for those it lacks.
+// With the 8 a whole turn before its next it's a turn like any other, and stays
+static void nibBeganAgain(void) {
+	enum { TRACK = 8192, EACH = 360, FROM = 2820, TURN = 7142 };
+	static uint8_t nib[256 + TRACK + EACH * 2];
+	for (unsigned test = 0; test < 2; test++) {
+		memset(nib, 0x55, sizeof(nib));
+		memset(nib, 0, 256);
+		memcpy(nib, "MNIB-1541-RAW\1\0\0", 16);
+		nib[16] = 36, nib[17] = 2;
+		uint8_t* const b = nib + 256;
+		if (!test) {
+			dosSector(b, 18, 8, 3);
+			for (unsigned n = 1; n < 8; n++) {
+				dosSector(b + 300 + (n - 1) * EACH, 18, n, 3);
+			}
+			for (unsigned n = 0; FROM + n * EACH < TRACK; n++) {
+				dosSector(b + FROM + n * EACH, 18, n, 3);
+			}
+		} else {
+			for (unsigned n = 0; n * 375 < TRACK; n++) {
+				dosSector(b + n * 375, 18, (n + 8) % 19, 3);
+			}
+		}
+		memset(b + TRACK, 0, EACH * 2);
+		struct ArqDisk* const disk = arqDiskOpenCommodore(nib, 256 + TRACK);
+		const struct ArqDiskTrack* const t = disk ? arqDiskTrack(disk, 34, 0) : NULL;
+		uint32_t seen = 0, twice = 0, since = 0, longest = 0;
+		for (uint32_t k = 0, ones = 0; t && k < t->count; k++) {
+			uint32_t const bit = t->cells[k >> 3] >> (~k & 7) & 1;
+			if (!bit && ones >= 10) {
+				uint32_t first = 0, number = 0;
+				for (uint32_t i = 0; i < 40; i++) {
+					uint32_t const at = (k + i) % t->count, c = t->cells[at >> 3] >> (~at & 7) & 1;
+					first = i < 10 ? first << 1 | c : first, number = i >= 20 && i < 30 ? number << 1 | c : number;
+				}
+				static const uint8_t codes[16] = { 10, 11, 18, 19, 14, 15, 22, 23, 9, 25, 26, 27, 13, 29, 30, 21 };
+				for (uint32_t n = 0; first == (10 << 5 | 9) && n < 21; n++) {
+					if (number == (uint32_t) (codes[n >> 4] << 5 | codes[n & 15])) {
+						twice += seen >> n & 1, seen |= 1u << n;
+					}
+				}
+			}
+			ones = bit ? ones + 1 : 0;
+			since = ones >= 10 ? 0 : since + 1, longest = since > longest ? since : longest;
+		}
+		check("a track begun again has each sector once", twice, 0);
+		check("and is nowhere long without a sync", longest < EACH * 2 * 8, 1);
+		check("and those of the last run, or all", seen, test ? 0x7FFFF : 0x7FFF);
+		check("and is a turn long", t && t->count > (TURN - 60) * 8 && t->count < (TURN + 60) * 8, 1);
 		arqDiskClose(disk);
 	}
 }
@@ -2635,6 +2694,7 @@ int main(void) {
 	nibMisreadTrack();
 	nibCutOffTrack();
 	nibCutKeyTrack();
+	nibBeganAgain();
 	nibHugeSync();
 	nibOwnMarks();
 	nibBlankInside();

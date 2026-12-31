@@ -233,10 +233,11 @@ static uint32_t nibOnlySync(const uint8_t* b, uint32_t after) {
 }
 
 // The length of a turn that has one sync only, with little but filler after it: the file starts after that, and what comes after it in the
-// file is that start again. 0 for any other. (A protection times how long the sync is, so the length has to be right. At speed 2 what wrote the
-// file put too many bytes in it, as nibLongSyncs has it: there only for a track that is nearly all sync)
-static uint32_t nibTurnOneSync(const uint8_t* b, unsigned speed, uint32_t least, uint32_t most) {
-	enum { SYNC = 2, ALIKE = 32, HUGE_SYNC = 2048, TAKEN = 27, REAL = 28 };  // (not all of them the same byte: that's found anywhere in filler)
+// file is that start again. 0 for any other. (A protection times how long the sync is, so the length has to be right. What wrote the file put
+// too many bytes in it, as nibLongSyncs has it: one every 27 cycles at speed 2 where a byte takes 28, and one cycle early at the others too. On
+// a track that's nearly all sync that makes the turn 200 milliseconds: huge asks for only those)
+static uint32_t nibTurnOneSync(const uint8_t* b, unsigned speed, uint32_t least, uint32_t most, bool huge) {
+	enum { SYNC = 2, ALIKE = 32, HUGE_SYNC = 2048 };  // (not all of them the same byte: that's found anywhere in filler)
 	uint32_t end = 0, sync = 0;
 	for (uint32_t n = 0, ones = 0; n < NIB_TRACK; n++) {
 		if (b[n] == 0xFF) {
@@ -251,13 +252,14 @@ static uint32_t nibTurnOneSync(const uint8_t* b, unsigned speed, uint32_t least,
 		}
 		ones = 0;
 	}
-	if (!end || end + ALIKE > NIB_TRACK || memcmp(b, b + end, ALIKE) || !memcmp(b, b + 1, ALIKE) || (speed == 2 && sync < HUGE_SYNC)) {
+	if (!end || end + ALIKE > NIB_TRACK || memcmp(b, b + end, ALIKE) || !memcmp(b, b + 1, ALIKE) || (huge && sync < HUGE_SYNC)) {
 		return 0;
 	}
 	uint32_t turn = end;
-	if (speed == 2) {
+	if (sync >= HUGE_SYNC) {
 		// (That's a byte or two too short for some, which take a usual turn or a longer one)
-		turn -= sync - (sync * TAKEN + REAL / 2) / REAL;
+		uint32_t const real = 32 - 2 * (speed & 3);
+		turn -= sync - (sync * (real - 1) + real / 2) / real;
 		turn = turn < cbmTurn(speed) ? cbmTurn(speed) : turn;
 	}
 	return turn >= least && turn <= most ? turn : 0;
@@ -364,6 +366,55 @@ static uint32_t nibTurnHeaders(const uint8_t* b, uint32_t* at) {
 	return 0;
 }
 
+// The dump program lost its place on a track of the DOS's sectors and began it again: they go 8, 1 to 7, then from 0 on. No turn has that, and a
+// drive sent round it can miss those the DOS waits for. The last run of them is as the disk had it, when just the sectors it lacks have
+// room in what's left of a turn: that run, and filler for them.
+static bool nibBeganAgain(const uint8_t* b, unsigned speed, uint8_t* mended) {
+	enum { FEWEST = 10, FILLER = 0x55, GAP = 8, SYNC = 5 };
+	static const uint8_t sectors[4] = { 17, 18, 19, 21 };
+	uint32_t const all = sectors[speed & 3], turn = cbmTurn(speed), shortest = cbmTurn(0) - cbmTurn(0) / 20;
+	uint32_t at = 0, last = 0, first = 0, breaks = 0, run = 0, track = 0, was[21] = { 0 };
+	bool soon = false;  // whether a sector came again long before a turn was over
+	for (uint32_t n = 1; n + 5 <= NIB_TRACK; n++) {
+		uint32_t const header = b[n - 1] == 0xFF && b[n] != 0xFF ? nibHeader(b + n) : 0;
+		if (!header) {
+			continue;
+		}
+		uint32_t const sector = header >> 8 & 0xFF;
+		if (sector >= all || (track && track != (header & 0xFF))) {
+			return false;
+		}
+		track = header & 0xFF;
+		if (was[sector] && n - was[sector] >= shortest) {
+			return false;  // (that's a turn, at some speed, and it may have an odd sector at its end)
+		}
+		soon = soon || was[sector];
+		was[sector] = n;
+		if (!run || sector != (last + 1) % all) {
+			breaks += run != 0;
+			run = 0, at = n, first = sector;
+		}
+		last = sector, run++;
+	}
+	if (!soon || breaks > 2 || run < FEWEST || run >= all || first) {
+		return false;
+	}
+	while (at && b[at - 1] == 0xFF) {
+		at--;
+	}
+	uint32_t const got = NIB_TRACK - at, each = turn / all, lacks = all - run;
+	if (got >= turn || turn - got < lacks * each - each / 2 || turn - got > lacks * each + each) {
+		return false;
+	}
+	memcpy(mended, b + at, got);
+	memset(mended + got, FILLER, at);
+	// (Each of those had a sync, and the DOS gives up where it's without one for longer than two sectors)
+	for (uint32_t n = 0; n < lacks; n++) {
+		memset(mended + got + GAP + n * ((turn - got) / lacks), 0xFF, SYNC);
+	}
+	return true;
+}
+
 // A .nib has 8 KB of each track, which is more than a turn: how long the turn is shows where its start comes again. The drive took the bytes
 // in from the last sync, so they are the same until the next, and that can be a byte longer the second time. Sectors are often alike but for
 // their headers: a length that has those wrong is wrong, however much else is the same, and filler (GCR's comes again every five bytes) tells
@@ -422,8 +473,8 @@ static uint32_t nibTurn(const uint8_t* b, unsigned speed, uint32_t* start, uint3
 		known = bestScore >= ENOUGH || (!lenient && bestScore - nextScore >= CLEAR);
 	}
 	uint32_t at = 0;
-	// (At speed 2 where the start comes again isn't how long the turn is, however well it fits)
-	uint32_t const only = known && speed != 2 ? 0 : nibTurnOneSync(b, speed, least, most);
+	// (Where the start comes again isn't how long the turn is after such a sync, however well it fits)
+	uint32_t const only = nibTurnOneSync(b, speed, least, most, known || speed == 2);
 	uint32_t const headers = known || only ? 0 : nibTurnHeaders(b, &at);
 	uint32_t const block = only ? only : known ? 0 : headers ? headers : nibTurnBlock(b, least, most, &at);
 	if (block) {
@@ -1277,7 +1328,7 @@ static const uint32_t nibStopped[] = { 0x25F84F00, 0x239E3201, 0x6B9D98F9 };
 static const uint32_t nibShortened[] = { 0x33C0F77E, 0xB1613E20 };
 
 // A track that's one block and sync all round has the block twice in the file, and what wrote the file started in the middle of hearing the
-// first: where the second begins with the same byte and is longer, that's the whole one. A protection reads all of it
+// first: where the second begins with the same byte and is longer, that's the whole one. A protection reads all of it, and times it
 static bool nibCutKey(const uint8_t* b, uint8_t* out) {
 	enum { SYNC = 2048, MORE = 4 };  // (the last few bytes can be heard another way each time)
 	uint32_t first = 0, second = 0, end = 0;
@@ -1291,9 +1342,11 @@ static bool nibCutKey(const uint8_t* b, uint8_t* out) {
 	if (!first || second - first < SYNC || end + 1 >= NIB_TRACK || b[0] != b[second] || b[0] == b[1] || end - second <= first + MORE) {
 		return false;
 	}
-	memcpy(out, b, NIB_TRACK);
-	memset(out, 0xFF, second);
-	memcpy(out, b + second, end - second);
+	// (The sync between them stays as long as it was)
+	uint32_t const length = end - second, again = second + length - first;
+	memset(out, 0xFF, NIB_TRACK);
+	memcpy(out, b + second, length);
+	memcpy(out + again, b + second, again + length < NIB_TRACK ? length : NIB_TRACK - again);
 	return true;
 }
 
@@ -1427,7 +1480,7 @@ static bool nibTrack(const uint8_t* file, size_t size, unsigned half, struct Arq
 	uint8_t real[NIB_TRACK], mended[NIB_TRACK], synced[NIB_TRACK];
 	bool const shortened = nibKnown(b, nibShortened, sizeof(nibShortened));
 	b = nibMend(b, mended) || nibReread(b, mended) ? mended : b;
-	b = nibMissedSyncs(b, synced) || nibCutStart(b, synced) || nibCutKey(b, synced) ? synced : b;
+	b = nibMissedSyncs(b, synced) || nibCutStart(b, synced) || nibCutKey(b, synced) || nibBeganAgain(b, speed, synced) ? synced : b;
 	if (speed == 2) {
 		nibLongSyncs(b, real);
 		b = real;
