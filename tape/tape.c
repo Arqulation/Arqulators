@@ -249,6 +249,79 @@ static bool readKansas(struct ArqTape* t, struct ArqTapeBlock* b, const uint8_t*
 	return true;
 }
 
+// A .tzx's calls play blocks elsewhere on the tape, up to a return, and go on. Those blocks are put in the call's place
+// when the tape is opened, so none of these two kinds are left.
+enum { CALL = 0xFE, RETURN = 0xFF, CALLS_MOST = 1 << 16 };
+
+static bool followCalls(struct ArqTape* t) {
+	uint32_t const count = t->count;
+	bool calls = false;
+	for (uint32_t i = 0; i < count; i++) {
+		calls |= t->blocks[i].kind == CALL;
+		if (t->blocks[i].kind == RETURN) {
+			t->blocks[i].kind = ARQ_TAPE_NOTE;
+		}
+	}
+	if (!calls) {
+		return true;
+	}
+	struct ArqTapeBlock* const old = t->blocks;
+	uint32_t* const moved = malloc(count * sizeof(*moved));
+	uint32_t room = 0;
+	bool good = moved != NULL;
+	t->blocks = NULL;
+	t->count = 0;
+	for (uint32_t i = 0; good && i < count; i++) {
+		struct ArqTapeBlock* b = add(t, &room, 0, 0);
+		if (!(good = b != NULL)) {
+			break;
+		}
+		moved[i] = t->count - 1;
+		*b = old[i];
+		if (b->kind == ARQ_TAPE_JUMP && (b->number < 0 || (uint32_t) b->number >= count)) {
+			b->number = -1;
+		}
+		if (b->kind != CALL) {
+			continue;
+		}
+		b->kind = ARQ_TAPE_NOTE;
+		for (uint32_t c = 0; good && c < old[i].size && t->count < CALLS_MOST; c++) {
+			int64_t const to = (int64_t) i + (int16_t) le(t->file + old[i].at + 2 * (size_t) c, 2);
+			if (to < 0 || to >= count) {
+				continue;
+			}
+			uint32_t const first = (uint32_t) to, base = t->count;
+			uint32_t last = first;
+			while (last + 1 < count && old[last].id != 0x27) {
+				last++;
+			}
+			for (uint32_t j = first; j <= last && t->count < CALLS_MOST; j++) {
+				b = add(t, &room, 0, 0);
+				if (!(good = b != NULL)) {
+					break;
+				}
+				*b = old[j];
+				if (b->kind == CALL) {
+					b->kind = ARQ_TAPE_NOTE;  // (the format has no calls in what's called)
+				} else if (b->kind == ARQ_TAPE_JUMP) {
+					// A jump inside what's called stays in this copy of it: below -1 until the others are put right
+					bool const inside = b->number >= (int32_t) first && b->number <= (int32_t) last;
+					b->number = inside ? -2 - (int32_t) (base + (uint32_t) b->number - first) : b->number < 0 || (uint32_t) b->number >= count ? -1 : b->number;
+				}
+			}
+		}
+	}
+	for (uint32_t i = 0; good && i < t->count; i++) {
+		struct ArqTapeBlock* const b = &t->blocks[i];
+		if (b->kind == ARQ_TAPE_JUMP) {
+			b->number = b->number >= 0 ? (int32_t) moved[b->number] : b->number < -1 ? -2 - b->number : -1;
+		}
+	}
+	free(moved);
+	free(old);
+	return good;
+}
+
 // A .tzx's blocks, read until the first that doesn't fit in the file.
 static bool readTzx(struct ArqTape* t) {
 	uint32_t room = 0;
@@ -348,7 +421,11 @@ static bool readTzx(struct ArqTape* t) {
 			}
 			break;
 		}
-		case 0x26: case 0x27: b->kind = ARQ_TAPE_UNKNOWN; break;
+		case 0x26:
+			b->kind = CALL;
+			b->at = (uint32_t) (at + fixed), b->size = (uint32_t) bytes / 2;
+			break;
+		case 0x27: b->kind = RETURN; break;
 		case 0x20:
 			b->kind = ARQ_TAPE_PAUSE;
 			b->pause = le(p, 2);
@@ -377,7 +454,7 @@ static bool readTzx(struct ArqTape* t) {
 		}
 		at += whole;
 	}
-	return arqTapePlays(t, 0) < t->count;
+	return followCalls(t) && arqTapePlays(t, 0) < t->count;
 }
 
 // Commodore's .tap: a byte a wave, in units of 8 clocks, and a 0 before a longer one's clocks in three bytes. In the first
