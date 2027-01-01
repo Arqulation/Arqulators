@@ -1433,7 +1433,31 @@ static bool x86jConditionOf_(unsigned c, struct X86jTest* t) {
 			*t = what == BE ? x86jZero_(J_EQ, x86jRegister_(f->r, J_T1)) : x86jZero_(what == L ? J_LT : J_LE, x86jRegister_(x86jUp_(f->r, n, J_T1), J_T1));
 			return true;
 		}
-		if (what == B && f->count && f->count <= 8 * n && f->kind != J_CARRIED && f->kind != J_BORROWED) {
+		if (f->kind == J_CARRIED || f->kind == J_BORROWED) {
+			// The carry is what two of the three top bits are: A's, B's and the result's the other way round, or with a borrow A's the other way round
+			struct X86jPlace const a = f->a, b = f->b, r = f->r;
+			if (what != B || a.how != J_REG || b.how == J_NONE || r.how != J_REG || a.reg == J_S || r.reg == J_S || (b.how == J_REG && b.reg == J_S)) {
+				return false;
+			}
+			bool const adds = f->kind == J_CARRIED;
+			int const plain = adds ? a.reg : r.reg;
+			jNot(J_T2, adds ? r.reg : a.reg);
+			if (b.how == J_CONST) {
+				jOp(b.value >> (8 * n - 1) & 1 ? J_OR : J_AND, J_T1, plain, J_T2);
+			} else {
+				jOp(J_OR, J_T1, plain, b.reg);
+				jOp(J_AND, J_T1, J_T1, J_T2);
+				jOp(J_AND, J_T2, plain, b.reg);
+				jOp(J_OR, J_T1, J_T1, J_T2);
+			}
+			jShiftI(J_SHR, J_T1, J_T1, 8 * n - 1);
+			if (n < 4) {
+				jAndI(J_T1, J_T1, 1);
+			}
+			*t = x86jZero_(J_NE, J_T1);
+			return true;
+		}
+		if (what == B && f->count && f->count <= 8 * n) {
 			unsigned const bit = f->kind == J_SHLED ? 8 * n - f->count : f->count - 1u;
 			int const a = x86jRegister_(f->a, J_T1);
 			jShiftI(J_SHR, J_T1, a, bit);
