@@ -106,6 +106,9 @@ bool arqTapeByte(const struct ArqTape* tape, struct ArqTapeAt* at, uint8_t* byte
 // How many samples a tape of them has, and the level of one (0 past its end).
 uint32_t arqTapeSamples(const struct ArqTape* tape);
 bool arqTapeSample(const struct ArqTape* tape, uint32_t which);
+// For a machine that plays pulses: turns a tape of samples into a block of them for each part, with the silence after it.
+// False, and the tape is of no use, when there's nothing on it. Any other tape stays as it is.
+bool arqTapeToPulses(struct ArqTape* tape);
 // The next block from one on that plays something, or tape->count. A jump ahead is followed; one back is passed over, as a
 // tape of several programs has one after each, to its start, and the next program comes after it.
 uint32_t arqTapePlays(const struct ArqTape* tape, uint32_t block);

@@ -25,6 +25,7 @@ struct TapesGame {
 	// offered, and kept in the save folder as <game>.saved.t88, or .tap with that many samples a second. This puts it in instead of insert, from its start; tape is what's on it so far, NULL for nothing. When
 	// more has been recorded it's called again with grew, and the deck stays where it is, at the end. NULL for none.
 	void (*insertBlank)(struct ArqTapeRecord* record, struct ArqTape* tape, bool grew);
+	// 0 also makes pulses of a tape of samples, a .wav or Sharp's .tap (arqTapeToPulses); any other number leaves them as they are.
 	uint32_t sampleHz;
 };
 

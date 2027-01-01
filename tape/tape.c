@@ -799,6 +799,62 @@ static bool readWav(struct ArqTape* t) {
 	return false;
 }
 
+// Between two parts of a recording the level stays for longer than any pulse. What's too short to be a part is noise
+enum { GAP_PARTS = 5, PART_PULSES = 64 };
+
+bool arqTapeToPulses(struct ArqTape* t) {
+	if (!t->samples) {
+		return true;
+	}
+	uint32_t const count = arqTapeSamples(t), rate = t->hz;
+	uint32_t room = 0, first = 0;
+	uint64_t part = 0;  // what's left of a clock, so that the times add up
+	struct ArqTapeBlock* last = NULL;
+	t->count = 0;
+	struct ArqTapeBlock* const blocks = t->blocks;
+	struct ArqTapeBlock const all = blocks[0];
+	t->blocks = NULL;
+	bool good = true;
+	for (uint32_t i = 0; good && i < count;) {
+		bool const level = t->file[all.at + i / 8] << i % 8 & 0x80;
+		uint32_t const from = i;
+		while (i < count && (bool) (t->file[all.at + i / 8] << i % 8 & 0x80) == level) {
+			i++;
+		}
+		bool const gap = i - from >= rate / GAP_PARTS;
+		if (!gap) {
+			uint64_t const time = (uint64_t) (i - from) * ARQ_TAPE_HZ + part;
+			part = time % rate;
+			good = addPulse(t, level ? HIGH : LOW, time / rate);
+		}
+		if (gap || i == count) {
+			uint32_t const silence = gap ? (uint32_t) ((uint64_t) (i - from) * 1000 / rate) : 0;
+			if (t->pulseCount - first >= PART_PULSES) {
+				last = add(t, &room, ARQ_TAPE_DECODED, 0);
+				good &= last != NULL;
+				if (last) {
+					last->at = first;
+					last->size = t->pulseCount - first;
+					last->pause = silence;
+				}
+				first = t->pulseCount;
+			} else {
+				t->pulseCount = first;
+				if (last) {
+					last->pause += silence;
+				}
+			}
+		}
+	}
+	free(blocks);
+	free(t->file);
+	t->file = NULL;
+	t->size = 0;
+	t->hz = ARQ_TAPE_HZ;
+	t->samples = false;
+	return good && t->count;
+}
+
 // A .t88: tags of a number, a length and what's in them. Tones and bytes begin with when they start and how long they last
 enum { NEC_HZ = 4800, T88_HEADER = 24, T88_TIMES = 8, T88_DATA = 12 };
 enum { T88_END = 0, T88_SILENCE = 0x100, T88_BYTES, T88_SPACE, T88_MARK };

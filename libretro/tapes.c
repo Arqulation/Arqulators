@@ -43,7 +43,11 @@ static bool hasOne(const char* path, const char* extensions) {
 }
 
 static void add(const char* path, const uint8_t* data, size_t size) {
-	struct ArqTape* const tape = data && count < TAPES_MOST ? arqTapeOpen(data, size) : NULL;
+	struct ArqTape* tape = data && count < TAPES_MOST ? arqTapeOpen(data, size) : NULL;
+	if (tape && !how.sampleHz && !arqTapeToPulses(tape)) {
+		arqTapeClose(tape);
+		tape = NULL;
+	}
 	if (tape) {
 		const char* const inner = path_get_archive_delim(path);
 		snprintf(tapes[count].name, sizeof(tapes[count].name), "%s", path_basename(inner ? inner + 1 : path));

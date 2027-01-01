@@ -291,6 +291,30 @@ int main(void) {
 	check("its levels", arqTapeSample(s, 0) * 16 + arqTapeSample(s, 1) * 8 + arqTapeSample(s, 2) * 4 + arqTapeSample(s, 3) * 2 + arqTapeSample(s, 4), 25);
 	arqTapeClose(s);
 
+	// The same kind as pulses: two parts with a click between them, silence before, and a file cut short
+	enum { RATE = 8000, BEFORE = 3000, PART = 400, GAP = 2000 };
+	static uint8_t long_[44 + BEFORE + 2 * PART + 2 * GAP];
+	memcpy(long_, (const uint8_t[]) { 'R', 'I', 'F', 'F', 0, 0, 0, 0, 'W', 'A', 'V', 'E', 'f', 'm', 't', ' ', 16, 0, 0, 0, 1, 0, 1, 0, 0x40, 0x1F, 0, 0,
+		0, 0, 0, 0, 1, 0, 8, 0, 'd', 'a', 't', 'a', 0xFF, 0xFF, 0, 0 }, 44);
+	memset(long_ + 44, 128, sizeof(long_) - 44);
+	for (unsigned i = 0; i < PART; i++) {
+		long_[44 + BEFORE + i] = long_[44 + BEFORE + PART + 2 * GAP + i] = i / 2 & 1 ? 40 : 220;
+	}
+	long_[44 + BEFORE + PART + GAP] = 220;
+	s = arqTapeOpen(long_, sizeof(long_));
+	check("a recording's parts", s && arqTapeToPulses(s) && !s->samples && s->hz == ARQ_TAPE_HZ && s->count == 2, 1);
+	if (s && s->count == 2) {
+		check("the silence between them, over a click", s->blocks[0].pause >= 490 && s->blocks[0].pause <= 500, 1);
+		arqTapeSeek(&spot, 0);
+		check("a pulse of it", arqTapeNext(s, &spot, false, &lasts, &up) == ARQ_TAPE_PULSE && up && lasts == 2 * ARQ_TAPE_HZ / RATE, 1);
+		check("and the next", arqTapeNext(s, &spot, false, &lasts, &up) == ARQ_TAPE_PULSE && !up && lasts == 2 * ARQ_TAPE_HZ / RATE, 1);
+	}
+	arqTapeClose(s);
+	memset(long_ + 44, 128, sizeof(long_) - 44);
+	s = arqTapeOpen(long_, sizeof(long_));
+	check("a silent recording", s && !arqTapeToPulses(s), 1);
+	arqTapeClose(s);
+
 	// Spoilt images: an image of every block, some of its bytes changed and its end cut off
 	static const uint8_t whole[] = { TZX,
 		0x10, 1, 0, 2, 0, 0xFF, 1, 0x11, 9, 0, 9, 0, 9, 0, 5, 0, 6, 0, 4, 0, 8, 1, 0, 2, 0, 0, 3, 4, 0x24, 2, 0,

@@ -166,16 +166,17 @@ static void records(void) {
 	free(full);
 }
 
-// And one of samples, for a machine that asks for it
+// And one of samples, for a machine that asks for it: one that doesn't gets the tape as pulses
 static void samples(void) {
-	uint8_t game[44] = { 0x40, 0x1F };   // 8000 a second
+	uint8_t game[4 + 1000] = { 0x40, 0x1F };   // 8000 a second
+	memset(game + 4, 0xCC, sizeof(game) - 4);
 	put("s.tap", game, sizeof(game));
 	drop("s.saved.tap");
 	static struct TapesGame const without = { "tap", NULL, insert, insertBlank, 0 }, with = { "tap", NULL, insert, insertBlank, 16000 };
 	char path[4096];
 	name(path, "s.tap");
 	struct retro_game_info const info = { .path = path };
-	CHECK(tapesOpen(environment, &info, &without) && in && in->samples && !tapesRecordSize());
+	CHECK(tapesOpen(environment, &info, &without) && in && !in->samples && in->pulseCount && !tapesRecordSize());
 	CHECK(tapesOpen(environment, &info, &with) && tapesRecordSize() && insertAt(1) && recorder && !recorded && arqRecordHz(recorder) == 16000 && arqRecordEmpty(recorder));
 	size_t const size = tapesRecordSize();
 	uint8_t* const state = malloc(size);
