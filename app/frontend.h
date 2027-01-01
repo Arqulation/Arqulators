@@ -492,6 +492,13 @@ bool motionAvailable(int sensor);
 bool motionWant(int sensor, unsigned user, bool on);
 bool motionRead(int sensor, float out[3]);
 
+// The device's microphone and camera for the core (senses.c). cameraRun gives the core the camera's newest picture, if
+// there's a new one, before a frame; sensesEnd closes both with the game.
+bool microphoneInterface(struct retro_microphone_interface* to);
+bool cameraInterface(struct retro_camera_callback* to);
+void cameraRun(void);
+void sensesEnd(void);
+
 // The On-Screen Controls (touch.c): attached or detached as wanted when the controllers change, a
 // touch, and drawn over the game.
 void touchUpdate(void);

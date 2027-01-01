@@ -759,6 +759,10 @@ static bool environment(unsigned command, void* data) {
 		midiInterface(data);
 		midiUse(settings.midiOutput);
 		return true;
+	case RETRO_ENVIRONMENT_GET_MICROPHONE_INTERFACE:
+		return data && microphoneInterface(data);
+	case RETRO_ENVIRONMENT_GET_CAMERA_INTERFACE:
+		return data && cameraInterface(data);
 	case RETRO_ENVIRONMENT_GET_SENSOR_INTERFACE:
 		((struct retro_sensor_interface*) data)->set_sensor_state = setSensorState;
 		((struct retro_sensor_interface*) data)->get_sensor_input = getSensorInput;
@@ -1822,6 +1826,7 @@ void unloadGame(void) {
 	retro_unload_game();
 	hwStop();
 	retro_deinit();
+	sensesEnd();
 	app.hostsSave = false;
 	midiForget();
 	gameSettingsEnd();
@@ -2515,6 +2520,7 @@ void runFrames(void) {
 	mouseFrame[1] = (kept ? mouseFrame[1] : 0) + mouseMoved[1];
 	mouseMoved[0] = mouseMoved[1] = 0;
 	hwBegin();
+	cameraRun();
 	if (netRunning()) {
 		netFrame();
 	} else if (app.rewinding) {
