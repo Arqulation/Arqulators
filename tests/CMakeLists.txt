@@ -293,7 +293,10 @@ add_executable(m6522test m6522test.c)
 set_target_properties(m6522test PROPERTIES C_STANDARD 11)
 target_compile_options(m6522test PRIVATE -Wall -Wextra -O1)
 target_link_libraries(m6522test arqulators-m6522)
-add_test(NAME m6522 COMMAND m6522test 1 200000)
+# (Several seeds: a state that only some of them come to was missed with one)
+foreach(seed RANGE 1 8)
+	add_test(NAME m6522-${seed} COMMAND m6522test ${seed} 50000)
+endforeach()
 
 # The ARM CPU as an ARM60 (ARM_V3, with a FIQ line): multiply cycles, FIQs, and what it hasn't got.
 add_executable(armv3test armv3test.c)
