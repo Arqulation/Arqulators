@@ -27,6 +27,8 @@ struct Core {
 	const char* const* folders;
 	SDL_Scancode keys[24];
 	bool stickKeys;
+	// Whether the keys work while the keyboard types too.
+	bool keysTyping;
 	const char* buttons[24];
 	int buttonOrder[16];
 	// Bindings that aren't the usual ones, from the first button.
@@ -45,11 +47,13 @@ extern const struct Core* coreNow;
 // app-info.h's values that are the core's.
 #undef APP_ARCHIVED
 #undef APP_STICK_KEYS
+#undef APP_KEYS_TYPING
 #undef APP_HELP_SWAP
 #undef APP_WINDOW_WIDTH
 #undef APP_WINDOW_HEIGHT
 #define APP_ARCHIVED (coreNow->archived)
 #define APP_STICK_KEYS (coreNow->stickKeys)
+#define APP_KEYS_TYPING (coreNow->keysTyping)
 #define APP_HELP_SWAP (coreNow->helpSwap)
 #define APP_WINDOW_WIDTH (coreNow->width)
 #define APP_WINDOW_HEIGHT (coreNow->height)
