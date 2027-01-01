@@ -101,6 +101,8 @@ add_library(arqulators-v9938 INTERFACE)
 target_include_directories(arqulators-v9938 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/vdp/v9938)
 add_library(arqulators-vic2 INTERFACE)
 target_include_directories(arqulators-vic2 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/vdp/vic2)
+add_library(arqulators-vic INTERFACE)
+target_include_directories(arqulators-vic INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/vdp/vic)
 add_library(arqulators-tms9918 INTERFACE)
 target_include_directories(arqulators-tms9918 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/vdp/tms9918)
 
