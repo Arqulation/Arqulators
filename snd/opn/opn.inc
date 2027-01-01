@@ -54,6 +54,7 @@
 #ifndef ARQULATORS_OPN_TABLES
 #define ARQULATORS_OPN_TABLES
 enum { OPN_ATTACK, OPN_DECAY, OPN_SUSTAIN, OPN_RELEASE };
+enum { OPN_SILENCE = 0x1a00 };  // the level from which on an operator gives nothing
 static const uint8_t opnLfoDividers[8] = {108, 77, 71, 67, 62, 44, 8, 5};
 
 static const uint8_t opnVibratos[8][16] = {
@@ -156,12 +157,8 @@ static void OPN_NAME(UpdatePitch)(OPN_Y, OPN_C, OPN_O) {
 	OPN_NAME(UpdateEnvelope)(op);
 }
 
-static void OPN_NAME(UpdateKeyState)(OPN_Y, OPN_C, OPN_O) {
-	// The key register's line, or for one sample the CSM mode's.
-	uint8_t const key = op->keyLine | (y->csm && channel == &y->channels[2]);
-	if (op->keyOn == key) {
-		return;
-	}
+// (These parts, which few samples need, are kept out of the way of what each one does.)
+static __attribute__((noinline)) void OPN_NAME(UpdateKeyState)(OPN_Y, OPN_C, OPN_O, uint8_t key) {
 	op->keyOn = key;
 	if (op->keyOn) {
 		op->phase.value = 0;
@@ -181,10 +178,7 @@ static void OPN_NAME(UpdateKeyState)(OPN_Y, OPN_C, OPN_O) {
 	OPN_NAME(UpdateLevel)(y, channel, op);
 }
 
-static void OPN_NAME(RunEnvelope)(OPN_Y, OPN_C, OPN_O) {
-	if (y->envelope.clock & ((1 << op->envelope.divider) - 1)) {
-		return;
-	}
+static __attribute__((noinline)) void OPN_NAME(RunEnvelope)(OPN_Y, OPN_C, OPN_O) {
 	if (op->envelope.state == OPN_ATTACK && op->envelope.value == 0) {
 		op->envelope.state = OPN_DECAY;
 		OPN_NAME(UpdateEnvelope)(op);
@@ -212,12 +206,7 @@ static void OPN_NAME(RunEnvelope)(OPN_Y, OPN_C, OPN_O) {
 	OPN_NAME(UpdateLevel)(y, channel, op);
 }
 
-static void OPN_NAME(RunPhase)(OPN_Y, OPN_C, OPN_O) {
-	OPN_NAME(UpdateKeyState)(y, channel, op);
-	op->phase.value = (op->phase.value + op->phase.delta) & 0xfffff;
-	if (!(op->ssg.enable && op->envelope.value >= 0x200)) {
-		return;
-	}
+static __attribute__((noinline)) void OPN_NAME(RunSsg)(OPN_Y, OPN_C, OPN_O) {
 	if (!op->ssg.hold && !op->ssg.alternate) {
 		op->phase.value = 0;
 	}
@@ -429,7 +418,7 @@ static inline void OPN_NAME(Write)(OPN_Y, int offset, uint8_t data) {
 static inline int32_t OPN_NAME(Wave)(const struct OpnOperator* op, uint32_t modulation) {
 	int32_t x = (int32_t) ((modulation >> 1) + (op->phase.value >> 10));
 	int32_t y = opnSine[x & 0x3ff] + op->outputLevel;
-	return y < 0x1a00 ? opnPow2[y & 0x1ff] * 4 >> (y >> 9) : 0;  // a floor of -78 dB
+	return y < OPN_SILENCE ? opnPow2[y & 0x1ff] * 4 >> (y >> 9) : 0;  // a floor of -78 dB
 }
 
 static inline int32_t OPN_NAME(ClampBits)(int32_t x, int32_t limit) {
@@ -487,6 +476,7 @@ static inline void OPN_NAME(ClockWide)(OPN_Y, int32_t out[2]) {
 		}
 		OPN_C = &y->channels[c];
 		struct OpnOperator* op = channel->operators;
+		uint8_t const csm = y->csm && c == 2;
 		const int32_t modMask = -(1 << 1), sumMask = -(1 << 5), outMask = -(1 << 5);
 #define old(n) (op[n].prior & modMask)
 #define mod(n) (op[n].output & modMask)
@@ -502,15 +492,26 @@ static inline void OPN_NAME(ClockWide)(OPN_Y, int32_t out[2]) {
 			op[n].prior = op[n].output;
 		}
 		for (int n = 0; n < 4; ++n) {
-			OPN_NAME(RunPhase)(y, channel, &op[n]);
-			if (y->envelope.divider) {
-				continue;
+			// The key register's line, or for one sample the CSM mode's.
+			uint8_t const key = op[n].keyLine | csm;
+			if (__builtin_expect(op[n].keyOn != key, 0)) {
+				OPN_NAME(UpdateKeyState)(y, channel, &op[n], key);
 			}
-			OPN_NAME(RunEnvelope)(y, channel, &op[n]);
+			op[n].phase.value = (op[n].phase.value + op[n].phase.delta) & 0xfffff;
+			if (__builtin_expect(op[n].ssg.enable && op[n].envelope.value >= 0x200, 0)) {
+				OPN_NAME(RunSsg)(y, channel, &op[n]);
+			}
+			if (!y->envelope.divider && !(y->envelope.clock & ((1 << op[n].envelope.divider) - 1))) {
+				OPN_NAME(RunEnvelope)(y, channel, &op[n]);
+			}
 		}
 
-		int32_t feedback = modMask & ((op[0].prior + op[0].priorBuffer) >> (9 - channel->feedback));
 		int32_t accumulator = 0;
+		if (op[0].outputLevel >= OPN_SILENCE && op[1].outputLevel >= OPN_SILENCE && op[2].outputLevel >= OPN_SILENCE && op[3].outputLevel >= OPN_SILENCE) {
+			op[0].output = op[1].output = op[2].output = op[3].output = 0;  // whatever modulates them
+			goto made;
+		}
+		int32_t feedback = modMask & ((op[0].prior + op[0].priorBuffer) >> (9 - channel->feedback));
 		op[0].output = (int16_t) OPN_NAME(Wave)(&op[0], (uint32_t) (feedback * (channel->feedback > 0)));
 
 		// The operators run in the order 0-2-1-3, so one's new output isn't there for the next.
@@ -564,6 +565,7 @@ static inline void OPN_NAME(ClockWide)(OPN_Y, int32_t out[2]) {
 			accumulator += out(0) + out(1) + out(2) + out(3);
 			break;
 		}
+	made:;
 #undef old
 #undef mod
 #undef out

@@ -7,17 +7,19 @@ set(APP_ACCENT Yellow)
 set(APP_JAVA_PACKAGE org.arq_3do.app)
 set(APP_JAVA_CLASS Arq_3do)
 # Its version, and how it's built: the CMake option that turns it on, and its target.
-set(APP_VERSION 0.1)
+set(APP_VERSION 1.0.1)
 set(APP_BUILD_OPTION ARQ_3DO_APP)
 set(APP_BUILD_TARGET arq_3do-app)
+# Licenses that go with every download: the Japanese characters in the BIOS.
+set(APP_LICENSES src/bios/kanji/OFL.txt)
 # For the desktop: what it is, and the files it opens.
 set(APP_COMMENT "3DO Interactive Multiplayer emulator")
 set(APP_MIME application/x-cd-image)
 # The console's screen: the window is a multiple of it before a game says its own.
 set(APP_WINDOW 320 240)
 # The game list's files (archives too), and what's looked for inside an archive.
-set(APP_EXTENSIONS chd cue iso m3u zip 7z)
-set(APP_ARCHIVED cue iso)
+set(APP_EXTENSIONS cue chd ccd iso mds ecm m3u zip 7z)
+set(APP_ARCHIVED cue chd ccd iso mds ecm m3u)
 # The systems: each one's key (its folder setting is <key>_folder), name, and the folder names it's
 # found by in the Games folder (its key and these, any case).
 set(APP_SYSTEMS 3do)

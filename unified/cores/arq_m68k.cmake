@@ -16,8 +16,8 @@ set(APP_MIME application/zip)
 # The console's screen: the window is a multiple of it before a game says its own.
 set(APP_WINDOW 376 288)
 # The game list's files (archives too), and what's looked for inside an archive.
-set(APP_EXTENSIONS adf ipf st dim xdf hdm 2hd d88 hdf cue chd ccd iso mds zip 7z)
-set(APP_ARCHIVED adf ipf st dim xdf hdm 2hd d88 hdf)
+set(APP_EXTENSIONS adf ipf st msa dim xdf hdm 2hd d88 hdf lha cue chd ccd iso mds ecm m3u zip 7z)
+set(APP_ARCHIVED adf ipf st msa dim xdf hdm 2hd d88 hdf lha)
 # The systems: each one's key (its folder setting is <key>_folder), name, and the folder names it's
 # found by in the Games folder (its key and these, any case).
 set(APP_SYSTEMS amiga cdtv cd32 atarist x68000)
