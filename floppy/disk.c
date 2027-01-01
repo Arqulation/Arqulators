@@ -507,6 +507,25 @@ static size_t cpcBlock(const struct ArqDisk* d, unsigned track, size_t* size) {
 	return at;
 }
 
+// How many cells a turn of the track had, for one that holds more than a turn usually does. Some images end in a table of it: for each
+// track its length in bytes, then where each of its sectors starts.
+static uint32_t cpcTurn(const struct ArqDisk* d, unsigned track) {
+	unsigned const tracks = d->extended ? d->file[0x30] * d->file[0x31] : 0;
+	size_t at = 0x100, entry = 15;
+	for (unsigned i = 0; i < tracks && 0x34 + i < 0x100; i++) {
+		size_t const size = (size_t) d->file[0x34 + i] << 8;
+		if (i < track) {
+			entry += 2 + (size && at + 0x16 <= d->size ? 2 * d->file[at + 0x15] : 0);
+		}
+		at += size;
+	}
+	if (track >= tracks || at + entry + 2 > d->size || memcmp(d->file + at, "Offset-Info\r\n", 13)) {
+		return CELLS;
+	}
+	uint32_t const cells = get16(d->file + at + entry) * 16u;
+	return cells > CELLS && cells < CELLS + CELLS / 16 ? cells : CELLS;
+}
+
 static bool cpcTrack(struct ArqDisk* d, struct ArqDiskTrack* t, unsigned cylinder, unsigned head) {
 	size_t size = 0;
 	size_t const at = cpcBlock(d, cylinder * d->heads + head, &size);
@@ -554,7 +573,8 @@ static bool cpcTrack(struct ArqDisk* d, struct ArqDiskTrack* t, unsigned cylinde
 		const uint8_t* const e = block + 0x18 + 8 * i;
 		s[i].noise = s[i].data && s[i].copies == 1 && s[i].size == 512 && e[3] == 2 && (e[4] & 0x20) && (e[5] & 0x20);
 	}
-	return ibmTrack(t, s, count, block[0x16], CELLS);
+	bool const fits = trackCells(s, count, 24) + 16 * 10 <= CELLS;
+	return ibmTrack(t, s, count, block[0x16], fits ? CELLS : cpcTurn(d, cylinder * d->heads + head));
 }
 
 // --- .adf, the Amiga's
