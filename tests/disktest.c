@@ -345,7 +345,7 @@ static void manySectors(void) {
 // A sector with a wrong CRC and one reading: weak on track 0 where most are deleted, and otherwise the same each time
 static void speedlock(void) {
 	enum { SECTORS = 9, TRACK = 0x100 + SECTORS * 512, SIZE = 0x100 + 2 * TRACK };
-	for (int marked = 0; marked < 2; marked++) {
+	for (int marked = 0; marked < 3; marked++) {
 		uint8_t* const image = noise(SIZE);
 		memset(image, 0, 0x100);
 		memcpy(image, "EXTENDED CPC DSK File\r\nDisk-Info\r\n", 34);
@@ -361,13 +361,23 @@ static void speedlock(void) {
 				e[4] = i == 1 ? 0x20 : 0;
 				e[5] = i == 1 ? 0x20 : i > 2 && marked ? 0x40 : 0;
 			}
+			b[0x18 + 8 * 8 + 4] |= 0x20, b[0x18 + 8 * 8 + 5] |= 0x20;
+			if (marked == 2) {
+				memset(b + 0x100 + 512, 0xE5, 256);
+				memset(b + 0x100 + 512 + 290, 0x80, 40);
+			}
 		}
 		struct ArqDisk* const d = arqDiskOpen(image, SIZE);
 		for (unsigned t = 0; t < 2; t++) {
 			const struct ArqDiskTrack* const track = arqDiskTrack(d, t, 0);
 			struct Found const one = find(track, 2, 512, 1), two = find(track, 2, 512, 99);
 			check("a Speedlock sector differs", one.id && two.id && memcmp(one.bytes, two.bytes, 512) != 0, !t && marked);
+			if (marked == 2) {
+				check("but not in its runs of one byte", one.id && two.id && !memcmp(one.bytes, two.bytes, 256) && !memcmp(one.bytes + 290, two.bytes + 290, 40), 1);
+			}
 			check("the one before it doesn't", find(track, 1, 512, 1).dataGood && find(track, 1, 512, 99).dataGood, 1);
+			struct Found const last = find(track, 9, 512, 1), again = find(track, 9, 512, 99);
+			check("nor a deleted one with a wrong CRC", last.id && again.id && (!marked || !memcmp(last.bytes, again.bytes, 512)), 1);
 			check("nor the one after", find(track, 3, 512, 1).dataGood && find(track, 3, 512, 99).dataGood, 1);
 		}
 		arqDiskClose(d);
