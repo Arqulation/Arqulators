@@ -157,8 +157,12 @@ static char browserReselect[NAME_SIZE];
 // The game list: the folders, then the games, in browserPath, read once as the folder is entered.
 struct BrowserEntry {
 	char name[NAME_SIZE];
+	const char* title;   // appHooks.gameTitle's, or NULL
 	bool directory;
 };
+static const char* entryLabel(const struct BrowserEntry* entry) {
+	return entry->title ? entry->title : entry->name;
+}
 static struct BrowserEntry* browserEntries;
 static int browserCount, browserCapacity;
 // The folder browserEntries lists; emptied to read it again.
@@ -174,7 +178,7 @@ static int compareEntries(const void* a, const void* b) {
 	if ((x->name[0] == '.') != (y->name[0] == '.')) {
 		return x->name[0] == '.' ? 1 : -1;
 	}
-	return strcasecmp(x->name, y->name);
+	return strcasecmp(entryLabel(x), entryLabel(y));
 }
 
 // Room for count entries.
@@ -207,6 +211,7 @@ static void readBrowser(void) {
 	if (!strcmp(browserPath, ANDROID_STORAGE)) {
 		ensureEntries(1);
 		snprintf(browserEntries[browserCount].name, NAME_SIZE, "emulated/0");
+		browserEntries[browserCount].title = NULL;
 		browserEntries[browserCount++].directory = true;
 	}
 #endif
@@ -245,6 +250,7 @@ static void readBrowser(void) {
 			break;
 		}
 		snprintf(browserEntries[browserCount].name, NAME_SIZE, "%s", e->d_name);
+		browserEntries[browserCount].title = !directory && appHooks.gameTitle ? appHooks.gameTitle(e->d_name) : NULL;
 		browserEntries[browserCount++].directory = directory;
 	}
 	closedir(dir);
@@ -488,7 +494,7 @@ void browserMenu(void) {
 				browserReselect[0] = '\0';
 			}
 		} else {
-			addItem(browserEntries[i].name, browse, i);
+			addItem(entryLabel(&browserEntries[i]), browse, i);
 		}
 	}
 	browserReselect[0] = '\0';
@@ -539,7 +545,7 @@ static void selectEntry(int index) {
 
 // Folders, then games, by first letter.
 static int groupOf(int index) {
-	return browserEntries[index].directory * 256 + initialOf(browserEntries[index].name);
+	return browserEntries[index].directory * 256 + initialOf(entryLabel(&browserEntries[index]));
 }
 
 // Moves to the first game or folder of the next letter, or back to the start of this one or the one
@@ -590,7 +596,7 @@ void browserFind(char c) {
 		typed[length] = '\0';
 	}
 	for (int i = 0; i < browserCount; ++i) {
-		if (!strncasecmp(browserEntries[i].name, typed, length)) {
+		if (!strncasecmp(entryLabel(&browserEntries[i]), typed, length)) {
 			selectEntry(i);
 			return;
 		}
@@ -2663,7 +2669,8 @@ static void addRecent(int index) {
 		}
 		snprintf(folder, sizeof(folder), "%.*s", (int) (path + length - start), start);
 	}
-	addChoice(name, folder, recentChoose, index);
+	const char* const title = appHooks.gameTitle ? appHooks.gameTitle(name) : NULL;
+	addChoice(title ? title : name, folder, recentChoose, index);
 	asGame();
 }
 
@@ -2737,7 +2744,8 @@ static void gameTab(void) {
 		helpFor(loadGameHelp());
 		return;
 	}
-	addHeader(app.gameName);
+	const char* const title = appHooks.gameTitle ? appHooks.gameTitle(app.gameName) : NULL;
+	addHeader(title ? title : app.gameName);
 	asGame();
 	addItem("Resume", resume, 0);
 	helpFor("Back to the game.");

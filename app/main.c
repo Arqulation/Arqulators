@@ -2000,7 +2000,8 @@ static bool gameStarted(const char* path, const char* name, void* data, size_t s
 		undoForget();
 	}
 	char title[NAME_SIZE + 16];
-	snprintf(title, sizeof(title), APP_NAME " - %s", app.gameName);
+	const char* const called = appHooks.gameTitle ? appHooks.gameTitle(app.gameName) : NULL;
+	snprintf(title, sizeof(title), APP_NAME " - %s", called ? called : app.gameName);
 	SDL_SetWindowTitle(app.window, title);
 	return true;
 }

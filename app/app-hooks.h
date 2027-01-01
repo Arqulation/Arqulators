@@ -38,6 +38,10 @@ struct AppHooks {
 	// How many times larger the core makes its picture (its own effects); the window is sized for
 	// the console's screen.
 	float (*coreScale)(void);
+	// What a game is called, for a core whose files have short names: the title for a file's name (with
+	// its extension or without), a string that stays; NULL for the name itself. The lists show it and go
+	// by it; saves and states keep the file's name.
+	const char* (*gameTitle)(const char* file);
 	// A core option's value as the core reads it; NULL keeps the option's own.
 	const char* (*optionRead)(const struct Option* option);
 	// Whether a core option's row shows, given whether the core shows it.
