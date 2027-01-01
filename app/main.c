@@ -3419,6 +3419,8 @@ void appStop(void) {
 		SDL_CloseAudioDevice(audio);
 	}
 	midiClose();
+	// Android can keep the process and run main again in it: the menus' textures go with their device.
+	uiRecreateTextures();
 	drawStop();
 	SDL_Quit();
 }
