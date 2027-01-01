@@ -1277,6 +1277,10 @@ static inline __attribute__((always_inline)) void instructionROXR_E(struct M68kE
 }
 
 static inline __attribute__((always_inline)) void instructionRTE(void) {
+#ifdef M68K_SCC68070
+  m_rte070();
+  return;
+#endif
   if(m_supervisor()) {
     auto sr = m_pop(Word);
     m68k.r.pc = m_pop(Long);

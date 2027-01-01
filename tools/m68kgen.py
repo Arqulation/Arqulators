@@ -16,7 +16,9 @@ TEMPLATE_ARGS = {'read': 3, 'write': 2, 'ADD': 2, 'SUB': 2}
 # What ares's 68000 doesn't have, put at the start of an instruction behind a switch the machine defines.
 # M68K_SR_PRIVILEGED: MOVE from SR is privileged, as on the MC68010. Motorola's Programmer's Reference
 # Manual lists the MC68EC000 with it; its M68000 User's Manual says the MC68010 only.
-VARIANTS = {'MOVE_FROM_SR_E': '#ifdef M68K_SR_PRIVILEGED\n  if(!m_supervisor()) return;\n#endif\n'}
+# M68K_SCC68070: RTE reads the format word of the SCC68070's frames (m68k.inc's m_rte070).
+VARIANTS = {'MOVE_FROM_SR_E': '#ifdef M68K_SR_PRIVILEGED\n  if(!m_supervisor()) return;\n#endif\n',
+            'RTE': '#ifdef M68K_SCC68070\n  m_rte070();\n  return;\n#endif\n'}
 
 
 def params_of(text):

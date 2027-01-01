@@ -50,6 +50,12 @@ target_compile_definitions(m68kfuzz-split PRIVATE M68K_SPLIT)
 add_test(NAME m68k COMMAND m68kfuzz 1 1000000)
 add_test(NAME m68k-split COMMAND m68kfuzz-split 1 1000000)
 set_tests_properties(m68k m68k-split PROPERTIES PASS_REGULAR_EXPRESSION "${M68K_RESULT}")
+# The same core as the SCC68070: its exception frames and RTE
+add_executable(m68070test m68070test.c)
+set_target_properties(m68070test PROPERTIES C_STANDARD 11)
+target_compile_options(m68070test PRIVATE -Wall -Wextra -O1)
+target_link_libraries(m68070test arqulators-m68k)
+add_test(NAME m68070 COMMAND m68070test)
 
 # The 68EC020 (cpu/m68020) the same way, and its clocks beside the manual's tables (tests/m68020test.c).
 add_executable(m68020fuzz m68020fuzz.c)
