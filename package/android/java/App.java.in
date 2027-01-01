@@ -51,6 +51,13 @@ public class @APP_JAVA_CLASS@ extends SDLActivity {
 		}
 	}
 
+	// What a start gives main: the unified app's core and game, when it starts itself again.
+	@Override
+	protected String[] getArguments() {
+		String[] given = getIntent().getStringArrayExtra("arguments");
+		return given != null ? given : super.getArguments();
+	}
+
 	private static void hideBars(View view) {
 		WindowInsetsController bars = view.getWindowInsetsController();
 		if (bars != null) {

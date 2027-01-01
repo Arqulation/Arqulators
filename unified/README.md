@@ -25,6 +25,9 @@ release or, while it has none, its nightly build. Unpack it and start the AppIma
 from the `emulators` folder beside it, without going online. **Download All**, on the Emulators page, gets
 the same file.
 
+`Arqulators-arm64.apk` is the app for 64-bit ARM Android 7 and later. It downloads its emulators in the same
+way. Where an emulator's release has no build for Android yet, its page offers the nightly.
+
 ## Where things are
 
 | | |
@@ -33,6 +36,9 @@ the same file.
 | `~/.config/arqulators` | The app's settings, and each emulator's options and controls |
 | `~/.local/share/<emulator>` | Each emulator's saves, states, screenshots and cheats: the same folders its own app uses, so a game's save is there in both |
 
+On Android the emulators and the RetroAchievements login are in the app's own storage, and the rest is in
+`arqulators` and each emulator's folder at the top of the shared storage.
+
 ## Building
 
 ```
@@ -40,6 +46,8 @@ cmake -S unified -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build
 package/appimage/build.sh . && package/appimage/package.sh .
 ```
+
+`package/android/build.sh unified` makes the APK, in `unified/build-android`.
 
 `pack.sh build-appimage` makes the tars from those AppImages and the emulators' published builds.
 
@@ -50,4 +58,3 @@ package/appimage/build.sh . && package/appimage/package.sh .
 
 - Netplay, and what an emulator's own app adds to its core: arqGBA's LCD effects, arqSNES's NTSC and
   PAL filter on the GPU, arqNDS's second display and input movies.
-- Android, which can't start the app again the way Linux does.

@@ -40,8 +40,8 @@
 #define CORE_ARCH "x86_64"
 #endif
 
-// The architectures with an AppImage have a pack.
-#if defined(__linux__) && !defined(__ANDROID__) && (defined(__x86_64__) || defined(__aarch64__))
+// The architectures with an AppImage have a pack, and 64-bit ARM Android.
+#if defined(__linux__) && (defined(__aarch64__) || (defined(__x86_64__) && !defined(__ANDROID__)))
 #define PACK APP_NAME "-" CORE_ARCH ".tar"
 #define PACK_RELEASE "https://api.github.com/repos/Arqulation/Arqulators/releases/tags/nightly"
 #endif
@@ -81,7 +81,7 @@ static SDL_atomic_t jobAt;
 static int jobsDone;
 static char problem[160];
 
-// The cores GitHub said have no release yet, whose pages offer the nightly alone.
+// The cores GitHub said have no release yet, or none for this device, whose pages offer the nightly alone.
 static SDL_atomic_t unreleased[CORES_MAX];
 
 // The core whose page is shown, and the game waiting for it.
@@ -213,7 +213,11 @@ static bool ask(const struct Core* core, int channel, struct Build* build, char*
 	build->channel = channel;
 	bool const found = findBuild(json, core, build, url, urlSize);
 	free(json);
-	return found || fail(channel == NIGHTLY ? "its nightly has no build for this device" : "its release has no build for this device", core);
+	if (!found && channel == STABLE) {
+		// Its page offers the nightly alone, as for one with no release.
+		SDL_AtomicSet(&unreleased[indexOf(core)], 1);
+	}
+	return found || fail(channel == NIGHTLY ? "its nightly has no build for this device" : "its release has no build for this device. Try the nightly", core);
 }
 
 // Downloads a build's file, and checks it's the one GitHub lists.
@@ -246,7 +250,13 @@ static bool install(const struct Core* core, const struct Build* build, const ch
 	corePath(fresh, sizeof(fresh), core, ".new");
 	void* data = NULL;
 	int64_t length = 0;
-	snprintf(inside, sizeof(inside), "%s#%s_libretro.so", zip, core->id);
+	// Android's has the ending RetroArch looks for there.
+#ifdef __ANDROID__
+#define CORE_END "_android.so"
+#else
+#define CORE_END ".so"
+#endif
+	snprintf(inside, sizeof(inside), "%s#%s_libretro" CORE_END, zip, core->id);
 	bool const read = file_archive_compressed_read(inside, &data, NULL, &length) && data && length > 4 && !memcmp(data, "\177ELF", 4);
 	if (!read) {
 		free(data);

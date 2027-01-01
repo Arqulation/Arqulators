@@ -8,8 +8,8 @@
 # build.sh [emulator]: builds build-android/<name>-arm64.apk in the emulator's folder (by default the
 # one this is a submodule of): SDL2 and its standalone app with the core for arm64-v8a with the NDK,
 # then SDL's Java and the app's, packed and signed with the Android SDK's tools, without Gradle. The
-# icon is the emulator's app/android-res; the licenses of the app's fonts and those app.cmake lists are
-# in assets/licenses. ANDROID_NDK and ANDROID_HOME say where they are;
+# icon is the emulator's app/android-res, and app/android-java may have more of its Java; the licenses of
+# the app's fonts and those app.cmake lists are in assets/licenses. ANDROID_NDK and ANDROID_HOME say where they are;
 # SDL2_SOURCE, SDL2's source, else its release is downloaded. The signing key is kept in
 # ~/.android/<id>.keystore (or KEYSTORE), so each build installs over the last.
 set -e
@@ -57,6 +57,9 @@ describe -DIN="$here/java/Start.java.in" -DOUT="$out/java/$APP_JAVA_PATH/Start.j
 describe -DIN="$here/java/Http.java.in" -DOUT="$out/java/$APP_JAVA_PATH/Http.java"
 describe -DIN="$here/java/Second.java.in" -DOUT="$out/java/$APP_JAVA_PATH/Second.java"
 describe -DIN="$here/java/App.java.in" -DOUT="$out/java/$APP_JAVA_PATH/$APP_JAVA_CLASS.java"
+for file in "$root"/app/android-java/*.java.in; do
+	[ ! -f "$file" ] || describe -DIN="$file" -DOUT="$out/java/$APP_JAVA_PATH/$(basename "$file" .in)"
+done
 describe -DIN="$here/AndroidManifest.xml.in" -DOUT="$out/AndroidManifest.xml"
 javac -nowarn --release 8 -classpath "$platform" -d "$out/classes" \
 	$(find "$SDL2_SOURCE/android-project/app/src/main/java" "$out/java" -name '*.java') 2> "$out/javac.log" || { cat "$out/javac.log"; exit 1; }

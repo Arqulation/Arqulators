@@ -12,6 +12,14 @@ set(APP_WORDMARK ARQULATORS)
 set(APP_ACCENT White)
 set(APP_JAVA_PACKAGE org.arqulators.app)
 set(APP_JAVA_CLASS Arqulators)
+# What starts the app again with another core (app/android-java/Again.java.in), in a process of its own.
+set(APP_ANDROID_ACTIVITIES "
+        <activity android:name=\"org.arqulators.app.Again\"
+            android:exported=\"false\"
+            android:process=\":again\"
+            android:excludeFromRecents=\"true\"
+            android:noHistory=\"true\"
+            android:theme=\"@android:style/Theme.Translucent.NoTitleBar\" />")
 set(APP_VERSION 0.1)
 set(APP_BUILD_OPTION ARQULATORS_UNIFIED)
 set(APP_BUILD_TARGET arqulators-app)

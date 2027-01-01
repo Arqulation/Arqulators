@@ -23,6 +23,9 @@
 #include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#ifdef __ANDROID__
+#include <jni.h>
+#endif
 
 // The names app.cmake gives controller bindings, as settings.c has them.
 enum {
@@ -353,16 +356,20 @@ static int coresOf(const char* path, const struct Core* found[CORES_MAX]) {
 	return count;
 }
 
+#ifndef __ANDROID__
 // The files open as the app started stay open when it starts again: an AppImage's own keeps it mounted.
 static bool openAtStart[1024];
+#endif
 
 // The core that --core named, for a game that others open too.
 static const struct Core* asked;
 
 void coreStart(int argc, char** argv) {
+#ifndef __ANDROID__
 	for (int i = 0; i < 1024; ++i) {
 		openAtStart[i] = fcntl(i, F_GETFD) != -1;
 	}
+#endif
 	const struct Core* which = NULL;
 	for (int i = 1; i < argc; ++i) {
 		if (!strcmp(argv[i], "--core") && i + 1 < argc) {
@@ -383,10 +390,39 @@ void coreStart(int argc, char** argv) {
 	if (which && coreOpen(which)) {
 		unsetenv("ARQULATORS_TRIED");
 	}
+#ifdef __ANDROID__
+	// A new process there, so the environment doesn't come with it.
+	else if (asked) {
+		setenv("ARQULATORS_TRIED", asked->id, 1);
+	}
+#endif
 	coreHooksStart();
 }
 
 // The app again, with the core and its game.
+#ifdef __ANDROID__
+// Android keeps an app's program to itself, so Again.java ends this process and starts another.
+static void startAgain(const struct Core* which, const char* path) {
+	JNIEnv* const env = SDL_AndroidGetJNIEnv();
+	jclass const again = env ? (*env)->FindClass(env, APP_JAVA_PATH "/Again") : NULL;
+	jmethodID const start = again ? (*env)->GetStaticMethodID(env, again, "start", "(Ljava/lang/String;Ljava/lang/String;)V") : NULL;
+	jstring const core = start ? (*env)->NewStringUTF(env, which->id) : NULL;
+	jstring const game = core ? (*env)->NewStringUTF(env, path) : NULL;
+	if (!game) {
+		if (env && (*env)->ExceptionCheck(env)) {
+			(*env)->ExceptionClear(env);
+		}
+		osd("Can't start %s", which->name);
+		return;
+	}
+	appStop();
+	(*env)->CallStaticVoidMethod(env, again, start, core, game);
+	if (!(*env)->ExceptionCheck(env)) {
+		SDL_Delay(10000);
+	}
+	_exit(1);
+}
+#else
 static void startAgain(const struct Core* which, const char* path) {
 	char self[PATH_SIZE], game[PATH_SIZE];
 	ssize_t const length = readlink("/proc/self/exe", self, sizeof(self) - 1);
@@ -406,6 +442,7 @@ static void startAgain(const struct Core* which, const char* path) {
 	fprintf(stderr, APP_ID ": %s: %s\n", self, strerror(errno));
 	exit(1);
 }
+#endif
 
 bool coreForGame(const char* path) {
 	const struct Core* found[CORES_MAX];

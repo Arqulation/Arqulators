@@ -65,6 +65,25 @@ jobs:
             exit 1
           fi
           ls -l "$GITHUB_WORKSPACE"/build-appimage/*.AppImage
+      # The APK, once the repository has its signing key: one signed with another wouldn't install over it.
+      - if: steps.decide.outputs.build == 'true'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - if: steps.decide.outputs.build == 'true'
+        env:
+          KEYSTORE_BASE64: ${{ secrets.APK_KEYSTORE }}
+        run: |
+          set -euo pipefail
+          if [ -z "$KEYSTORE_BASE64" ]; then
+            echo "::notice::no APK: the repository has no APK_KEYSTORE secret"
+            exit 0
+          fi
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "cmdline-tools;latest" "ndk;27.2.12479018" "build-tools;34.0.0" "platforms;android-34" > /dev/null || true
+          echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/app.keystore"
+          KEYSTORE="$RUNNER_TEMP/app.keystore" ANDROID_NDK="$ANDROID_HOME/ndk/27.2.12479018" package/android/build.sh unified
+          cp unified/build-android/Arqulators-arm64.apk build-appimage/
       # With every emulator: the app as it was published, when it's unchanged.
       - id: pack
         env:
@@ -91,6 +110,7 @@ jobs:
           name: arqulators
           path: |
             build-appimage/*.AppImage
+            build-appimage/*.apk
             build-appimage/*.tar
             build-appimage/emulators.txt
       - if: steps.pack.outputs.publish == 'true' && (github.event_name == 'schedule' || inputs.publish)
@@ -98,12 +118,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          files="build-appimage/*.AppImage build-appimage/*.tar build-appimage/emulators.txt"
+          files=$(ls build-appimage/*.AppImage build-appimage/*.apk build-appimage/*.tar build-appimage/emulators.txt 2> /dev/null || true)
           short=$(git rev-parse --short "$GITHUB_SHA")
           {
             echo "One app for every emulator, for x86-64 and 64-bit ARM Linux."
             echo
             echo "- **Arqulators-x86_64.tar** (PC) and **Arqulators-aarch64.tar** (64-bit ARM): the app with every emulator. Unpack it and start the AppImage in it."
+            if [ -f build-appimage/Arqulators-arm64.apk ] || gh release view nightly --json assets --jq '.assets[].name' 2> /dev/null | grep -qx Arqulators-arm64.apk; then
+              echo "- **Arqulators-arm64.apk** is the app for 64-bit ARM Android. It gets its emulators from the Emulators page; **Arqulators-android-arm64-v8a.tar** is what its Download All fetches."
+            fi
             echo "- **The AppImage alone** has no emulator in it: it downloads the ones you choose, or all of them, from the Emulators page."
             echo
             echo "| Emulator | In the tar |"

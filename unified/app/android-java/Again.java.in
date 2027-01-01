@@ -1,0 +1,43 @@
+// Copyright (c) 2026 Magnominus
+//
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Licensed under the GNU General Public License, version 2 or (at your option) any later version: see LICENSE.
+
+package @APP_JAVA_PACKAGE@;
+
+import android.app.Activity;
+import android.content.Intent;
+import android.os.Bundle;
+import android.os.Process;
+
+// Starts the app again with another core and its game, as app/unified/cores.c asks. A core stays in its
+// process for good, so the app needs a new one: this activity, in a process of its own, ends the app's and
+// starts it with the arguments for main.
+public class Again extends Activity {
+	// From the app's thread, once all is saved. The app then waits to be ended.
+	public static void start(String core, String game) {
+		Activity activity = @APP_JAVA_CLASS@.activity();
+		activity.startActivity(new Intent(activity, Again.class)
+			.putExtra("process", Process.myPid())
+			.putExtra("arguments", new String[] { "--core", core, game }));
+	}
+
+	@Override
+	protected void onCreate(Bundle state) {
+		super.onCreate(state);
+		// Made again by Android later, it has nothing left to do.
+		if (state == null) {
+			Process.killProcess(getIntent().getIntExtra("process", -1));
+			startActivity(new Intent(this, @APP_JAVA_CLASS@.class)
+				.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK)
+				.putExtra("arguments", getIntent().getStringArrayExtra("arguments")));
+		}
+		finish();
+	}
+
+	@Override
+	protected void onDestroy() {
+		super.onDestroy();
+		System.exit(0);
+	}
+}

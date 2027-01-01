@@ -48,5 +48,6 @@
             android:screenOrientation="fullUser"
             android:configChanges="layoutDirection|locale|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|keyboard|keyboardHidden|navigation"
             android:preferMinimalPostProcessing="true" />
+@APP_ANDROID_ACTIVITIES@
     </application>
 </manifest>
