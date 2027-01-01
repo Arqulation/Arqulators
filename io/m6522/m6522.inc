@@ -32,7 +32,7 @@
 // reloads from its latches as it times out, so N + 2 cycles a period, free-running or not. The shift register
 // under phase 2 puts each bit on CB2 two cycles after the one before (CB1 low a cycle, high a cycle),
 // the first two cycles after the access that starts it; its flag is set with CB1's eighth rise. Under
-// timer 2, each half of CB1's clock is T2's low-order latch plus 2 cycles.
+// timer 2, each half of CB1's clock is T2's low-order latch plus 2 cycles, from the timer's own time-outs.
 
 #ifndef M6522_PORT_A_IN
 #define M6522_PORT_A_IN(m) 0xFF
@@ -87,7 +87,7 @@ static inline uint8_t M6522_NAME(OutA)(const struct M6522* v) {
 
 static inline uint8_t M6522_NAME(OutB)(const struct M6522* v) {
 	uint8_t pb = (uint8_t) ((v->orb & v->ddrb) | ~v->ddrb);
-	if (v->acr & v->ddrb & 0x80) {
+	if (v->acr & 0x80) {
 		pb = (uint8_t) ((pb & 0x7F) | v->pb7 << 7);
 	}
 	return pb;
@@ -154,16 +154,23 @@ static inline bool M6522_NAME(Cb2Independent)(const struct M6522* v) {
 	return (v->pcr & 0xA0) == 0x20;
 }
 
-// A read or write of the shift register starts it: its own clock's 16 edges, or 8 bits of CB1's
-static inline void M6522_NAME(StartShift)(struct M6522* v) {
+// A read or write of the shift register starts it: its own clock's 16 edges, or 8 bits of CB1's. (With a clock of its own, one that comes
+// while eight bits are still on their way starts nothing: those go on, with the byte as it now is. But under phase 2 a write starts eight
+// again.) Under timer 2 the first edge comes, as
+// all do, two cycles after its low half has next run out
+static inline void M6522_NAME(StartShift)(struct M6522* v, bool write) {
 	unsigned const mode = M6522_NAME(SrMode)(v);
+	bool const phi2 = mode == M6522_SR_IN_PHI2 || mode == M6522_SR_OUT_PHI2;
+	if (M6522_NAME(SrClocked)(mode) && v->srEdges && !(write && phi2)) {
+		return;
+	}
 	v->cb1Out = 1;
-	if (mode == M6522_SR_IN_PHI2 || mode == M6522_SR_OUT_PHI2) {
+	if (phi2) {
 		v->srEdges = 16;
 		v->srWait = 2;
 	} else if (M6522_NAME(SrClocked)(mode)) {
 		v->srEdges = 16;
-		v->srWait = (uint16_t) (v->t2Latch + 2);
+		v->srWait = (uint16_t) ((v->t2Load == 2 ? v->t2Latch + 1 : (v->t2 & 0xFF)) + 3);
 	} else {
 		v->srEdges = mode == M6522_SR_OFF ? 0 : 8;
 	}
@@ -193,15 +200,27 @@ static inline void M6522_NAME(ShiftEdge)(struct M6522* v) {
 	v->srWait = (mode == M6522_SR_IN_PHI2 || mode == M6522_SR_OUT_PHI2) ? 1 : (uint16_t) (v->t2Latch + 2);
 }
 
+// Timer 2 clocks the shift register (modes 1, 4 and 5) with its low half, which goes back to its latch each time it has run out; the
+// high half counts those
+static inline bool M6522_NAME(T2Halves)(const struct M6522* v) {
+	unsigned const mode = M6522_NAME(SrMode)(v);
+	return !(v->acr & 0x20) && M6522_NAME(SrClocked)(mode) && mode != M6522_SR_IN_PHI2 && mode != M6522_SR_OUT_PHI2;
+}
+
 // Cycles until something happens that isn't only a count going down: a timer timing out that sets a
 // flag or reloads, a shift clock edge, a pulse ending. INT_MAX for none.
 static inline int M6522_NAME(NextEvent)(const struct M6522* v) {
 	int next = INT_MAX;
-	if ((v->acr & 0x40) || v->t1Armed) {
+	if (v->t1Armed) {
 		next = v->t1Load == 2 ? v->t1Latch + 2 : v->t1 + 1 + v->t1Load;
 	}
-	if (!(v->acr & 0x20) && v->t2Armed) {
-		int const t2 = v->t2 + 1 + v->t2Load;
+	if (M6522_NAME(T2Halves)(v)) {
+		// (Its low half's reload is an event too)
+		int const t2 = v->t2Load == 2 ? 1 : (v->t2 & 0xFF) + 1 + v->t2Load;
+		next = t2 < next ? t2 : next;
+	} else if (!(v->acr & 0x20) && v->t2Armed) {
+		// (A reload the shift register's mode left behind still comes, a cycle from now)
+		int const t2 = (v->t2Load == 2 ? (v->t2 & 0xFF00) | v->t2Latch : v->t2) + 1 + (v->t2Load != 0);
 		next = t2 < next ? t2 : next;
 	}
 	if (v->srEdges && M6522_NAME(SrClocked)(M6522_NAME(SrMode)(v)) && v->srWait < next) {
@@ -232,6 +251,7 @@ static inline void M6522_NAME(Advance)(struct M6522* v, int n) {
 	if (!(v->acr & 0x20)) {
 		d = (unsigned) n;
 		if (v->t2Load) {
+			v->t2 = v->t2Load == 2 ? (uint16_t) ((v->t2 & 0xFF00) | v->t2Latch) : v->t2;
 			v->t2Load = 0;
 			d--;
 		}
@@ -239,6 +259,16 @@ static inline void M6522_NAME(Advance)(struct M6522* v, int n) {
 	}
 	if (v->srEdges && M6522_NAME(SrClocked)(M6522_NAME(SrMode)(v))) {
 		v->srWait = (uint16_t) (v->srWait - n);
+	}
+}
+
+static inline void M6522_NAME(CountT2)(struct M6522* v) {
+	if (!(v->t2 & 0xFF) && M6522_NAME(T2Halves)(v)) {
+		v->t2Load = 2;
+	}
+	if (v->t2-- == 0 && v->t2Armed) {
+		M6522_NAME(Flag)(v, M6522_T2, 0);
+		v->t2Armed = 0;
 	}
 }
 
@@ -252,23 +282,22 @@ static void M6522_NAME(Cycle)(M6522_BUS* m, struct M6522* v, int at) {
 		// The latches go into the counter a cycle after, in both modes: the data sheet has the one-shot go on down, but
 		// the chip doesn't
 		v->t1Load = 2;
-		if (v->acr & 0x40) {
-			// Free-running: the flag each time, PB7 turned over
+		if (v->t1Armed) {
+			// The flag, and PB7 turned over: each time when free-running, once as a one-shot. One that has gone off stays quiet in
+			// either mode until its high-order counter is written again.
 			M6522_NAME(Flag)(v, M6522_T1, 0);
 			v->pb7 ^= 1;
-		} else if (v->t1Armed) {
-			// One-shot: the flag and PB7 high once
-			M6522_NAME(Flag)(v, M6522_T1, 0);
-			v->t1Armed = 0;
-			v->pb7 = 1;
+			v->t1Armed = (v->acr & 0x40) != 0;
 		}
 	}
 	if (!(v->acr & 0x20)) {
 		if (v->t2Load) {
+			if (v->t2Load == 2) {
+				v->t2 = (uint16_t) ((v->t2 & 0xFF00) | v->t2Latch);
+			}
 			v->t2Load = 0;
-		} else if (v->t2-- == 0 && v->t2Armed) {
-			M6522_NAME(Flag)(v, M6522_T2, 0);
-			v->t2Armed = 0;
+		} else {
+			M6522_NAME(CountT2)(v);
 		}
 	}
 	if (v->srEdges && M6522_NAME(SrClocked)(M6522_NAME(SrMode)(v)) && --v->srWait == 0) {
@@ -310,7 +339,7 @@ static __attribute__((unused)) uint8_t M6522_NAME(Read)(M6522_BUS* m, struct M65
 		// their latch) for inputs; CB1's flag cleared, CB2's unless independent
 		unsigned const in = (v->acr & 2) ? v->latchB : (unsigned) (M6522_PORT_B_IN(m));
 		value = (v->orb & v->ddrb) | (in & ~v->ddrb);
-		if (v->acr & v->ddrb & 0x80) {
+		if (v->acr & 0x80) {
 			value = (value & 0x7F) | (unsigned) v->pb7 << 7;
 		}
 		M6522_NAME(Flag)(v, 0, M6522_CB1 | (M6522_NAME(Cb2Independent)(v) ? 0 : M6522_CB2));
@@ -358,7 +387,7 @@ static __attribute__((unused)) uint8_t M6522_NAME(Read)(M6522_BUS* m, struct M65
 	case 10: // The shift register, its flag cleared and the shifting started
 		value = v->sr;
 		M6522_NAME(Flag)(v, 0, M6522_SR);
-		M6522_NAME(StartShift)(v);
+		M6522_NAME(StartShift)(v, false);
 		break;
 	case 11:
 		value = v->acr;
@@ -434,14 +463,26 @@ static __attribute__((unused)) void M6522_NAME(Write)(M6522_BUS* m, struct M6522
 	case 10:
 		v->sr = value;
 		M6522_NAME(Flag)(v, 0, M6522_SR);
-		M6522_NAME(StartShift)(v);
+		M6522_NAME(StartShift)(v, true);
 		break;
 	case 11: {
 		unsigned const was = M6522_NAME(SrMode)(v);
+		// Timer 2 sees which of cycles and pulses it's to count a cycle late
+		if (v->acr & ~value & 0x20) {
+			v->t2Load = 1;
+		} else if (~v->acr & value & 0x20) {
+			M6522_NAME(CountT2)(v);
+			v->t2Load = 0;
+		}
+		if (~v->acr & value & 0x80) {
+			// PB7 given to timer 1 starts high, whatever the timer did before
+			v->pb7 = 1;
+		}
 		v->acr = value;
 		unsigned const mode = M6522_NAME(SrMode)(v);
-		// A clock of its own stops when the mode no longer makes one; disabled, the flag is held at 0
-		if (mode != was && !M6522_NAME(SrClocked)(mode)) {
+		// A clock of its own stops when the mode no longer makes one, and waits for an access where the last had none; disabled, the flag is
+		// held at 0
+		if (mode != was && (!M6522_NAME(SrClocked)(mode) || !M6522_NAME(SrClocked)(was))) {
 			v->srEdges = 0;
 			v->cb1Out = 1;
 		}
@@ -590,17 +631,18 @@ static __attribute__((cold, unused)) void M6522_NAME(Power)(struct M6522* v) {
 // stays as it was
 static __attribute__((cold, unused)) void M6522_NAME(Loaded)(struct M6522* v) {
 	uint8_t* const bits[] = {
-		&v->t2Load, &v->t1Armed, &v->t2Armed, &v->pb7, &v->ca1, &v->ca2, &v->cb1, &v->cb2,
+		&v->t1Armed, &v->t2Armed, &v->pb7, &v->ca1, &v->ca2, &v->cb1, &v->cb2,
 		&v->ca2Hs, &v->cb2Hs, &v->ca2Pulse, &v->cb2Pulse, &v->cb1Out, &v->srOut,
 	};
 	for (unsigned i = 0; i < sizeof(bits) / sizeof(bits[0]); i++) {
 		*bits[i] &= 1;
 	}
 	v->t1Load = v->t1Load < 3 ? v->t1Load : 0;
+	v->t2Load = v->t2Load < 3 ? v->t2Load : 0;
 	if (v->srEdges > 16) {
 		v->srEdges = 0;
 	}
-	if (v->srEdges && M6522_NAME(SrClocked)(M6522_NAME(SrMode)(v)) && (v->srWait < 1 || v->srWait > 257)) {
+	if (v->srEdges && M6522_NAME(SrClocked)(M6522_NAME(SrMode)(v)) && (v->srWait < 1 || v->srWait > 259)) {
 		v->srWait = 1;
 	}
 	v->ier &= 0x7F;
@@ -611,8 +653,8 @@ static __attribute__((cold, unused)) void M6522_NAME(Loaded)(struct M6522* v) {
 // 1. A timer times out N + 2 cycles after its high-order counter is written (Figures 15 and 18 give
 //    N + 1.5; the flag is seen from the next whole cycle), and timer 1 free-running every N + 2 (Figure
 //    16). MAME's take N + 3 (its IFR_DELAY of 3), from the write and a period.
-// 2. PB7 is timer 1's output only with both ACR bit 7 and DDRB bit 7 set, as the data sheet says; MAME
-//    lets ACR bit 7 alone do it.
+// 2. PB7 is timer 1's output with ACR bit 7 alone, as measured on a 1541's (VICE's test programs via10 to via14),
+//    and as MAME has it; the data sheet asks for DDRB bit 7 too.
 // 3. Writing T1L-H clears timer 1's flag, as Figure 29 and the free-running mode's text say, and as MAME
 //    does.
 // 4. IRA reads the pins, outputs included (Figure 6): what the chip drives ANDed with what pulls from
@@ -634,6 +676,16 @@ static __attribute__((cold, unused)) void M6522_NAME(Loaded)(struct M6522* v) {
 //     as the data sheet's mode 0 text says. Shifting in under CB1 (mode 3) stops after 8 bits until the
 //     register is read or written again; shifting out under CB1 (mode 7) goes on, the flag set every 8
 //     (the data sheet's mode 3 and mode 7 texts).
+// 11. Measured on a 1541's (VICE's test programs via3 to via21): a timer 1 that has gone off stays quiet when made free-running, until its
+//     high-order counter is written; each time-out turns PB7 over in both modes; PB7 is high when ACR bit 7 gives it to the timer; timer 2
+//     sees ACR bit 5 a cycle late; and while it clocks the shift register its low half goes back to the latch each time it has run out,
+//     the high half counting those.
+// 12. A shift with a clock of its own isn't started again by an access before its end, and under timer 2 its first edge is at the timer's
+//     next time-out (the data sheet's page 2-40), not a latch's worth after the access: VICE's test program via_sr has what a VIC-20 read
+//     from the register every 7 cycles in each mode, and all of that is as here. A 1541 disk's loader writes it every 43 cycles, with 112
+//     to a shift, and takes what's in it in the end as a part of the key to its own code. That a write under phase 2 does start again is from
+//     games, not a measurement: a Vectrex one writes the 0 that turns its beam off 16 cycles after the byte before, a cycle ahead of that
+//     one's end, and the beam goes off. They don't tell whether only so late a write does. That one under mode 4 doesn't is assumed.
 
 #undef M6522_PORT_A_IN
 #undef M6522_PORT_B_IN

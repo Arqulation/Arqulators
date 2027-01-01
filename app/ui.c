@@ -2130,7 +2130,7 @@ static void drawMenu(int width, int height, int u) {
 	// The top menus' tabs: with a controller or keyboard, L and R or Q and E move between them; played
 	// by touch alone, the header's tabs are tapped instead.
 	if (inBrowser()) {
-		hints[count++] = (struct Hint) { "L R", false, "A-Z", "Letter", "Find", HINT_LETTER, HINT_LETTER };
+		hints[count++] = (struct Hint) { "L2 R2", false, "A-Z", "Letter", "Find", HINT_LETTER, HINT_LETTER };
 	} else if (depth == 1 && !touchOnly()) {
 		hints[count++] = (struct Hint) { "L R", false, "Q E", "Tabs", "Tabs", HINT_TABS, HINT_TABS };
 	}

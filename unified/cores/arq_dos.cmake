@@ -17,12 +17,14 @@ set(APP_MIME application/zip)
 set(APP_WINDOW 320 240)
 # The game list's files, and what's looked for inside an archive: nothing, since a zip's files belong
 # together and the core takes them all.
-set(APP_EXTENSIONS zip exe com bat)
+set(APP_EXTENSIONS zip 7z exe com bat img ima cue iso chd ccd mds ecm m3u d88 88d d98 98d fdi hdm fdd nfd hdi nhd)
 set(APP_ARCHIVED)
 # The systems: each one's key (its folder setting is <key>_folder), name, and the folder names it's
 # found by in the Games folder (its key and these, any case).
-set(APP_SYSTEMS dos)
+# (The core knows the PC-98's by the same names: inNecFolder in libretro/libretro.c)
+set(APP_SYSTEMS dos pc98)
 set(APP_SYSTEM_dos "DOS" pc msdos ms-dos "ms dos" "ibm pc")
+set(APP_SYSTEM_pc98 "PC-98" pc-98 "pc 98" pc9801 pc9821 "nec pc-98" "nec - pc-98")
 # The keyboard's default keys, as SDL names them (NONE for none), in libretro's order: B, Y, Select,
 # Start, Up, Down, Left, Right, A, X, L, R, L2, R2, L3, R3. APP_BUTTON_NAMES names them in the menus,
 # - for one the core doesn't use, and APP_BUTTON_ORDER lists them by libretro's numbers.
