@@ -76,7 +76,7 @@ static uint16_t crcOf(const uint8_t* bits, uint32_t n, uint32_t bytes) {
 
 struct Found {
 	bool id, idGood, data, dataGood, deleted;
-	uint8_t bytes[1024];
+	uint8_t bytes[8192];
 };
 
 // The first sector with a number, as a controller finds it
@@ -437,6 +437,137 @@ static void longSectors(void) {
 }
 
 static uint32_t putCrc(uint8_t* p, uint32_t n, const uint8_t* from, uint32_t size);
+
+// A .d88 whose long sector was read on through two whole ones and the third's start: they're as far apart as they were
+static void sectorsInside(void) {
+	enum { LONG = 1024, SHORT = 256, GAP = 31, HEADER = 0x2B0, COUNT = 20, SIZE = HEADER + 4 * (16 + LONG) + COUNT * (16 + SHORT) };
+	uint8_t* const image = calloc(1, SIZE);
+	static uint8_t turn[LONG + 1024];
+	memset(turn, 0x4E, sizeof(turn));
+	uint32_t n = 20;
+	for (int i = 1; i <= 3; i++) {
+		static const uint8_t id[4] = { 0xA1, 0xA1, 0xA1, 0xFE }, data[4] = { 0xA1, 0xA1, 0xA1, 0xFB };
+		uint8_t const number[4] = { 0, 0, (uint8_t) i, 1 };
+		memset(turn + n, 0, 12);
+		memcpy(turn + n + 12, id, 4);
+		memcpy(turn + n + 16, number, 4);
+		putCrc(turn, n + 20, turn + n + 15, 5);
+		memset(turn + n + 44, 0, 12);
+		memcpy(turn + n + 56, data, 4);
+		memset(turn + n + 60, 0x50 + i, SHORT);
+		n = putCrc(turn, n + 60 + SHORT, turn + n + 59, 1 + SHORT) + GAP;
+	}
+	uint32_t const whole = SIZE;
+	memcpy(image + 0x1C, &whole, 4);
+	image[0x20] = HEADER & 0xFF, image[0x21] = HEADER >> 8;
+	uint8_t* to = image + HEADER;
+	for (int i = 0; i < COUNT + 4; i++) {
+		bool const isLong = !i || i > COUNT;
+		uint8_t const head[16] = { 0, 0, (uint8_t) (isLong ? 0xF0 + i : i), isLong ? 3 : 1, COUNT + 4, 0, 0, 0, isLong ? 0xB0 : 0, 0, 0, 0, 0, 0, 0, isLong ? LONG >> 8 : SHORT >> 8 };
+		memcpy(to, head, 16);
+		if (i) {
+			memset(to + 16, 0x50 + i, isLong ? LONG : SHORT);
+		} else {
+			memcpy(to + 16, turn, LONG);
+		}
+		to += 16 + (isLong ? LONG : SHORT);
+	}
+	struct ArqDisk* const d = arqDiskOpen(image, SIZE);
+	struct Found const through = d ? find(arqDiskTrack(d, 0, 0), 0xF0, LONG, 1) : (struct Found) { 0 };
+	check("a long sector reads on through whole ones as it did", through.data && !memcmp(through.bytes, turn, LONG), 1);
+	if (d) {
+		arqDiskClose(d);
+	}
+	free(image);
+}
+
+// A .dsk with one sector that fills a track written longer than usual: it's whole if
+// the image says how long, or a gap's bytes after it show its end, and is cut if not
+static void longTurn(bool told, bool shown) {
+	enum { LENGTH = 6453, STORED = 6500, BLOCK = 0x100 + 0x1A00, SIZE = 0x100 + 2 * BLOCK + 15 + 8 };
+	uint8_t* const image = calloc(1, SIZE);
+	memcpy(image, "EXTENDED CPC DSK File\r\nDisk-Info\r\n", 34);
+	image[0x30] = 2, image[0x31] = 1, image[0x34] = image[0x35] = BLOCK >> 8;
+	for (int track = 0; track < 2; track++) {
+		uint8_t* const at = image + 0x100 + track * BLOCK;
+		memcpy(at, "Track-Info\r\n", 12);
+		uint8_t const head[16] = { (uint8_t) track, 0, 0, 0, 6, 1, 0x4E, 0xE5, (uint8_t) track, 0, 1, 6, 0x20, 0x20, STORED & 0xFF, STORED >> 8 };
+		memcpy(at + 0x10, head, 16);
+		for (int b = 0; b < STORED; b++) {
+			at[0x100 + b] = shown && b >= 6306 ? 0x4E : (uint8_t) (b * 7 + (b >> 8));
+		}
+	}
+	uint8_t* const table = image + 0x100 + 2 * BLOCK;
+	if (told) {
+		memcpy(table, "Offset-Info\r\n", 13);
+		for (int track = 0; track < 2; track++) {
+			table[15 + 4 * track] = LENGTH & 0xFF, table[16 + 4 * track] = LENGTH >> 8, table[17 + 4 * track] = 53;
+		}
+	}
+	struct ArqDisk* const d = arqDiskOpen(image, SIZE);
+	const struct ArqDiskTrack* const t = d ? arqDiskTrack(d, 1, 0) : NULL;
+	struct Found const f = t ? find(t, 1, 6304, 1) : (struct Found) { 0 };
+	check("a long track's cells", t && (told ? t->count == LENGTH * 16 : shown ? t->count > 100000 : t->count == 100000), 1);
+	check("its one sector's bytes", f.data && !memcmp(f.bytes, image + 0x100 + BLOCK + 0x100, 6304), told || shown);
+	if (d) {
+		arqDiskClose(d);
+	}
+	free(image);
+}
+
+// A .d88 whose track has a sector in single density before (or after) those in double: both kinds are read
+static void bothDensities(bool last) {
+	enum { HEADER = 0x2B0, SIZE = HEADER + 16 + 128 + 16 * (16 + 256) };
+	uint8_t* const image = calloc(1, SIZE);
+	uint32_t const whole = SIZE;
+	memcpy(image + 0x1C, &whole, 4);
+	image[0x20] = HEADER & 0xFF, image[0x21] = HEADER >> 8;
+	uint8_t* to = image + HEADER;
+	for (int i = 0; i < 17; i++) {
+		bool const single = i == (last ? 16 : 0);
+		int const number = last ? i + 1 : i, size = single ? 128 : 256;
+		uint8_t const head[16] = { 0, 0, (uint8_t) (single ? 0x40 : number), single ? 0 : 1, 17, 0, single ? 0x40 : 0, 0, 0, 0, 0, 0, 0, 0, (uint8_t) size, (uint8_t) (size >> 8) };
+		memcpy(to, head, 16);
+		memset(to + 16, single ? 0x3C : 0x60 + number, (size_t) size);
+		to += 16 + size;
+	}
+	struct ArqDisk* const d = arqDiskOpen(image, SIZE);
+	const struct ArqDiskTrack* const t = d ? arqDiskTrack(d, 0, 0) : NULL;
+	int good = 0;
+	for (int i = 1; t && i <= 16; i++) {
+		struct Found const f = find(t, (uint8_t) i, 256, 1);
+		good += f.idGood && f.dataGood && f.bytes[0] == 0x60 + i && f.bytes[255] == 0x60 + i;
+	}
+	check("double-density sectors beside a single-density one", good, 16);
+	// Single density's: every other cell, with its marks' own clocks
+	uint32_t count = 0;
+	uint8_t* const bits = t ? readBits(t, 1, &count) : NULL;
+	int ids = 0, data = 0;
+	for (uint32_t n = 0; t && n < t->count; n++) {
+		uint32_t v = 0;
+		for (uint32_t i = 0; i < 32; i++) {
+			v = i & 1 ? (bits[n + i] ? 0x10000 : v) : v << 1 | bits[n + i];
+		}
+		ids += v == 0xF57E;
+		if (v == 0xF56F) {
+			data++;
+			for (uint32_t b = 1; b <= 128; b++) {
+				uint8_t byte = 0;
+				for (uint32_t i = 0; i < 8; i++) {
+					byte = (uint8_t) (byte << 1 | bits[n + b * 32 + i * 4 + 2]);
+				}
+				data += byte == 0x3C;
+			}
+		}
+	}
+	check("the single-density one's ID", ids, 1);
+	check("and its data", data, 129);
+	free(bits);
+	if (d) {
+		arqDiskClose(d);
+	}
+	free(image);
+}
 
 // Sixteen short sectors whose IDs give longer and longer sizes, each read on through the next ones: their IDs are as far apart on
 // the track as they were
@@ -1198,6 +1329,12 @@ int main(void) {
 	oldSizes();
 	longSectors();
 	nestedSectors();
+	sectorsInside();
+	longTurn(true, false);
+	longTurn(false, true);
+	longTurn(false, false);
+	bothDensities(false);
+	bothDensities(true);
 	ipfDisk();
 	writes();
 	dmkDisk();

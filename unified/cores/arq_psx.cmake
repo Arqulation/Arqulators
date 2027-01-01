@@ -7,7 +7,7 @@ set(APP_ACCENT Gray)
 set(APP_JAVA_PACKAGE org.arq_psx.app)
 set(APP_JAVA_CLASS Arq_psx)
 # Its version, and how it's built: the CMake option that turns it on, and its target.
-set(APP_VERSION 1.4.2)
+set(APP_VERSION 1.4.3)
 set(APP_BUILD_OPTION ARQ_PSX_APP)
 set(APP_BUILD_TARGET arq_psx-app)
 # For the desktop: what it is, and the files it opens.
@@ -16,8 +16,8 @@ set(APP_MIME application/x-cue application/x-chd application/zip application/x-7
 # The console's screen: the window is a multiple of it before a game says its own.
 set(APP_WINDOW 320 240)
 # The game list's files (archives too), and what's looked for inside an archive.
-set(APP_EXTENSIONS cue chd ccd pbp ecm mds m3u exe zip 7z)
-set(APP_ARCHIVED cue chd ccd pbp ecm mds m3u)
+set(APP_EXTENSIONS cue chd ccd iso pbp ecm mds m3u exe zip 7z)
+set(APP_ARCHIVED cue chd ccd iso pbp ecm mds m3u)
 # The systems: each one's key (its folder setting is <key>_folder), name, and the folder names it's
 # found by in the Games folder (its key and these, any case).
 set(APP_SYSTEMS psx)
