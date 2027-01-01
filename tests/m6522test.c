@@ -93,6 +93,26 @@ static int timers(void) {
 	return 0;
 }
 
+// Shifting in under timer 2, 14 cycles a bit: writes 43 cycles apart find the first one's shift still on its way, twice, and it goes on with
+// the byte as it is then: two ones are left to come after the third write, and the fourth starts another eight
+static int shifts(void) {
+	struct Pins p = { 0 };
+	struct M6522 v;
+	memset(&v, 0, sizeof(v));
+	viaPower(&v);
+	viaWrite(&p, &v, 11, 1 << 2);
+	viaWrite(&p, &v, 8, 5);
+	viaWrite(&p, &v, 9, 0x40);
+	for (unsigned n = 0; n < 4; n++) {
+		viaWrite(&p, &v, 10, 0x69);
+		viaRun(&p, &v, n < 2 ? 43 : 2000);
+		if (n >= 2 && v.sr != (n == 2 ? 0xA7 : 0xFF)) {
+			return failed("a shift written to on its way", n);
+		}
+	}
+	return 0;
+}
+
 int main(int argc, char** argv) {
 	if (argc != 3) {
 		fprintf(stderr, "usage: m6522test <seed> <rounds>\n");
@@ -100,7 +120,7 @@ int main(int argc, char** argv) {
 	}
 	state = strtoull(argv[1], NULL, 10) * 0x9E3779B97F4A7C15ull | 1;
 	unsigned const rounds = (unsigned) strtoul(argv[2], NULL, 10);
-	if (timers()) {
+	if (timers() || shifts()) {
 		return 1;
 	}
 	struct Pins p[2] = { { 0 } };

@@ -32,7 +32,7 @@
 // reloads from its latches as it times out, so N + 2 cycles a period, free-running or not. The shift register
 // under phase 2 puts each bit on CB2 two cycles after the one before (CB1 low a cycle, high a cycle),
 // the first two cycles after the access that starts it; its flag is set with CB1's eighth rise. Under
-// timer 2, each half of CB1's clock is T2's low-order latch plus 2 cycles.
+// timer 2, each half of CB1's clock is T2's low-order latch plus 2 cycles, from the timer's own time-outs.
 
 #ifndef M6522_PORT_A_IN
 #define M6522_PORT_A_IN(m) 0xFF
@@ -154,16 +154,21 @@ static inline bool M6522_NAME(Cb2Independent)(const struct M6522* v) {
 	return (v->pcr & 0xA0) == 0x20;
 }
 
-// A read or write of the shift register starts it: its own clock's 16 edges, or 8 bits of CB1's
+// A read or write of the shift register starts it: its own clock's 16 edges, or 8 bits of CB1's. (With a clock of its own, one that comes
+// while eight bits are still on their way starts nothing: those go on, with the byte as it now is.) Under timer 2 the first edge comes, as
+// all do, two cycles after its low half has next run out
 static inline void M6522_NAME(StartShift)(struct M6522* v) {
 	unsigned const mode = M6522_NAME(SrMode)(v);
+	if (M6522_NAME(SrClocked)(mode) && v->srEdges) {
+		return;
+	}
 	v->cb1Out = 1;
 	if (mode == M6522_SR_IN_PHI2 || mode == M6522_SR_OUT_PHI2) {
 		v->srEdges = 16;
 		v->srWait = 2;
 	} else if (M6522_NAME(SrClocked)(mode)) {
 		v->srEdges = 16;
-		v->srWait = (uint16_t) (v->t2Latch + 2);
+		v->srWait = (uint16_t) ((v->t2Load == 2 ? v->t2Latch + 1 : (v->t2 & 0xFF)) + 3);
 	} else {
 		v->srEdges = mode == M6522_SR_OFF ? 0 : 8;
 	}
@@ -472,8 +477,9 @@ static __attribute__((unused)) void M6522_NAME(Write)(M6522_BUS* m, struct M6522
 		}
 		v->acr = value;
 		unsigned const mode = M6522_NAME(SrMode)(v);
-		// A clock of its own stops when the mode no longer makes one; disabled, the flag is held at 0
-		if (mode != was && !M6522_NAME(SrClocked)(mode)) {
+		// A clock of its own stops when the mode no longer makes one, and waits for an access where the last had none; disabled, the flag is
+		// held at 0
+		if (mode != was && (!M6522_NAME(SrClocked)(mode) || !M6522_NAME(SrClocked)(was))) {
 			v->srEdges = 0;
 			v->cb1Out = 1;
 		}
@@ -633,7 +639,7 @@ static __attribute__((cold, unused)) void M6522_NAME(Loaded)(struct M6522* v) {
 	if (v->srEdges > 16) {
 		v->srEdges = 0;
 	}
-	if (v->srEdges && M6522_NAME(SrClocked)(M6522_NAME(SrMode)(v)) && (v->srWait < 1 || v->srWait > 257)) {
+	if (v->srEdges && M6522_NAME(SrClocked)(M6522_NAME(SrMode)(v)) && (v->srWait < 1 || v->srWait > 259)) {
 		v->srWait = 1;
 	}
 	v->ier &= 0x7F;
@@ -671,6 +677,10 @@ static __attribute__((cold, unused)) void M6522_NAME(Loaded)(struct M6522* v) {
 //     high-order counter is written; each time-out turns PB7 over in both modes; PB7 is high when ACR bit 7 gives it to the timer; timer 2
 //     sees ACR bit 5 a cycle late; and while it clocks the shift register its low half goes back to the latch each time it has run out,
 //     the high half counting those.
+// 12. A shift with a clock of its own isn't started again by an access before its end, and under timer 2 its first edge is at the timer's
+//     next time-out (the data sheet's page 2-40), not a latch's worth after the access: VICE's test program via_sr has what a VIC-20 read
+//     from the register every 7 cycles in each mode, and all of that is as here. A 1541 disk's loader writes it every 43 cycles, with 112
+//     to a shift, and takes what's in it in the end as a part of the key to its own code.
 
 #undef M6522_PORT_A_IN
 #undef M6522_PORT_B_IN
