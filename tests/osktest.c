@@ -201,7 +201,9 @@ int main(int argc, char** argv) {
 	want("opened on the second page", held(OSK_PRESS), "1 "); toggle();
 	oskStartOn(-1); toggle();
 	want("opened where it was left", held(OSK_PRESS), "1 "); toggle();
+	want("its page", oskPage() < 0 ? "shut" : "open", "shut");
 	oskStartOn(0); toggle();
+	want("its page", oskPage() ? "another" : "first", "first");
 	want("opened on the first page", held(OSK_LEFT_PRESS), "S "); toggle();
 	oskStartOn(-1);
 	// Two thumbs on the buttons: the D-pad and L, the face buttons by their places and R

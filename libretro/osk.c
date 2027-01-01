@@ -58,6 +58,16 @@ void oskStartOn(int page) {
 	startsOn = page;
 }
 
+static bool firstOnL;
+
+void oskFirstOnL(bool on) {
+	firstOnL = on;
+}
+
+int oskPage(void) {
+	return s.open ? s.page : -1;
+}
+
 static bool isAtTop(void) {
 	return atTop != (s.moved != 0);
 }
@@ -1003,9 +1013,11 @@ static unsigned draw(uint16_t* frame, uint32_t* frame32, unsigned frameStride, u
 	}
 	x += textWidth(title, false) + 9;
 	bool const thumbs = twoHanded(page), swapped = shouldersSwapped(padThumbs && thumbs);
+	bool const closes = firstOnL && !page;
 	const char* const enter = pages[page]->enter ? "START:ENTER" : NULL;
 	const char* const buttons[] = {
-		thumbs ? (swapped ? "L R:TYPE" : "L2 R2:TYPE") : "A:TYPE", pageCount > 1 ? (swapped ? "L2 R2:PAGE" : "L R:PAGE") : NULL, "Y:HOLD", pages[page]->erase ? "X:DELETE" : NULL, enter,
+		thumbs ? (swapped ? "L R:TYPE" : "L2 R2:TYPE") : "A:TYPE", pageCount > 1 ? (swapped ? "L2 R2:PAGE" : closes ? "R:PAGE" : "L R:PAGE") : NULL, "Y:HOLD", pages[page]->erase ? "X:DELETE" : NULL,
+		closes ? "L:CLOSE" : enter,
 	};
 	const char* const byThumbs[] = {
 		swapped ? "L2 R2:TYPE" : "L R:TYPE", pageCount > 1 ? "START:PAGE" : enter, swapped ? "R:HOLD" : "R2:HOLD", pages[page]->erase ? (swapped ? "L:DELETE" : "L2:DELETE") : NULL, NULL,
