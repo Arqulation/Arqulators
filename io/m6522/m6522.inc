@@ -217,7 +217,8 @@ static inline int M6522_NAME(NextEvent)(const struct M6522* v) {
 		int const t2 = v->t2Load == 2 ? 1 : (v->t2 & 0xFF) + 1 + v->t2Load;
 		next = t2 < next ? t2 : next;
 	} else if (!(v->acr & 0x20) && v->t2Armed) {
-		int const t2 = v->t2 + 1 + (v->t2Load != 0);
+		// (A reload the shift register's mode left behind still comes, a cycle from now)
+		int const t2 = (v->t2Load == 2 ? (v->t2 & 0xFF00) | v->t2Latch : v->t2) + 1 + (v->t2Load != 0);
 		next = t2 < next ? t2 : next;
 	}
 	if (v->srEdges && M6522_NAME(SrClocked)(M6522_NAME(SrMode)(v)) && v->srWait < next) {
