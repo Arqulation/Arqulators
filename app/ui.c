@@ -71,7 +71,7 @@ static bool lastInputPad;
 static bool lastInputTouch;
 
 static struct {
-	char text[160];
+	char text[256];
 	Uint32 until;
 	// A progress message's percent (a bar under the text), -1 for a plain one.
 	int progress;
@@ -209,7 +209,9 @@ void osd(const char* format, ...) {
 	va_start(args, format);
 	vsnprintf(messages[0].text, sizeof(messages[0].text), format, args);
 	va_end(args);
-	messages[0].until = settings.showMessages ? SDL_GetTicks() + MESSAGE_MS : 0;
+	// (A long one stays longer, to be read)
+	size_t const length = strlen(messages[0].text);
+	messages[0].until = settings.showMessages ? SDL_GetTicks() + MESSAGE_MS + (length > 60 ? (Uint32) (length - 60) * 40 : 0) : 0;
 	messages[0].progress = -1;
 	fprintf(stderr, APP_ID ": %s\n", messages[0].text);
 }
@@ -1679,7 +1681,7 @@ static int drawFooter(SDL_Rect panel, int u) {
 	return top + (u * 9 / 4 - hintHeight(u)) / 2;
 }
 
-// The messages, newest lowest, each fading out over its last 0.4 seconds.
+// The messages, newest lowest, each in as many lines as it takes, up to three, and fading out over its last 0.4 seconds.
 static void drawMessages(int width, int height, int u) {
 	Uint32 const now = SDL_GetTicks();
 	int const size = u * 3 / 4, h = u * 3 / 2;
@@ -1691,15 +1693,27 @@ static void drawMessages(int width, int height, int u) {
 		}
 		Uint32 const left = messages[i].until - now;
 		int const alpha = left < 400 ? (int) (left * 255 / 400) : 255;
-		char fitted[200];
-		textFit(FACE_BODY, size, messages[i].text, width - 3 * u, false, fitted, sizeof(fitted));
-		int const bar = messages[i].progress >= 0 ? u / 4 : 0;
-		int const w = SDL_max(textWidth(FACE_BODY, size, fitted) + u * 3 / 2, bar ? u * 10 : 0);
-		fillBordered((SDL_Rect) { u / 2, y - bar * 2, w, h + bar * 2 }, h / 2, faded(panelFill, alpha), faded(edge, alpha), 1);
-		textDraw(FACE_BODY, size, u / 2 + u * 3 / 4, y - bar * 2 + (h - size) / 2, faded(text, alpha), fitted);
+		char fitted[3][512];
+		int lines = 0, widest = 0;
+		for (const char* p = messages[i].text; *p && lines < 3; ++lines) {
+			if (lines == 2) {
+				textFit(FACE_BODY, size, p, width - 3 * u, false, fitted[lines], sizeof(fitted[lines]));
+				p = "";
+			} else {
+				p = helpLineFrom(p, width - 3 * u, size, fitted[lines]);
+			}
+			widest = SDL_max(widest, textWidth(FACE_BODY, size, fitted[lines]));
+		}
+		int const bar = messages[i].progress >= 0 ? u / 4 : 0, more = (lines - 1) * u;
+		int const w = SDL_max(widest + u * 3 / 2, bar ? u * 10 : 0);
+		y -= more;
+		fillBordered((SDL_Rect) { u / 2, y - bar * 2, w, h + more + bar * 2 }, h / 2, faded(panelFill, alpha), faded(edge, alpha), 1);
+		for (int n = 0; n < lines; ++n) {
+			textDraw(FACE_BODY, size, u / 2 + u * 3 / 4, y - bar * 2 + (h - size) / 2 + n * u, faded(text, alpha), fitted[n]);
+		}
 		if (bar) {
 			// The bar under the text, filled to the percent.
-			SDL_Rect const track = { u / 2 + u * 3 / 4, y + h - bar * 3 / 2 - u / 4, w - u * 3 / 2, bar };
+			SDL_Rect const track = { u / 2 + u * 3 / 4, y + h + more - bar * 3 / 2 - u / 4, w - u * 3 / 2, bar };
 			fillRounded(track, bar / 2, faded(edge, alpha));
 			fillRounded((SDL_Rect) { track.x, track.y, SDL_max(bar, track.w * messages[i].progress / 100), bar }, bar / 2, faded(accent, alpha));
 		}
