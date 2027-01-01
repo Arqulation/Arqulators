@@ -45,7 +45,7 @@ static bool hasOne(const char* path, const char* extensions) {
 static void add(const char* path, const uint8_t* data, size_t size) {
 	struct ArqTape* const tape = data && count < TAPES_MOST ? arqTapeOpen(data, size) : NULL;
 	if (tape) {
-		const char* const inner = strrchr(path, '#');
+		const char* const inner = path_get_archive_delim(path);
 		snprintf(tapes[count].name, sizeof(tapes[count].name), "%s", path_basename(inner ? inner + 1 : path));
 		tapes[count++].tape = tape;
 	}
@@ -83,7 +83,7 @@ static void addArchive(const char* path) {
 // How many were added
 static unsigned addFile(const char* path) {
 	unsigned const before = count;
-	if (path_is_compressed_file(path) && !strchr(path, '#')) {
+	if (path_is_compressed_file(path) && !path_get_archive_delim(path)) {
 		addArchive(path);
 	} else if (hasOne(path, how.extensions)) {
 		size_t size = 0;
@@ -216,7 +216,7 @@ static void addBlank(retro_environment_t environment, const char* path) {
 		arqRecordClear(&record);
 	}
 	if (path[0] && environment(RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY, &folder) && folder && *folder) {
-		const char* const hash = strrchr(path, '#');
+		const char* const hash = path_get_archive_delim(path);
 		char name[PATH];
 		snprintf(name, sizeof(name), "%.*s", hash ? (int) (hash - path) : (int) strlen(path), path);
 		char* const base = (char*) path_basename(name);
@@ -324,7 +324,7 @@ bool tapesOpen(retro_environment_t environment, const struct retro_game_info* ga
 	tapesClose();
 	how = *with;
 	const char* const path = game->path ? game->path : "";
-	const char* const hash = strrchr(path, '#');
+	const char* const hash = path_get_archive_delim(path);
 	if (arqHasExtension(path, "m3u")) {
 		addPlaylist(path);
 	} else {

@@ -109,7 +109,7 @@ static bool addImage(const uint8_t* data, size_t size, const char* path, const c
 	struct Image* const image = &images[count++];
 	image->disk = disk;
 	snprintf(image->path, sizeof(image->path), "%s", path);
-	const char* const hash = strchr(path, '#');
+	const char* const hash = path_get_archive_delim(path);
 	snprintf(image->label, sizeof(image->label), "%s", label ? label : path_basename(hash ? hash + 1 : path));
 	char* const dot = label ? NULL : strrchr(image->label, '.');
 	if (dot) {
@@ -272,7 +272,7 @@ static unsigned addFolder(const char* path, const char* label) {
 // A file, or every disk in an archive (or just the one after #); how many were added
 static unsigned addFile(const char* path, const char* label, bool every) {
 	unsigned const before = count;
-	const char* const hash = strchr(path, '#');
+	const char* const hash = path_get_archive_delim(path);
 	char archive[PATH];
 	snprintf(archive, sizeof(archive), "%.*s", hash ? (int) (hash - path) : (int) strlen(path), path);
 	if (!path_is_compressed_file(archive)) {
@@ -737,7 +737,9 @@ bool disksOpen(retro_environment_t environment, retro_log_printf_t log, const st
 	}
 	disksDrives(how.more);
 	const char* const path = game->path ? game->path : "";
-	const char* const hash = strchr(path, '#');
+	const char* const hash = path_get_archive_delim(path);
+	bool byItself = false;   // (an archive's first file, named by a frontend that wasn't asked for it)
+	bool const picked = hash && !(environ_cb(ARQ_ENVIRONMENT_GET_ARCHIVE_UNPICKED, &byItself) && byItself);
 	char first[PATH] = "";
 	if (how.blankAlone) {
 		addBlanks();
@@ -745,13 +747,16 @@ bool disksOpen(retro_environment_t environment, retro_log_printf_t log, const st
 	} else if (arqHasExtension(path, "m3u")) {
 		addPlaylist(path);
 	} else if (path[0] && addFile(path, NULL, true)) {
-		// The one the frontend picked in an archive is put in first
-		for (unsigned i = 0; hash && i < count; i++) {
-			const char* const inner = strchr(images[i].path, '#');
-			inserted = inner && !strcmp(inner, hash) ? i : inserted;
+		// The one picked in an archive is put in first, and the next after it in the next drive
+		for (unsigned i = 0; picked && i < count; i++) {
+			const char* const inner = path_get_archive_delim(images[i].path);
+			if (inner && !strcmp(inner, hash)) {
+				inserted = starter = i;
+				break;
+			}
 		}
 		unsigned most = 0;
-		for (unsigned i = 0; !hash && how.starts && i < count; i++) {
+		for (unsigned i = 0; !picked && how.starts && i < count; i++) {
 			unsigned const good = owns(i) ? how.starts(images[i].disk, images[i].label) : 0;
 			if (good > most) {
 				most = good;

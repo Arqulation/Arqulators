@@ -1912,6 +1912,9 @@ static void drawMenu(int width, int height, int u) {
 		m->selected = -1;
 		moveSelection(1);
 	}
+	if (m->build == browserMenu) {
+		browserArchive();
+	}
 	// When the selection last moved, so a long row pans from its start.
 	static int sinceDepth, sinceSelected = -1;
 	static void (*sinceBuild)(void);

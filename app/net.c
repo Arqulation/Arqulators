@@ -1740,9 +1740,7 @@ static bool loadHostGame(const char* name, const char* stem, uint32_t crc) {
 	}
 	char own[PATH_SIZE], beside[PATH_SIZE];
 	snprintf(own, sizeof(own), "%s", app.loaded ? app.gamePath : "");
-	snprintf(beside, sizeof(beside), "%s", app.gamePath);
-	char* const slash = strrchr(beside, '/');
-	*(slash ? slash : beside) = '\0';
+	gameFolderOf(beside, sizeof(beside), app.gamePath);
 	bool const found = (name && name[0] && searchHostGame(findHostGame, beside, name, crc)) ||
 	                   (stem[0] && searchHostGame(findHostStem, beside, stem, crc));
 	// None was the host's: this device's own game again, not a file of that name it tried.

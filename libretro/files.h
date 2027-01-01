@@ -35,6 +35,9 @@ uint8_t* arqSystemFile(retro_environment_t environment, const char* name, size_t
 // frontend gives neither folder.
 #define ARQ_ENVIRONMENT_GET_CACHE_DIRECTORY (0x20000 | 0x4143)
 const char* arqCacheDirectory(retro_environment_t environment, const char* core);
+// Whether the game's archive#file only names the archive's first file, which nobody picked: a bool from the
+// arq apps, so that a core may start with another that suits better. Other frontends don't know the call.
+#define ARQ_ENVIRONMENT_GET_ARCHIVE_UNPICKED (0x20000 | 0x4155)
 // Whether path ends in "." and extension, in any case.
 bool arqHasExtension(const char* path, const char* extension);
 // Why a game didn't load: in the log as "core: text", and on screen for six seconds.

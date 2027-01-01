@@ -19,6 +19,10 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <file/archive_file.h>
+#include <file/file_path.h>
+#include <lists/string_list.h>
+
 #ifdef __ANDROID__
 #include <jni.h>
 #include <limits.h>
@@ -340,6 +344,60 @@ static void togetherLeaveOut(int argument, int delta) {
 	}
 }
 
+#ifndef APP_UNIFIED
+// An archive with several games or disks in it: its row says how many, and left and right list them to start
+// with one. Choosing the row opens the archive as always.
+enum { ARCHIVE_WAIT_MS = 150 };
+static char archiveShown[FILE_SIZE];
+static struct string_list* archiveFiles;
+
+static int byFileName(const void* a, const void* b) {
+	return strcasecmp(((const struct string_list_elem*) a)->data, ((const struct string_list_elem*) b)->data);
+}
+
+// How many there are in the archive selected: 0 until it has been for a moment, so moving through a
+// folder doesn't read every archive on the way.
+static size_t archiveCount(const char* path) {
+	static Uint32 since;
+	static bool read;
+	if (strcmp(archiveShown, path)) {
+		snprintf(archiveShown, sizeof(archiveShown), "%s", path);
+		string_list_free(archiveFiles);
+		archiveFiles = NULL;
+		since = SDL_GetTicks();
+		read = false;
+	}
+	if (!read && SDL_GetTicks() - since >= ARCHIVE_WAIT_MS) {
+		read = true;
+		archiveFiles = APP_ARCHIVED[0] && archivePicks(path) ? file_archive_get_file_list(path, APP_ARCHIVED) : NULL;
+		if (archiveFiles && archiveFiles->size) {
+			qsort(archiveFiles->elems, archiveFiles->size, sizeof(*archiveFiles->elems), byFileName);
+		}
+	}
+	return archiveFiles ? archiveFiles->size : 0;
+}
+
+static void archiveStart(int index, int delta) {
+	char path[FILE_SIZE * 2];
+	if (delta || !archiveFiles || (size_t) index >= archiveFiles->size) {
+		return;
+	}
+	int const length = snprintf(path, sizeof(path), "%s#%s", archiveShown, archiveFiles->elems[index].data);
+	if (length >= PATH_SIZE) {
+		osd("That file's path is too long");
+	} else if (loadGame(path)) {
+		uiCloseMenu();
+	}
+}
+
+static void archiveMenu(void) {
+	for (size_t i = 0; archiveFiles && i < archiveFiles->size; ++i) {
+		addItem(archiveFiles->elems[i].data, archiveStart, (int) i);
+		helpFor("Starts with this one. A game's other disks are still there to change to.");
+	}
+}
+#endif
+
 // The game list: the folder's path and counts, "..", then each folder and game.
 void browserMenu(void) {
 	readBrowser();
@@ -436,6 +494,33 @@ void browserMenu(void) {
 	browserReselect[0] = '\0';
 }
 
+// Each frame, as the game list is only built when its folder changes: the archive selected says what's in it.
+void browserArchive(void) {
+#ifndef APP_UNIFIED
+	static int said = -1;
+	int const at = stack[depth - 1].selected;
+	if (said >= 0 && said != at && said < itemCount && items[said].function == browse && items[said].argument >= 0) {
+		items[said].value[0] = '\0';
+		items[said].adjustable = false;
+		items[said].help = NULL;
+	}
+	said = -1;
+	if (browserFor != BROWSE_GAMES || gamePicked || at < 0 || at >= itemCount || items[at].function != browse || items[at].argument < 0 ||
+	    browserEntries[items[at].argument].directory) {
+		return;
+	}
+	char path[FILE_SIZE];
+	snprintf(path, sizeof(path), "%s%s%s", browserPath, strcmp(browserPath, "/") ? "/" : "", browserEntries[items[at].argument].name);
+	size_t const inside = archiveCount(path);
+	if (inside > 1) {
+		snprintf(items[at].value, sizeof(items[at].value), "%u files", (unsigned) inside);
+		items[at].adjustable = true;
+		items[at].help = "Several games or disks are in this archive: left or right lists them, to start with another.";
+		said = at;
+	}
+#endif
+}
+
 // A name's first letter, upper case, with digits and the rest as '#'.
 static char initialOf(const char* name) {
 	char const c = (char) toupper((unsigned char) name[0]);
@@ -516,6 +601,9 @@ void browserFind(char c) {
 // or goes to uiPickGame's picked; a cheat file's cheats are added to the game's.
 static void browse(int index, int delta) {
 	if (delta) {
+#ifndef APP_UNIFIED
+		pushMenu(archiveMenu, "Start With");   // (only an archive's row takes it)
+#endif
 		return;
 	}
 	if (index < 0) {
@@ -895,11 +983,7 @@ static void openDiscFiles(int argument, int delta) {
 			snprintf(browserGamesPath, sizeof(browserGamesPath), "%s", browserPath);
 		}
 		browserFor = BROWSE_DISCS;
-		snprintf(browserPath, sizeof(browserPath), "%s", app.gamePath);
-		char* const slash = strrchr(browserPath, '/');
-		if (slash && slash != browserPath) {
-			*slash = '\0';
-		}
+		gameFolderOf(browserPath, sizeof(browserPath), app.gamePath);
 		browserListed[0] = '\0';
 		static char title[NAME_SIZE];
 		snprintf(title, sizeof(title), "Load New %s", discNoun());
@@ -2557,9 +2641,15 @@ static void recentChoose(int index, int delta) {
 // A recent game's row: its name without the extension, and the folder it's in.
 static void addRecent(int index) {
 	const char* path = recentGames[index];
-	const char* slash = strrchr(path, '/');
+	// (one picked in an archive has its own name, and the archive's folder)
+	const char* const inside = path_get_archive_delim(path);
+	const char* slash = strrchr(inside ? inside : path, '/');
 	char name[NAME_SIZE], folder[NAME_SIZE] = "";
-	snprintf(name, sizeof(name), "%s", slash ? slash + 1 : path);
+	snprintf(name, sizeof(name), "%s", slash ? slash + 1 : inside ? inside + 1 : path);
+	slash = path;
+	for (const char* at = path; *at && at != inside; ++at) {
+		slash = *at == '/' ? at : slash;
+	}
 	char* dot = strrchr(name, '.');
 	if (dot && dot != name) {
 		*dot = '\0';
@@ -2729,9 +2819,15 @@ void uiOpenMenu(void) {
 	if (!depth) {
 		showTab(TAB_GENERAL, 0);
 	}
+#ifndef APP_UNIFIED
+	depth -= depth > 1 && stack[depth - 1].build == archiveMenu;
+#endif
 	while (depth > 1 && (stack[depth - 1].build == browserMenu || stack[depth - 1].build == recentMenu)) {
 		--depth;
 	}
+#ifndef APP_UNIFIED
+	archiveShown[0] = '\0';   // (its files may have changed)
+#endif
 	chooseGameFolders();
 	snprintf(browserPath, sizeof(browserPath), "%s", gamesDirectory);
 	browserFor = BROWSE_GAMES;

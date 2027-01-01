@@ -37,15 +37,20 @@ void* readFile(const char* path, size_t* size) {
 	return data;
 }
 
-void* readGame(const char* path, size_t* size) {
-	char archive[PATH_SIZE * 2];
-	snprintf(archive, sizeof(archive), "%s", path);
-	char* const hash = strchr(archive, '#');
-	if (hash) {
-		*hash = '\0';
+void gameFolderOf(char* out, size_t room, const char* path) {
+	const char* const inside = path_get_archive_delim(path);
+	snprintf(out, room, "%.*s", inside ? (int) (inside - path) : (int) strlen(path), path);
+	char* const slash = strrchr(out, '/');
+	if (!slash && path[0]) {
+		snprintf(out, room, ".");
+	} else if (slash && slash != out) {
+		*slash = '\0';
 	}
-	if (!hash || !path_is_compressed_file(archive)) {
-		return readFile(archive, size);
+}
+
+void* readGame(const char* path, size_t* size) {
+	if (!path_get_archive_delim(path)) {
+		return readFile(path, size);
 	}
 	// RetroArch's own archive code, so the same files open as in RetroArch.
 	void* data = NULL;

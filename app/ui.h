@@ -103,6 +103,7 @@ void browserMenu(void);
 void folderPickerPoll(void);
 #endif
 void browserJump(int delta);
+void browserArchive(void);
 void browserFind(char c);
 
 #endif

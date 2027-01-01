@@ -5,6 +5,7 @@
 // diskstest <folder>: libretro/disks.h with a pretend frontend: a playlist, a set's others found beside its
 // first, changing disks, writes that come back after closing, save states, and spoilt ones.
 #include "disks.h"
+#include "files.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -22,11 +23,14 @@ static struct ArqDisk* in;
 static unsigned facing;
 static uint8_t image[720 * 1024];
 
+static bool unpicked;
+
 static bool RETRO_CALLCONV environment(unsigned command, void* data) {
 	switch (command) {
 	case RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY: *(const char**) data = folder; return true;
 	case RETRO_ENVIRONMENT_GET_DISK_CONTROL_INTERFACE_VERSION: *(unsigned*) data = 1; return true;
 	case RETRO_ENVIRONMENT_SET_DISK_CONTROL_EXT_INTERFACE: control = *(struct retro_disk_control_ext_callback*) data; return true;
+	case ARQ_ENVIRONMENT_GET_ARCHIVE_UNPICKED: *(bool*) data = unpicked; return unpicked;
 	default: return false;
 	}
 }
@@ -335,8 +339,25 @@ int main(int argc, char** argv) {
 	// One the frontend picked goes before that, and a machine that doesn't say starts with the first
 	asked = 0, startsAt = 1;
 	name(path, "z.zip#c.dsk");
-	CHECK(disksOpen(environment, NULL, &other, &able) && in == disksGet(2) && more[1] == disksGet(1) && !asked);
+	CHECK(disksOpen(environment, NULL, &other, &able) && in == disksGet(2) && more[1] == disksGet(0) && !asked);
 	disksClose();
+	// (its first side, when the player turns the disk over)
+	able.turns = true;
+	CHECK(disksOpen(environment, NULL, &other, &able) && disksCount() == 6 && in == disksGet(4) && control.get_image_index() == 4 && !facing);
+	disksClose();
+	able.turns = false;
+	// But one that the app only named as the archive's first wasn't picked
+	unpicked = true;
+	asked = 0, startsAt = 1;
+	CHECK(disksOpen(environment, NULL, &other, &able) && in == disksGet(1) && more[1] == disksGet(2) && asked);
+	disksClose();
+	unpicked = false;
+	// A # in the archive's own name isn't where its file starts
+	putArchive("z #1.zip", inside);
+	name(path, "z #1.zip#b.dsk");
+	CHECK(disksOpen(environment, NULL, &other, &able) && disksCount() == 3 && in == disksGet(1) && more[1] == disksGet(2));
+	disksClose();
+	drop("z #1.zip"), drop("z #1.disks");
 	able.starts = NULL;
 	name(path, "z.zip");
 	CHECK(disksOpen(environment, NULL, &other, &able) && in == disksGet(0) && more[1] == disksGet(1));

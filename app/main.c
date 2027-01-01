@@ -241,6 +241,8 @@ static const struct retro_controller_info* controllerInfo;
 // loadedWith is NULL for a game on its own.
 static const struct retro_subsystem_info* subsystems;
 static const struct retro_subsystem_info* loadedWith;
+// The game is an archive's first file, which nobody picked.
+static bool archiveUnpicked;
 static char loadedNames[TOGETHER][NAME_SIZE];
 static void* loadedData[TOGETHER];
 
@@ -672,6 +674,9 @@ static bool environment(unsigned command, void* data) {
 	case ARQ_ENVIRONMENT_GET_CACHE_DIRECTORY:
 		*(const char**) data = cacheDirectory;
 		return cacheDirectory[0] != '\0';
+	case ARQ_ENVIRONMENT_GET_ARCHIVE_UNPICKED:
+		*(bool*) data = archiveUnpicked;
+		return true;
 	// The netplay nickname, which a core may give its console's owner.
 	case RETRO_ENVIRONMENT_GET_USERNAME:
 		*(const char**) data = settings.nickname;
@@ -1972,7 +1977,8 @@ static bool gameStarted(const char* path, const char* name, void* data, size_t s
 	snprintf(app.gamePath, sizeof(app.gamePath), "%s", path);
 	snprintf(app.gameName, sizeof(app.gameName), "%s", name);
 	// The folder it came from is where the menu's game list opens next time.
-	snprintf(settings.directory, sizeof(settings.directory), "%s", path);
+	const char* const inside = path_get_archive_delim(path);
+	snprintf(settings.directory, sizeof(settings.directory), "%.*s", inside ? (int) (inside - path) : (int) strlen(path), path);
 	char* slash = strrchr(settings.directory, '/');
 	if (slash) {
 		*slash = '\0';
@@ -2016,8 +2022,15 @@ static bool readsItself(const char* path) {
 	return is && (!path_is_compressed_file(path) || archiveHas(path, DISC_KINDS) || !archiveHas(path, APP_ARCHIVED));
 }
 
-// Loads a game, or the first game in an archive, with its save, cheats and achievements, and its
-// state when Auto Save State is on.
+// Whether an archive is one that this app reads for the core, which can be given any of the games in it.
+bool archivePicks(const char* path) {
+	struct retro_system_info info;
+	retro_get_system_info(&info);
+	return path_is_compressed_file(path) && !info.need_fullpath && !readsItself(path);
+}
+
+// Loads a game, or the first game in an archive (or the one after a #), with its save, cheats and
+// achievements, and its state when Auto Save State is on.
 bool loadGame(const char* path) {
 #ifdef APP_UNIFIED
 	// Another core's game starts the app again with that core; one not downloaded is offered.
@@ -2026,6 +2039,16 @@ bool loadGame(const char* path) {
 	}
 #endif
 	unloadGame();
+	// One picked in an archive goes by its own name, as if it were beside the archive.
+	char beside[PATH_SIZE * 2];
+	const char* const inside = path_get_archive_delim(path);
+	snprintf(beside, sizeof(beside), "%.*s", inside ? (int) (inside - path) : (int) strlen(path), path);
+	if (inside) {
+		char* const slash = strrchr(beside, '/');
+		size_t const folder = slash ? (size_t) (slash + 1 - beside) : 0;
+		snprintf(beside + folder, sizeof(beside) - folder, "%s", strrchr(inside, '/') ? strrchr(inside, '/') + 1 : inside + 1);
+	}
+	archiveUnpicked = false;
 	char named[PATH_SIZE * 2];
 	size_t size = 0;
 	void* data = NULL;
@@ -2049,14 +2072,15 @@ bool loadGame(const char* path) {
 			return false;
 		}
 		// A patch beside it applies, as in RetroArch.
-		patches = patchGame(path, &data, &size, patchName, sizeof(patchName));
+		patches = patchGame(beside, &data, &size, patchName, sizeof(patchName));
+		archiveUnpicked = !inside && path_get_archive_delim(named);
 	}
-	chooseGameDataFolders(path);
+	chooseGameDataFolders(beside);
 	retro_set_environment(environment);
 	retro_init();
 	// This game's own options and controls, before it loads, for options it reads only then.
 	char own[NAME_SIZE];
-	baseName(own, path);
+	baseName(own, beside);
 	gameSettingsStart(own);
 	struct retro_game_info game = { named, data, size, NULL };
 	if (!retro_load_game(&game)) {
@@ -2069,7 +2093,7 @@ bool loadGame(const char* path) {
 		return false;
 	}
 	char name[NAME_SIZE];
-	baseName(name, path);
+	baseName(name, beside);
 	if (!gameStarted(path, name, data, size)) {
 		return false;
 	}

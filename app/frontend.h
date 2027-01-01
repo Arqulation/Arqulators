@@ -325,6 +325,7 @@ struct App {
 extern struct App app;
 
 bool loadGame(const char* path);
+bool archivePicks(const char* path);
 // Everything written and closed, to quit or start again.
 void appStop(void);
 // The most files loaded together.
@@ -464,6 +465,8 @@ uint32_t padBit(int binding);
 // new one is; false if it couldn't be.
 void* readFile(const char* path, size_t* size);
 void* readGame(const char* path, size_t* size);
+// The folder a game is in, an archive's for one in an archive.
+void gameFolderOf(char* out, size_t room, const char* path);
 bool writeFile(const char* path, const void* data, size_t size);
 // The same without a message, for any thread: safe is safeSaves(), asked on the main one.
 bool writeFileAs(const char* path, const void* data, size_t size, bool safe);
