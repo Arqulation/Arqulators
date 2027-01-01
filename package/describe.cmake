@@ -5,6 +5,8 @@
 
 # cmake -DDESCRIPTOR=app.cmake -DOUT=file [-DIN=template] -P describe.cmake: an emulator's app.cmake
 # written into a template, or, without one, as shell lines (KEY='value') for the package scripts.
+# (A script has no project to say it: older CMakes otherwise read if(... IN_LIST ...) the old way)
+cmake_minimum_required(VERSION 3.16)
 include(${DESCRIPTOR})
 string(REPLACE "." "/" APP_JAVA_PATH ${APP_JAVA_PACKAGE})
 list(JOIN APP_MIME ";" APP_MIME_LIST)

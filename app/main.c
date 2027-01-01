@@ -26,6 +26,9 @@
 #include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#ifdef __ANDROID__
+#include <jni.h>
+#endif
 
 #include <file/archive_file.h>
 #include <file/file_path.h>
@@ -76,18 +79,112 @@ static double soundPhase;
 // refreshes (60 Hz for a 59.73 Hz game: 1.0046), which its sound is resampled for; 1 otherwise.
 static double gameSpeed = 1;
 static int16_t soundLast[2];
+// The device's rate: the core's, but on Android the device's own, which the sound is converted to.
+static int deviceRate = AUDIO_RATE;
 
-// The sound device, at rate: stereo, the system converting to its own rate if it has to. Without
-// one the game runs silent.
-static void openAudio(int rate) {
-	if (audio) {
-		SDL_CloseAudioDevice(audio);
+// The conversion: each sample from the CONVERT_TAPS around it, weighted by a windowed sinc (one row of
+// weights for each of CONVERT_STEPS places between two samples, and the next one's first). The last
+// samples and the place among them are kept, so it runs on across frames.
+enum { CONVERT_TAPS = 16, CONVERT_STEPS = 256 };
+static float convertWeights[CONVERT_STEPS + 1][CONVERT_TAPS];
+static int16_t convertLast[(CONVERT_TAPS - 1) * 2];
+static double convertAt;
+
+static void convertStart(void) {
+	memset(convertLast, 0, sizeof(convertLast));
+	convertAt = 0;
+	// Going down in rate, what the lower one can't hold is filtered out.
+	double const cut = audioRate > deviceRate ? (double) deviceRate / audioRate : 1, half = CONVERT_TAPS / 2, pi = 3.14159265358979323846;
+	for (int s = 0; s <= CONVERT_STEPS; ++s) {
+		double sum = 0, weights[CONVERT_TAPS];
+		for (int k = 0; k < CONVERT_TAPS; ++k) {
+			double const x = k - (half - 1) - (double) s / CONVERT_STEPS, r = x / half;
+			double const window = fabs(r) < 1 ? 0.42 + 0.5 * cos(pi * r) + 0.08 * cos(2 * pi * r) : 0;
+			weights[k] = window * (x ? sin(pi * cut * x) / (pi * x) : cut);
+			sum += weights[k];
+		}
+		for (int k = 0; k < CONVERT_TAPS; ++k) {
+			convertWeights[s][k] = (float) (weights[k] / sum);
+		}
 	}
-	SDL_AudioSpec want = { .freq = rate, .format = AUDIO_S16SYS, .channels = 2, .samples = 512 }, have;
-	audio = SDL_OpenAudioDevice(NULL, 0, &want, &have, 0);
+}
+
+// frames of sound at audioRate made into the device's, at most `most`; how many there are.
+static size_t convertSound(const int16_t* in, size_t frames, int16_t* out, size_t most) {
+	static int16_t from[(CONVERT_TAPS - 1 + 8192) * 2];
+	size_t const kept = CONVERT_TAPS - 1;
+	memcpy(from, convertLast, sizeof(convertLast));
+	memcpy(from + kept * 2, in, frames * 4);
+	double const step = (double) audioRate / deviceRate;
+	size_t count = 0;
+	double at = convertAt;
+	for (; at < (double) frames && count < most; at += step) {
+		size_t const a = (size_t) at;
+		double const place = (at - a) * CONVERT_STEPS;
+		int const s = (int) place;
+		float const t = (float) (place - s), *const w = convertWeights[s], *const next = convertWeights[s + 1];
+		float left = 0, right = 0;
+		for (int k = 0; k < CONVERT_TAPS; ++k) {
+			float const weight = w[k] + (next[k] - w[k]) * t;
+			left += weight * from[(a + k) * 2];
+			right += weight * from[(a + k) * 2 + 1];
+		}
+		out[count * 2] = (int16_t) SDL_clamp(lrintf(left), -32768, 32767);
+		out[count * 2 + 1] = (int16_t) SDL_clamp(lrintf(right), -32768, 32767);
+		++count;
+	}
+	convertAt = SDL_max(at - (double) frames, 0);
+	memcpy(convertLast, from + frames * 2, sizeof(convertLast));
+	return count;
+}
+
+#ifdef __ANDROID__
+// What the device says of its sound output (soundRate, soundFrames in the app's class), 0 if nothing.
+static int deviceSays(const char* name) {
+	JNIEnv* const env = SDL_AndroidGetJNIEnv();
+	jclass const activity = env ? (*env)->FindClass(env, APP_JAVA_PATH "/" APP_JAVA_CLASS) : NULL;
+	jmethodID const method = activity ? (*env)->GetStaticMethodID(env, activity, name, "()I") : NULL;
+	int const answer = method ? (int) (*env)->CallStaticIntMethod(env, activity, method) : 0;
+	if (env && (*env)->ExceptionCheck(env)) {
+		(*env)->ExceptionClear(env);
+	}
+	if (activity) {
+		(*env)->DeleteLocalRef(env, activity);
+	}
+	return answer;
+}
+#endif
+
+// The sound device, for sound at rate: stereo, the system converting to its own rate if it has to.
+// Without one the game runs silent. SDL keeps two buffers filled on Android, and a mixer that takes more
+// than they hold at once runs them dry many times a second. At the device's own rate, Android has a
+// quick path that takes little at a time; at any other, its mixer may take 1024 frames or more.
+static void openAudio(int rate) {
+	int samples = 512, device = rate;
+#ifdef __ANDROID__
+	int const own = deviceSays("soundRate"), frames = deviceSays("soundFrames");
+	if (own >= 8000 && own <= 192000 && frames > 0 && frames <= 8192) {
+		device = own;
+		// As many of the device's buffers as make 10 ms
+		samples = frames * ((own / 100 + frames - 1) / frames);
+	} else {
+		samples = 2048;
+	}
+#endif
 	audioRate = rate;
 	soundPhase = 0;
 	memset(soundLast, 0, sizeof(soundLast));
+	if (audio && device != rate && device == deviceRate) {
+		convertStart();
+		return;
+	}
+	if (audio) {
+		SDL_CloseAudioDevice(audio);
+	}
+	SDL_AudioSpec want = { .freq = device, .format = AUDIO_S16SYS, .channels = 2, .samples = (Uint16) samples }, have;
+	audio = SDL_OpenAudioDevice(NULL, 0, &want, &have, 0);
+	deviceRate = device;
+	convertStart();
 	if (audio) {
 		SDL_PauseAudioDevice(audio, 0);
 	} else {
@@ -96,7 +193,7 @@ static void openAudio(int rate) {
 }
 
 // The core's frame and sound rates, and the sound a frame queues. The device runs at the core's
-// rate, so the sound is only stretched to follow the screen.
+// rate, so the sound is only stretched to follow the screen (on Android it's then converted).
 static void takeTiming(const struct retro_system_timing* timing) {
 	app.frameRate = timing->fps > 0 ? timing->fps : FRAME_RATE;
 	app.soundRate = timing->sample_rate > 0 ? timing->sample_rate : AUDIO_RATE;
@@ -104,7 +201,7 @@ static void takeTiming(const struct retro_system_timing* timing) {
 	if (audio && rate != audioRate) {
 		openAudio(rate);
 	}
-	bytesPerFrame = (unsigned) (audioRate / app.frameRate) * 4;
+	bytesPerFrame = (unsigned) (deviceRate / app.frameRate) * 4;
 }
 
 static bool takeAvInfo(const struct retro_system_av_info* info) {
@@ -2392,7 +2489,13 @@ static void sendSound(void) {
 	soundPhase = at - frames;
 	soundLast[0] = frameSound[(frames - 1) * 2];
 	soundLast[1] = frameSound[(frames - 1) * 2 + 1];
-	SDL_QueueAudio(audio, out, (Uint32) (outFrames * 4));
+	if (deviceRate != audioRate) {
+		static int16_t converted[2 * 8192];
+		outFrames = convertSound(out, outFrames, converted, sizeof(converted) / sizeof(*converted) / 2);
+		SDL_QueueAudio(audio, converted, (Uint32) (outFrames * 4));
+	} else {
+		SDL_QueueAudio(audio, out, (Uint32) (outFrames * 4));
+	}
 	frameSoundCount = 0;
 }
 
@@ -3046,7 +3149,7 @@ int main(int argc, char** argv) {
 	retro_set_input_state(inputState);
 
 	openAudio(AUDIO_RATE);
-	bytesPerFrame = (unsigned) (audioRate / app.frameRate) * 4;
+	bytesPerFrame = (unsigned) (deviceRate / app.frameRate) * 4;
 
 	// A game given loads, and hosts or joins if asked; without one, the menu opens.
 	cheevosInit();
