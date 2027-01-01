@@ -301,24 +301,60 @@ static void chooseFolder(char out[PATH_SIZE], const char* setting, const char* o
 	}
 }
 
-// A folder in parent named one of names, any case, the first name found first.
-static bool findFolder(char out[PATH_SIZE], const char* parent, const char* const* names) {
-	DIR* const dir = opendir(parent);
-	bool found = false;
-	for (const char* const* name = names; dir && *name && !found; ++name) {
-		struct dirent* e;
-		rewinddir(dir);
-		while (!found && (e = readdir(dir))) {
-			if (!strcasecmp(e->d_name, *name)) {
-				snprintf(out, PATH_SIZE, "%s/%s", parent, e->d_name);
-				found = isFolder(out);
+// The names in the folder last searched, one after another. They're read once: each search is for hundreds
+// of names, and Android's shared storage is slow to list.
+static struct {
+	char folder[PATH_SIZE];
+	char* names;
+	size_t size;
+} listed;
+
+static void forgetListed(void) {
+	free(listed.names);
+	memset(&listed, 0, sizeof(listed));
+}
+
+static void listFolder(const char* folder) {
+	if (listed.folder[0] && !strcmp(listed.folder, folder)) {
+		return;
+	}
+	forgetListed();
+	snprintf(listed.folder, PATH_SIZE, "%s", folder);
+	DIR* const dir = opendir(folder);
+	struct dirent* e;
+	size_t room = 0;
+	while (dir && (e = readdir(dir))) {
+		size_t const length = strlen(e->d_name) + 1;
+		if (listed.size + length > room) {
+			room = (room + length) * 2;
+			char* const more = realloc(listed.names, room);
+			if (!more) {
+				break;
 			}
+			listed.names = more;
 		}
+		memcpy(listed.names + listed.size, e->d_name, length);
+		listed.size += length;
 	}
 	if (dir) {
 		closedir(dir);
 	}
-	return found;
+}
+
+// A folder in parent named one of names, any case, the first name found first.
+static bool findFolder(char out[PATH_SIZE], const char* parent, const char* const* names) {
+	listFolder(parent);
+	for (const char* const* name = names; *name; ++name) {
+		for (size_t at = 0; at < listed.size; at += strlen(listed.names + at) + 1) {
+			if (!strcasecmp(listed.names + at, *name)) {
+				snprintf(out, PATH_SIZE, "%s/%s", parent, listed.names + at);
+				if (isFolder(out)) {
+					return true;
+				}
+			}
+		}
+	}
+	return false;
 }
 
 // Each system's folder names: its key and the names app.cmake gives, up to fourteen.
@@ -379,6 +415,7 @@ static void tellSaveFolders(void);
 void chooseGameFolders(void) {
 	const char* const home = getenv("HOME") ? getenv("HOME") : ".";
 	bool found = settings.gamesFolder[0];
+	forgetListed();
 	snprintf(gamesDirectory, PATH_SIZE, "%s", settings.gamesFolder);
 	if (!found && isFolder("/storage/roms")) {
 		snprintf(gamesDirectory, PATH_SIZE, "/storage/roms");
@@ -449,6 +486,7 @@ void chooseGameFolders(void) {
 			addConsoleFolder(i, consoleDirectories[i]);
 		}
 	}
+	forgetListed();
 	tellSaveFolders();
 }
 
