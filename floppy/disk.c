@@ -159,10 +159,13 @@ struct Sector {
 	bool cut;                    // its data runs on into whatever comes next on the track
 	uint32_t after;              // bytes stored past its end: the gap after it
 	const uint8_t* gap2;         // the 22 bytes between its ID and its data, where they're known
+	uint32_t gap3;               // how many there are between it and the next, where that's known (0 when it isn't)
+	const uint8_t* lead;         // on the first: what comes before it, from the last one's end over the index hole, where that's known
+	uint32_t leadSize;
 };
 
 static uint32_t sectorCells(const struct Sector* s, uint32_t gap3) {
-	return 16 * (12 + 4 + 4 + 2 + 22 + (s->data ? 12 + 4 + s->size + (s->cut ? 0 : 2) : 0) + (s->cut ? 0 : s->after ? s->after : gap3));
+	return 16 * (12 + 4 + 4 + 2 + 22 + (s->data ? 12 + 4 + s->size + (s->cut ? 0 : 2) : 0) + (s->cut ? 0 : s->after ? s->after : s->gap3 ? s->gap3 : gap3));
 }
 
 static uint32_t trackCells(const struct Sector* sectors, unsigned count, uint32_t gap3) {
@@ -227,7 +230,8 @@ static void cutLong(struct Sector* sectors, unsigned count, uint32_t room) {
 }
 
 // A protected track of short sectors whose IDs give longer sizes: each one's data, as it was read, goes on through the next
-// sectors. On the track goes what comes before the next one's ID, found in the data, so the IDs are as far apart as they were.
+// sectors. On the track goes what comes before the next one's ID, found in the data, so the IDs are as far apart as they were;
+// and so are the whole sectors in between, which it may have been read through too.
 static void cutNested(struct Sector* sectors, unsigned count) {
 	for (unsigned i = 0; i + 1 < count; i++) {
 		struct Sector* const s = &sectors[i];
@@ -235,14 +239,29 @@ static void cutNested(struct Sector* sectors, unsigned count) {
 			if (isId(s->data + b, &sectors[i + 1])) {
 				// (The gap after that ID may have something written in it, which this one's CRC covers)
 				static const uint8_t mark[3] = { 0xA1, 0xA1, 0xA1 };
-				uint32_t const gap = b + 10, data = gap + 22 + 12;
+				uint32_t const cut = b - 12, gap = b + 10, data = gap + 22 + 12;
 				if (data + 3 <= s->size && !memcmp(s->data + data, mark, 3)) {
 					sectors[i + 1].gap2 = s->data + gap;
 				}
-				s->size = b - 12;
+				for (unsigned j = i + 1; j < count && sectors[j].data; j++) {
+					uint32_t const end = b + 10 + 22 + 12 + 4 + sectors[j].size + 2;
+					for (b = end + 12; b + 8 <= s->size && !isId(s->data + b, &sectors[(j + 1) % count]); b++) {
+					}
+					if (b + 8 > s->size) {
+						break;
+					}
+					if (j + 1 == count) {
+						sectors[0].lead = s->data + end;
+						sectors[0].leadSize = b - 12 - end;
+						break;
+					}
+					sectors[j].gap3 = b - 12 - end;
+				}
+				s->size = cut;
 				s->copies = 1;
 				s->after = 0;
 				s->cut = true;
+				break;
 			}
 		}
 	}
@@ -287,7 +306,8 @@ static bool ibmTrack(struct ArqDiskTrack* t, struct Sector* sectors, unsigned co
 	while ((need = trackCells(sectors, count, gap3)) + SHORT > turn && gap3 > 1) {
 		gap3--;
 	}
-	bool const index = need + HEADER <= turn;
+	const uint8_t* const lead = count ? sectors[0].lead : NULL;
+	bool const index = !lead && need + HEADER <= turn;
 	uint32_t const room = need + HEADER + turn + 16;
 	struct Writer w;
 	if (room > CELLS_MOST || !writerStart(&w, room)) {
@@ -298,6 +318,16 @@ static bool ibmTrack(struct ArqDiskTrack* t, struct Sector* sectors, unsigned co
 		fill(&w, 0x00, 12);
 		mark(&w, 0x5224, 0xFC);
 		fill(&w, 0x4E, 50);
+	} else if (lead) {
+		for (uint32_t b = 0; b < sectors[0].leadSize; b++) {
+			static const uint8_t indexMark[4] = { 0xC2, 0xC2, 0xC2, 0xFC };
+			if (b + 4 <= sectors[0].leadSize && !memcmp(lead + b, indexMark, 4)) {
+				mark(&w, 0x5224, 0xFC);
+				b += 3;
+			} else {
+				mfm(&w, lead[b]);
+			}
+		}
 	} else {
 		fill(&w, 0x4E, SHORT / 16);  // (as formats with more sectors than usual do)
 	}
@@ -336,8 +366,8 @@ static bool ibmTrack(struct ArqDiskTrack* t, struct Sector* sectors, unsigned co
 		for (uint32_t b = again ? 2 : 0; b < s->after; b++) {
 			mfm(&w, after[b]);
 		}
-		if (!s->after) {
-			fill(&w, 0x4E, gap3);
+		if (!s->after && !(lead && i + 1 == count)) {
+			fill(&w, 0x4E, s->gap3 ? s->gap3 : gap3);
 		}
 	}
 	return writerEnd(&w, t, turn, 0x4E);

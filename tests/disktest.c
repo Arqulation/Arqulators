@@ -438,6 +438,49 @@ static void longSectors(void) {
 
 static uint32_t putCrc(uint8_t* p, uint32_t n, const uint8_t* from, uint32_t size);
 
+// A .d88 whose long sector was read on through two whole ones and the third's start: they're as far apart as they were
+static void sectorsInside(void) {
+	enum { LONG = 1024, SHORT = 256, GAP = 31, HEADER = 0x2B0, COUNT = 20, SIZE = HEADER + 4 * (16 + LONG) + COUNT * (16 + SHORT) };
+	uint8_t* const image = calloc(1, SIZE);
+	static uint8_t turn[LONG + 1024];
+	memset(turn, 0x4E, sizeof(turn));
+	uint32_t n = 20;
+	for (int i = 1; i <= 3; i++) {
+		static const uint8_t id[4] = { 0xA1, 0xA1, 0xA1, 0xFE }, data[4] = { 0xA1, 0xA1, 0xA1, 0xFB };
+		uint8_t const number[4] = { 0, 0, (uint8_t) i, 1 };
+		memset(turn + n, 0, 12);
+		memcpy(turn + n + 12, id, 4);
+		memcpy(turn + n + 16, number, 4);
+		putCrc(turn, n + 20, turn + n + 15, 5);
+		memset(turn + n + 44, 0, 12);
+		memcpy(turn + n + 56, data, 4);
+		memset(turn + n + 60, 0x50 + i, SHORT);
+		n = putCrc(turn, n + 60 + SHORT, turn + n + 59, 1 + SHORT) + GAP;
+	}
+	uint32_t const whole = SIZE;
+	memcpy(image + 0x1C, &whole, 4);
+	image[0x20] = HEADER & 0xFF, image[0x21] = HEADER >> 8;
+	uint8_t* to = image + HEADER;
+	for (int i = 0; i < COUNT + 4; i++) {
+		bool const isLong = !i || i > COUNT;
+		uint8_t const head[16] = { 0, 0, (uint8_t) (isLong ? 0xF0 + i : i), isLong ? 3 : 1, COUNT + 4, 0, 0, 0, isLong ? 0xB0 : 0, 0, 0, 0, 0, 0, 0, isLong ? LONG >> 8 : SHORT >> 8 };
+		memcpy(to, head, 16);
+		if (i) {
+			memset(to + 16, 0x50 + i, isLong ? LONG : SHORT);
+		} else {
+			memcpy(to + 16, turn, LONG);
+		}
+		to += 16 + (isLong ? LONG : SHORT);
+	}
+	struct ArqDisk* const d = arqDiskOpen(image, SIZE);
+	struct Found const through = d ? find(arqDiskTrack(d, 0, 0), 0xF0, LONG, 1) : (struct Found) { 0 };
+	check("a long sector reads on through whole ones as it did", through.data && !memcmp(through.bytes, turn, LONG), 1);
+	if (d) {
+		arqDiskClose(d);
+	}
+	free(image);
+}
+
 // Sixteen short sectors whose IDs give longer and longer sizes, each read on through the next ones: their IDs are as far apart on
 // the track as they were
 static void nestedSectors(void) {
@@ -1189,6 +1232,7 @@ int main(void) {
 	oldSizes();
 	longSectors();
 	nestedSectors();
+	sectorsInside();
 	ipfDisk();
 	writes();
 	dmkDisk();
