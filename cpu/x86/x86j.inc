@@ -68,7 +68,8 @@ enum { J_T0 = 8, J_T1, J_T2, J_A, J_B, J_R, J_S };
 enum X86jOp { J_ADD, J_SUB, J_AND, J_OR, J_XOR, J_SHL, J_SHR, J_SAR, J_ROR };
 enum X86jCond { J_EQ, J_NE, J_LO, J_HS, J_LS, J_HI, J_LT, J_GE, J_LE, J_GT };                    // (each pair is one and its opposite)
 enum { J_CALL_READ, J_CALL_WRITE, J_CALL_MODIFY, J_CALL_SETTLE, J_CALL_MAP, J_CALL_PORT, J_CALL_SEGMENT, J_CALL_MATH, J_CALL_FLOAT, J_CALL_FLAGS, J_CALL_INTERRUPT, J_CALL_STRING, J_CALL_VECTOR, J_CALL_MANY, J_CALL_SEEK, J_CALLS };
-enum X86jReason { J_LINK = 1, J_LINK_AWAY, J_MOVED, J_LOOK, J_BAIL, J_SHORT };   // (MOVED: a segment isn't what the block was made for)
+// (MOVED: a segment isn't what the block was made for; RETIRED: its bytes have changed since, and others still jump to it)
+enum X86jReason { J_LINK = 1, J_LINK_AWAY, J_RETIRED, J_MOVED, J_LOOK, J_BAIL, J_SHORT };
 // Where flags come from: HELD ones are in Frame.flags
 enum X86jKind { J_HELD, J_ADDED, J_CARRIED, J_SUBBED, J_BORROWED, J_LOGIC, J_SHLED, J_SHRED, J_SARED, J_TIMES, J_MULTIPLIED, J_SHLDED, J_SHRDED, J_DYNAMIC = 15 };
 enum { J_STEP_NONE, J_STEP_UP, J_STEP_DOWN, J_STEP_DYNAMIC = 15 };
@@ -3496,10 +3497,14 @@ static int32_t x86jCompile_(uint32_t ip, uint32_t start) {
 	jRefund(j_.cost);
 	x86jLeaveAt_(ip, j_.pipes[0], J_SHORT);
 	b.stale = j_.e.p;
+	jStoreI(offsetof(struct X86jFrame, site), 4, x86j_.count);
+	x86jLeaveAt_(ip, j_.pipes[0], J_RETIRED);
 	for (unsigned k = 0; k < movedCount; k++) {
 		jHere(moved[k]);
 	}
-	x86jLeaveAt_(ip, j_.pipes[0], J_LOOK);
+	if (movedCount) {
+		x86jLeaveAt_(ip, j_.pipes[0], J_LOOK);
+	}
 	if (j_.e.p > j_.e.end) {
 		x86jForget();
 		return -2;
@@ -3849,7 +3854,14 @@ static int x86jBlocks_(void) {
 		if (index < 0 || x86j_.blocks[index].none) {
 			break;
 		}
-		if (why != J_LOOK) {
+		if (why == J_RETIRED) {
+			// (Those that jump to the old one go on to the new one from now on)
+			struct X86jBlock const *const old = &x86j_.blocks[f->site], *const new = &x86j_.blocks[index];
+			if (old->dead && old->ip == new->ip && old->view == new->view && old->at == new->at) {
+				jDivert(old->entry, new->entry);
+				jFlush(old->entry, old->entry + 8);
+			}
+		} else if (why != J_LOOK) {
 			uint8_t* const site = x86j_.code + f->site;
 			jPatch(site, why == J_LINK ? x86j_.blocks[index].entry : x86j_.blocks[index].checked);
 			jFlush(site, site + 4);
