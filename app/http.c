@@ -144,8 +144,16 @@ int httpDownload(const char* url, const char* path) {
 // can't find the app's classes by name.
 static jclass http;
 static jmethodID httpGet;
-// [code, KiB so far, KiB in all], written by Http.download as it goes
+// [code, KiB so far, KiB in all], written by Http.download as it goes. The lock keeps it from being freed
+// as a download ends while the main thread reads it.
 static jintArray status;
+static SDL_SpinLock statusLock;
+
+static void setStatus(jintArray to) {
+	SDL_AtomicLock(&statusLock);
+	status = to;
+	SDL_AtomicUnlock(&statusLock);
+}
 
 static bool load(void) {
 	if (http) {
@@ -188,9 +196,9 @@ int httpDownload(const char* url, const char* path) {
 		(*env)->DeleteLocalRef(env, agent);
 		return 0;
 	}
-	SDL_AtomicSetPtr((void**) &status, code);
+	setStatus(code);
 	jboolean ok = (*env)->CallStaticBooleanMethod(env, http, httpGet, jurl, jpath, agent, code);
-	SDL_AtomicSetPtr((void**) &status, NULL);
+	setStatus(NULL);
 	if ((*env)->ExceptionCheck(env)) {
 		(*env)->ExceptionClear(env);
 		ok = JNI_FALSE;
@@ -205,12 +213,13 @@ int httpDownload(const char* url, const char* path) {
 }
 
 void httpAndroidProgress(int* doneKib, int* allKib) {
-	jintArray const now = SDL_AtomicGetPtr((void**) &status);
-	JNIEnv* const env = now ? SDL_AndroidGetJNIEnv() : NULL;
+	JNIEnv* const env = SDL_AndroidGetJNIEnv();
 	jint got[2] = { 0, 0 };
-	if (env) {
-		(*env)->GetIntArrayRegion(env, now, 1, 2, got);
+	SDL_AtomicLock(&statusLock);
+	if (env && status) {
+		(*env)->GetIntArrayRegion(env, status, 1, 2, got);
 	}
+	SDL_AtomicUnlock(&statusLock);
 	*doneKib = got[0];
 	*allKib = got[1];
 }
