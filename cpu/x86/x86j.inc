@@ -60,7 +60,7 @@ enum {
 	X86J_ROOM = 48 << 10,
 #endif
 	X86J_AFTER = 6,                  // times a place is come to before it is compiled
-	X86J_LOOSE = 4,                  // fields of a block that are read when it runs
+	X86J_LOOSE = 24,                 // fields of a block that are read when it runs
 	X86J_UNSTABLE = 24,              // times an instruction is rewritten before it is left to the interpreter
 };
 // Registers as the backends know them: the program's eight, three to work with, and the flags' operands (a, b, a result, a step's result)
@@ -106,10 +106,10 @@ struct X86jBlock {
 	uint32_t ip, view, at, size;              // where it starts, in what the code segment and the mode were (with what the pipes do above X86J_VIEWS), by its physical address, and its bytes
 	uint8_t *checked, *entry, *stale;         // (checked: from another page, first whether this one is still where it was)
 	int32_t hash, page[2];                    // the next in each list
-	struct { uint16_t at, size; } loose[X86J_LOOSE];   // the fields that aren't in the code
 	uint16_t cost;
 	uint8_t looseCount;
 	bool dead, none;                          // (none: its first instruction is the interpreter's)
+	struct { uint16_t at, size; } loose[X86J_LOOSE];   // the fields that aren't in the code
 };
 
 enum { J_ABOUT = 6 * 4 * 2 + 6 + 2, X86J_KNOWN = 64 };
@@ -1309,6 +1309,47 @@ static struct X86jPlace x86jUp_(struct X86jPlace p, unsigned n, int d) {
 	}
 	return p;
 }
+// The carry of r = a + b and a carry, or a - b and a borrow, to J_T1: what two of the three top bits are, A's, B's and the result's the
+// other way round, or with a borrow A's the other way round
+static void x86jCarried_(bool adds, int a, struct X86jPlace b, int r, unsigned n) {
+	int const plain = adds ? a : r;
+	jNot(J_T2, adds ? r : a);
+	if (b.how == J_CONST) {
+		jOp(b.value >> (8 * n - 1) & 1 ? J_OR : J_AND, J_T1, plain, J_T2);
+	} else {
+		jOp(J_OR, J_T1, plain, b.reg);
+		jOp(J_AND, J_T1, J_T1, J_T2);
+		jOp(J_AND, J_T2, plain, b.reg);
+		jOp(J_OR, J_T1, J_T1, J_T2);
+	}
+	jShiftI(J_SHR, J_T1, J_T1, 8 * n - 1);
+	if (n < 4) {
+		jAndI(J_T1, J_T1, 1);
+	}
+}
+// A loop that starts with what takes the carry: the kind its own last arithmetic leaves (as x86jKindOf_ has it), or 0
+static uint32_t x86jAround_(void) {
+	struct X86jInst const* const last = &j_.insts[j_.count - 1];
+	bool const jumps = (last->op & 0xf0) == 0x70 || (last->op >= 0x180 && last->op < 0x190) || last->op == 0xe9 || last->op == 0xeb;
+	if (!jumps || (last->ip + last->length + last->imm) != j_.insts[0].ip) {
+		return 0;
+	}
+	for (unsigned k = j_.count - 1; k--;) {
+		struct X86jInst const* const i = &j_.insts[k];
+		bool const plain = i->op < 0x40 && (i->op & 7) < 6, fixed = i->op >= 0x80 && i->op < 0x84;
+		if (plain || fixed) {
+			static uint8_t const kinds[] = { J_ADDED, 0, J_CARRIED, J_BORROWED, 0, 0, 0, 0 };
+			uint32_t const kind = kinds[plain ? i->op >> 3 : i->reg];
+			return kind ? kind | x86jLog_(i->n) << 4 : 0;
+		}
+		// (INC, DEC, moves and LEA leave it as it is. Of any other it isn't looked at)
+		if (!((i->op >= 0x40 && i->op < 0x50) || (i->op >= 0x88 && i->op < 0x8c) || i->op == 0x8d || (i->op >= 0xa0 && i->op < 0xa4) || (i->op >= 0xb0 && i->op < 0xc0) ||
+				((i->op & 0xfe) == 0xfe && i->reg < 2))) {
+			return 0;
+		}
+	}
+	return 0;
+}
 static bool x86jConditionOf_(unsigned c, struct X86jTest* t) {
 	struct X86jFlags* const f = &j_.flags;
 	unsigned const what = c >> 1 & 7, n = f->n;
@@ -1336,7 +1377,27 @@ static bool x86jConditionOf_(unsigned c, struct X86jTest* t) {
 		return false;
 	}
 	if (f->step != J_STEP_NONE && !stepped) {
-		return false;
+		uint32_t const kind = what == B && !j_.now && f->kind == J_DYNAMIC ? x86jAround_() : 0;
+		if (!kind) {
+			return false;
+		}
+		// (Most often from the loop's own end. If it isn't, the flags are worked out, and either way the frame has what they are)
+		jLoadFrame(J_T1, offsetof(struct X86jFrame, kind));
+		jAndI(J_T1, J_T1, 0x3f);
+		uint8_t* const other = jBranchI(J_NE, J_T1, kind);
+		if ((kind & 15) == J_ADDED) {
+			jTruth(J_T1, J_LO, J_R, J_B);
+		} else {
+			x86jCarried_((kind & 15) == J_CARRIED, J_A, x86jOwn_(J_B), J_R, 1u << (kind >> 4));
+		}
+		uint8_t* const done = jJump(NULL);
+		jHere(other);
+		jCall(J_CALL_SETTLE);
+		jLoadFrame(J_T1, offsetof(struct X86jFrame, flags));
+		jAndI(J_T1, J_T1, X86_CF);
+		jHere(done);
+		*t = x86jZero_(J_NE, J_T1);
+		return true;
 	}
 	switch (f->kind) {
 	case J_HELD: {
@@ -1434,26 +1495,11 @@ static bool x86jConditionOf_(unsigned c, struct X86jTest* t) {
 			return true;
 		}
 		if (f->kind == J_CARRIED || f->kind == J_BORROWED) {
-			// The carry is what two of the three top bits are: A's, B's and the result's the other way round, or with a borrow A's the other way round
-			struct X86jPlace const a = f->a, b = f->b, r = f->r;
-			if (what != B || a.how != J_REG || b.how == J_NONE || r.how != J_REG || a.reg == J_S || r.reg == J_S || (b.how == J_REG && b.reg == J_S)) {
+			if (what != B || f->a.how < J_OWN || f->a.how == J_CONST || f->b.how == J_NONE || f->r.how < J_OWN || f->r.how == J_CONST ||
+				f->a.reg == J_S || f->r.reg == J_S || (f->b.how != J_CONST && f->b.reg == J_S)) {
 				return false;
 			}
-			bool const adds = f->kind == J_CARRIED;
-			int const plain = adds ? a.reg : r.reg;
-			jNot(J_T2, adds ? r.reg : a.reg);
-			if (b.how == J_CONST) {
-				jOp(b.value >> (8 * n - 1) & 1 ? J_OR : J_AND, J_T1, plain, J_T2);
-			} else {
-				jOp(J_OR, J_T1, plain, b.reg);
-				jOp(J_AND, J_T1, J_T1, J_T2);
-				jOp(J_AND, J_T2, plain, b.reg);
-				jOp(J_OR, J_T1, J_T1, J_T2);
-			}
-			jShiftI(J_SHR, J_T1, J_T1, 8 * n - 1);
-			if (n < 4) {
-				jAndI(J_T1, J_T1, 1);
-			}
+			x86jCarried_(f->kind == J_CARRIED, f->a.reg, f->b, f->r.reg, n);
 			*t = x86jZero_(J_NE, J_T1);
 			return true;
 		}
@@ -1672,6 +1718,22 @@ static enum X86jShape x86jRead1_(struct X86jInst* i, uint32_t ip, uint32_t at) {
 				return J_ENDS;
 			}
 			x86jClocks_(i, 3, 2);
+			break;
+		case 0x1ba:
+			// BT, BTS, BTR and BTC
+			x86jReadModRm_(i, &r);
+			i->n = (uint8_t) size;
+			i->imm = x86jNext_(&r, 1) & (8 * size - 1);
+			if (i->reg < 4) {
+				return J_ENDS;
+			}
+			if (i->reg == 4) {
+				need = X86_READABLE;
+				x86jTime_(i, 3, 6, 3, 3);
+			} else {
+				need = X86_READABLE | X86_WRITABLE;
+				x86jTime_(i, 6, 8, 6, 8);
+			}
 			break;
 		case 0x1af:
 			x86jReadModRm_(i, &r);
@@ -2286,6 +2348,56 @@ static bool x86jUnseen_(void) {
 		return (op & 7) < 6 && (op >> 3 & 6) != 2;
 	}
 	return ((op == 0x80 || op == 0x81 || op == 0x83) && (i->reg & 6) != 2) || op == 0x84 || op == 0x85 || op == 0xa8 || op == 0xa9;
+}
+// BT, BTS, BTR and BTC of bit `imm`. The carry is the bit, and the overflow what a rotation by as much would leave: the
+// difference of the two bits below it
+static void x86jBit_(const struct X86jInst* i) {
+	unsigned const n = i->n, bits = 8 * n, what = i->reg & 3, low = (i->imm - 2) & (bits - 1);
+	uint32_t const mask = 1u << i->imm;
+	bool const unseen = x86jUnseen_();
+	if (!unseen) {
+		x86jSettleNow_();
+	}
+	int const address = i->memory && what ? x86jBoth_(x86jAddress_(i, n), n) : 0;
+	if (!i->memory) {
+		jMov(J_T2, x86jGet_(J_T2, i->rm, n));
+	} else if (what) {
+		jRawLoad(J_T2, address, n);
+	} else {
+		x86jLoad_(J_T2, x86jAddress_(i, n), n, false);
+	}
+	if (!unseen) {
+		jMov(J_A, J_T2);
+	}
+	if (what) {
+		jOpI(what == 1 ? J_OR : what == 2 ? J_AND : J_XOR, J_T2, J_T2, what == 2 ? ~mask : mask);
+		if (i->memory) {
+			jRawStore(address, J_T2, n);
+		} else {
+			x86jSet_(i->rm, n, J_T2);
+		}
+	}
+	if (!unseen) {
+		// (Turned so that the three bits are the lowest)
+		if (n == 4) {
+			jShiftI(low ? J_ROR : J_SHR, J_T1, J_A, low);
+		} else {
+			jShiftI(J_SHL, J_T1, J_A, 16);
+			jOp(J_OR, J_T1, J_T1, J_A);
+			jShiftI(J_SHR, J_T1, J_T1, low);
+		}
+		jShiftI(J_SHR, J_T0, J_T1, 1);
+		jOp(J_XOR, J_T0, J_T0, J_T1);
+		jAndI(J_T0, J_T0, 1);
+		jShiftI(J_SHL, J_T0, J_T0, 11);
+		jShiftI(J_SHR, J_T1, J_T1, 2);
+		jAndI(J_T1, J_T1, 1);
+		jOp(J_OR, J_T1, J_T1, J_T0);
+		jChangeFrame(J_AND, offsetof(struct X86jFrame, flags), ~(uint32_t) (X86_CF | X86_OF));
+		jLoadFrame(J_T0, offsetof(struct X86jFrame, flags));
+		jOp(J_OR, J_T0, J_T0, J_T1);
+		jStoreFrame(offsetof(struct X86jFrame, flags), J_T0);
+	}
 }
 static void x86jTurn_(const struct X86jInst* i) {
 	unsigned const n = i->n, bits = 8 * n, by = i->imm & (bits - 1);
@@ -3091,6 +3203,7 @@ static void x86jEmit1_(const struct X86jInst* i) {
 		x86jSet_(i->rm, 4, J_R);
 		break;
 	}
+	case 0x1ba: x86jBit_(i); break;
 	case 0x1af:
 		if (size == 2) {
 			if (i->memory) {
