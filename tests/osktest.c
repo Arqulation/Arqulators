@@ -295,7 +295,7 @@ int main(int argc, char** argv) {
 	// off it moves it once. The state keeps where it is.
 	finger(0, 250, (int) first - 8, 256, 192); want("a finger on the handle", padDown(0), "");
 	padDown(0); padDown(0);
-	if (oskDraw(frame, 256, 256, 192) != under) { printf("the handle didn't move it to the top\n"); failures++; }
+	if (!oskIsAtTop() || oskDraw(frame, 256, 256, 192) != under) { printf("the handle didn't move it to the top\n"); failures++; }
 	if (argc > 1) picture(argv[1], "handle", 256, 192);
 	oskSave(state); fingers[0][0] = 0; padDown(0);
 	padDown(1u << RETRO_DEVICE_ID_JOYPAD_R3); padDown(0);

@@ -15,6 +15,7 @@
 //   M37702_NAME(x)       a prefix for the functions below (e.g. arc37702##x), before it includes this file too
 //   M37702_LIKE_MAME     optional: an expression, true to keep MAME's timing of the timers and its signs of a
 //                        product, for comparing with it. It is looked at when the chip starts and when a state is loaded
+//   M37702_EVERY_ROUND   optional: defined, loops that wait are gone round each time, for tests. Else such rounds are done at once, to the same effect
 
 #ifndef ARQULATORS_M37702_H
 #define ARQULATORS_M37702_H

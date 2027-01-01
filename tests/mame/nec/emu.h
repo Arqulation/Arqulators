@@ -217,7 +217,7 @@ struct devcb_write8 {
 };
 template<int N, typename T> struct devcb_array {
 	T one[N];
-	template<typename... A> devcb_array(A&&... a) : one{ { std::forward<A>(a)... }, { std::forward<A>(a)... } } {}
+	template<typename... A> devcb_array(A&&... a) : one{ T(std::forward<A>(a)...), T(std::forward<A>(a)...) } {}
 	T& operator[](int i) { return one[i]; }
 };
 struct devcb_read16 {
