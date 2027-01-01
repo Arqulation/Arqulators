@@ -1846,9 +1846,13 @@ static enum X86jShape x86jRead1_(struct X86jInst* i, uint32_t ip, uint32_t at) {
 			break;
 		case 0xc0: case 0xc1: case 0xd0: case 0xd1:
 			x86jReadModRm_(i, &r);
+			if (op < 0xd0 && i->reg >= 4 && x86jRewrites_(r.at + r.done, 1) > 1) {
+				i->immAt = (uint8_t) r.done;      // (a count that the program rewrites is read when it runs, as CL is)
+				i->immSize = 1;
+			}
 			i->imm = (op < 0xd0 ? x86jNext_(&r, 1) : 1) & 31;
 			need = X86_READABLE | X86_WRITABLE;
-			if (!i->imm) {
+			if (!i->imm && !i->immSize) {
 				return J_ENDS;
 			}
 			if ((i->reg & 6) == 2) {
@@ -2344,10 +2348,16 @@ static int x86jThere_(unsigned segment, unsigned reg, const struct X86jInst* i) 
 	}
 	return x86jLinear_(segment, at, i->n);
 }
+// By CL, or by a count that the program rewrites
 static void x86jShiftCl_(const struct X86jInst* i) {
 	static uint8_t const kinds[] = { J_SHLED, J_SHRED, J_SHLED, J_SARED }, ops[] = { J_SHL, J_SHR, J_SHL, J_SAR };
 	unsigned const n = i->n, which = i->reg & 3;
-	jAndI(J_T2, X86_CX, 31);
+	if (i->looseImm) {
+		x86jField_(J_T2, i, i->immAt, 1, false);
+		jAndI(J_T2, J_T2, 31);
+	} else {
+		jAndI(J_T2, X86_CX, 31);
+	}
 	if (!i->memory) {
 		// By nothing, as for the first of the VGA's planes, the flags stay: so what they are from is left for whoever comes next, either way
 		x86jPark_(&j_.flags);
@@ -2891,6 +2901,8 @@ static void x86jEmit1_(const struct X86jInst* i) {
 	case 0xc0: case 0xc1: case 0xd0: case 0xd1:
 		if (i->reg < 4) {
 			x86jTurn_(i);
+		} else if (i->looseImm) {
+			x86jShiftCl_(i);
 		} else {
 			x86jShift1_(i);
 		}
