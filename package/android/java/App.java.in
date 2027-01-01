@@ -8,6 +8,7 @@ package @APP_JAVA_PACKAGE@;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
+import android.media.AudioManager;
 import android.net.Uri;
 import android.net.wifi.WifiManager;
 import android.os.Build;
@@ -128,6 +129,24 @@ public class @APP_JAVA_CLASS@ extends SDLActivity {
 	protected void onResume() {
 		super.onResume();
 		Second.pause(false);
+	}
+
+	// The sound output's own rate and the frames it takes at a time, 0 for what it doesn't say.
+	public static int soundRate() {
+		return soundProperty(AudioManager.PROPERTY_OUTPUT_SAMPLE_RATE);
+	}
+
+	public static int soundFrames() {
+		return soundProperty(AudioManager.PROPERTY_OUTPUT_FRAMES_PER_BUFFER);
+	}
+
+	private static int soundProperty(String name) {
+		try {
+			AudioManager manager = (AudioManager) mSingleton.getSystemService(AUDIO_SERVICE);
+			return Integer.parseInt(manager.getProperty(name));
+		} catch (RuntimeException e) {
+			return 0;
+		}
 	}
 
 	public static String takeFolder() {
