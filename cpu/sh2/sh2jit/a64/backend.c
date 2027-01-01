@@ -174,13 +174,36 @@ static void emitLimit(struct A64* e, unsigned which)
 	}
 }
 
+#if defined(__APPLE__) && defined(__aarch64__)
+#define X18_IS_THE_SYSTEMS
+#endif
+
 // (For a fetch of a longword's second word, which only waits for a time no code gets to: Fast's doesn't look.)
+// Apple's systems keep x18 to themselves and may clear it at any time: there regMAK() works the value
+// out where it is used.
 static void updateMAK(struct A64* e)
 {
+#ifdef X18_IS_THE_SYSTEMS
+	(void) e;
+#else
 	if (SH2_MODE != SH2_MODE_FAST) {
 		a64_movz_w(e, 9, 0x2000, 1);
 		a64_sub_w(e, RMAK, RMA, 9);
 	}
+#endif
+}
+
+// The register holding MA_until - 0x20000000, for the compare that follows.
+static int regMAK(struct A64* e)
+{
+#ifdef X18_IS_THE_SYSTEMS
+	a64_movz_w(e, 17, 0x2000, 1);
+	a64_sub_w(e, 17, RMA, 17);
+	return 17;
+#else
+	(void) e;
+	return RMAK;
+#endif
 }
 
 // The cached registers from memory, and the limit (after a memory access or the other CPU's turn).
@@ -1744,7 +1767,7 @@ static void fetchTiming(struct Ctx* x, uint32_t addr, bool forceFill)
 			return;
 		}
 		tsFlush(x);
-		a64_cmp_w(e, RTS, whole ? RMA : RMAK);
+		a64_cmp_w(e, RTS, whole ? RMA : regMAK(e));
 		a64_csel_w(e, RTS, RMA, RTS, A64_LT);
 		x->maBehind = whole;
 	}
@@ -3313,7 +3336,7 @@ static void fetchDynamicIc(struct Ctx* x, int r, bool forceFill)
 	if (odd) {
 		a64_patch(odd, e->p);
 		// FetchIF(): timestamp < MA_until - 0x20000000 (PC & 2)
-		a64_cmp_w(e, RTS, RMAK);
+		a64_cmp_w(e, RTS, regMAK(e));
 		a64_csel_w(e, RTS, RMA, RTS, A64_LT);
 		tsStep(x);
 		a64_ldrh_w(e, 15, RC, OFF(IBuffer));
