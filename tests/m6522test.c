@@ -110,6 +110,22 @@ static int shifts(void) {
 			return failed("a shift written to on its way", n);
 		}
 	}
+	// Out under phase 2 a bit takes two cycles: eight cycles in, a read leaves four to come and a write starts eight new ones
+	for (unsigned n = 0; n < 2; n++) {
+		viaReset(&p, &v);
+		viaWrite(&p, &v, 11, 6 << 2);
+		viaWrite(&p, &v, 14, 0x84);
+		viaWrite(&p, &v, 10, 0x55);
+		viaRun(&p, &v, 8);
+		if (n) {
+			viaWrite(&p, &v, 10, 0x55);
+		} else {
+			viaRead(&p, &v, 10);
+		}
+		if (untilIrq(&p, &v, 100) != (n ? 17 : 9)) {
+			return failed("an access amid a shift under phase 2", n);
+		}
+	}
 	return 0;
 }
 
