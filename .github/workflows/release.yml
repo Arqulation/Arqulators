@@ -1,0 +1,179 @@
+# Copyright (c) 2026 Magnominus
+#
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Licensed under the GNU General Public License, version 2 or (at your option) any later version: see LICENSE.
+
+# An emulator's release, made the same way for each: every file built from one commit, checked, and put in a
+# draft release for the version app.cmake has. The draft is public to nobody: its files are tried and its
+# notes written there, and publishing it, unchanged, makes the release and its tag. Started by hand from the
+# emulator's own release.yml, whose repository has Arqulators as its arqulators submodule, and which grants
+# contents: write.
+#
+#   prep ─┬─ cores (x86-64, 64-bit and 32-bit ARM Linux) ─┬─ draft
+#         ├─ android (three processors) ──────────────────┤
+#         └─ app (AppImages and APK) ─────────────────────┘
+#
+# Run again, it replaces the draft's files and keeps its notes. A published version is never touched: raise
+# the version. The scripts are this repository's newest, as an emulator's arqulators may be older.
+name: release
+
+on:
+  workflow_call:
+    inputs:
+      cores:
+        description: The libretro cores, by name, space-separated (arq_nes arq_nes_arcade).
+        type: string
+        required: true
+      arm32:
+        description: Whether it has cores for 32-bit ARM, Linux and Android.
+        type: boolean
+        default: true
+      compiler:
+        description: gcc (Debian 11's GCC 10) or clang (clang 19, against the same libraries); 32-bit ARM is always GCC.
+        type: string
+        default: gcc
+    secrets:
+      keystore:
+        description: The APK's signing keystore, base64, so each release installs over the last.
+        required: true
+
+jobs:
+  prep:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      arches: ${{ steps.version.outputs.arches }}
+      abis: ${{ steps.version.outputs.abis }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: Arqulation/Arqulators
+          path: .tools
+      - id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CORES: ${{ inputs.cores }}
+          ARM32: ${{ inputs.arm32 }}
+        run: |
+          set -euo pipefail
+          version=$(.tools/package/release.sh version $CORES)
+          if [ -n "$(git ls-remote origin "refs/tags/v$version")" ]; then
+            echo "::error::v$version is published: raise the version in app.cmake, the core and its .info"
+            exit 1
+          fi
+          arches='["x86_64","aarch64"]' abis='arm64-v8a x86_64'
+          [ "$ARM32" = false ] || { arches='["x86_64","aarch64","armv7"]'; abis="$abis armeabi-v7a"; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "arches=$arches" >> "$GITHUB_OUTPUT"
+          echo "abis=$abis" >> "$GITHUB_OUTPUT"
+
+  # Built on Debian 11, as the AppImages are, so the cores run on glibc 2.31 and later.
+  cores:
+    needs: prep
+    strategy:
+      matrix:
+        arch: ${{ fromJSON(needs.prep.outputs.arches) }}
+    runs-on: ubuntu-24.04
+    container: debian:bullseye
+    steps:
+      # The checkout's scripts need git first, else actions/checkout downloads without it.
+      - run: |
+          printf 'deb http://archive.debian.org/debian bullseye main\ndeb http://archive.debian.org/debian-security bullseye-security main\n' > /etc/apt/sources.list
+          apt-get -o Acquire::Check-Valid-Until=false update && apt-get install -y --no-install-recommends git ca-certificates
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - uses: actions/checkout@v4
+        with:
+          repository: Arqulation/Arqulators
+          path: .tools
+      - shell: bash
+        env:
+          CORES: ${{ inputs.cores }}
+          COMPILER: ${{ inputs.compiler }}
+          VERSION: ${{ needs.prep.outputs.version }}
+          ARCHES: ${{ matrix.arch }}
+        run: |
+          mv .tools /tools
+          git config --global --add safe.directory '*'
+          /tools/package/cores/deps.sh
+          /tools/package/cores/build.sh "$VERSION" $CORES
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cores-${{ matrix.arch }}
+          path: files/*.zip
+
+  android:
+    needs: prep
+    uses: Arqulation/Arqulators/.github/workflows/android-cores.yml@main
+    with:
+      cores: ${{ inputs.cores }}
+      version: ${{ needs.prep.outputs.version }}
+      abis: ${{ needs.prep.outputs.abis }}
+
+  app:
+    needs: prep
+    uses: Arqulation/Arqulators/.github/workflows/app.yml@main
+    with:
+      compiler: ${{ inputs.compiler }}
+    secrets:
+      keystore: ${{ secrets.keystore }}
+
+  draft:
+    needs: [prep, cores, android, app]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+          fetch-depth: 0
+      - uses: actions/checkout@v4
+        with:
+          repository: Arqulation/Arqulators
+          path: .tools
+      - uses: actions/download-artifact@v4
+        with:
+          path: ${{ runner.temp }}/files
+          merge-multiple: true
+      - env:
+          CORES: ${{ inputs.cores }}
+          ARM32: ${{ inputs.arm32 }}
+        run: .tools/package/release.sh check "$RUNNER_TEMP/files" $CORES
+      # Another key's APK wouldn't install over the last release's.
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          key() { "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --print-certs "$1" | sed -n 's/.*certificate SHA-256 digest: //p' | head -1; }
+          new=$(key "$RUNNER_TEMP"/files/*.apk)
+          [ -n "$new" ] || { echo "::error::the APK isn't signed"; exit 1; }
+          if gh release download --pattern '*.apk' --dir "$RUNNER_TEMP/last" 2> /dev/null; then
+            last=$(key "$RUNNER_TEMP"/last/*.apk)
+            [ "$new" = "$last" ] || { echo "::error::the APK's key is $new, the last release's $last"; exit 1; }
+          fi
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.prep.outputs.version }}
+        run: |
+          set -euo pipefail
+          tag=v$VERSION
+          name=$(basename "$GITHUB_REPOSITORY")
+          files=$RUNNER_TEMP/files
+          if gh release view "$tag" --json isDraft > /dev/null 2>&1; then
+            [ "$(gh release view "$tag" --json isDraft --jq .isDraft)" = true ] || { echo "::error::$tag is published"; exit 1; }
+            gh release edit "$tag" --draft --target "$GITHUB_SHA"
+            gh release upload "$tag" "$files"/* --clobber
+            for asset in $(gh release view "$tag" --json assets --jq '.assets[].name'); do
+              [ -e "$files/$asset" ] || gh release delete-asset "$tag" "$asset" --yes
+            done
+          else
+            last=$(git describe --tags --abbrev=0 --match 'v[0-9]*' 2> /dev/null || true)
+            {
+              echo "To be written. What changed${last:+ since $last}:"
+              echo
+              git log --no-merges -n 100 --format='- %s (%h)' ${last:+"$last.."}HEAD
+            } > "$RUNNER_TEMP/notes.md"
+            gh release create "$tag" "$files"/* --draft --target "$GITHUB_SHA" --title "$name $VERSION" --notes-file "$RUNNER_TEMP/notes.md"
+          fi
+          echo "::notice::draft $tag: $(ls "$files" | wc -l) files, from ${GITHUB_SHA:0:7}"

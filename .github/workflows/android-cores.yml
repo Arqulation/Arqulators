@@ -1,0 +1,49 @@
+# Copyright (c) 2026 Magnominus
+#
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Licensed under the GNU General Public License, version 2 or (at your option) any later version: see LICENSE.
+
+# An emulator's libretro cores for Android, as <core>_libretro-<version>-android-<abi>.zip: for RetroArch, and
+# for the app for every emulator (unified/), which downloads the 64-bit ARM one. Called by nightly.yml and
+# release.yml. The scripts are this repository's newest, as an emulator's arqulators may be older.
+name: android cores
+
+on:
+  workflow_call:
+    inputs:
+      cores:
+        description: The libretro cores, by name, space-separated.
+        type: string
+        required: true
+      version:
+        description: The version in the files' names.
+        type: string
+        required: true
+      abis:
+        description: The processors, by Android's names, space-separated.
+        type: string
+        default: arm64-v8a
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - uses: actions/checkout@v4
+        with:
+          repository: Arqulation/Arqulators
+          path: .tools
+      - run: |
+          mv .tools "$RUNNER_TEMP/tools"
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;27.2.12479018" > /dev/null
+      - env:
+          CORES: ${{ inputs.cores }}
+          VERSION: ${{ inputs.version }}
+          ABIS: ${{ inputs.abis }}
+        run: ANDROID_NDK="$ANDROID_HOME/ndk/27.2.12479018" "$RUNNER_TEMP/tools/package/cores/android.sh" "$VERSION" $CORES
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cores-android
+          path: files/*.zip

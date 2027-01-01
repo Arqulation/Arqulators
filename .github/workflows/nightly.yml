@@ -104,43 +104,13 @@ jobs:
           name: cores
           path: files/*.zip
 
-  # Written here, not as a script: each emulator's arqulators may be older than this.
   android:
     needs: prep
     if: needs.prep.outputs.build == 'true'
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          submodules: true
-      - run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;27.2.12479018" > /dev/null
-      - env:
-          CORES: ${{ inputs.cores }}
-        run: |
-          set -euo pipefail
-          ndk=$ANDROID_HOME/ndk/27.2.12479018
-          abi=arm64-v8a
-          mkdir -p files
-          APP_LICENSES=
-          if [ -f app.cmake ]; then
-            cmake -DDESCRIPTOR="$PWD/app.cmake" -DOUT="$RUNNER_TEMP/app.sh" -P arqulators/package/describe.cmake
-            . "$RUNNER_TEMP/app.sh"
-          fi
-          cmake -S . -B build-$abi -DCMAKE_TOOLCHAIN_FILE="$ndk/build/cmake/android.toolchain.cmake" -DANDROID_ABI=$abi \
-            -DANDROID_PLATFORM=24 -DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON -DCMAKE_BUILD_TYPE=Release
-          cmake --build build-$abi -j"$(nproc)" --target $(printf '%s_libretro ' $CORES)
-          for core in $CORES; do
-            # The ending RetroArch looks for on Android
-            so=files/${core}_libretro_android.so
-            cp "$(find build-$abi -name "${core}_libretro.so" | head -1)" "$so"
-            "$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip" -s "$so"
-            zip -j "files/${core}_libretro-nightly-android-$abi.zip" "$so" "libretro/${core}_libretro.info" $APP_LICENSES
-            rm "$so"
-          done
-      - uses: actions/upload-artifact@v4
-        with:
-          name: cores-android
-          path: files/*.zip
+    uses: Arqulation/Arqulators/.github/workflows/android-cores.yml@main
+    with:
+      cores: ${{ inputs.cores }}
+      version: nightly
 
   app:
     needs: prep
