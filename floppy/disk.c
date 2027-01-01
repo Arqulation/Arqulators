@@ -381,7 +381,7 @@ static bool ibmTrack(struct ArqDiskTrack* t, struct Sector* sectors, unsigned co
 	}
 	const uint8_t* const lead = count ? sectors[0].lead : NULL;
 	bool const index = !lead && need + HEADER <= turn;
-	uint32_t const room = need + HEADER + turn + 16;
+	uint32_t const room = need + HEADER + (lead ? sectors[0].leadSize * 16 : 0) + turn + 16;   // (a turn that was read longer stays so)
 	struct Writer w;
 	if (room > CELLS_MOST || !writerStart(&w, room)) {
 		return false;
