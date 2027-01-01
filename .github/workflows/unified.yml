@@ -3,15 +3,17 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Licensed under the GNU General Public License, version 2 or (at your option) any later version: see LICENSE.
 
-# The app for every emulator (unified/): each night that main has changed, its AppImages, published to this
-# repository's pre-release tagged nightly, replacing the last. The files keep their names, so a link to one
+# The app for every emulator (unified/), published to this repository's pre-release tagged nightly, replacing
+# the last: each night that main has changed, its AppImages, and when those or any emulator's newest build
+# have, a tar of each with every emulator (unified/pack.sh). The files keep their names, so a link to one
 # always gets the latest. (nightly.yml is the emulators' own, which their repositories call.)
 name: unified nightly
 
 on:
   schedule:
-    # 02:23 UTC: not on the hour, when scheduled runs queue behind everyone else's, and before the emulators'
-    - cron: '23 2 * * *'
+    # 07:23 UTC: not on the hour, when scheduled runs queue behind everyone else's, and after the emulators'
+    # own (the last starts at 05:39), which go into the tars
+    - cron: '23 7 * * *'
   workflow_dispatch:
     inputs:
       force:
@@ -47,7 +49,7 @@ jobs:
           build=true
           if [ "$published" = "$GITHUB_SHA" ] && [ "$FORCE" != true ]; then
             build=false
-            echo "::notice::no nightly tonight: unchanged since the published one"
+            echo "::notice::the app is unchanged since the published one"
           fi
           echo "build=$build" >> "$GITHUB_OUTPUT"
       - if: steps.decide.outputs.build == 'true'
@@ -63,30 +65,66 @@ jobs:
             exit 1
           fi
           ls -l "$GITHUB_WORKSPACE"/build-appimage/*.AppImage
-      - if: steps.decide.outputs.build == 'true'
+      # With every emulator: the app as it was published, when it's unchanged.
+      - id: pack
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD: ${{ steps.decide.outputs.build }}
+        run: |
+          set -euo pipefail
+          mkdir -p build-appimage "$RUNNER_TEMP/published"
+          if [ "$BUILD" != true ]; then
+            gh release download nightly -p '*.AppImage' -D build-appimage
+            chmod +x build-appimage/*.AppImage
+          fi
+          unified/pack.sh build-appimage
+          gh release download nightly -p emulators.txt -D "$RUNNER_TEMP/published" || true
+          publish=true
+          if [ "$BUILD" != true ] && cmp -s build-appimage/emulators.txt "$RUNNER_TEMP/published/emulators.txt"; then
+            publish=false
+            echo "::notice::no nightly tonight: every emulator is unchanged too"
+          fi
+          echo "publish=$publish" >> "$GITHUB_OUTPUT"
+      - if: steps.pack.outputs.publish == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: appimages
-          path: build-appimage/*.AppImage
-      - if: steps.decide.outputs.build == 'true' && (github.event_name == 'schedule' || inputs.publish)
+          name: arqulators
+          path: |
+            build-appimage/*.AppImage
+            build-appimage/*.tar
+            build-appimage/emulators.txt
+      - if: steps.pack.outputs.publish == 'true' && (github.event_name == 'schedule' || inputs.publish)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          files="build-appimage/*.AppImage build-appimage/*.tar build-appimage/emulators.txt"
           short=$(git rev-parse --short "$GITHUB_SHA")
           {
-            echo "One app for every emulator, for x86-64 and 64-bit ARM Linux. It has no emulator in it: it downloads the ones you choose from their own releases."
+            echo "One app for every emulator, for x86-64 and 64-bit ARM Linux."
+            echo
+            echo "- **Arqulators-x86_64.tar** (PC) and **Arqulators-aarch64.tar** (64-bit ARM): the app with every emulator. Unpack it and start the AppImage in it."
+            echo "- **The AppImage alone** has no emulator in it: it downloads the ones you choose, or all of them, from the Emulators page."
+            echo
+            echo "| Emulator | In the tar |"
+            echo "| --- | --- |"
+            while read -r id channel version digest date; do
+              [ "$id" != "${first:=$id}" ] || [ -z "${seen:-}" ] || break
+              seen=1
+              name=$(sed -n 's/^set(APP_NAME \(.*\))$/\1/p' "unified/cores/$id.cmake")
+              [ "$channel" = stable ] && echo "| [$name](https://github.com/Arqulation/$name) | $version |" || echo "| [$name](https://github.com/Arqulation/$name) | Nightly, $date |"
+            done < build-appimage/emulators.txt
             echo
             echo "Built from $short on $(date -u '+%Y-%m-%d %H:%M') UTC. Untested: for trying what's new, not for keeping."
             echo
-            echo "Rebuilt each night when main has changed. The files keep their names, so a link to one always gets the latest."
+            echo "Renewed each night that the app or an emulator has changed. The files keep their names, so a link to one always gets the latest."
           } > "$RUNNER_TEMP/notes.md"
           title="Arqulators nightly $(date -u +%Y-%m-%d) ($short)"
           if gh release view nightly > /dev/null 2>&1; then
             gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/nightly" -f sha="$GITHUB_SHA" -F force=true > /dev/null
-            gh release upload nightly build-appimage/*.AppImage --clobber
+            gh release upload nightly $files --clobber
             gh release edit nightly --prerelease --title "$title" --notes-file "$RUNNER_TEMP/notes.md"
           else
-            gh release create nightly build-appimage/*.AppImage --prerelease --target "$GITHUB_SHA" --title "$title" --notes-file "$RUNNER_TEMP/notes.md"
+            gh release create nightly $files --prerelease --target "$GITHUB_SHA" --title "$title" --notes-file "$RUNNER_TEMP/notes.md"
           fi
           echo "::notice::published $title"

@@ -56,6 +56,10 @@ static bool isAtTop(void) {
 	return atTop != (s.moved != 0);
 }
 
+bool oskIsAtTop(void) {
+	return isAtTop();
+}
+
 static void closed(void) {
 	memset(&s, 0, sizeof(s));
 	s.pressing = s.handPressing[0] = s.handPressing[1] = NONE;
@@ -402,7 +406,7 @@ unsigned oskButtons(retro_input_state_t state, unsigned port, bool toggle) {
 static bool isModifier(unsigned key) {
 	static const char* const names[] = { "SHIFT", "SHF", "CTRL", "CONTROL", "ALT", "ALTG", "FN", "FUNC", "FUNCTION", "GRAPH", "GRPH", "CODE",
 		"SYM", "SYMBOL", "META", "GUI", "C=", "AMIGA", "OPT1", "OPT2",
-		"CTR", "CTL", "CNTL", "RPT" };
+		"CTR", "CTL", "CNTL", "RPT", "OPEN", "SOLID" };
 	for (unsigned page = 0; page < pageCount; page++) {
 		if (key < firstKey[page] || key >= firstKey[page + 1]) {
 			continue;
@@ -983,6 +987,10 @@ static unsigned draw(uint16_t* frame, uint32_t* frame32, unsigned frameStride, u
 	}
 	title[length] = 0;
 	int x = left > 2 ? left : 2;
+	// (Which page, only where the arrow leaves it room)
+	if (pageCount > 1 && x + textWidth(title, false) > width - 2 - HANDLE_WIDTH) {
+		title[length - 4] = 0;
+	}
 	if (x + textWidth(title, false) <= width) {
 		text(&c, x, top + 2, title, false, WHITE);
 	}

@@ -1151,6 +1151,35 @@ const char* padGameButton(int binding) {
 // With the Hotkey on None, an action's own button is held back the same way, so one that's the game's
 // too does the action alone.
 static uint32_t heldBack[PORTS];
+// The keys that work the menu, held back the same way once it closes
+static const struct { SDL_Scancode code; unsigned id; } menuKeys[] = {
+	{ SDL_SCANCODE_RETURN, RETROK_RETURN }, { SDL_SCANCODE_KP_ENTER, RETROK_KP_ENTER }, { SDL_SCANCODE_ESCAPE, RETROK_ESCAPE },
+	{ SDL_SCANCODE_BACKSPACE, RETROK_BACKSPACE }, { SDL_SCANCODE_SPACE, RETROK_SPACE },
+};
+enum { MENU_KEYS = sizeof(menuKeys) / sizeof(*menuKeys) };
+static bool menuKeyBack[MENU_KEYS];
+
+// The menu closed: what chose it there isn't the game's until it's let go. A direction held to go on with is.
+void holdBackMenuButtons(void) {
+	for (int port = 0; port < PORTS; ++port) {
+		for (int b = SDL_CONTROLLER_BUTTON_A; b <= SDL_CONTROLLER_BUTTON_START; ++b) {
+			heldBack[port] |= padBit(b);
+		}
+	}
+	for (int i = 0; i < MENU_KEYS; ++i) {
+		menuKeyBack[i] = SDL_GetKeyboardState(NULL)[menuKeys[i].code];
+	}
+}
+
+// Whether a key, by its place or by the core's number for it, is still held back.
+static bool keyBack(SDL_Scancode code, unsigned id) {
+	for (int i = 0; i < MENU_KEYS; ++i) {
+		if (menuKeyBack[i] && ((code && menuKeys[i].code == code) || (id && menuKeys[i].id == id))) {
+			return true;
+		}
+	}
+	return false;
+}
 
 static bool padHotkeyDown(SDL_JoystickID which, int binding, int action) {
 	int const port = portOf(which);
@@ -1189,7 +1218,7 @@ static uint16_t readButtons(unsigned port) {
 	for (int id = 0; id < BUTTONS; ++id) {
 		bool held = !(padBit(settings.pad[id]) & heldBack[port]) && padHeld(app.pads[port], settings.pad[id]);
 		held |= !(padBit(settings.padAlt[id]) & heldBack[port]) && padHeld(app.pads[port], settings.padAlt[id]);
-		held |= port == 0 && (!app.typing || APP_KEYS_TYPING) && settings.keys[id] && keys[settings.keys[id]];
+		held |= port == 0 && (!app.typing || APP_KEYS_TYPING) && settings.keys[id] && keys[settings.keys[id]] && !keyBack(settings.keys[id], 0);
 		bits |= held << id;
 	}
 	return bits;
@@ -1242,7 +1271,7 @@ static Uint32 mouseAsked, gunAsked, sticksAsked, pointerAsked, keysAsked;
 // Whether the core finds a key held. A core that also takes keys as they're pressed has them switched between typing
 // and the buttons; while they're the buttons it finds none.
 static bool ownKey(unsigned id) {
-	return id < RETROK_LAST && keysHeld[id] && (app.typing || !app.keyboard);
+	return id < RETROK_LAST && keysHeld[id] && (app.typing || !app.keyboard) && !keyBack(0, id);
 }
 
 static bool askedLately(Uint32 at) {
@@ -1303,7 +1332,7 @@ int16_t localStick(unsigned port, unsigned index, unsigned id) {
 		int push[2] = { 0, 0 };
 		for (int i = 0; i < 2; ++i) {
 			int const row = at + i;
-			push[i] = port == 0 && (!app.typing || APP_KEYS_TYPING) && settings.keys[row] && keys[settings.keys[row]] ? 32767 : 0;
+			push[i] = port == 0 && (!app.typing || APP_KEYS_TYPING) && settings.keys[row] && keys[settings.keys[row]] && !keyBack(settings.keys[row], 0) ? 32767 : 0;
 			int const bindings[2] = { settings.pad[row], settings.padAlt[row] };
 			for (int b = 0; b < 2; ++b) {
 				int const binding = bindings[b];
@@ -2630,6 +2659,9 @@ static bool coreInputEvent(const SDL_Event* event) {
 	case SDL_KEYDOWN:
 	case SDL_KEYUP: {
 		unsigned const key = retroKey(event->key.keysym.sym);
+		for (int i = 0; i < MENU_KEYS && event->type == SDL_KEYUP; ++i) {
+			menuKeyBack[i] &= menuKeys[i].code != event->key.keysym.scancode;
+		}
 		if (key < RETROK_LAST) {
 			keysHeld[key] = event->type == SDL_KEYDOWN;
 		}

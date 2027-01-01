@@ -1841,10 +1841,10 @@ static void clientWelcome(const uint8_t* p, size_t size) {
 			bool const other = own != 0;
 			cantJoin(other ? CANT_OTHER_FIRMWARE : CANT_FIRMWARE, NULL);
 			if (other) {
-				osd("Netplay: the host's Nintendo %s isn't the same file as yours. Both can switch to " APP_NAME "'s in Core > System",
+				osd("Netplay: the host's %s isn't the same file as yours. Both can switch to " APP_NAME "'s in Core > System",
 				    firmware);
 			} else {
-				osd("Netplay: the host plays with Nintendo's %s, which you don't have. The host can switch to " APP_NAME "'s in Core > System",
+				osd("Netplay: the host plays with a %s file, which you don't have. The host can switch to " APP_NAME "'s in Core > System",
 				    firmware);
 			}
 			netStop();
@@ -3625,10 +3625,10 @@ static void handle(struct Connection* c, int type, const uint8_t* p, size_t size
 			firmwareCrc(&firmware);
 			c->turnedAway = true;
 			if (p[0] == CANT_OTHER_FIRMWARE) {
-				osd("Netplay: %s can't join: their Nintendo %s isn't the same as yours. Both can switch to " APP_NAME "'s in Core > System",
+				osd("Netplay: %s can't join: their %s isn't the same file as yours. Both can switch to " APP_NAME "'s in Core > System",
 				    c->nickname, firmware);
 			} else if (p[0] == CANT_FIRMWARE) {
-				osd("Netplay: %s can't join without your Nintendo %s. To play together, switch to " APP_NAME "'s in Core > System", c->nickname,
+				osd("Netplay: %s can't join without your %s file. To play together, switch to " APP_NAME "'s in Core > System", c->nickname,
 				    firmware);
 			} else if (p[0] == CANT_NO_CARTRIDGE) {
 				osd("Netplay: %s can't join with their cartridge removed: Together and Off need the game on every device", c->nickname);

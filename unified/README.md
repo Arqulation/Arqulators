@@ -20,6 +20,11 @@ The [nightly build](https://github.com/Arqulation/Arqulators/releases/tag/nightl
 `Arqulators-x86_64.AppImage` for PCs and `Arqulators-aarch64.AppImage` for 64-bit ARM. Make it executable
 and start it.
 
+`Arqulators-x86_64.tar` and `Arqulators-aarch64.tar` have the same app with every emulator, each one's newest
+release or, while it has none, its nightly build. Unpack it and start the AppImage in it: it installs them
+from the `emulators` folder beside it, without going online. **Download All**, on the Emulators page, gets
+the same file.
+
 ## Where things are
 
 | | |
@@ -35,6 +40,8 @@ cmake -S unified -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build
 package/appimage/build.sh . && package/appimage/package.sh .
 ```
+
+`pack.sh build-appimage` makes the tars from those AppImages and the emulators' published builds.
 
 `cores/` has a copy of each emulator's `app.cmake`; `update.sh` fetches them again, and
 `update.sh arqPCE` adds one. arqCADE has no app of its own, so its file is written here.

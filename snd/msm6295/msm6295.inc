@@ -14,6 +14,7 @@
 //                         a is a plain variable, so it may be used more than once.
 //   MSM6295_FINE          (optional) 1 for the voices' levels with the volume's fraction, in 32nds of a
 //                         step; 0, the default, for whole steps, as MAME adds them up (see below)
+//   MSM6295_ONE_BYTE      (optional) true where samples of a single byte are to be played (see below)
 // and gets MSM6295_NAME(Power)(s, pin7), MSM6295_NAME(Reset)(s): the reset pin, which stops the voices;
 // MSM6295_NAME(Pin7)(s, high): the SS pin, which a board may move at any time; MSM6295_NAME(Divider)(s):
 // the clocks each sample takes, 132 or 165; MSM6295_NAME(Write)(m, s, data): a command byte;
@@ -42,10 +43,15 @@
 // to 3) and their volume. Or it is one, with bit 7 clear, that stops the voices of bits 3 to 6. A voice
 // that is playing is not started again: it has to end or be stopped first. The table at the ROM's start
 // has 8 bytes for each sample: its first and last bytes' addresses, three bytes each with the highest
-// first, and two unused. One whose last address isn't past its first isn't played.
+// first, and two unused. One whose last address isn't past its first isn't played. (But where a machine
+// defines MSM6295_ONE_BYTE as something true, one whose two addresses are the same is that byte. Programs
+// that start such a sample and then wait for the status to show it say that the chip plays it.)
 
 #ifndef MSM6295_FINE
 #define MSM6295_FINE 0
+#endif
+#ifndef MSM6295_ONE_BYTE
+#define MSM6295_ONE_BYTE 0
 #endif
 
 #include <stdbool.h>
@@ -132,7 +138,7 @@ static void MSM6295_NAME(Write)(MSM6295_BUS* m, struct Msm6295* s, uint8_t data)
 				continue;
 			}
 			uint32_t const first = MSM6295_NAME(Place)(m, s, entry), last = MSM6295_NAME(Place)(m, s, entry + 3);
-			if (first < last) {
+			if (first < last || (MSM6295_ONE_BYTE && first == last)) {
 				v->playing = 1;
 				v->base = first;
 				v->sample = 0;
@@ -229,3 +235,4 @@ static inline void MSM6295_NAME(Loaded)(struct Msm6295* s) {
 #undef MSM6295_BUS
 #undef MSM6295_ROM
 #undef MSM6295_FINE
+#undef MSM6295_ONE_BYTE
