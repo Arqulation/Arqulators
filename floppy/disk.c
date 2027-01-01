@@ -526,6 +526,22 @@ static uint32_t cpcTurn(const struct ArqDisk* d, unsigned track) {
 	return cells > CELLS && cells < CELLS + CELLS / 16 ? cells : CELLS;
 }
 
+// And how many its one sector needs, if that shows where it ends: a gap's bytes follow (some tables fall short of it)
+static uint32_t cpcLoneTurn(const struct Sector* s) {
+	enum { FROM = 6144, TO = 6560, GAP = 24 };
+	uint32_t gap = 0;
+	for (uint32_t b = FROM; s->data && b < s->size && b < TO + GAP; b++) {
+		gap = s->data[b] == 0x4E ? gap + 1 : 0;
+		if (gap == GAP) {
+			struct Sector whole = *s;
+			whole.size = b + 1 - GAP;
+			whole.after = 0;
+			return trackCells(&whole, 1, GAP) + 16 * 10;
+		}
+	}
+	return 0;
+}
+
 static bool cpcTrack(struct ArqDisk* d, struct ArqDiskTrack* t, unsigned cylinder, unsigned head) {
 	size_t size = 0;
 	size_t const at = cpcBlock(d, cylinder * d->heads + head, &size);
@@ -573,8 +589,13 @@ static bool cpcTrack(struct ArqDisk* d, struct ArqDiskTrack* t, unsigned cylinde
 		const uint8_t* const e = block + 0x18 + 8 * i;
 		s[i].noise = s[i].data && s[i].copies == 1 && s[i].size == 512 && e[3] == 2 && (e[4] & 0x20) && (e[5] & 0x20);
 	}
-	bool const fits = trackCells(s, count, 24) + 16 * 10 <= CELLS;
-	return ibmTrack(t, s, count, block[0x16], fits ? CELLS : cpcTurn(d, cylinder * d->heads + head));
+	uint32_t turn = CELLS;
+	if (trackCells(s, count, 24) + 16 * 10 > turn) {
+		uint32_t const lone = count == 1 ? cpcLoneTurn(s) : 0;
+		turn = cpcTurn(d, cylinder * d->heads + head);
+		turn = turn > lone ? turn : lone;
+	}
+	return ibmTrack(t, s, count, block[0x16], turn);
 }
 
 // --- .adf, the Amiga's

@@ -481,9 +481,10 @@ static void sectorsInside(void) {
 	free(image);
 }
 
-// A .dsk with one sector that fills a track written longer than usual: it's whole if the image says how long, and is cut if not
-static void longTurn(bool told) {
-	enum { LENGTH = 6453, STORED = 6400, BLOCK = 0x100 + 0x1900, SIZE = 0x100 + 2 * BLOCK + 15 + 8 };
+// A .dsk with one sector that fills a track written longer than usual: it's whole if
+// the image says how long, or a gap's bytes after it show its end, and is cut if not
+static void longTurn(bool told, bool shown) {
+	enum { LENGTH = 6453, STORED = 6500, BLOCK = 0x100 + 0x1A00, SIZE = 0x100 + 2 * BLOCK + 15 + 8 };
 	uint8_t* const image = calloc(1, SIZE);
 	memcpy(image, "EXTENDED CPC DSK File\r\nDisk-Info\r\n", 34);
 	image[0x30] = 2, image[0x31] = 1, image[0x34] = image[0x35] = BLOCK >> 8;
@@ -493,7 +494,7 @@ static void longTurn(bool told) {
 		uint8_t const head[16] = { (uint8_t) track, 0, 0, 0, 6, 1, 0x4E, 0xE5, (uint8_t) track, 0, 1, 6, 0x20, 0x20, STORED & 0xFF, STORED >> 8 };
 		memcpy(at + 0x10, head, 16);
 		for (int b = 0; b < STORED; b++) {
-			at[0x100 + b] = (uint8_t) (b * 7 + (b >> 8));
+			at[0x100 + b] = shown && b >= 6306 ? 0x4E : (uint8_t) (b * 7 + (b >> 8));
 		}
 	}
 	uint8_t* const table = image + 0x100 + 2 * BLOCK;
@@ -506,8 +507,8 @@ static void longTurn(bool told) {
 	struct ArqDisk* const d = arqDiskOpen(image, SIZE);
 	const struct ArqDiskTrack* const t = d ? arqDiskTrack(d, 1, 0) : NULL;
 	struct Found const f = t ? find(t, 1, 6304, 1) : (struct Found) { 0 };
-	check(told ? "a track's cells, with its length told" : "and without", t ? (int) t->count : 0, told ? LENGTH * 16 : 100000);
-	check(told ? "its one sector's bytes" : "and without", f.data && !memcmp(f.bytes, image + 0x100 + BLOCK + 0x100, 6304), told);
+	check("a long track's cells", t && (told ? t->count == LENGTH * 16 : shown ? t->count > 100000 : t->count == 100000), 1);
+	check("its one sector's bytes", f.data && !memcmp(f.bytes, image + 0x100 + BLOCK + 0x100, 6304), told || shown);
 	if (d) {
 		arqDiskClose(d);
 	}
@@ -1320,8 +1321,9 @@ int main(void) {
 	longSectors();
 	nestedSectors();
 	sectorsInside();
-	longTurn(true);
-	longTurn(false);
+	longTurn(true, false);
+	longTurn(false, true);
+	longTurn(false, false);
 	bothDensities(false);
 	bothDensities(true);
 	ipfDisk();
