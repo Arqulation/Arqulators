@@ -52,6 +52,12 @@ static bool atTop;
 static uint8_t touched[2] = { NONE, NONE }, touchedLast[2] = { NONE, NONE };
 static unsigned drawnWidth, drawnHeight;
 
+static int startsOn = -1;            // the page it opens on, -1 for the one it was left on
+
+void oskStartOn(int page) {
+	startsOn = page;
+}
+
 static bool isAtTop(void) {
 	return atTop != (s.moved != 0);
 }
@@ -478,6 +484,7 @@ void oskUpdate(unsigned buttons) {
 			s.swallow = 0;
 			s.pressing = NONE;
 			s.hands = 0;
+			s.page = startsOn >= 0 && (unsigned) startsOn < pageCount ? (uint8_t) startsOn : s.page;
 			handsHome();
 		}
 		return;
@@ -553,7 +560,7 @@ void oskUpdate(unsigned buttons) {
 }
 
 // What a key's label says in a layer (0 plain, 1 or 2 with that Shift held); one without its own says the plain one
-enum { LABEL_SIZE = 16 };
+enum { LABEL_SIZE = 40 };
 static void labelIn(char out[LABEL_SIZE], const char* label, unsigned layer) {
 	const char* part = label;
 	for (unsigned i = 0; i < layer && part; i++) {

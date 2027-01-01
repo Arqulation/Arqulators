@@ -92,6 +92,9 @@ void oskTypeWith(enum OskType buttons);
 // toggle is whether the core's button that opens the keyboard is held. Only the toggle counts while the game
 // has the pad.
 unsigned oskButtons(retro_input_state_t state, unsigned port, bool toggle);
+// The page it opens on from the next frame's buttons, for a core with a button for each; -1, as at first, for the one it
+// was left on. (Not in the state: the core says it anew each frame, by the buttons.)
+void oskStartOn(int page);
 // A frame's buttons (OSK_*): opens or closes the keypad, moves its highlight, presses and latches keys
 void oskUpdate(unsigned buttons);
 // Whether the keypad is open, or closed but waiting for its buttons to be let go (the game gets no

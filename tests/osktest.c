@@ -196,6 +196,14 @@ int main(int argc, char** argv) {
 		oskLoad(state, sizeof(state));
 		for (int f = 0; f < 4; f++) held((unsigned) rand() ^ (unsigned) rand() << 12);
 	}
+	// The page a core asks for as it opens, or the one it was left on
+	oskUse(NULL, 0); oskUse(both, 2); oskStartOn(1); toggle();
+	want("opened on the second page", held(OSK_PRESS), "1 "); toggle();
+	oskStartOn(-1); toggle();
+	want("opened where it was left", held(OSK_PRESS), "1 "); toggle();
+	oskStartOn(0); toggle();
+	want("opened on the first page", held(OSK_LEFT_PRESS), "S "); toggle();
+	oskStartOn(-1);
 	// Two thumbs on the buttons: the D-pad and L, the face buttons by their places and R
 	enum { UP = 1 << RETRO_DEVICE_ID_JOYPAD_UP, X = 1 << RETRO_DEVICE_ID_JOYPAD_X, A = 1 << RETRO_DEVICE_ID_JOYPAD_A, Y = 1 << RETRO_DEVICE_ID_JOYPAD_Y,
 		L = 1 << RETRO_DEVICE_ID_JOYPAD_L, R = 1 << RETRO_DEVICE_ID_JOYPAD_R, L2 = 1 << RETRO_DEVICE_ID_JOYPAD_L2, START = 1 << RETRO_DEVICE_ID_JOYPAD_START };
