@@ -155,15 +155,17 @@ static inline bool M6522_NAME(Cb2Independent)(const struct M6522* v) {
 }
 
 // A read or write of the shift register starts it: its own clock's 16 edges, or 8 bits of CB1's. (With a clock of its own, one that comes
-// while eight bits are still on their way starts nothing: those go on, with the byte as it now is.) Under timer 2 the first edge comes, as
+// while eight bits are still on their way starts nothing: those go on, with the byte as it now is. But under phase 2 a write starts eight
+// again.) Under timer 2 the first edge comes, as
 // all do, two cycles after its low half has next run out
-static inline void M6522_NAME(StartShift)(struct M6522* v) {
+static inline void M6522_NAME(StartShift)(struct M6522* v, bool write) {
 	unsigned const mode = M6522_NAME(SrMode)(v);
-	if (M6522_NAME(SrClocked)(mode) && v->srEdges) {
+	bool const phi2 = mode == M6522_SR_IN_PHI2 || mode == M6522_SR_OUT_PHI2;
+	if (M6522_NAME(SrClocked)(mode) && v->srEdges && !(write && phi2)) {
 		return;
 	}
 	v->cb1Out = 1;
-	if (mode == M6522_SR_IN_PHI2 || mode == M6522_SR_OUT_PHI2) {
+	if (phi2) {
 		v->srEdges = 16;
 		v->srWait = 2;
 	} else if (M6522_NAME(SrClocked)(mode)) {
@@ -385,7 +387,7 @@ static __attribute__((unused)) uint8_t M6522_NAME(Read)(M6522_BUS* m, struct M65
 	case 10: // The shift register, its flag cleared and the shifting started
 		value = v->sr;
 		M6522_NAME(Flag)(v, 0, M6522_SR);
-		M6522_NAME(StartShift)(v);
+		M6522_NAME(StartShift)(v, false);
 		break;
 	case 11:
 		value = v->acr;
@@ -461,7 +463,7 @@ static __attribute__((unused)) void M6522_NAME(Write)(M6522_BUS* m, struct M6522
 	case 10:
 		v->sr = value;
 		M6522_NAME(Flag)(v, 0, M6522_SR);
-		M6522_NAME(StartShift)(v);
+		M6522_NAME(StartShift)(v, true);
 		break;
 	case 11: {
 		unsigned const was = M6522_NAME(SrMode)(v);
@@ -681,7 +683,9 @@ static __attribute__((cold, unused)) void M6522_NAME(Loaded)(struct M6522* v) {
 // 12. A shift with a clock of its own isn't started again by an access before its end, and under timer 2 its first edge is at the timer's
 //     next time-out (the data sheet's page 2-40), not a latch's worth after the access: VICE's test program via_sr has what a VIC-20 read
 //     from the register every 7 cycles in each mode, and all of that is as here. A 1541 disk's loader writes it every 43 cycles, with 112
-//     to a shift, and takes what's in it in the end as a part of the key to its own code.
+//     to a shift, and takes what's in it in the end as a part of the key to its own code. That a write under phase 2 does start again is from
+//     games, not a measurement: a Vectrex one writes the 0 that turns its beam off 16 cycles after the byte before, a cycle ahead of that
+//     one's end, and the beam goes off. They don't tell whether only so late a write does. That one under mode 4 doesn't is assumed.
 
 #undef M6522_PORT_A_IN
 #undef M6522_PORT_B_IN
