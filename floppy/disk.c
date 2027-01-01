@@ -155,6 +155,7 @@ struct Sector {
 	uint32_t size;               // the bytes of data
 	uint32_t copies, stride;     // further readings of it, which differ where it's weak
 	bool deleted, badId, badData;
+	bool single;                 // it's in single density
 	bool noise;                  // all of its data is weak (but its first bytes, in FM)
 	bool cut;                    // its data runs on into whatever comes next on the track
 	uint32_t after;              // bytes stored past its end: the gap after it
@@ -165,6 +166,9 @@ struct Sector {
 };
 
 static uint32_t sectorCells(const struct Sector* s, uint32_t gap3) {
+	if (s->single) {
+		return 32 * (6 + 1 + 4 + 2 + 11 + (s->data ? 6 + 1 + s->size + (s->cut ? 0 : 2) : 0)) + 16 * gap3;
+	}
 	return 16 * (12 + 4 + 4 + 2 + 22 + (s->data ? 12 + 4 + s->size + (s->cut ? 0 : 2) : 0) + (s->cut ? 0 : s->after ? s->after : s->gap3 ? s->gap3 : gap3));
 }
 
@@ -178,7 +182,7 @@ static uint32_t trackCells(const struct Sector* sectors, unsigned count, uint32_
 
 static bool isId(const uint8_t* data, const struct Sector* s) {
 	static const uint8_t mark[4] = { 0xA1, 0xA1, 0xA1, 0xFE };
-	return !memcmp(data, mark, 4) && !memcmp(data + 4, s->id, 4);
+	return !s->single && !memcmp(data, mark, 4) && !memcmp(data + 4, s->id, 4);
 }
 
 // Sectors of 8 KB are longer than a turn, and a controller reads one round over its own start and any other
@@ -235,7 +239,7 @@ static void cutLong(struct Sector* sectors, unsigned count, uint32_t room) {
 static void cutNested(struct Sector* sectors, unsigned count) {
 	for (unsigned i = 0; i + 1 < count; i++) {
 		struct Sector* const s = &sectors[i];
-		for (uint32_t b = 12; s->data && b + 8 <= s->size; b++) {
+		for (uint32_t b = 12; s->data && !s->single && b + 8 <= s->size; b++) {
 			if (isId(s->data + b, &sectors[i + 1])) {
 				// (The gap after that ID may have something written in it, which this one's CRC covers)
 				static const uint8_t mark[3] = { 0xA1, 0xA1, 0xA1 };
@@ -243,7 +247,7 @@ static void cutNested(struct Sector* sectors, unsigned count) {
 				if (data + 3 <= s->size && !memcmp(s->data + data, mark, 3)) {
 					sectors[i + 1].gap2 = s->data + gap;
 				}
-				for (unsigned j = i + 1; j < count && sectors[j].data; j++) {
+				for (unsigned j = i + 1; j < count && sectors[j].data && !sectors[j].single; j++) {
 					uint32_t const end = b + 10 + 22 + 12 + 4 + sectors[j].size + 2;
 					for (b = end + 12; b + 8 <= s->size && !isId(s->data + b, &sectors[(j + 1) % count]); b++) {
 					}
@@ -263,6 +267,75 @@ static void cutNested(struct Sector* sectors, unsigned count) {
 				s->cut = true;
 				break;
 			}
+		}
+	}
+}
+
+// A byte in FM: a clock before each bit, or a mark's own cells. Each of its cells is two of a track's.
+static void fmCells(struct Writer* w, uint8_t byte, unsigned cells) {
+	bool const mark = cells;
+	for (int i = 7; !mark && i >= 0; i--) {
+		cells |= (2u | (byte >> i & 1)) << 2 * i;
+	}
+	for (int i = 15; i >= 0; i--) {
+		cell(w, cells >> i & 1);
+		cell(w, 0);
+	}
+	w->crc ^= (uint16_t) (byte << 8);
+	for (int i = 0; i < 8; i++) {
+		w->crc = (uint16_t) (w->crc << 1 ^ (w->crc & 0x8000 ? 0x1021 : 0));
+	}
+}
+
+// One whose bits read differently each time; its clocks are there, so that what follows it is still found
+static void fmNoise(struct Writer* w, uint8_t byte) {
+	if (!w->weak) {
+		w->weak = calloc(1, (w->room + 7) / 8);
+	}
+	for (int i = 0; w->weak && i < 8 && w->at + 32 <= w->room; i++) {
+		setBit(w->weak, w->at + 4 * i + 2);
+	}
+	fmCells(w, byte, 0);
+}
+
+static void fmFill(struct Writer* w, uint8_t byte, uint32_t times) {
+	while (times--) {
+		fmCells(w, byte, 0);
+	}
+}
+
+static void fmMark(struct Writer* w, uint8_t address) {
+	w->crc = 0xFFFF;
+	fmCells(w, address, address == 0xFE ? 0xF57E : address == 0xFB ? 0xF56F : 0xF56A);
+}
+
+static void fmCrc(struct Writer* w, bool bad) {
+	uint16_t const crc = (uint16_t) (w->crc ^ (bad ? 0xFFFF : 0));
+	fmCells(w, (uint8_t) (crc >> 8), 0);
+	fmCells(w, (uint8_t) crc, 0);
+}
+
+// A single-density sector among the others, as a few protected disks have
+static void fmSector(struct Writer* w, const struct Sector* s) {
+	fmFill(w, 0x00, 6);
+	fmMark(w, 0xFE);
+	for (int b = 0; b < 4; b++) {
+		fmCells(w, s->id[b], 0);
+	}
+	fmCrc(w, s->badId);
+	fmFill(w, 0xFF, 11);
+	if (s->data) {
+		fmFill(w, 0x00, 6);
+		fmMark(w, s->deleted ? 0xF8 : 0xFB);
+		for (uint32_t b = 0; b < s->size; b++) {
+			if (s->noise && b >= 8) {
+				fmNoise(w, s->data[b]);
+			} else {
+				fmCells(w, s->data[b], 0);
+			}
+		}
+		if (!s->cut) {
+			fmCrc(w, s->badData);
 		}
 	}
 }
@@ -333,6 +406,11 @@ static bool ibmTrack(struct ArqDiskTrack* t, struct Sector* sectors, unsigned co
 	}
 	for (unsigned i = 0; i < count; i++) {
 		const struct Sector* const s = &sectors[i];
+		if (s->single) {
+			fmSector(&w, s);
+			fill(&w, 0x4E, gap3);
+			continue;
+		}
 		fill(&w, 0x00, 12);
 		mark(&w, 0x4489, 0xFE);
 		for (int b = 0; b < 4; b++) {
@@ -784,50 +862,6 @@ static bool dmkTrack(struct ArqDisk* d, struct ArqDiskTrack* t, unsigned cylinde
 // --- Acorn's, in single density: .ssd and .dsd (the sectors alone, of one side or both), and .fsd (each track's sectors
 // with their IDs, and the error Intel's 8271 gives for each)
 
-// A byte in FM: a clock before each bit, or a mark's own cells. Each of its cells is two of a track's.
-static void fmCells(struct Writer* w, uint8_t byte, unsigned cells) {
-	bool const mark = cells;
-	for (int i = 7; !mark && i >= 0; i--) {
-		cells |= (2u | (byte >> i & 1)) << 2 * i;
-	}
-	for (int i = 15; i >= 0; i--) {
-		cell(w, cells >> i & 1);
-		cell(w, 0);
-	}
-	w->crc ^= (uint16_t) (byte << 8);
-	for (int i = 0; i < 8; i++) {
-		w->crc = (uint16_t) (w->crc << 1 ^ (w->crc & 0x8000 ? 0x1021 : 0));
-	}
-}
-
-// One whose bits read differently each time; its clocks are there, so that what follows it is still found
-static void fmNoise(struct Writer* w, uint8_t byte) {
-	if (!w->weak) {
-		w->weak = calloc(1, (w->room + 7) / 8);
-	}
-	for (int i = 0; w->weak && i < 8 && w->at + 32 <= w->room; i++) {
-		setBit(w->weak, w->at + 4 * i + 2);
-	}
-	fmCells(w, byte, 0);
-}
-
-static void fmFill(struct Writer* w, uint8_t byte, uint32_t times) {
-	while (times--) {
-		fmCells(w, byte, 0);
-	}
-}
-
-static void fmMark(struct Writer* w, uint8_t address) {
-	w->crc = 0xFFFF;
-	fmCells(w, address, address == 0xFE ? 0xF57E : address == 0xFB ? 0xF56F : 0xF56A);
-}
-
-static void fmCrc(struct Writer* w, bool bad) {
-	uint16_t const crc = (uint16_t) (w->crc ^ (bad ? 0xFFFF : 0));
-	fmCells(w, (uint8_t) (crc >> 8), 0);
-	fmCells(w, (uint8_t) crc, 0);
-}
-
 static bool fmTrack(struct ArqDiskTrack* t, const struct Sector* sectors, unsigned count, uint32_t most, uint32_t cells) {
 	uint32_t const turn = cells / 32;
 	enum { HEADER = 16, FIELDS = 6 + 5 + 2 + 11, DATA = 6 + 1 + 2 };
@@ -843,28 +877,7 @@ static bool fmTrack(struct ArqDiskTrack* t, const struct Sector* sectors, unsign
 	}
 	fmFill(&w, 0xFF, HEADER);
 	for (unsigned i = 0; i < count; i++) {
-		const struct Sector* const s = &sectors[i];
-		fmFill(&w, 0x00, 6);
-		fmMark(&w, 0xFE);
-		for (int b = 0; b < 4; b++) {
-			fmCells(&w, s->id[b], 0);
-		}
-		fmCrc(&w, s->badId);
-		fmFill(&w, 0xFF, 11);
-		if (s->data) {
-			fmFill(&w, 0x00, 6);
-			fmMark(&w, s->deleted ? 0xF8 : 0xFB);
-			for (uint32_t b = 0; b < s->size; b++) {
-				if (s->noise && b >= 8) {
-					fmNoise(&w, s->data[b]);
-				} else {
-					fmCells(&w, s->data[b], 0);
-				}
-			}
-			if (!s->cut) {
-				fmCrc(&w, s->badData);
-			}
-		}
+		fmSector(&w, &sectors[i]);
 		fmFill(&w, 0xFF, gap);
 	}
 	while (w.at + 32 <= cells) {
@@ -1099,14 +1112,17 @@ static bool d88TrackMade(struct ArqDisk* d, struct ArqDiskTrack* t, unsigned cyl
 		if (ended == D88_NO_ID) {
 			continue;
 		}
-		// Single density, as a high-density disk's first track may be. The two aren't on one track: it's as its first sector is
-		single = count ? single : e[6] & 0x40;
-		if (single != (bool) (e[6] & 0x40)) {
+		// A high-density disk's first track may be in single density, and a protected one may have both. (In a damaged image
+		// what comes after the sectors may look like more of them: one of a track's has the track's own count)
+		bool const fm = e[6] & 0x40;
+		if (fm && count && !single && (e[6] != 0x40 || get16(e + 4) != stored)) {
 			continue;
 		}
+		single = fm && (single || !count);
 		s[count++] = (struct Sector) {
 			.id = { e[0], e[1], e[2], e[3] }, .data = size && ended != D88_NO_DATA ? e + D88_SECTOR : NULL, .size = size, .copies = 1,
 			.deleted = e[7] & 0x10, .badId = ended == D88_BAD_ID, .badData = ended == D88_BAD_DATA,
+			.single = fm,
 		};
 	}
 	uint32_t const cells = d->high ? CELLS_HIGH : CELLS;

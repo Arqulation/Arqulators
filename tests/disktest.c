@@ -481,6 +481,60 @@ static void sectorsInside(void) {
 	free(image);
 }
 
+// A .d88 whose track has a sector in single density before (or after) those in double: both kinds are read
+static void bothDensities(bool last) {
+	enum { HEADER = 0x2B0, SIZE = HEADER + 16 + 128 + 16 * (16 + 256) };
+	uint8_t* const image = calloc(1, SIZE);
+	uint32_t const whole = SIZE;
+	memcpy(image + 0x1C, &whole, 4);
+	image[0x20] = HEADER & 0xFF, image[0x21] = HEADER >> 8;
+	uint8_t* to = image + HEADER;
+	for (int i = 0; i < 17; i++) {
+		bool const single = i == (last ? 16 : 0);
+		int const number = last ? i + 1 : i, size = single ? 128 : 256;
+		uint8_t const head[16] = { 0, 0, (uint8_t) (single ? 0x40 : number), single ? 0 : 1, 17, 0, single ? 0x40 : 0, 0, 0, 0, 0, 0, 0, 0, (uint8_t) size, (uint8_t) (size >> 8) };
+		memcpy(to, head, 16);
+		memset(to + 16, single ? 0x3C : 0x60 + number, (size_t) size);
+		to += 16 + size;
+	}
+	struct ArqDisk* const d = arqDiskOpen(image, SIZE);
+	const struct ArqDiskTrack* const t = d ? arqDiskTrack(d, 0, 0) : NULL;
+	int good = 0;
+	for (int i = 1; t && i <= 16; i++) {
+		struct Found const f = find(t, (uint8_t) i, 256, 1);
+		good += f.idGood && f.dataGood && f.bytes[0] == 0x60 + i && f.bytes[255] == 0x60 + i;
+	}
+	check("double-density sectors beside a single-density one", good, 16);
+	// Single density's: every other cell, with its marks' own clocks
+	uint32_t count = 0;
+	uint8_t* const bits = t ? readBits(t, 1, &count) : NULL;
+	int ids = 0, data = 0;
+	for (uint32_t n = 0; t && n < t->count; n++) {
+		uint32_t v = 0;
+		for (uint32_t i = 0; i < 32; i++) {
+			v = i & 1 ? (bits[n + i] ? 0x10000 : v) : v << 1 | bits[n + i];
+		}
+		ids += v == 0xF57E;
+		if (v == 0xF56F) {
+			data++;
+			for (uint32_t b = 1; b <= 128; b++) {
+				uint8_t byte = 0;
+				for (uint32_t i = 0; i < 8; i++) {
+					byte = (uint8_t) (byte << 1 | bits[n + b * 32 + i * 4 + 2]);
+				}
+				data += byte == 0x3C;
+			}
+		}
+	}
+	check("the single-density one's ID", ids, 1);
+	check("and its data", data, 129);
+	free(bits);
+	if (d) {
+		arqDiskClose(d);
+	}
+	free(image);
+}
+
 // Sixteen short sectors whose IDs give longer and longer sizes, each read on through the next ones: their IDs are as far apart on
 // the track as they were
 static void nestedSectors(void) {
@@ -1233,6 +1287,8 @@ int main(void) {
 	longSectors();
 	nestedSectors();
 	sectorsInside();
+	bothDensities(false);
+	bothDensities(true);
 	ipfDisk();
 	writes();
 	dmkDisk();
