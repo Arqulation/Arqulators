@@ -7,7 +7,9 @@ set(APP_ACCENT Gray)
 set(APP_JAVA_PACKAGE org.arq_dos.app)
 set(APP_JAVA_CLASS Arq_dos)
 # Its version, and how it's built: the CMake option that turns it on, and its target.
-set(APP_VERSION 0.1)
+set(APP_VERSION 1.0.1)
+# The license files that go in each download
+set(APP_LICENSES LICENSE THIRD-PARTY.txt arqulators/LICENSES/LGPL-2.1-Munt.txt)
 set(APP_BUILD_OPTION ARQ_DOS_APP)
 set(APP_BUILD_TARGET arq_dos-app)
 # For the desktop: what it is, and the files it opens.

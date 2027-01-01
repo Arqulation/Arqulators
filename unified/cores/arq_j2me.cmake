@@ -7,9 +7,12 @@ set(APP_ACCENT Orange)
 set(APP_JAVA_PACKAGE org.arq_j2me.app)
 set(APP_JAVA_CLASS Arq_j2me)
 # Its version, and how it's built: the CMake option that turns it on, and its target.
-set(APP_VERSION 0.1)
+set(APP_VERSION 1.0)
 set(APP_BUILD_OPTION ARQ_J2ME_APP)
 set(APP_BUILD_TARGET arq_j2me-app)
+# What goes into every download beside it: the license, and those of what it has by others
+set(APP_LICENSES LICENSE LICENSES/THIRD-PARTY.txt LICENSES/GPL-2.0.txt LICENSES/Apache-2.0-opencore-amr.txt
+	arqulators/LICENSES/OFL-1.1.txt)
 # For the desktop: what it is, and the files it opens.
 set(APP_COMMENT "Java phone game emulator")
 set(APP_MIME application/java-archive)
