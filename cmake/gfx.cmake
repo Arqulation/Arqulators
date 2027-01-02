@@ -19,7 +19,7 @@ function(arqulators_gfx)
 	find_package(Threads REQUIRED)
 	add_library(arqulators-gfx STATIC ${root}/gfx/gfx.c ${root}/gfx/vk/device.c ${root}/gfx/vk/memory.c ${root}/gfx/vk/pipeline.c
 		${root}/gfx/vk/commands.c ${root}/gfx/vk/present.c ${root}/gfx/vk/frontend.c ${root}/gfx/vk/vma.cpp
-		${root}/gfx/gl/device.c ${root}/gfx/gl/resources.c ${root}/gfx/gl/commands.c ${root}/gfx/gl/egl.c ${root}/gfx/host.c)
+		${root}/gfx/gl/device.c ${root}/gfx/gl/resources.c ${root}/gfx/gl/commands.c ${root}/gfx/gl/egl.c ${root}/gfx/host.c ${root}/gfx/thread.c)
 	# libretro_vulkan.h includes libretro.h: gfx itself gets Arqulators' copy, and a core gets its own.
 	target_include_directories(arqulators-gfx PUBLIC ${root}/gfx PRIVATE ${root}/deps/vma ${root}/libretro)
 	target_link_libraries(arqulators-gfx PUBLIC arqulators-vulkan Threads::Threads ${CMAKE_DL_LIBS})

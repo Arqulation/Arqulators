@@ -12,6 +12,8 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include "gfx-gl.h"
+#include "gfx-host.h"
+#include "gfx-thread.h"
 #include "gfx-vulkan.h"
 
 #ifdef GFX_TEST_GL
@@ -204,6 +206,18 @@ static void fetchQuads(GfxDevice* d, int quads) {
 	gfxDraw(d, quads * 6, 0);
 }
 
+static bool threaded;   // the device is gfx-thread.h's
+static void pipelinesOf(GfxDevice* real, void* count) { *(int*) count = gfxVkPipelines(real); }
+static int pipelines(GfxDevice* d) {
+	int count = 0;
+	if (threaded) {
+		gfxThreadRun(d, pipelinesOf, &count);
+	} else {
+		pipelinesOf(d, &count);
+	}
+	return count;
+}
+
 static void testFetch(GfxDevice* d, struct Programs* p, GfxReadback* r) {
 	if (!gfxCaps(d)->framebufferFetch) {
 		return;
@@ -264,14 +278,14 @@ static void testFetch(GfxDevice* d, struct Programs* p, GfxReadback* r) {
 		nanosleep(&(struct timespec) { 0, 10 * 1000 * 1000 }, NULL);
 	}
 	CHECK(ready, "the fetching program's prepared pipeline isn't ready after ten seconds");
-	int const before = gfxCaps(d)->gl ? 0 : gfxVkPipelines(d);
+	int const before = gfxCaps(d)->gl ? 0 : pipelines(d);
 	beginCleared(d, t, 0, 0, 0, 1);
 	gfxUse(d, fetch, &s);
 	fetchQuads(d, 1);
 	gfxEndPass(d);
 	const uint8_t* px = readAll(d, r, t, W, H);
 	CHECK(px && pixel(px, W, 32, 32) == 0x010203ffu, "prepared fetching draw: %08x", px ? pixel(px, W, 32, 32) : 0);
-	CHECK(gfxCaps(d)->gl || gfxVkPipelines(d) == before, "a fetching draw made %d pipelines besides the prepared one", gfxVkPipelines(d) - before);
+	CHECK(gfxCaps(d)->gl || pipelines(d) == before, "a fetching draw made %d pipelines besides the prepared one", pipelines(d) - before);
 	gfxDestroyProgram(d, fetch);
 	gfxDestroyTexture(d, t);
 }
@@ -337,7 +351,7 @@ static void testFetchTargets(GfxDevice* d, struct Programs* p, GfxReadback* r) {
 		nanosleep(&(struct timespec) { 0, 10 * 1000 * 1000 }, NULL);
 	}
 	CHECK(ready, "the prepared pipeline isn't ready after ten seconds");
-	int const before = gfxCaps(d)->gl ? 0 : gfxVkPipelines(d);
+	int const before = gfxCaps(d)->gl ? 0 : pipelines(d);
 	struct GfxPass pass = cleared(t, 0, 0, 0, 1);
 	pass.colors[1] = (struct GfxTarget) { c, GFX_CLEAR, false, { 5, 0, 0, 0 } };
 	gfxBeginPass(d, &pass);
@@ -347,7 +361,7 @@ static void testFetchTargets(GfxDevice* d, struct Programs* p, GfxReadback* r) {
 	gfxEndPass(d);
 	const uint32_t* words = (const uint32_t*) readAll(d, r, c, W, H);
 	CHECK(words && words[32 * W + 32] == 16, "prepared draw's count: %u", words ? words[32 * W + 32] : 0);
-	CHECK(gfxCaps(d)->gl || gfxVkPipelines(d) == before, "the draw made %d pipelines besides the prepared one", gfxVkPipelines(d) - before);
+	CHECK(gfxCaps(d)->gl || pipelines(d) == before, "the draw made %d pipelines besides the prepared one", pipelines(d) - before);
 	gfxDestroyProgram(d, counts);
 	gfxDestroyTexture(d, t);
 	gfxDestroyTexture(d, c);
@@ -1221,6 +1235,7 @@ static void testCopies(GfxDevice* d, struct Programs* p, GfxReadback* r) {
 	bool const gl = gfxCaps(d)->gl;
 	int const before = messages;
 	gfxBlitTexture(d, big, (const int[4]) { 0, 0, 8, 8 }, bgra, (const int[4]) { 0, 0, 4, 4 }, GFX_NEAREST);
+	gfxFinish(d);   // (a thread's device only says so once it gets there)
 	CHECK(messages == before + gl, "%d messages from a blit from BGRA8", messages - before);
 	messages = before;
 	px = readAll(d, r, big, 8, 8);
@@ -1390,7 +1405,7 @@ static void testDynamic(GfxDevice* d, struct Programs* p, GfxReadback* r) {
 	GfxTexture* t = target(d, W, H, GFX_FORMAT_RGBA8);
 	GfxTexture* z = gfxCreateTexture(d, &(struct GfxTextureInfo) { W, H, GFX_FORMAT_DEPTH_STENCIL, GFX_TEXTURE_TARGET, 1 });
 	CHECK(program && t && z, "no program or targets: %s", gfxError(d));
-	int const before = gfxVkPipelines(d);
+	int const before = pipelines(d);
 	struct GfxPass pass = cleared(t, 0, 0, 0, 1);
 	pass.depth = (struct GfxTarget) { z, GFX_CLEAR, false, { 1.0f, 0.0f } };
 	gfxBeginPass(d, &pass);
@@ -1428,7 +1443,7 @@ static void testDynamic(GfxDevice* d, struct Programs* p, GfxReadback* r) {
 	// The Pi's GPU has its depth test, write and compare in the pipeline even so (staticDepth in vk/device.c): the
 	// two states that test depth are pipelines of their own there.
 	int const depthOnes = caps->dynamicState && strstr(caps->renderer, "V3D") ? 2 : 0;
-	int const made = gfxVkPipelines(d) - before, expected = (caps->dynamicState ? caps->dynamicBlend ? 1 : 3 : 6) + depthOnes;
+	int const made = pipelines(d) - before, expected = (caps->dynamicState ? caps->dynamicBlend ? 1 : 3 : 6) + depthOnes;
 	CHECK(made == expected, "%d pipelines for the six states, not %d", made, expected);
 	gfxDestroyTexture(d, z);
 	gfxDestroyTexture(d, t);
@@ -1508,6 +1523,65 @@ static void run(const char* name, bool noDynamicRendering, bool noPushDescriptor
 		fprintf(stderr, "[%s] %d validation errors\n", config, errors);
 		++failures;
 	}
+}
+
+// ---- The driver on a thread of its own
+
+static void postedCount(GfxDevice* real, void* arg) {
+	(void) real;
+	int* const* const counts = arg;
+	++*counts[0];
+}
+
+static void runThreaded(const char* name, bool vulkan) {
+	config = name;
+	char error[256] = "";
+	struct GfxOwnHost own = { .vulkan = vulkan, .validation = true, .application = "gfx-test", .log = logged };
+	struct GfxHost const host = gfxOwnHost(&own);
+	GfxDevice* d = gfxThreadCreate(&(struct GfxThreadOptions) { host.make, host.drop, host.user }, error, sizeof error);
+	if (!d) {
+		fprintf(stderr, "[%s] no device: %s\n", config, error);
+		++failures;
+		return;
+	}
+	printf("[%s] %s\n", config, gfxCaps(d)->renderer);
+	threaded = true;
+	struct Programs p;
+	GfxReadback* r = gfxCreateReadback(d, W * H * 4);
+	if (programs(d, &p) && r) {
+		void (*const tests[])(GfxDevice*, struct Programs*, GfxReadback*) = {
+			testNoVertices, testClear, testTriangles, testDepth, testBlend, testTextures, testPairs, testUploadInPass, testSpecs, testClearRect,
+			testCopies, testFrames, testMemory, testTimers, testResolve, testCopySamples, testFetch, testFetchTargets, testArea, testPassResolve,
+		};
+		for (size_t i = 0; i < sizeof tests / sizeof *tests; ++i) {
+			tests[i](d, &p, r);
+		}
+		if (vulkan) {
+			testCompute(d, &p, r), testComputedPoints(d, &p, r), testGather(d, &p, r), testPrepare(d, &p, r), testDynamic(d, &p, r);
+			testVertexReads(d, &p, r);
+		}
+	} else {
+		fprintf(stderr, "[%s] no programs: %s\n", config, gfxError(d));
+		++failures;
+	}
+	// What's posted has all run, in order, by the time that a wait ends. That holds over many blocks of memory
+	int count = 0;
+	int* const counts[32] = { &count };
+	for (int i = 0; i < 20000; ++i) {
+		gfxThreadPost(d, postedCount, counts, sizeof counts);
+	}
+	gfxFinish(d);
+	CHECK(count == 20000, "%d of 20000 posts", count);
+	// A program that can't be made says so, here and in the log
+	int const before = messages;
+	CHECK(!gfxCreateProgram(d, &(struct GfxProgramInfo) { .name = "nothing" }) && gfxError(d)[0], "a program of nothing, or no reason");
+	messages = before;
+	gfxDestroyReadback(d, r);
+	gfxDestroyProgram(d, p.color);
+	gfxDestroyProgram(d, p.textured);
+	gfxDestroyProgram(d, p.fill);
+	gfxDestroy(d);
+	threaded = false;
 }
 
 // ---- A lost GPU
@@ -2418,6 +2492,7 @@ int main(int argc, char** argv) {
 	run("render passes, push descriptors, dynamic state", true, false, false);
 	run("dynamic rendering, push descriptors, a pipeline for each state", false, false, true);
 	run("render passes, descriptor sets, dynamic state", true, true, false);
+	runThreaded("a thread, Vulkan", true);
 	testLoss("a lost GPU", false);
 	testLoss("a lost GPU, render passes, descriptor sets, a pipeline for each state", true);
 	testCache();
@@ -2428,6 +2503,7 @@ int main(int argc, char** argv) {
 #ifdef GFX_TEST_GL
 	runGl("GLES", true);
 	runGl("GL core", false);
+	runThreaded("a thread, GL", false);
 #endif
 	if (messages) {
 		fprintf(stderr, "%d messages from gfx\n", messages);
