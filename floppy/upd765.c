@@ -638,6 +638,9 @@ static void seek(struct Upd765* f, const struct Upd765Drives* d, bool recalibrat
 	drive->recalibrating = recalibrate;
 	drive->ended = 0;
 	if (absent(f, d) || !ready(f, d, n)) {
+		// A recalibrate has cleared the cylinder it tells by then, though the head hasn't moved. (A CPC game's loader sends one with
+		// the motor off until that's 0, then starts the motor and sends another)
+		drive->present = recalibrate ? 0 : drive->present;
 		drive->steps = 0;
 		drive->ended = 1;
 		drive->st0 = (uint8_t) (ST0_ABNORMAL | ST0_SEEK_END | ST0_NOT_READY | (f->command[1] & 3));   // (the head's bit is always 0 after a seek)

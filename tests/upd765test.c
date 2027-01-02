@@ -619,6 +619,13 @@ int main(void) {
 	COMMAND(0x4A, 0);
 	check("an ID without the drive", result[0], 0x48);
 	check("the last cylinder told", result[3], lastId);
+	// Nor does a recalibrate move the head, but it has cleared the cylinder it tells by then
+	f.drives[0].cylinder = f.drives[0].present = 5;
+	COMMAND(0x07, 0);
+	COMMAND(0x08);
+	check("a recalibrate without the drive", result[0] << 8 | result[1], 0x6800);
+	check("the head hasn't moved", f.drives[0].cylinder, 5);
+	f.drives[0].cylinder = 0;
 
 	// However the time is cut up, and from a state, the same
 	uint8_t first[512];
