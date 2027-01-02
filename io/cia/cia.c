@@ -205,8 +205,35 @@ static uint32_t quiet(const struct CiaTimer* t, uint8_t control, bool clocked) {
 	return t->way == WAY_ALL && t->counter ? t->counter - 1u : 0;
 }
 
+// A short timer A that nothing is done with comes back to the same state at each of its rounds. Where one round has shown that, the whole
+// ones after it are taken at once. Returns the cycles that went by.
+static uint32_t rounds(struct Cia* c, uint32_t cycles) {
+	uint32_t const round = c->a.latch + 1u;
+	struct Cia const was = *c;
+	for (uint32_t n = 0; n < round; n++) {
+		step(c);
+	}
+	struct Cia same = was;
+	same.a.toggle = c->a.toggle;
+	same.b.counter = c->b.counter;
+	uint32_t const b = quiet(&c->b, c->crb, clockedB(c));
+	uint32_t const room = cycles - round < b ? cycles - round : b, n = room / round;
+	if (memcmp(&same, c, sizeof(same)) || !n) {
+		return round;
+	}
+	c->a.toggle ^= n & 1;
+	c->b.counter -= c->b.way ? (uint16_t) (n * round) : 0;
+	return round + n * round;
+}
+
 void ciaRun(struct Cia* c, uint32_t cycles) {
+	enum { SHORT = 64, WORTH = 4 };
 	while (cycles) {
+		if (c->a.latch < SHORT && cycles > WORTH * (c->a.latch + 1u) && c->cra & START && clockedA(c) && !busy(c) &&
+				(c->crb & (START | A_OUTPUT)) != (START | A_OUTPUT)) {  // (timer B doesn't count them)
+			cycles -= rounds(c, cycles);
+			continue;
+		}
 		uint32_t const a = quiet(&c->a, c->cra, clockedA(c)), b = quiet(&c->b, c->crb, clockedB(c));
 		uint32_t n = busy(c) ? 0 : a < b ? a : b;
 		if (!n) {
@@ -222,7 +249,10 @@ void ciaRun(struct Cia* c, uint32_t cycles) {
 }
 
 uint32_t ciaNext(const struct Cia* c) {
-	uint32_t const a = quiet(&c->a, c->cra, clockedA(c)), b = quiet(&c->b, c->crb, clockedB(c));
+	// (A timer that runs out moves the pin only if it's asked to, or through what counts it: timer B, or the serial port with a byte to send)
+	bool const counted = (c->crb & (START | A_OUTPUT)) == (START | A_OUTPUT) && c->mask & CIA_INT_TB, sends = c->cra & A_OUTPUT && (c->shifts || c->full);
+	uint32_t const a = c->mask & CIA_INT_TA || counted || sends ? quiet(&c->a, c->cra, clockedA(c)) : UINT32_MAX;
+	uint32_t const b = c->mask & CIA_INT_TB ? quiet(&c->b, c->crb, clockedB(c)) : UINT32_MAX;
 	uint32_t const n = busy(c) ? 0 : a < b ? a : b;
 	return n == UINT32_MAX ? n : n + 1;
 }
