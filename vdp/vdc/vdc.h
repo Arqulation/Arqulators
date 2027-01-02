@@ -36,6 +36,11 @@ struct Vdc {
 void vdcPower(struct Vdc* v, bool big);
 // The machine's cycles, of hz a second. Lines go to picture (VDC_LINES of VDC_DOTS bytes, a color of 0 to 15 each: red 8, green 4, blue 2, bright 1), if it isn't NULL
 void vdcRun(struct Vdc* v, uint32_t cycles, uint32_t hz, uint8_t* picture);
+// Where in the picture the display is with the registers as they are, and the lines a frame has
+struct VdcShown {
+	unsigned x, y, width, height, lines;
+};
+struct VdcShown vdcShown(const struct Vdc* v);
 // The two addresses: 0 is the one that picks a register and has the status
 uint8_t vdcRead(struct Vdc* v, unsigned a);
 void vdcWrite(struct Vdc* v, unsigned a, uint8_t value);

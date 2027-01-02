@@ -165,6 +165,14 @@ void vdcRun(struct Vdc* v, uint32_t cycles, uint32_t hz, uint8_t* picture) {
 	}
 }
 
+struct VdcShown vdcShown(const struct Vdc* v) {
+	const uint8_t* const r = v->reg;
+	unsigned const each = dotsEach(v) * width(v), all = r[ACROSS] + 1u, pulse = r[SYNC_ACROSS] < all ? r[SYNC_ACROSS] : all - 1;
+	unsigned const rows = r[DOWN] + 1u, sync = r[SYNC_DOWN] && r[SYNC_DOWN] <= rows ? r[SYNC_DOWN] - 1u : rows - 1;
+	return (struct VdcShown) { .x = (all - pulse) * each, .y = (rows - sync) * linesARow(v) + (r[ADJUST] & 31), .width = r[SHOWN_ACROSS] * each,
+		.height = r[SHOWN_DOWN] * linesARow(v), .lines = rows * linesARow(v) + (r[ADJUST] & 31) };
+}
+
 uint8_t vdcRead(struct Vdc* v, unsigned a) {
 	if (!(a & 1)) {
 		// (It's always ready: how long the memory takes isn't kept)
