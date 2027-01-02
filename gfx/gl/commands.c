@@ -75,9 +75,13 @@ GfxProgram* gglCreateProgram(GfxDevice* device, const struct GfxProgramInfo* inf
 	memcpy(p->bindings, info->bindings, sizeof p->bindings);
 	p->constantBytes = info->constantBytes, p->specs = info->specs;
 	GGL_LINK(d->programs, p);
-	// Link it once now, so a program the context can't take fails here and not at its first draw.
+	// Link it once now, so a program the context can't take fails here and not at its first draw. Not on
+	// PowerVR, whose compiler takes about two seconds a program and has no background of its own: nothing
+	// may ever draw with these. A program that doesn't link fails at its first use there.
 	static const uint32_t none[GFX_SPECS_MAX];
-	if (!linked(d, p, none)) {
+	const char* renderer = (const char*) d->gl.GetString(GL_RENDERER);
+	bool const slow = !d->parallel && renderer && strstr(renderer, "PowerVR");
+	if (!slow && !linked(d, p, none)) {
 		gglProgramFree(d, p);
 		return NULL;
 	}
