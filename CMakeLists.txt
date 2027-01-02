@@ -274,6 +274,12 @@ target_include_directories(arqulators-tape PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/ta
 target_link_libraries(arqulators-tape PRIVATE ZLIB::ZLIB arqulators-common)
 set_target_properties(arqulators-tape PROPERTIES C_STANDARD 11 POSITION_INDEPENDENT_CODE ON)
 
+# MOS's 80-column chip (vdp/vdc), the C128's.
+add_library(arqulators-vdc STATIC EXCLUDE_FROM_ALL vdp/vdc/vdc.c)
+target_include_directories(arqulators-vdc PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/vdp/vdc)
+set_target_properties(arqulators-vdc PROPERTIES C_STANDARD 11 POSITION_INDEPENDENT_CODE ON)
+target_compile_options(arqulators-vdc PRIVATE -O3)
+
 # The 6526 and 8520 (io/cia)
 add_library(arqulators-cia STATIC EXCLUDE_FROM_ALL io/cia/cia.c)
 target_include_directories(arqulators-cia PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/io/cia)
