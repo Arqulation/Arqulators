@@ -1040,7 +1040,8 @@ enum ArqTapeEvent arqTapeNext(const struct ArqTape* t, struct ArqTapeAt* at, boo
 			case ARQ_TAPE_DATA: case ARQ_TAPE_FRAMED: at->stage = STAGE_PILOT; continue;
 			case ARQ_TAPE_PULSES: case ARQ_TAPE_DIRECT: case ARQ_TAPE_DECODED: case ARQ_TAPE_WAVES: at->stage = STAGE_BITS; continue;
 			case ARQ_TAPE_HALF_WAVES:
-				at->level = 1;
+				// (The C16 tells a wave's halves apart, and each begins low, as a whole one does)
+				at->level = t->computer != ARQ_TAPE_C16;
 				at->stage = STAGE_BITS;
 				continue;
 			case ARQ_TAPE_PAUSE:
