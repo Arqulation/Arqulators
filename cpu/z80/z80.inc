@@ -530,7 +530,7 @@ static bool z80Irq(u8 extbus) {
 	return true;
 }
 
-static bool z80Nmi(void) {
+static __attribute__((unused)) bool z80Nmi(void) {
 	// Zilog's UM0080: a 5 T state M1 cycle (its opcode ignored), then the two writes of the push.
 	R = (u8) ((R & 0x80) | ((R + 1) & 0x7f));
 	zwaitAt(5, PC, 2);
