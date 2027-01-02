@@ -159,6 +159,7 @@ struct Sector {
 	bool noise;                  // its data is weak (but its first bytes, in FM, and long runs of one byte, in MFM)
 	bool cut;                    // its data runs on into whatever comes next on the track
 	uint32_t after;              // bytes stored past its end: the gap after it
+	uint32_t more;               // and how many more like the last of them there were on the disk
 	const uint8_t* gap2;         // the 22 bytes between its ID and its data, where they're known
 	uint32_t gap3;               // how many there are between it and the next, where that's known (0 when it isn't)
 	const uint8_t* lead;         // on the first: what comes before it, from the last one's end over the index hole, where that's known
@@ -169,7 +170,7 @@ static uint32_t sectorCells(const struct Sector* s, uint32_t gap3) {
 	if (s->single) {
 		return 32 * (6 + 1 + 4 + 2 + 11 + (s->data ? 6 + 1 + s->size + (s->cut ? 0 : 2) : 0)) + 16 * gap3;
 	}
-	return 16 * (12 + 4 + 4 + 2 + 22 + (s->data ? 12 + 4 + s->size + (s->cut ? 0 : 2) : 0) + (s->cut ? 0 : s->after ? s->after : s->gap3 ? s->gap3 : gap3));
+	return 16 * (12 + 4 + 4 + 2 + 22 + (s->data ? 12 + 4 + s->size + (s->cut ? 0 : 2) : 0) + (s->cut ? 0 : s->after ? s->after + s->more : s->gap3 ? s->gap3 : gap3));
 }
 
 static uint32_t trackCells(const struct Sector* sectors, unsigned count, uint32_t gap3) {
@@ -350,6 +351,23 @@ static uint32_t runEnd(const struct Sector* s, uint32_t from) {
 	return to - from >= RUN_LEAST ? to : from;
 }
 
+// A gap filled with a byte of its own for a game to check is the usual 80 bytes long: dumps that go on past it all have
+// that many. Others stop part of the way through, which leaves too few for a loader that misses some to interrupts.
+// (A run that starts later is an ordinary gap's 4E, read out of step past where the sector was written again.)
+static uint32_t gapCutShort(const struct Sector* s) {
+	enum { CRC = 2, GAP = CRC + 80, LEAST = CRC + 24 };   // (the CRC is stored before it)
+	if (!s->data || s->cut || s->single || s->after < LEAST || s->after >= GAP) {
+		return 0;
+	}
+	const uint8_t* const after = s->data + s->size;
+	for (uint32_t b = CRC; b < s->after; b++) {
+		if (after[b] != after[CRC]) {
+			return 0;
+		}
+	}
+	return after[CRC] == 0x4E || !after[CRC] ? 0 : GAP - s->after;
+}
+
 static bool ibmTrack(struct ArqDiskTrack* t, struct Sector* sectors, unsigned count, uint32_t gap3, uint32_t turn) {
 	enum { HEADER = 16 * (80 + 12 + 4 + 50), SHORT = 16 * 10 };
 	// What's stored past a sector's end may go on through the next one's ID, which is laid down on its own
@@ -388,6 +406,13 @@ static bool ibmTrack(struct ArqDiskTrack* t, struct Sector* sectors, unsigned co
 	}
 	while ((need = trackCells(sectors, count, gap3)) + SHORT > turn && gap3 > 1) {
 		gap3--;
+	}
+	for (unsigned i = 0; i < count; i++) {
+		uint32_t const more = gapCutShort(&sectors[i]);
+		if (need + HEADER + 16 * more <= turn) {
+			sectors[i].more = more;
+			need += 16 * more;
+		}
 	}
 	const uint8_t* const lead = count ? sectors[0].lead : NULL;
 	bool const index = !lead && need + HEADER <= turn;
@@ -456,6 +481,7 @@ static bool ibmTrack(struct ArqDiskTrack* t, struct Sector* sectors, unsigned co
 		for (uint32_t b = again ? 2 : 0; b < s->after; b++) {
 			mfm(&w, after[b]);
 		}
+		fill(&w, s->after ? after[s->after - 1] : 0, s->more);
 		if (!s->after && !(lead && i + 1 == count)) {
 			fill(&w, 0x4E, s->gap3 ? s->gap3 : gap3);
 		}

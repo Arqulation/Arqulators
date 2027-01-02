@@ -642,6 +642,61 @@ static void nestedSectors(void) {
 	free(image);
 }
 
+// A gap filled with a byte for a game to check, which the file has only the start of: it's its whole 80 bytes on the track. Not so one
+// that's the usual 4E, that ends with something else, or that starts with it.
+static void gapCut(void) {
+	enum { COUNT = 9, KEPT = 47, SIZE = 0x200 + COUNT * 512 + KEPT };
+	for (int kind = 0; kind < 4; kind++) {
+		uint8_t* const image = calloc(1, SIZE);
+		memcpy(image, "EXTENDED CPC DSK File\r\nDisk-Info\r\n", 34);
+		image[0x30] = 1, image[0x31] = 1, image[0x34] = (SIZE - 0x100 + 0xFF) >> 8;
+		uint8_t* const t = image + 0x100;
+		memcpy(t, "Track-Info\r\n", 12);
+		t[0x14] = 2, t[0x15] = COUNT, t[0x16] = 78;
+		uint8_t* to = t + 0x100;
+		for (int i = 0; i < COUNT; i++) {
+			uint32_t const size = i ? 512 : 512 + KEPT;
+			uint8_t* const e = t + 0x18 + 8 * i;
+			e[2] = (uint8_t) (0x41 + i), e[3] = 2;
+			e[6] = (uint8_t) size, e[7] = (uint8_t) (size >> 8);
+			memset(to, 0xE5, 512);
+			if (!i) {
+				uint8_t whole[1 + 514] = { 0xFB };
+				memset(whole + 1, 0xE5, 512);
+				putCrc(whole, 513, whole, 513);
+				memcpy(to + 512, whole + 513, 2);
+				memset(to + 514, kind == 1 ? 0x4E : 0xF7, KEPT - 2);
+				to[512 + KEPT - 1] = kind == 2 ? 0x12 : to[514];
+				to[514] = kind == 3 ? 0xFE : to[514];   // (an ordinary gap, out of step)
+			}
+			to += size;
+		}
+		struct ArqDisk* const d = arqDiskOpen(image, SIZE);
+		const struct ArqDiskTrack* const track = arqDiskTrack(d, 0, 0);
+		uint32_t count, at = 0;
+		uint8_t* const bits = readBits(track, 1, &count);
+		while (at + 16 * 700 < count && !(cells(bits, at) == 0x4489 && cells(bits, at + 16) == 0x4489 && byteAt(bits, at + 48) == 0xFB)) {
+			at++;
+		}
+		at += kind == 3 ? 16 : 0;
+		unsigned same = 0;
+		while (same < 200 && byteAt(bits, at + (4 + 514 + same) * 16) == (kind == 1 ? 0x4E : 0xF7)) {
+			same++;
+		}
+		check("a gap's bytes of its own", same, kind == 0 ? 80 : kind == 1 ? KEPT - 2 : KEPT - 3);
+		check("the track is still a turn long", track->count <= 100000, 1);
+		int found = 0;
+		for (int i = 0; i < COUNT; i++) {
+			struct Found const f = find(track, (uint8_t) (0x41 + i), 512, 1);
+			found += f.idGood && f.data && f.dataGood;
+		}
+		check("every sector after it", found, COUNT);
+		free(bits);
+		arqDiskClose(d);
+		free(image);
+	}
+}
+
 // An .ipf of two tracks, made as the format's description has them: a track of blocks with a sector each, and one
 // of a block with weak bytes. fix puts its CRC-32s right.
 static void big(uint8_t* p, uint32_t v) {
@@ -1330,6 +1385,7 @@ int main(void) {
 	oldSizes();
 	longSectors();
 	nestedSectors();
+	gapCut();
 	sectorsInside();
 	longTurn(true, false);
 	longTurn(false, true);
