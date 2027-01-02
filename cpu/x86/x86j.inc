@@ -133,6 +133,8 @@ static struct {
 	uint8_t* hasCode;                         // for each page
 	uint8_t** baked;                          // a bit for each byte compiled as it was
 	uint8_t** rewritten;                      // and how often it has been written since
+	uint8_t* spare;                           // what is readable in the odd megabytes, while the 21st address line is off
+	bool spared;                              // (and nothing has changed there since)
 	struct X86jView views[X86J_VIEWS];
 	uint32_t viewCount, view, lines, viewHash[256];
 	uint32_t turned;                          // the segment another view is for
@@ -3492,8 +3494,40 @@ static __attribute__((unused)) void x86jRemap(uint32_t at, uint32_t n) {
 		}
 		x86j_.hasCode[page] = 0;
 		x86jReadable_(page);
+		x86j_.spared = false;
 		x86jFrame_->writable[page] = x86jFrame_->writable[page + 1] = 1;
 	}
+}
+
+// Other address lines are let through. Extenders turn the 21st on and off each time they go to DOS and back, and with only that the odd
+// megabytes alone are others (and the first page after each, where an operand's last byte may be)
+static void x86jLinesAre_(uint32_t lines) {
+	bool const only = (lines ^ x86j_.lines) == 1u << 20, open = lines >> 20 & 1;
+	x86j_.lines = lines;
+	if (!only) {
+		for (uint32_t page = 0; page < x86j_.pages; page++) {
+			x86jReadable_(page);
+		}
+		x86j_.spared = false;
+		x86jForgetWrites();
+		return;
+	}
+	uint8_t *const readable = x86jFrame_->readable, *const writable = x86jFrame_->writable;
+	for (uint32_t page = 0x100; page < x86j_.pages; page += 0x200) {
+		uint32_t const n = x86j_.pages - page < 0x101 ? x86j_.pages - page : 0x101;
+		if (!open) {
+			memcpy(x86j_.spare + page, readable + page, n);
+			memset(readable + page, 1, n);
+			memset(writable + page, 1, n);
+		} else if (x86j_.spared) {
+			memcpy(readable + page, x86j_.spare + page, n);
+		} else {
+			for (uint32_t k = 0; k < n; k++) {
+				x86jReadable_(page + k);
+			}
+		}
+	}
+	x86j_.spared = !open;
 }
 
 // Where the code at an address is: false when that takes a fault, or more than there is here
@@ -3698,7 +3732,9 @@ static bool x86jStart_(void) {
 	x86j_.hasCode = calloc(x86j_.pages + 1, 1);
 	x86j_.baked = calloc(x86j_.pages, sizeof(uint8_t*));
 	x86j_.rewritten = calloc(x86j_.pages, sizeof(uint8_t*));
-	if (!x86jFrame_->readable || !x86jFrame_->writable || !x86jFrame_->lookup || !x86jFrame_->far || !x86j_.blocks || !x86j_.pageBlocks || !x86j_.hasCode || !x86j_.baked || !x86j_.rewritten) {
+	x86j_.spare = malloc(x86j_.pages);
+	x86j_.spared = false;
+	if (!x86jFrame_->readable || !x86jFrame_->writable || !x86jFrame_->lookup || !x86jFrame_->far || !x86j_.blocks || !x86j_.pageBlocks || !x86j_.hasCode || !x86j_.baked || !x86j_.rewritten || !x86j_.spare) {
 		return false;
 	}
 	x86jFrame_->ram = X86J_RAM;
@@ -3733,6 +3769,7 @@ static __attribute__((unused)) void x86jEnd(void) {
 	free(x86j_.hasCode);
 	free(x86j_.baked);
 	free(x86j_.rewritten);
+	free(x86j_.spare);
 	if (x86j_.code) {
 #ifdef X86J_OPS
 		free(x86j_.code);
@@ -3779,6 +3816,9 @@ static bool x86jView_(void) {
 	}
 	struct X86jFrame* const f = x86jFrame_;
 	uint32_t const x86jLines = X86J_LINES;
+	if (x86jLines != x86j_.lines) {
+		x86jLinesAre_(x86jLines);
+	}
 	// (A program and its extender go back and forth between the same few)
 	uint64_t parts[sizeof(about) / 8];
 	memcpy(parts, about, sizeof(about));
@@ -3797,13 +3837,6 @@ static bool x86jView_(void) {
 			x86jSegmentIs_(s);
 		}
 		return true;
-	}
-	if (x86jLines != x86j_.lines) {
-		x86j_.lines = x86jLines;
-		for (uint32_t page = 0; page < x86j_.pages; page++) {
-			x86jReadable_(page);
-		}
-		x86jForgetWrites();
 	}
 	struct X86jView v = { .base = x86.base[X86_CS], .limit = x86.limit[X86_CS], .lines = x86jLines, .cpu = x86jCpu };
 	v.mode = (x86.rights[X86_CS] & X86_BIG ? J_BIG : 0) | (x86.rights[X86_SS] & X86_BIG ? J_BIG_STACK : 0) | (x86eLater_() ? J_LATER : 0) |
