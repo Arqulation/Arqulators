@@ -143,6 +143,10 @@ add_library(arqulators-z80io STATIC EXCLUDE_FROM_ALL io/z80/z80ctc.c io/z80/z80d
 target_include_directories(arqulators-z80io PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/io/z80)
 set_target_properties(arqulators-z80io PROPERTIES C_STANDARD 11 POSITION_INDEPENDENT_CODE ON)
 
+# The 6520 PIA (io/m6520): all of it is in m6520.h.
+add_library(arqulators-m6520 INTERFACE)
+target_include_directories(arqulators-m6520 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/io/m6520)
+
 # The 6522 VIA (io/m6522), the same way: m6522.h has its state, m6522.inc its steps.
 add_library(arqulators-m6522 INTERFACE)
 target_include_directories(arqulators-m6522 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/io/m6522)
