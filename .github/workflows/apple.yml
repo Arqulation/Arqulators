@@ -1,0 +1,74 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Licensed under the GNU General Public License, version 2 or (at your option) any later version: see LICENSE.
+
+# An emulator's libretro cores for macOS and iOS (package/cores/apple.sh), as the artifacts cores-macos
+# and cores-ios. Called by release.yml. Each Mac core is loaded on the Mac that built it. It only reads.
+name: apple cores
+
+on:
+  workflow_call:
+    inputs:
+      cores:
+        description: The libretro cores, by name, space-separated.
+        type: string
+        required: true
+      version:
+        description: The version in the files' names.
+        type: string
+        required: true
+      macos:
+        type: boolean
+        default: false
+      ios:
+        type: boolean
+        default: false
+      ios-cmake-args:
+        description: What turns the recompilers off on iOS.
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        platform: ${{ fromJSON(inputs.macos && inputs.ios && '["macos","ios"]' || inputs.ios && '["ios"]' || '["macos"]') }}
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+          persist-credentials: false
+      # The scripts of the commit this file is from.
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .tools
+          persist-credentials: false
+      - env:
+          CORES: ${{ inputs.cores }}
+          VERSION: ${{ inputs.version }}
+          PLATFORM: ${{ matrix.platform }}
+          IOS_CMAKE_ARGS: ${{ inputs.ios-cmake-args }}
+        run: |
+          mv .tools "$RUNNER_TEMP/tools"
+          # shellcheck disable=SC2086  # one word per name
+          TOOLS="$RUNNER_TEMP/tools" "$RUNNER_TEMP/tools/package/cores/apple.sh" "$VERSION" "$PLATFORM" $CORES
+      - name: load each Mac core
+        if: matrix.platform == 'macos'
+        run: |
+          for zip in files/*-macos-arm64.zip; do
+            unzip -o "$zip" -d core
+          done
+          for lib in core/*_libretro.dylib; do
+            python3 "$RUNNER_TEMP/tools/package/check/load.py" "$lib" "${lib%.dylib}.info"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cores-${{ matrix.platform }}
+          path: files/*.zip
+          if-no-files-found: error

@@ -11,7 +11,8 @@
 #
 #   prep ─┬─ cores (x86-64, 64-bit and 32-bit ARM Linux) ─┬─ draft
 #         ├─ android (three processors) ──────────────────┤
-#         └─ app (AppImages and APK) ─────────────────────┘
+#         ├─ app (AppImages and APK) ─────────────────────┤
+#         └─ apple (macOS and iOS cores, where asked) ────┘
 #
 # Run again, it replaces the draft's files and keeps its notes. A published version is never touched: raise
 # the version. The scripts are this repository's newest, as an emulator's arqulators may be older.
@@ -28,6 +29,18 @@ on:
         description: Whether it has cores for 32-bit ARM, Linux and Android.
         type: boolean
         default: true
+      macos:
+        description: Whether it has cores for macOS, on 64-bit ARM.
+        type: boolean
+        default: false
+      ios:
+        description: Whether it has cores for iOS. They may make no code at run time (ios-cmake-args).
+        type: boolean
+        default: false
+      ios-cmake-args:
+        description: What turns the recompilers off on iOS.
+        type: string
+        default: ''
       compiler:
         description: gcc (Debian 11's GCC 10) or clang (clang 19, against the same libraries); 32-bit ARM is always GCC.
         type: string
@@ -112,6 +125,17 @@ jobs:
       version: ${{ needs.prep.outputs.version }}
       abis: ${{ needs.prep.outputs.abis }}
 
+  apple:
+    needs: prep
+    if: inputs.macos || inputs.ios
+    uses: ./.github/workflows/apple.yml
+    with:
+      cores: ${{ inputs.cores }}
+      version: ${{ needs.prep.outputs.version }}
+      macos: ${{ inputs.macos }}
+      ios: ${{ inputs.ios }}
+      ios-cmake-args: ${{ inputs.ios-cmake-args }}
+
   app:
     needs: prep
     uses: Arqulation/Arqulators/.github/workflows/app.yml@main
@@ -121,7 +145,12 @@ jobs:
       keystore: ${{ secrets.keystore }}
 
   draft:
-    needs: [prep, cores, android, app]
+    needs: [prep, cores, android, app, apple]
+    # Every file, or no draft. apple is skipped where it isn't asked for.
+    if: >-
+      !cancelled() && needs.prep.result == 'success' && needs.cores.result == 'success'
+      && needs.android.result == 'success' && needs.app.result == 'success'
+      && (needs.apple.result == 'success' || (needs.apple.result == 'skipped' && !inputs.macos && !inputs.ios))
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -130,7 +159,8 @@ jobs:
           fetch-depth: 0
       - uses: actions/checkout@v4
         with:
-          repository: Arqulation/Arqulators
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
           path: .tools
       - uses: actions/download-artifact@v4
         with:
@@ -139,6 +169,8 @@ jobs:
       - env:
           CORES: ${{ inputs.cores }}
           ARM32: ${{ inputs.arm32 }}
+          MACOS: ${{ inputs.macos }}
+          IOS: ${{ inputs.ios }}
         run: .tools/package/release.sh check "$RUNNER_TEMP/files" $CORES
       # Another key's APK wouldn't install over the last release's.
       - env:
