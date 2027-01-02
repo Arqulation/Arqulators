@@ -2265,4 +2265,17 @@ void sh2JitCodeRange(uintptr_t* start, uintptr_t* blocks, uintptr_t* end)
 	*start = *blocks = *end = 0;
 }
 
+#ifdef SH2_PARKS
+// sh2.c parks an idle slave with or without a recompiler; without one it is never left parked.
+void sh2SpinLeave(void)
+{
+}
+
+bool sh2SpinStays(struct Sh2* c, int32_t until)
+{
+	(void) c, (void) until;
+	return false;
+}
+#endif
+
 #endif
