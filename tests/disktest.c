@@ -1366,6 +1366,58 @@ static unsigned nibSectors(const struct ArqDiskTrack* t) {
 	return found;
 }
 
+// A byte from ten cells of a 1541's or 1571's track
+static unsigned gcrByte(const struct ArqDiskTrack* t, uint32_t at) {
+	static const uint8_t codes[16] = { 10, 11, 18, 19, 14, 15, 22, 23, 9, 25, 26, 27, 13, 29, 30, 21 };
+	unsigned byte = 0;
+	for (unsigned half = 0; half < 2; half++) {
+		unsigned code = 0, v = 0;
+		for (unsigned k = 0; k < 5; k++) {
+			uint32_t const p = (at + half * 5 + k) % t->count;
+			code = code << 1 | (t->cells[p >> 3] >> (~p & 7) & 1);
+		}
+		while (v < 16 && codes[v] != code) {
+			v++;
+		}
+		byte = byte << 4 | v;
+	}
+	return byte;
+}
+
+// A .d71: the second side's tracks go on from 36, with its sectors after all of the first's
+static void twoSides(void) {
+	enum { SIDE = 683, SECTORS = 21 };
+	static uint8_t image[2 * SIDE * 256];
+	for (unsigned n = 0; n < 2 * SIDE; n++) {
+		image[n * 256] = (uint8_t) n, image[n * 256 + 1] = (uint8_t) (n >> 8);
+	}
+	struct ArqDisk* const disk = arqDiskOpenCommodore(image, sizeof(image));
+	check("a .d71 has two sides", disk ? arqDiskHeads(disk) : 0, 2);
+	for (unsigned head = 0; disk && head < 2; head++) {
+		const struct ArqDiskTrack* const t = arqDiskTrack(disk, 2, head);  // (track 2)
+		// (They begin anywhere in the turn)
+		unsigned headers = 0, sectors = 0, number = 0, ones = 0;
+		for (uint32_t n = 0; n < t->count; n++) {
+			if (t->cells[n >> 3] >> (~n & 7) & 1) {
+				ones++;
+				continue;
+			}
+			unsigned const kind = ones >= 10 ? gcrByte(t, n) : 0;
+			ones = 0;
+			if (kind == 8) {
+				number = gcrByte(t, n + 20);
+				headers += gcrByte(t, n + 30) == 2 + head * 35 && number < SECTORS;
+			} else if (kind == 7) {
+				unsigned const block = gcrByte(t, n + 10) | gcrByte(t, n + 20) << 8;
+				sectors += block == head * SIDE + SECTORS + number;
+			}
+		}
+		check("the side's headers", headers, SECTORS);
+		check("the side's sectors", sectors, SECTORS);
+	}
+	arqDiskClose(disk);
+}
+
 // A .nib of tracks whose sectors are all alike but for their headers, longer than a drive's own: none is lost. One track is as wide as two,
 // and has the half between; and one reads differently the second time round, which is noise there and nowhere else.
 static void nibs(void) {
@@ -2827,6 +2879,7 @@ int main(void) {
 	sectorImage(80, 1, 9);
 	sectorImage(80, 2, 8);
 	sectorImage(82, 2, 10);
+	twoSides();
 	shortImage();
 	unreadSectors();
 	filledImage();
