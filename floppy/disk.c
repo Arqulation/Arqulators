@@ -59,11 +59,20 @@ struct Writer {
 	uint32_t at, room;
 	unsigned last;  // the last data bit
 	uint16_t crc;
+	uint32_t readingsCount;
+	struct ArqDiskReadings* readings;
 };
 
 static bool writerStart(struct Writer* w, uint32_t room) {
 	*w = (struct Writer) { .cells = calloc(1, (room + 7) / 8), .room = room };
 	return w->cells;
+}
+
+static void freeReadings(struct ArqDiskReadings* r, uint32_t count) {
+	for (uint32_t i = 0; i < count; i++) {
+		free(r[i].cells);
+	}
+	free(r);
 }
 
 static void cell(struct Writer* w, unsigned bit) {
@@ -100,6 +109,39 @@ static void mfmWeak(struct Writer* w, uint8_t byte, uint8_t weak) {
 }
 
 static void mfm(struct Writer* w, uint8_t byte) { mfmWeak(w, byte, 0); }
+
+// Data that there are whole readings of. Without the memory for them it reads as the first.
+static void mfmReadings(struct Writer* w, const uint8_t* data, uint32_t size, uint32_t count, uint32_t stride) {
+	uint32_t const from = w->at;
+	unsigned const last = w->last;
+	for (uint32_t b = 0; b < size; b++) {
+		mfm(w, data[b]);
+	}
+	uint32_t const cells = w->at - from, bytes = (cells + 7) / 8;
+	struct ArqDiskReadings* const more = realloc(w->readings, (w->readingsCount + 1) * sizeof(*more));
+	w->readings = more ? more : w->readings;
+	w->weak = w->weak ? w->weak : calloc(1, (w->room + 7) / 8);
+	uint8_t* const all = calloc(count, bytes);
+	if (!more || !w->weak || !all) {
+		free(all);
+		return;
+	}
+	uint32_t first = cells;
+	for (uint32_t c = 0; c < count; c++) {
+		struct Writer one = { .cells = all + c * bytes, .room = cells, .last = last };
+		for (uint32_t b = 0; b < size; b++) {
+			mfm(&one, data[c * stride + b]);
+		}
+		for (uint32_t n = 0; n < cells; n++) {
+			if (bitAt(one.cells, n) != bitAt(w->cells, from + n)) {
+				setBit(w->weak, from + n);
+				first = n < first ? n : first;
+			}
+		}
+	}
+	// (Each starts at a byte of its own, so they're kept from the sector's start; from is where another is picked)
+	w->readings[w->readingsCount++] = (struct ArqDiskReadings) { .start = from, .from = from + first, .to = from + cells, .count = count, .cells = all };
+}
 
 static void fill(struct Writer* w, uint8_t byte, uint32_t times) {
 	while (times--) {
@@ -140,10 +182,12 @@ static bool writerEnd(struct Writer* w, struct ArqDiskTrack* t, uint32_t cells, 
 	if (!zones) {
 		free(w->cells);
 		free(w->weak);
+		freeReadings(w->readings, w->readingsCount);
 		return false;
 	}
 	zones[0] = wholeTurn[0];
-	*t = (struct ArqDiskTrack) { .cells = w->cells, .weak = w->weak, .count = w->at, .zoneCount = 1, .zones = zones };
+	*t = (struct ArqDiskTrack) { .cells = w->cells, .weak = w->weak, .count = w->at, .zoneCount = 1, .zones = zones,
+		.readingsCount = w->readingsCount, .readings = w->readings };
 	return true;
 }
 
@@ -368,6 +412,27 @@ static uint32_t gapCutShort(const struct Sector* s) {
 	return after[CRC] == 0x4E || !after[CRC] ? 0 : GAP - s->after;
 }
 
+// Whether its readings differ where one has a run of one byte. Those are no noise: the data is well written, but read from
+// a place that's different each time, and games look for the runs as well as for the differences.
+static bool steadyReadings(const struct Sector* s) {
+	enum { RUN_LEAST = 16 };
+	for (uint32_t c = 0; s->copies > 1 && c < s->copies; c++) {
+		const uint8_t* const one = s->data + c * s->stride;
+		uint32_t run = 0;
+		for (uint32_t b = 0; b < s->size; b++) {
+			bool differs = false;
+			for (uint32_t other = 0; other < s->copies; other++) {
+				differs |= s->data[other * s->stride + b] != one[b];
+			}
+			run = !differs ? 0 : run && one[b] == one[b - 1] ? run + 1 : 1;
+			if (run == RUN_LEAST) {
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
 static bool ibmTrack(struct ArqDiskTrack* t, struct Sector* sectors, unsigned count, uint32_t gap3, uint32_t turn) {
 	enum { HEADER = 16 * (80 + 12 + 4 + 50), SHORT = 16 * 10 };
 	// What's stored past a sector's end may go on through the next one's ID, which is laid down on its own
@@ -462,7 +527,11 @@ static bool ibmTrack(struct ArqDiskTrack* t, struct Sector* sectors, unsigned co
 		fill(&w, 0x00, 12);
 		mark(&w, 0x4489, s->deleted ? 0xF8 : 0xFB);
 		uint32_t steady = 0;
-		for (uint32_t b = 0; b < s->size; b++) {
+		bool const whole = steadyReadings(s);
+		if (whole) {
+			mfmReadings(&w, s->data, s->size, s->copies, s->stride);
+		}
+		for (uint32_t b = 0; !whole && b < s->size; b++) {
 			steady = s->noise && steady <= b ? runEnd(s, b) : steady;
 			uint8_t differ = s->noise && b >= steady ? 0xFF : 0;
 			for (uint32_t c = 1; c < s->copies; c++) {
@@ -1389,6 +1458,7 @@ static void dropTrack(struct ArqDiskTrack* t) {
 		free(t->cells);
 		free(t->weak);
 		free(t->zones);
+		freeReadings(t->readings, t->readingsCount);
 	}
 	*t = (struct ArqDiskTrack) { 0 };
 }
@@ -1434,6 +1504,28 @@ static struct ArqDiskTrack* trackOf(struct ArqDisk* d, unsigned cylinder, unsign
 }
 
 const struct ArqDiskTrack* arqDiskTrack(struct ArqDisk* d, unsigned cylinder, unsigned head) { return trackOf(d, cylinder, head); }
+
+unsigned arqDiskWeak(const struct ArqDiskTrack* t, struct ArqDiskAt* at, uint32_t n) {
+	uint32_t const was = at->random;
+	const struct ArqDiskReadings* r = t->readings;
+	const struct ArqDiskReadings* const end = r + t->readingsCount;
+	while (r < end && (n < r->from || n >= r->to)) {
+		r++;
+	}
+	if (r == end || n == r->from) {
+		at->random ^= at->random << 13;
+		at->random ^= at->random >> 17;
+		at->random ^= at->random << 5;
+	}
+	if (r == end) {
+		return at->random >> 16 & 1;
+	}
+	// Which reading it is comes from the number too, so that there's no more to keep in a save state
+	if (n == r->from && at->random % r->count == was % r->count) {
+		at->random += at->random == UINT32_MAX ? 2 : 1;
+	}
+	return bitAt(r->cells + at->random % r->count * ((r->to - r->start + 7) / 8), n - r->start);
+}
 
 void arqDiskSeek(const struct ArqDiskTrack* t, struct ArqDiskAt* at, uint32_t time) {
 	uint32_t zone = 0;

@@ -40,13 +40,23 @@ struct ArqDiskZone {
 	uint32_t cell, time;
 };
 
+// A stretch of a track that the image has whole readings of, which have steady runs where they differ: each time it
+// passes it reads as one of them, and not the one before.
+struct ArqDiskReadings {
+	uint32_t start, from, to;    // from: its first weak cell, where the next reading is picked
+	uint32_t count;
+	uint8_t* cells;              // one reading after another, each from a byte of its own
+};
+
 struct ArqDiskTrack {
 	uint8_t* cells;              // the first in bit 7 of the first byte
 	uint8_t* weak;               // the same way, 1 for a cell that reads differently each time; NULL without any
 	uint32_t count;              // how many cells (always some)
 	uint32_t zoneCount;
 	struct ArqDiskZone* zones;   // the first starts at cell 0 and time 0
-	bool changed;                // a machine has written on it
+	bool changed;                // a machine has written on it (and its weak cells are all random)
+	uint32_t readingsCount;
+	struct ArqDiskReadings* readings;
 };
 
 enum ArqDiskKind { ARQ_DISK_ADF, ARQ_DISK_SECTORS, ARQ_DISK_CPC, ARQ_DISK_IPF, ARQ_DISK_DMK, ARQ_DISK_TRD, ARQ_DISK_D88, ARQ_DISK_DFS, ARQ_DISK_FSD, ARQ_DISK_ADFS, ARQ_DISK_FDI, ARQ_DISK_MFM };
@@ -100,16 +110,16 @@ static inline uint32_t arqDiskTime(const struct ArqDiskTrack* t, uint32_t zone, 
 // Puts a head over the cell passing at a time (below ARQ_DISK_TURN): after a step, a change of side, or a write.
 void arqDiskSeek(const struct ArqDiskTrack* track, struct ArqDiskAt* at, uint32_t time);
 
+// What a weak cell reads as this time.
+unsigned arqDiskWeak(const struct ArqDiskTrack* track, struct ArqDiskAt* at, uint32_t cell);
+
 // The cell under a head, moving on past it; *ends is when it ends (ARQ_DISK_TURN for the last, and the head
 // is then at the first).
 static inline unsigned arqDiskNext(const struct ArqDiskTrack* t, struct ArqDiskAt* at, uint32_t* ends) {
 	uint32_t const n = at->cell++;
 	unsigned bit = t->cells[n >> 3] >> (~n & 7) & 1;
 	if (t->weak && t->weak[n >> 3] >> (~n & 7) & 1) {
-		at->random ^= at->random << 13;
-		at->random ^= at->random >> 17;
-		at->random ^= at->random << 5;
-		bit = at->random >> 16 & 1;
+		bit = arqDiskWeak(t, at, n);
 	}
 	*ends = arqDiskTime(t, at->zone, at->cell);
 	if (at->cell == t->count) {

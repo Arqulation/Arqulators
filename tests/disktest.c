@@ -697,6 +697,62 @@ static void gapCut(void) {
 	}
 }
 
+// A sector with three readings whose ends are steady, each with a byte of its own: every turn it reads as one of them from
+// end to end, and not as the turn before.
+static void wholeReadings(void) {
+	enum { SIZE = 0x200 + 3 * 256 };
+	uint8_t* const image = calloc(1, SIZE);
+	memcpy(image, "EXTENDED CPC DSK File\r\nDisk-Info\r\n", 34);
+	image[0x30] = 1, image[0x31] = 1, image[0x34] = (SIZE - 0x100) >> 8;
+	uint8_t* const t = image + 0x100;
+	memcpy(t, "Track-Info\r\n", 12);
+	t[0x14] = 1, t[0x15] = 1, t[0x16] = 78;
+	uint8_t* const e = t + 0x18;
+	e[2] = 0xCA, e[3] = 1, e[4] = 0x20, e[5] = 0x20, e[7] = 3;
+	uint8_t* const data = t + 0x100;
+	static const uint8_t ends[3] = { 0xE5, 0x10, 0x08 };
+	for (int c = 0; c < 3; c++) {
+		uint8_t* const one = data + c * 256;
+		memset(one, ends[c], 256);
+		memcpy(one, "ABCD", 4);
+		for (int b = 4; b < 8; b++) {
+			one[b] = (uint8_t) (b * 31 + c * 77);
+		}
+	}
+	struct ArqDisk* const d = arqDiskOpen(image, SIZE);
+	const struct ArqDiskTrack* const track = arqDiskTrack(d, 0, 0);
+	struct ArqDiskAt at = { .random = 1 };
+	uint8_t* const bits = calloc(1, track->count);
+	int seen[3] = { 0 }, last = -1, again = 0, whole = 0;
+	for (int turn = 0; turn < 60; turn++) {
+		for (uint32_t n = 0, until; n < track->count; n++) {
+			bits[n] = (uint8_t) arqDiskNext(track, &at, &until);
+		}
+		uint32_t from = 0;
+		while (from + 16 * 300 < track->count && !(cells(bits, from) == 0x4489 && cells(bits, from + 16) == 0x4489 && byteAt(bits, from + 48) == 0xFB)) {
+			from++;
+		}
+		uint8_t got[256];
+		for (uint32_t b = 0; b < 256; b++) {
+			got[b] = byteAt(bits, from + (4 + b) * 16);
+		}
+		int which = -1;
+		for (int c = 0; c < 3; c++) {
+			which = memcmp(got, data + c * 256, 256) ? which : c;
+		}
+		whole += which >= 0;
+		again += which == last;
+		seen[which < 0 ? 0 : which]++;
+		last = which;
+	}
+	check("each turn is one of the readings", whole, 60);
+	check("and not the one before", again, 0);
+	check("all three are met", seen[0] > 5 && seen[1] > 5 && seen[2] > 5, 1);
+	free(bits);
+	arqDiskClose(d);
+	free(image);
+}
+
 // An .ipf of two tracks, made as the format's description has them: a track of blocks with a sector each, and one
 // of a block with weak bytes. fix puts its CRC-32s right.
 static void big(uint8_t* p, uint32_t v) {
@@ -1386,6 +1442,7 @@ int main(void) {
 	longSectors();
 	nestedSectors();
 	gapCut();
+	wholeReadings();
 	sectorsInside();
 	longTurn(true, false);
 	longTurn(false, true);
