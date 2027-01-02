@@ -503,6 +503,7 @@ struct GglDev {
 
 	// The open pass: its framebuffer, size and targets. passFlip is set when GL shows the target bottom row
 	// first.
+	bool away;                // our vertex array isn't bound: see gfxGlPresent
 	bool passOpen, passFlip;
 	GLuint passFramebuffer;
 	int passWidth, passHeight;

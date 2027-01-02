@@ -983,6 +983,10 @@ void gglBeginPass(GfxDevice* device, const struct GfxPass* pass) {
 			return;
 		}
 	}
+	if (d->away) {   // (since gfxGlPresent)
+		d->gl.BindVertexArray(d->vertexArray);
+		d->away = false;
+	}
 	d->passOpen = true, d->passFramebuffer = name, d->pass = *pass, d->passOff = 0;
 	d->passWidth = first->width, d->passHeight = first->height, d->passFlip = first->bottomUp;
 	// The part of the targets the pass works in: all of them, or the part inside its area.

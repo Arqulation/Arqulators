@@ -350,6 +350,21 @@ void gfxGlPresent(GfxDevice* device) {
 	// A frontend that doesn't put it back itself would show no more than our last scissor's corner of its window
 	// (RetroArch's gl driver before August 2026). Every pass turns it on again.
 	d->gl.Disable(GL_SCISSOR_TEST);
+	// Nor would one that draws from its own memory, as RetroArch's gl driver does, show anything in GLES: it can't
+	// with our vertex array bound. gfxGlForget or the next pass binds it again.
+	d->gl.BindVertexArray(0);
+	d->away = true;
+	d->gl.BindBuffer(GL_ARRAY_BUFFER, 0);
+	d->vertexBuffer = 0;
+	// And our samplers would go before its textures' own filters
+	for (int u = 0; u < GFX_BINDINGS_MAX; ++u) {
+		if (d->unitSampler[u]) {
+			d->gl.BindSampler((GLuint) u, 0);
+			d->unitSampler[u] = 0;
+		}
+	}
+	d->gl.ActiveTexture(GL_TEXTURE0);
+	d->activeUnit = 0;
 	gglFlush(device);
 }
 
@@ -359,6 +374,7 @@ void gfxGlForget(GfxDevice* device) {
 		gglEndPass(device);
 	}
 	d->gl.BindVertexArray(d->vertexArray);
+	d->away = false;
 	d->gl.BindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
 	d->gl.BindBuffer(GL_PIXEL_PACK_BUFFER, 0);
 	static const GLenum stores[] = { GL_UNPACK_ROW_LENGTH, GL_UNPACK_SKIP_ROWS, GL_UNPACK_SKIP_PIXELS, GL_PACK_ROW_LENGTH, GL_PACK_SKIP_ROWS, GL_PACK_SKIP_PIXELS };
