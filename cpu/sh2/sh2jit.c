@@ -36,7 +36,7 @@ void (*sh2CodeKill)(uint32_t off, unsigned size, bool cpu);
 static void codeMapClear(void)
 {
 	memset(sh2CodeMap, 0, sizeof(sh2CodeMap));
-#ifdef SH2_RAM_CACHED_PAGE
+#if defined(SH2_RAM_CACHED_PAGE) && SH2JIT_NATIVE  // (Lean is the recompiler's: a build without one has none)
 	if (Lean) {
 		memset(&sh2CodeMap[SH2_RAM_CACHED_PAGE << 7], 0xFF, 0x80);
 	}
