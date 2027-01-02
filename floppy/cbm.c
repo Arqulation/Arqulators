@@ -37,6 +37,10 @@ static unsigned d64Tracks(size_t size, bool* errors) {
 	return 0;
 }
 
+// A .d71's sectors, and whether it has the bytes for errors
+enum { D71_SIDE = 683, D71_TRACKS = 35 };
+static bool isD71(size_t size) { return size == 2 * D71_SIDE * 256 || size == 2 * D71_SIDE * 257; }
+
 enum { G64_HEAD = 12, NIB_HEAD = 0x100, NIB_TRACK = 0x2000 };
 
 enum CbmKind cbmIs(const uint8_t* file, size_t size) {
@@ -44,11 +48,19 @@ enum CbmKind cbmIs(const uint8_t* file, size_t size) {
 	if (size > G64_HEAD && !memcmp(file, "GCR-1541", 8)) {
 		return size >= G64_HEAD + (size_t) file[9] * 8 ? CBM_G64 : CBM_NONE;
 	}
+	if (size > G64_HEAD && !memcmp(file, "GCR-1571", 8)) {
+		return size >= G64_HEAD + (size_t) file[9] * 8 ? CBM_G71 : CBM_NONE;
+	}
+	if (isD71(size)) {
+		return CBM_D71;
+	}
 	if (size >= NIB_HEAD + NIB_TRACK && !memcmp(file, "MNIB-1541-RAW", 13)) {
 		return CBM_NIB;
 	}
 	return d64Tracks(size, &errors) ? CBM_D64 : CBM_NONE;
 }
+
+unsigned cbmHeads(enum CbmKind kind) { return kind == CBM_D71 || kind == CBM_G71 ? 2 : 1; }
 
 // --- Making a track
 
@@ -111,14 +123,15 @@ static void gcr(uint8_t* out, const uint8_t* in) {
 // What a .d64's byte for a sector says is wrong with it: the job codes DOS gives
 enum { NO_HEADER = 2, NO_SYNC, NO_DATA, BAD_DATA, BAD_HEADER = 9, OTHER_ID = 11 };
 
-static bool d64Track(const uint8_t* file, size_t size, unsigned half, struct ArqDiskTrack* out) {
+static bool d64Track(const uint8_t* file, size_t size, unsigned half, unsigned head, struct ArqDiskTrack* out) {
 	enum { SYNC = 5, HEADER = 10, GAP = 9, DATA = 325, SECTOR = SYNC + HEADER + GAP + SYNC + DATA };
-	bool errors;
-	unsigned const tracks = d64Tracks(size, &errors), track = half / 2 + 1;
+	bool const both = isD71(size);
+	bool errors = size == 2 * D71_SIDE * 257;
+	unsigned const tracks = both ? D71_TRACKS : d64Tracks(size, &errors), track = half / 2 + 1, number = track + head * D71_TRACKS;
 	if (half & 1 || track > tracks) {
 		return false;
 	}
-	size_t const first = sectorsBefore(track), all = sectorsBefore(tracks + 1);
+	size_t const first = sectorsBefore(track) + head * D71_SIDE, all = both ? 2 * D71_SIDE : sectorsBefore(tracks + 1);
 	const uint8_t* const id = file + sectorsBefore(18) * 256 + 0xA2;
 	unsigned const sectors = cbmSectors(track), turn = cbmTurn(speedOf(track)), between = turn / sectors;
 	static const uint8_t sync[SYNC] = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
@@ -132,8 +145,8 @@ static bool d64Track(const uint8_t* file, size_t size, unsigned half, struct Arq
 		unsigned const wrong = errors ? file[all * 256 + first + s] : 0;
 		uint8_t* p = line + s * between;
 		uint8_t const id1 = (uint8_t) (id[0] ^ (wrong == OTHER_ID ? 0xFF : 0)), id2 = id[1];
-		uint8_t const sum = (uint8_t) (s ^ track ^ id1 ^ id2 ^ (wrong == BAD_HEADER ? 0xFF : 0));
-		uint8_t const header[8] = { wrong == NO_HEADER ? 0 : 8, sum, (uint8_t) s, (uint8_t) track, id2, id1, 15, 15 };
+		uint8_t const sum = (uint8_t) (s ^ number ^ id1 ^ id2 ^ (wrong == BAD_HEADER ? 0xFF : 0));
+		uint8_t const header[8] = { wrong == NO_HEADER ? 0 : 8, sum, (uint8_t) s, (uint8_t) number, id2, id1, 15, 15 };
 		if (wrong != NO_SYNC) {
 			memcpy(p, sync, SYNC);
 		}
@@ -1555,7 +1568,11 @@ static bool nibTrack(const uint8_t* file, size_t size, unsigned half, struct Arq
 	return true;
 }
 
-bool cbmTrack(enum CbmKind kind, const uint8_t* file, size_t size, unsigned half, struct ArqDiskTrack* out) {
-	return kind == CBM_D64 ? d64Track(file, size, half, out) : kind == CBM_G64 ? g64Track(file, size, half, out) :
-		kind == CBM_NIB && nibTrack(file, size, half, out);
+bool cbmTrack(enum CbmKind kind, const uint8_t* file, size_t size, unsigned half, unsigned head, struct ArqDiskTrack* out) {
+	if (head >= cbmHeads(kind)) {
+		return false;
+	}
+	// (A .g71 has the other side's half tracks after the first's)
+	return kind == CBM_D64 || kind == CBM_D71 ? d64Track(file, size, half, head, out) :
+		kind == CBM_G64 || kind == CBM_G71 ? g64Track(file, size, half + head * CBM_HALF_TRACKS, out) : kind == CBM_NIB && nibTrack(file, size, half, out);
 }

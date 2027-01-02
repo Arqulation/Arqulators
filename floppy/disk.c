@@ -1337,13 +1337,13 @@ static bool isCommodore(struct ArqDisk* d) {
 	d->kind = ARQ_DISK_GCR;
 	d->cbm = cbmIs(d->file, d->size);
 	d->cylinders = CBM_HALF_TRACKS;
-	d->heads = 1;
+	d->heads = (uint8_t) cbmHeads(d->cbm);
 	return d->cbm != CBM_NONE;
 }
 
 struct ArqDisk* arqDiskOpenCommodore(const uint8_t* data, size_t size) { return openAs(data, size, isCommodore, NULL); }
 
-bool arqDiskSurface(const struct ArqDisk* d) { return d->cbm == CBM_G64 || d->cbm == CBM_NIB; }
+bool arqDiskSurface(const struct ArqDisk* d) { return d->cbm == CBM_G64 || d->cbm == CBM_NIB || d->cbm == CBM_G71; }
 
 bool arqDiskHigh(const struct ArqDisk* d) { return d->high; }
 
@@ -1400,7 +1400,7 @@ static struct ArqDiskTrack* trackOf(struct ArqDisk* d, unsigned cylinder, unsign
 			d->kind == ARQ_DISK_DFS ? dfsTrack(d, t, cylinder, head) : d->kind == ARQ_DISK_ADFS ? adfsTrack(d, t, cylinder, head) : d->kind == ARQ_DISK_FSD ? fsdTrack(d, t, cylinder) :
 			d->kind == ARQ_DISK_FDI ? fdiTrack(&d->fdi, d->file, cylinder * ARQ_DISK_HEADS + head, t) :
 			d->kind == ARQ_DISK_MFM ? mfmTrack(d, t, cylinder, head) :
-			d->kind == ARQ_DISK_D88 ? d88TrackMade(d, t, cylinder, head) : d->kind == ARQ_DISK_GCR ? cbmTrack(d->cbm, d->file, d->size, cylinder, t) :
+			d->kind == ARQ_DISK_D88 ? d88TrackMade(d, t, cylinder, head) : d->kind == ARQ_DISK_GCR ? cbmTrack(d->cbm, d->file, d->size, cylinder, head, t) :
 			sectorsTrack(d, t, cylinder, head);
 	}
 	if (!made) {
