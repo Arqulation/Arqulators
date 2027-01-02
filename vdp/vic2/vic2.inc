@@ -11,6 +11,7 @@
 //   VIC2_COLOR(m, a)      the color RAM's at a 10-bit one
 //   VIC2_CPU(m)           what's on the CPU's bus, for the three cycles in which it still has it
 //   VIC2_ROW(m, row)      where a row of the picture goes (VIC2_DOTS bytes), or NULL when it isn't wanted
+//   VIC2_TEST(m)          for the C128's 8564 and 8566 only: whether the test bit of D030 is set
 // and gets VIC2_NAME(Power), VIC2_NAME(Reset), VIC2_NAME(Cycle), which runs one cycle up to just before the CPU's
 // access in it, VIC2_NAME(Read) and VIC2_NAME(Write) for that access, VIC2_NAME(Pen) for the LP pin going low, and
 // VIC2_NAME(Loaded) to call after a save state is put back.
@@ -412,6 +413,9 @@ static inline uint8_t VIC2_NAME(Fetch)(VIC2_BUS* m, struct Vic2* v, unsigned add
 static void VIC2_NAME(Cycle)(VIC2_BUS* m, struct Vic2* v) {
 	enum Vic2Model const model = (enum Vic2Model) v->model;
 	bool const wrote = v->written;
+#ifdef VIC2_TEST
+	unsigned const was = v->raster;
+#endif
 	VIC2_NAME(Draw)(m, v);
 	const uint8_t* const r = v->reg;
 	unsigned c = v->cycle + 1u;
@@ -434,8 +438,24 @@ static void VIC2_NAME(Cycle)(VIC2_BUS* m, struct Vic2* v) {
 		v->badLines = 0;
 		v->refresh = 0xFF;
 		v->penDone = 0;
+#ifdef VIC2_TEST
+	} else if (VIC2_TEST(m)) {
+		// (The line counter counts cycles, and nothing else knows)
+		if (v->raster + 1u == vic2Lines(model)) {
+			v->wraps = 1;
+		} else {
+			v->raster++;
+		}
+#endif
 	}
 	v->cycle = (uint8_t) c;
+#ifdef VIC2_TEST
+	// (Lines left out or gone over again make a frame that's too short or too long, and the picture begins anew where the first line to show does)
+	if (v->raster == vic2FirstLine(model) && was != v->raster) {
+		v->frame |= v->row && v->row < vic2Rows(model);
+		v->row = 0;
+	}
+#endif
 
 	unsigned const raster = v->raster;
 	// (Only a new line or a register can change what's compared)
