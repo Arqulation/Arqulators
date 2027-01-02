@@ -10,7 +10,8 @@
 #   release.sh check <folder> <core>...    gives the folder's files their release names, checks that each one
 #                                          a release has is there and right, and writes SHA256SUMS
 #
-# ARM32=false: the emulator has no cores for 32-bit ARM, Linux or Android. An emulator's own package/release-extras.sh
+# ARM32=false: the emulator has no cores for 32-bit ARM, Linux or Android. MACOS=true or IOS=true: it has
+# cores for macOS or iOS (package/cores/apple.sh). An emulator's own package/release-extras.sh
 # <folder> <version>, if it has one, adds what only its releases have.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
@@ -70,6 +71,24 @@ check)
 			elf "$part/$core-$arch/$so" "$arch" "$name"
 			nm -D --defined-only "$part/$core-$arch/$so" | grep -q ' retro_run$' || fail "$name isn't a libretro core"
 		done
+	done
+	# macOS and iOS: each zip there with its core, every build of it for 64-bit ARM.
+	apple() { # zip core library...
+		local name=$1 core=$2 out=$part/${1%.zip} file
+		shift 2
+		[ -s "$files/$name" ] || fail "$name is missing"
+		unzip -qo "$files/$name" -d "$out"
+		for file in "$@" "${core}_libretro.info" LICENSE; do
+			[ -s "$out/$file" ] || fail "$name has no $file"
+		done
+		for file; do
+			file -b "$out/$file" | grep -q 'Mach-O 64-bit.*arm64' || fail "$name: $file isn't for 64-bit ARM"
+		done
+	}
+	for core; do
+		[ "${MACOS:-false}" = false ] || apple "${core}_libretro-$version-macos-arm64.zip" "$core" "${core}_libretro.dylib"
+		[ "${IOS:-false}" = false ] || apple "${core}_libretro-$version-ios.xcframework.zip" "$core" \
+			"${core}_libretro.xcframework/"ios-arm64{,-simulator}"/${core}_libretro.framework/${core}_libretro"
 	done
 	for arch in x86_64 aarch64; do
 		name=$APP_NAME-$version-$arch.AppImage
