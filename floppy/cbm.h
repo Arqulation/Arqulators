@@ -17,6 +17,8 @@ enum { CBM_HALF_TRACKS = 84, CBM_CELLS_MOST = 0x2000 * 8 };
 
 enum CbmKind cbmIs(const uint8_t* file, size_t size);
 unsigned cbmHeads(enum CbmKind kind);
+// A .nbz is a .nib packed: the .nib, which the caller frees, or NULL if it isn't one or is broken
+uint8_t* cbmUnpack(const uint8_t* file, size_t size, size_t* unpacked);
 // A half track of a side; false for one that isn't in the image
 bool cbmTrack(enum CbmKind kind, const uint8_t* file, size_t size, unsigned half, unsigned head, struct ArqDiskTrack* out);
 // The sectors on a track (from 1), and the bytes in a turn at a speed of the drive (0 to 3, the fastest)

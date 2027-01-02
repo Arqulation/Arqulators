@@ -1385,6 +1385,25 @@ static unsigned gcrByte(const struct ArqDiskTrack* t, uint32_t at) {
 }
 
 // A .d71: the second side's tracks go on from 36, with its sectors after all of the first's
+// A .nbz made by hand: a .nib of one track whose bytes are all 0x55 but for one that's the packer's own
+static void packed(void) {
+	enum { MARK = 0x07, SIZE = 0x100 + 0x2000, LEFT = SIZE - 16 };  // (the last run is one shorter: 17 bytes come before it)
+	static const uint8_t file[] = { MARK, 'M', 'N', 'I', 'B', '-', '1', '5', '4', '1', '-', 'R', 'A', 'W', 3, 0x55, MARK, 0, 0x55, MARK,
+		0x80 | (LEFT - 1) >> 7, (LEFT - 1) & 0x7F, 1 };
+	struct ArqDisk* const disk = arqDiskOpenCommodore(file, sizeof(file));
+	size_t size = 0;
+	const uint8_t* const nib = disk ? arqDiskFile(disk, &size) : NULL;
+	check("a .nbz unpacks to a .nib's size", (unsigned) size, SIZE);
+	check("its own byte", nib ? nib[15] : 0, MARK);
+	check("its last byte", nib ? nib[size - 1] : 0, 0x55);
+	arqDiskClose(disk);
+	for (unsigned cut = 1; cut < 8; cut++) {
+		struct ArqDisk* const broken = arqDiskOpenCommodore(file, sizeof(file) - cut);
+		check("a broken .nbz isn't a disk", broken != NULL, 0);
+		arqDiskClose(broken);
+	}
+}
+
 static void twoSides(void) {
 	enum { SIDE = 683, SECTORS = 21 };
 	static uint8_t image[2 * SIDE * 256];
@@ -2880,6 +2899,7 @@ int main(void) {
 	sectorImage(80, 2, 8);
 	sectorImage(82, 2, 10);
 	twoSides();
+	packed();
 	shortImage();
 	unreadSectors();
 	filledImage();

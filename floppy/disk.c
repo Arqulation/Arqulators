@@ -1334,6 +1334,12 @@ struct ArqDisk* arqDiskOpenAcorn(const uint8_t* data, size_t size) {
 }
 
 static bool isCommodore(struct ArqDisk* d) {
+	size_t size = 0;
+	uint8_t* const unpacked = cbmUnpack(d->file, d->size, &size);
+	if (unpacked) {
+		free(d->file);
+		d->file = unpacked, d->size = size;
+	}
 	d->kind = ARQ_DISK_GCR;
 	d->cbm = cbmIs(d->file, d->size);
 	d->cylinders = CBM_HALF_TRACKS;

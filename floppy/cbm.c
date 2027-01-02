@@ -60,6 +60,58 @@ enum CbmKind cbmIs(const uint8_t* file, size_t size) {
 	return d64Tracks(size, &errors) ? CBM_D64 : CBM_NONE;
 }
 
+// A number in sevens of bits, the highest first; the last byte has its top bit clear
+static size_t packedNumber(const uint8_t* file, size_t size, size_t* at) {
+	size_t number = 0;
+	for (unsigned n = 0; n < 4 && *at < size; n++) {
+		uint8_t const byte = file[(*at)++];
+		number = number << 7 | (byte & 0x7F);
+		if (!(byte & 0x80)) {
+			return number;
+		}
+	}
+	return 0;
+}
+
+// The first byte is one that's rare in the .nib. Where it comes up again there's either a 0, for that byte itself, or how many bytes come once more
+// and how far back they are; any other byte is itself
+uint8_t* cbmUnpack(const uint8_t* file, size_t size, size_t* unpacked) {
+	enum { MOST = NIB_HEAD + CBM_HALF_TRACKS * NIB_TRACK };
+	if (size < 1 + 13 || memcmp(file + 1, "MNIB-1541-RAW", 13) != 0) {
+		return NULL;
+	}
+	uint8_t* const out = malloc(MOST);
+	size_t count = 0, at = 1;
+	while (out && at < size) {
+		uint8_t const byte = file[at++];
+		size_t length = 1, back = 0;
+		if (byte == file[0] && at < size && file[at]) {
+			length = packedNumber(file, size, &at);
+			back = packedNumber(file, size, &at);
+			if (!length || !back || back > count) {
+				break;
+			}
+		} else if (byte == file[0] && at++ >= size) {
+			break;
+		}
+		if (length > MOST - count) {
+			break;
+		}
+		if (!back) {
+			out[count++] = byte;
+		}
+		for (; back && length; length--, count++) {
+			out[count] = out[count - back];
+		}
+		if (at == size) {
+			*unpacked = count;
+			return out;
+		}
+	}
+	free(out);
+	return NULL;
+}
+
 unsigned cbmHeads(enum CbmKind kind) { return kind == CBM_D71 || kind == CBM_G71 ? 2 : 1; }
 
 // --- Making a track
